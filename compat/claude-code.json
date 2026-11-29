@@ -1,10 +1,10 @@
 {
   "$comment": [
-    "既知バージョン表 (ARCHITECTURE.md 4.6)。ClaudeCodeAdapter だけがこれを読む。",
-    "バックエンド固有の語 (コマンド名・フラグ名・モード名) をソースから追い出し、",
-    "ここ 1 か所に集めるための表 (制約 6)。aios のリリースごとに更新する。",
-    "features の鍵は aios 内部の中立な機能名 (src/shared/agent.ts の AgentFeature)。",
-    "ARCHITECTURE.md 4.6 の表の名前との対応もここに書く。"
+    "Known-version table (ARCHITECTURE.md 4.6). Only ClaudeCodeAdapter reads it.",
+    "A table for driving backend-specific words (command names, flag names, mode names) out of the source",
+    "and collecting them in this one place (constraint 6). Update it with every aios release.",
+    "The keys of features are aios's internal neutral feature names (AgentFeature in src/shared/agent.ts).",
+    "The mapping to the names in the ARCHITECTURE.md 4.6 table is also written here."
   ],
   "command": "claude",
   "minVersion": "2.0.0",
@@ -46,20 +46,20 @@
     ]
   },
   "backend": {
-    "$comment": "登録簿 (4.6.1) の鍵と表示名。id は threads.backend に保存される (migration 2 の既定値と同じ)。",
+    "$comment": "Keys and display names of the registry (4.6.1). The id is stored in threads.backend (same as the default of migration 2).",
     "id": "agent-cli",
     "label": "Claude Code (CLI)"
   },
   "projectAutorun": {
     "$comment": [
-      "項目 123 (spike 25、CLI 2.1.280、ARCHITECTURE 4.6.2 (10)): 初めてのフォルダで、確認なしに走るものの在りか。",
-      "-p では信頼の確認が無く、プロセスを起こしただけで (入力を 1 行も書かなくても) .mcp.json のサーバが起動し",
-      "SessionStart の hooks が走る。以後の hooks (UserPromptSubmit / PreToolUse …) も承認を通らない。",
-      "at: cwd = そのフォルダだけ / repoRoot = そのフォルダを含むリポジトリの根 (repoMarker のあるいちばん近い祖先) /",
-      "ancestors = そのフォルダから / まで。spike 25: 親の .mcp.json は読まれ、親の settings の hooks は読まれない。",
-      "リポジトリの根の settings.local.json の hooks は子のフォルダで走り、根の settings.json の hooks は走らなかった。",
-      "key: そのファイルの中で、中身があれば知らせる鍵 (object で、値の空でない鍵が 1 つ以上)。",
-      "aios は知らせるだけ (止めない)。中身は鍵の名前 (イベント名 / サーバ名) しか読まない。"
+      "Item 123 (spike 25, CLI 2.1.280, ARCHITECTURE 4.6.2 (10)): where things that run without confirmation in a first-time folder live.",
+      "-p has no trust confirmation: merely starting the process (without writing a single line of input) launches the servers in .mcp.json and",
+      "runs the SessionStart hooks. Later hooks (UserPromptSubmit / PreToolUse ...) do not go through approval either.",
+      "at: cwd = that folder only / repoRoot = the root of the repository containing that folder (the nearest ancestor with a repoMarker) /",
+      "ancestors = from that folder up to /. spike 25: the parent's .mcp.json is read, the parent's settings hooks are not read.",
+      "The hooks in the repository root's settings.local.json run in child folders; the hooks in the root's settings.json did not run.",
+      "key: a key in that file that is reported when it has content (an object with at least one key whose value is non-empty).",
+      "aios only notifies (it does not block). It reads only key names (event names / server names), never the contents."
     ],
     "repoMarker": ".git",
     "hooks": {
@@ -77,24 +77,24 @@
   },
   "toolKinds": {
     "$comment": [
-      "中間報告 (ARCHITECTURE.md 5.1.3 / TODO 15) の「ツール名 → 種別」の対応表。",
-      "**ツール名はバックエンド固有なので、この表は compat/ と adapter の外に出さない** (制約 6)。",
-      "shared に出るのは種別 (search / fetch / file / other) と表示用の短い文字列だけ。",
-      "kind: search = web 検索 (検索語を出す) / fetch = リンク取得 (URL を短縮して出す) /",
-      "file = 資料を読んだ (親ディレクトリ名 + ファイル名を出す) / other = それ以外。",
-      "label を持つ other は定型文をそのまま出し、label の無い other は 1 行に畳まれる。",
-      "Task はサブエージェントの起動。**サブエージェントの発言は流れてこない** (Phase 2 の実測:",
-      "--forward-subagent-text は存在しない) ので、中で何を見たかは出せない。定型文にする。",
-      "Agent は Task の後継の名前 (2.1.207 の子エージェントのツール、項目 93)。旧名の Task も古い転写と",
-      "旧版のために残す。子の進み具合は tool_use ではなく system/task_* で届く (4.6.3)。",
-      "定型文は TODO 66 の決定 9 (compat/ は辞書化しない) により日本語のまま。",
-      "ここに無いツールは other 扱い (「ほか N 件の操作」に畳まれる)。表の更新だけで追従する。",
-      "write (項目 97 後半、2026-09-26): ディスクに書くツールの印。真のものだけ、下書きの衝突",
-      "(利用者が ViewerPane に未保存の編集を持つファイルへの書き込み) の知らせの対象にする。",
-      "パス引数の鍵は progress.ts の PATH_KEYS (file_path / notebook_path / path) を共用する。",
-      "preview (項目 97 承認枠の diff、2026-09-27): 承認枠で変更前後を出せる書き込みの形。edit = 文字列の置き換え",
-      "(old_string / new_string / replace_all)、write = ファイル全体 (content)、notebook = セル 1 つ",
-      "(cell_id / new_source / edit_mode)。引数の鍵は adapter/write-preview.ts だけが知る。"
+      "Mapping table \"tool name -> kind\" for progress summaries (ARCHITECTURE.md 5.1.3 / TODO 15).",
+      "**Tool names are backend-specific, so this table must not leave compat/ and the adapter** (constraint 6).",
+      "Only the kind (search / fetch / file / other) and a short display string go out to shared.",
+      "kind: search = web search (shows the query) / fetch = link fetch (shows the shortened URL) /",
+      "file = a document was read (shows parent directory name + file name) / other = anything else.",
+      "An other with a label shows the boilerplate text as is; an other without a label is folded into one line.",
+      "Task starts a subagent. **A subagent's messages do not stream back** (measured in Phase 2:",
+      "--forward-subagent-text does not exist), so what it saw inside cannot be shown. Use boilerplate text.",
+      "Agent is the successor name of Task (the subagent tool in 2.1.207, item 93). The old name Task is also kept for old transcripts and",
+      "older versions. The child's progress arrives not as tool_use but as system/task_* (4.6.3).",
+      "The boilerplate text stays in Japanese per decision 9 of TODO 66 (compat/ is not dictionary-ized).",
+      "Tools not listed here are treated as other (folded into \"N other operations\"). Keeping up requires only a table update.",
+      "write (item 97 second half, 2026-09-26): a mark for tools that write to disk. Only the true ones are subject to the draft-conflict",
+      "notice (a write to a file for which the user has unsaved edits in the ViewerPane).",
+      "The keys of the path argument are shared with PATH_KEYS in progress.ts (file_path / notebook_path / path).",
+      "preview (item 97 approval-frame diff, 2026-09-27): the kinds of write for which the approval frame can show before and after. edit = string replacement",
+      "(old_string / new_string / replace_all), write = whole file (content), notebook = a single cell",
+      "(cell_id / new_source / edit_mode). The argument keys are known only to adapter/write-preview.ts."
     ],
     "map": {
       "WebSearch": { "kind": "search" },
@@ -110,28 +110,28 @@
   },
   "builtinCommands": {
     "$comment": [
-      "組み込みのスラッシュコマンドの動く / 動かないの表 (項目 117、ARCHITECTURE.md 4.5.3.1)。",
-      "Composer の判定は system/init の slash_commands (項目 68) を使うが、一覧と実際に動くものは食い違う。",
-      "spike 21 と束 C の再測定 (CLI 2.1.280、2026-09-26 / 27): context / cost / mcp / model / usage / color /",
-      "effort / config / reload-plugins は API を呼ばずに result の文で答える。compact は要約で API を呼ぶ。",
-      "clear は費用 0 で conversationReset の行を出し、新しい session_id で始まり直す。",
-      "status / help / memory は \"/<名前> isn't available in this environment.\" を success の result で返す (失敗にならない)。",
-      "alwaysAvailable: 一覧に無いのに動く (adapter が一覧に足す)。unavailable: 動かない (一覧に出ても adapter が落とす)。",
-      "terminal_slash_commands (init の別の欄) は「端末でしか動かない」ではない (color / reload-plugins は -p で動いた)。読まない。"
+      "Table of which built-in slash commands work / do not work (item 117, ARCHITECTURE.md 4.5.3.1).",
+      "The Composer's decision uses slash_commands in system/init (item 68), but the list and what actually works disagree.",
+      "spike 21 and the re-measurement in bundle C (CLI 2.1.280, 2026-09-26 / 27): context / cost / mcp / model / usage / color /",
+      "effort / config / reload-plugins answer in the result text without calling the API. compact calls the API to summarize.",
+      "clear costs 0, emits a conversationReset line, and starts over with a new session_id.",
+      "status / help / memory return \"/<name> isn't available in this environment.\" as a success result (not a failure).",
+      "alwaysAvailable: works although not in the list (the adapter adds it to the list). unavailable: does not work (the adapter drops it even if it appears in the list).",
+      "terminal_slash_commands (a separate field of init) does not mean \"works only in a terminal\" (color / reload-plugins worked under -p). Do not read it."
     ],
     "alwaysAvailable": ["cost"],
     "unavailable": ["status", "help", "memory"]
   },
   "streamEvents": {
     "$comment": [
-      "stream-json の行のうち、会話の区切りを表すもの (項目 117)。parse.ts だけが読む。",
-      "conversationReset: /clear が出す最上位の type (system ではない)。続けて新しい session_id の system/init が来る。",
-      "  result.total_cost_usd (プロセスの累積) もここで 0 に戻る。",
-      "compactBoundary: /compact と自動圧縮が出す system の subtype。compact_metadata { trigger, pre_tokens, post_tokens, ... }。",
-      "syntheticModel: API を呼ばずに答えた組み込みコマンドの assistant 行の message.model。usage は全部 0。",
-      "toolProgress: 走っているツールの経過の最上位の type (項目 259)。{ tool_use_id, tool_name, parent_tool_use_id, elapsed_time_seconds, heartbeat?, task_id?, subagent_type?, subagent_retry?, repl_call? }。",
-      "  parent_tool_use_id が経過を報告された呼び出しで、tool_use_id は <id>-heartbeat-<n> などの使い捨て (子の発言の parent_tool_use_id とは意味が違う)。",
-      "  2.1.280 のローカルでは heartbeat: true の行が親の呼び出しにだけ 30 秒ごとに来る (シェルの途中経過は CLAUDE_CODE_REMOTE のときだけ)。"
+      "Lines of stream-json that mark conversation boundaries (item 117). Only parse.ts reads them.",
+      "conversationReset: a top-level type emitted by /clear (not system). A system/init with a new session_id follows.",
+      "  result.total_cost_usd (cumulative over the process) is also reset to 0 here.",
+      "compactBoundary: the system subtype emitted by /compact and auto-compaction. compact_metadata { trigger, pre_tokens, post_tokens, ... }.",
+      "syntheticModel: message.model of the assistant line for a built-in command answered without calling the API. usage is all 0.",
+      "toolProgress: top-level type for the progress of a running tool (item 259). { tool_use_id, tool_name, parent_tool_use_id, elapsed_time_seconds, heartbeat?, task_id?, subagent_type?, subagent_retry?, repl_call? }.",
+      "  parent_tool_use_id is the call whose progress is reported, and tool_use_id is a throwaway such as <id>-heartbeat-<n> (a different meaning from the parent_tool_use_id of a child's message).",
+      "  Locally on 2.1.280, lines with heartbeat: true arrive every 30 seconds for the parent call only (intermediate shell progress only when CLAUDE_CODE_REMOTE)."
     ],
     "conversationReset": "conversation_reset",
     "compactBoundary": "compact_boundary",
@@ -141,14 +141,14 @@
   },
   "hookEvents": {
     "$comment": [
-      "設定の hooks の事象 (項目 126-3、第 13 波 束 E、ARCHITECTURE.md 4.6.2 (10))。parse.ts だけが読む。",
-      "2.1.280 のバイナリの zod: hook_started { hook_id, hook_name, hook_event, uuid, session_id } (全部必須)、",
-      "hook_progress { hook_id, hook_name, hook_event, stdout, stderr, output, uuid, session_id } (走っている間の出力、1 秒ごと)、",
-      "hook_response { hook_id, hook_name, hook_event, output, stdout, stderr, exit_code?: int, outcome: success|error|cancelled, uuid, session_id }。",
-      "既定で stream に出るのは SessionStart と Setup の hook だけ (それ以外はリモート向けの切り替えでだけ出る)。",
-      "オーナー決定 (2026-09-27): 1 行で見せ、出力 (stdout / stderr / output) は表示も保存もしない。",
-      "response だけを hook_run にし、started と progress は落とす (progress は出力そのもの、started は必ず response が続く)。",
-      "outcomeValues: バックエンドの結果名 → aios の中立語彙 (success / error / cancelled)。表に無い値は other。"
+      "Events for hooks in settings (item 126-3, wave 13 bundle E, ARCHITECTURE.md 4.6.2 (10)). Only parse.ts reads them.",
+      "zod in the 2.1.280 binary: hook_started { hook_id, hook_name, hook_event, uuid, session_id } (all required),",
+      "hook_progress { hook_id, hook_name, hook_event, stdout, stderr, output, uuid, session_id } (output while running, every second),",
+      "hook_response { hook_id, hook_name, hook_event, output, stdout, stderr, exit_code?: int, outcome: success|error|cancelled, uuid, session_id }.",
+      "By default only SessionStart and Setup hooks appear in the stream (others appear only with the remote-oriented switch).",
+      "Owner decision (2026-09-27): show it on one line, and neither display nor persist the output (stdout / stderr / output).",
+      "Only the response becomes a hook_run; started and progress are dropped (progress is the output itself, and started is always followed by a response).",
+      "outcomeValues: backend result name -> aios neutral vocabulary (success / error / cancelled). Values not in the table become other."
     ],
     "started": "hook_started",
     "progress": "hook_progress",
@@ -168,22 +168,22 @@
   },
   "commandsChanged": {
     "$comment": [
-      "走っている間のコマンド一覧の差し替え (項目 117 の残り、第 13 波 束 E)。/reload-plugins の後や、",
-      "作業中に下のフォルダの skills を見つけたときに出る system の subtype。2.1.280 の zod: { commands: [{ name, description,",
-      "argumentHint, aliases?, builtin? }], uuid, session_id }。説明は「受け手は控えの一覧をこれで置き換えよ」。",
-      "要素の形は initialize の応答の commands と同じ (名前の先頭に / は無い)。名前だけを読む。"
+      "Replacement of the command list while running (the remainder of item 117, wave 13 bundle E). The system subtype emitted after /reload-plugins or",
+      "when skills in a lower folder are found during work. zod in 2.1.280: { commands: [{ name, description,",
+      "argumentHint, aliases?, builtin? }], uuid, session_id }. The description says \"the receiver should replace its spare list with this\".",
+      "The element shape is the same as commands in the initialize response (no leading / in the name). Read only the name."
     ],
     "subtype": "commands_changed",
     "listKey": "commands"
   },
   "usageWindows": {
     "$comment": [
-      "プランの上限に対する使用率 (項目 317、第 17 波 束 B)。rate_limit_event の rate_limit_info の中の欄。",
-      "2.1.280 の実物: unifiedWindows: { five_hour: { utilization: 0.13, resetsAt: <epoch 秒> }, seven_day: { … } }。",
-      "utilization は 0〜1 の割合 (0.13 = 13%)。2.1.207 の行には欄そのものが無い (その版では出さない)。",
-      "2.1.310 の実物 (TODO 1000): Fable のターンの行にだけ第 3 の鍵 seven_day_overage_included が付く (Sonnet のターンには無い)。各窓に status も付く (読まない)。",
-      "sevenDayFable は省略可 (古い版・Fable 以外のターンでは無い)。",
-      "field: 窓の束の欄 / fiveHour・sevenDay: 窓の鍵 / utilization・resetsAt: 1 つの窓の中の欄。"
+      "Usage rate against the plan limit (item 317, wave 17 bundle B). A field inside rate_limit_info of rate_limit_event.",
+      "Real 2.1.280 output: unifiedWindows: { five_hour: { utilization: 0.13, resetsAt: <epoch seconds> }, seven_day: { ... } }.",
+      "utilization is a ratio from 0 to 1 (0.13 = 13%). Lines in 2.1.207 lack the field entirely (not shown for that version).",
+      "Real 2.1.310 output (TODO 1000): only lines for Fable turns carry a third key, seven_day_overage_included (Sonnet turns lack it). Each window also carries a status (not read).",
+      "sevenDayFable is optional (absent in older versions and on non-Fable turns).",
+      "field: the field of the window bundle / fiveHour, sevenDay: window keys / utilization, resetsAt: fields inside a single window."
     ],
     "field": "unifiedWindows",
     "fiveHour": "five_hour",
@@ -194,22 +194,22 @@
   },
   "authFailure": {
     "$comment": [
-      "認証切れの見分け (TODO 893、第 47 波 束 D)。CLI はトークンの更新に失敗すると、合成の assistant 行 (`error` 欄に下の値) と",
-      "失敗の result (`result` に同じ文) を出す。2.1.303 のバイナリの実物: error \"authentication_failed\" で、本文は",
-      "\"Failed to authenticate: OAuth session expired and could not be refreshed\" (購読) / \"Login expired · Please run /login\" /",
-      "\"Invalid API key · …\" (API キー) など。assistant 行の error 欄を先に見て、無ければ result の文を正規表現 (大文字小文字を問わない) で見る。",
-      "textPatterns は文の頭に固定して当てる (`^(?:…)` で包む)。当てるのは失敗の result の、1 行・300 文字以内の文だけ (モデルの応答の中の言及で拾わない)。",
-      "\"API Error: 401 …\" は古い版の形 (中の message に OAuth token has expired など)。",
-      "aios は検出と案内と再送だけをする — トークンの更新も資格情報のファイルにも触らない (制約 2)。",
-      "2.1.329 の実物 (TODO 1282、転写): error \"authentication_failed\" で、本文は \"Failed to authenticate: this login reached its time limit and cannot be renewed.",
-      "Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs\" (1 行・約 200 文字、表の頭の語で拾える)。",
-      "credentialPatterns (TODO 1282): 当たった文のうち、ログインし直しても直らない種類 (渡された鍵そのものが拒まれた) の頭。当たれば `authFailureKind: credential`",
-      "(再ログインのボタンも自動の起動も当てない — 制約 3)。当たらなければ `login` (再ログインで直る見込み)。",
-      "credentialPatterns は実物のある形だけに絞る (TODO 1282 の review): 実物があるのは \"Invalid API key · Fix external API key\" (転写、10-24 の API キーの実験、",
-      "docs/notes/cli-session.md)。`/login` で入れた鍵が失効したときにログインを促す形 (\"Invalid API key · Please run /login\" など) は**実物を見ていない**ので",
-      "`login` 側 (ボタンが働く側) に倒す — `Invalid API key` の頭だけで当てると、変更前は開けた再ログインが `login-credential-invalid` で断られる。迷う形は足さない。",
-      "unattended (TODO 1282): 無人・定時実行の案内に出す語 (オーナー決定 2026-11-21: 案内だけ。aios はトークンを保管しない・受け取らない・入力欄も作らない)。",
-      "setupTokenArgs は利用者が自分の端末で打つサブコマンド、tokenEnv は CLI がトークンを読む環境変数の名前。aios はどちらも実行しない・値を読まない。"
+      "Detecting expired authentication (TODO 893, wave 47 bundle D). When token refresh fails, the CLI emits a synthetic assistant line (with the value below in the `error` field) and",
+      "a failed result (with the same text in `result`). Real output from the 2.1.303 binary: error \"authentication_failed\", with the body",
+      "\"Failed to authenticate: OAuth session expired and could not be refreshed\" (subscription) / \"Login expired · Please run /login\" /",
+      "\"Invalid API key · ...\" (API key), and so on. Check the error field of the assistant line first, and if absent, match the result text with a regular expression (case-insensitive).",
+      "textPatterns are anchored to the start of the text (wrapped in `^(?:...)`). Only a failed result's text of one line and at most 300 characters is matched (so mentions inside a model response are not picked up).",
+      "\"API Error: 401 ...\" is the form in older versions (the inner message has things like OAuth token has expired).",
+      "aios only detects, guides and resends: it does not refresh tokens nor touch the credentials file (constraint 2).",
+      "Real 2.1.329 output (TODO 1282, transcript): error \"authentication_failed\", with the body \"Failed to authenticate: this login reached its time limit and cannot be renewed.",
+      "Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs\" (one line, about 200 characters, caught by the leading words of the table).",
+      "credentialPatterns (TODO 1282): the leading parts of matched texts of the kind that logging in again does not fix (the supplied key itself was rejected). On a match, `authFailureKind: credential`",
+      "(neither the re-login button nor automatic launch applies - constraint 3). If not matched, `login` (expected to be fixed by logging in again).",
+      "credentialPatterns are limited to forms for which real output exists (review of TODO 1282): the real one is \"Invalid API key · Fix external API key\" (transcript, the API key experiment of 10-24,",
+      "docs/notes/cli-session.md). The form that prompts login when a key entered via `/login` has expired (such as \"Invalid API key · Please run /login\") has **not been seen in real output**, so",
+      "it falls on the `login` side (where the button works) - matching on the leading `Invalid API key` alone would make a re-login that used to open get refused with `login-credential-invalid`. Do not add ambiguous forms.",
+      "unattended (TODO 1282): words shown in guidance for unattended / scheduled runs (owner decision 2026-11-21: guidance only. aios does not store or receive tokens, and creates no input field).",
+      "setupTokenArgs is the subcommand the user types in their own terminal, and tokenEnv is the name of the environment variable from which the CLI reads the token. aios neither runs either nor reads values."
     ],
     "errorValues": ["authentication_failed"],
     "textPatterns": [
@@ -229,14 +229,14 @@
     },
     "diagnostics": {
       "$comment": [
-        "認証切れの診断の束 (TODO 1147、第 72 波 束 D)。認証切れを見分けた時点・ログイン状態が偽に転じた時点・30 秒後の打ち直しの後・",
-        "戻った時点に、Adapter (`adapter/auth-diagnostics.ts`) が 1 行の構造化 JSON (`agent.auth.diagnostics`) をログに書く。秘密は書かない。",
-        "authStatusFields: 公開サブコマンド `auth status --json` の欄のうちログに残してよいもの (許可の表。ここに無い欄は捨てる)。",
-        "  2.1.318 の実物の欄: loggedIn / authMethod / apiProvider / analyticsDisabled / projectsDirectory / configDirectory / loginExpiresAt /",
-        "  email / orgId / orgName / subscriptionType / storedClaudeAiLogin / planTier。email・org・ディレクトリは個人の情報なので残さない。",
-        "requestIdPattern: API の request id の形 (2.1.310 の転写の実物: `req_011Cg…`)。stream の行と stderr の末尾から id だけを抜く。",
-        "keychainService: macOS のキーチェーンの汎用パスワードの項目名 (オーナー決定 2026-11-05: **属性だけ読む**)。",
-        "  `security find-generic-password -s <名前>` を `-g` / `-w` なしで呼び、`mdat` / `cdat` (更新・作成の時刻) だけを拾う。秘密は読まない・書かない。"
+        "Bundle of authentication-expiry diagnostics (TODO 1147, wave 72 bundle D). When expired authentication is detected, when the login state turns false, after the retry at 30 seconds, and",
+        "when it recovers, the Adapter (`adapter/auth-diagnostics.ts`) writes one line of structured JSON (`agent.auth.diagnostics`) to the log. Secrets are not written.",
+        "authStatusFields: the fields of the public subcommand `auth status --json` that may be kept in the log (an allowlist. Fields not here are dropped).",
+        "  Fields in real 2.1.318 output: loggedIn / authMethod / apiProvider / analyticsDisabled / projectsDirectory / configDirectory / loginExpiresAt /",
+        "  email / orgId / orgName / subscriptionType / storedClaudeAiLogin / planTier. email, org and directories are personal information, so they are not kept.",
+        "requestIdPattern: the shape of the API request id (real 2.1.310 transcript: `req_011Cg...`). Only the id is extracted from stream lines and the tail of stderr.",
+        "keychainService: the name of the macOS keychain generic-password item (owner decision 2026-11-05: **read attributes only**).",
+        "  Call `security find-generic-password -s <name>` without `-g` / `-w` and pick up only `mdat` / `cdat` (modification / creation times). Secrets are neither read nor written."
       ],
       "authStatusFields": ["loggedIn", "authMethod", "apiProvider", "subscriptionType", "loginExpiresAt", "storedClaudeAiLogin"],
       "requestIdPattern": "\\breq_[A-Za-z0-9]{8,64}\\b",
@@ -245,10 +245,10 @@
   },
   "cacheLifetimes": {
     "$comment": [
-      "prompt cache の寿命 (TODO 466、第 23 波 束 D)。result の usage.cache_creation の中の、寿命ごとの書き込みトークン数。",
-      "2.1.280 の実物 (test/fixtures の stream-session / subagents / builtins): ephemeral_1h_input_tokens に入り ephemeral_5m_input_tokens は 0。",
-      "表の順に見て最初に正の段の ms をそのターンの寿命 (result.cacheTtlMs) にする。両方 0 (読んだだけ・組み込みコマンド) なら付けず、",
-      "renderer が同じスレッドの直前の寿命を引き継ぐ。数だけで、費用・トークン数は UI に出さない (制約 4)。"
+      "Lifetime of the prompt cache (TODO 466, wave 23 bundle D). Per-lifetime cache write token counts inside usage.cache_creation of the result.",
+      "Real 2.1.280 output (stream-session / subagents / builtins in test/fixtures): the tokens go into ephemeral_1h_input_tokens and ephemeral_5m_input_tokens is 0.",
+      "Look in table order and take the ms of the first tier that is positive as that turn's lifetime (result.cacheTtlMs). If both are 0 (read only / built-in command), it is not set, and",
+      "the renderer inherits the previous lifetime of the same thread. Counts only; cost and token counts are not shown in the UI (constraint 4)."
     ],
     "field": "cache_creation",
     "tiers": [
@@ -258,12 +258,12 @@
   },
   "tasks": {
     "$comment": [
-      "裏で動く作業の種別 (項目 93 / 105)。task_started の task_type のうち、",
-      "run_in_background のシェルを指す値。子エージェント (local_agent) と違い subagent_type が付かないので、",
-      "task_type で見分ける。追い出し (isEvictable) が上限時間つきで数えるのに使う (105、UI は無い)。",
-      "spawnTools / spawnModelKey (TODO 403、2026-10-04): 子を起こす親のツール名と、その入力でモデルを指定する鍵。",
-      "指定したときだけ入る別名 (sonnet / opus / haiku …)。子の最初の発言 (parent_tool_use_id 付きの assistant 行の",
-      "message.model、実際に走った完全名) が来るまでの仮の表示に使う。表示名への変換は models の表 (adapter の modelLabel)。"
+      "Kinds of background work (items 93 / 105). Among the task_type values of task_started,",
+      "the value that points to a run_in_background shell. Unlike a subagent (local_agent) it carries no subagent_type,",
+      "so it is told apart by task_type. Used by eviction (isEvictable) to count with a time limit (105, no UI).",
+      "spawnTools / spawnModelKey (TODO 403, 2026-10-04): the name of the parent tool that spawns a child, and the key by which its input specifies the model.",
+      "An alias (sonnet / opus / haiku ...) that is present only when specified. Used as a provisional display until the child's first message (the assistant line with parent_tool_use_id,",
+      "message.model, the full name actually run) arrives. Conversion to a display name is the models table (the adapter's modelLabel)."
     ],
     "backgroundShellType": "local_bash",
     "spawnTools": ["Agent", "Task"],
@@ -271,23 +271,23 @@
   },
   "worktree": {
     "$comment": [
-      "会話の途中の worktree への出入りと、worktree で走る子 (TODO 633 段 1、2026-10-11、spike 30 / CLI 2.1.280)。",
-      "cwd の変化は system/init にも status にも出ず、EnterWorktree / ExitWorktree の tool_use_result だけに出る:",
-      "入る = {worktreePath, worktreeBranch, message}、出る = {action, originalCwd, worktreePath, worktreeBranch, message}。",
-      "originalCwdKey があれば「出た」、無く pathKey だけなら「入った」と読む (入る / 出るは結果の形で決まる)。",
-      "第 77 波 review の直し (2026-11-07): 出入りと読むのは moveTools の呼び出し (main の tool_use の id を控える) の結果だけ。",
-      "以前は「ツール名では分けない」で、結果の形だけで決めていた — 子の結果 (TODO 1182) のように pathKey を載せる別のツールが増えると",
-      "「入った」と誤り、誤った worktree_cwd で --resume まで起こす。移動のツールの改名は、知らない結果に pathKey が載ったときの警告ログで気付く。",
-      "子: spawnTools (tasks) の入力の isolationKey が isolationValue なら worktree で走る子。パスとブランチは stream に載らないので、",
-      "親の Agent の tool_use_result の agentIdKey から規約で組み立てる: <cwd>/<worktreesPathSuffix>/<childNamePrefix><agentId>、",
-      "ブランチ <branchPrefix><childNamePrefix><agentId> (--worktree <名前> の起動もブランチは <branchPrefix><名前>)。",
-      "parallelCommands: 束に分けて worktree の子で走らせる組み込みの skill (TODO 700、/batch)。この発言で始まった回は、",
-      "本体の作業コピーへの書き込みを印にする (モデルが手順を飛ばして本体を直接書き換えることがある、spike 30)。",
-      "CLI 2.1.319 の再観測 (TODO 1182、2026-11-07): 前景の子の終わりの tool_use_result にも pathKey / branchKey が載る",
-      "(agentId・status・content・canContinueAgent などと並んで。originalCwd は無いので形は「入った」と同じ)。背景の子の起動の結果",
-      "(status: async_launched) には載らない。そこで spawnTools の呼び出しの結果は出入りとして読まず、子の判定を先にする。",
-      "子の結果に pathKey があり置き場の直下 1 段ならそのパスと branchKey を使い、無い版は上の規約で組む。",
-      "入力に isolationKey が無い子 (定義の側で worktree で走る子) も、結果の pathKey が置き場の直下 1 段なら子として覚える (規約では組まない)。"
+      "Entering and leaving a worktree mid-conversation, and children that run in a worktree (TODO 633 stage 1, 2026-10-11, spike 30 / CLI 2.1.280).",
+      "A change of cwd appears neither in system/init nor in status, only in the tool_use_result of EnterWorktree / ExitWorktree:",
+      "enter = {worktreePath, worktreeBranch, message}, leave = {action, originalCwd, worktreePath, worktreeBranch, message}.",
+      "If originalCwdKey is present it reads as \"left\", and if only pathKey is present it reads as \"entered\" (enter / leave is decided by the shape of the result).",
+      "Fix from the wave 77 review (2026-11-07): only the result of a call to moveTools (remembering the id of the main tool_use) is read as enter / leave.",
+      "Previously it did \"not distinguish by tool name\" and decided by the result shape alone - when another tool that carries pathKey appeared, like a child's result (TODO 1182), it",
+      "misread it as \"entered\" and even started --resume with a wrong worktree_cwd. A rename of a movement tool is noticed through the warning log when an unknown result carries pathKey.",
+      "Child: a child whose spawnTools (tasks) input has isolationKey equal to isolationValue runs in a worktree. The path and branch are not in the stream, so",
+      "they are built by convention from agentIdKey in the parent Agent's tool_use_result: <cwd>/<worktreesPathSuffix>/<childNamePrefix><agentId>,",
+      "and the branch <branchPrefix><childNamePrefix><agentId> (a launch with --worktree <name> also has the branch <branchPrefix><name>).",
+      "parallelCommands: built-in skills that split work into bundles and run them in worktree children (TODO 700, /batch). A turn started by this message",
+      "marks writes to the main working copy (the model sometimes skips the procedure and rewrites the main copy directly, spike 30).",
+      "Re-observation on CLI 2.1.319 (TODO 1182, 2026-11-07): the tool_use_result at the end of a foreground child also carries pathKey / branchKey",
+      "(alongside agentId, status, content, canContinueAgent, and so on. There is no originalCwd, so the shape is the same as \"entered\"). It is not carried in the result of launching a background child",
+      "(status: async_launched). So the result of a spawnTools call is not read as enter / leave, and the child check comes first.",
+      "If the child's result has pathKey and it is exactly one level under the base directory, use that path and branchKey; versions without them build by the convention above.",
+      "A child whose input has no isolationKey (a child that runs in a worktree by its definition) is also remembered as a child if the result's pathKey is exactly one level under the base directory (not built by convention)."
     ],
     "pathKey": "worktreePath",
     "branchKey": "worktreeBranch",
@@ -302,11 +302,11 @@
   },
   "todoTools": {
     "$comment": [
-      "作業リストを書き換えるツール (項目 118、ARCHITECTURE.md 4.6.4)。ツール名と引数の読み方はここと adapter にだけ置く (制約 6)。",
-      "spike 21 / 束 C (CLI 2.1.280): TodoWrite の入力は { todos: [{ content, activeForm, status }] } で、毎回リスト全体を送る。",
-      "status は pending / in_progress / completed。遅延読み込みのツールで、モデルは先に ToolSearch (select:TodoWrite) を呼ぶ。",
-      "2.1.280 のバイナリには TaskCreate の文字列もあるが、ツール一覧には無かった。別の形で来る版が出たらここに行を足す。",
-      "statuses: バックエンドの状態名 → aios の中立語彙 (pending / in_progress / completed)。表に無い状態の行は pending に寄せる。"
+      "The tool that rewrites the task list (item 118, ARCHITECTURE.md 4.6.4). Tool names and how to read arguments live only here and in the adapter (constraint 6).",
+      "spike 21 / bundle C (CLI 2.1.280): the input of TodoWrite is { todos: [{ content, activeForm, status }] }, and the whole list is sent every time.",
+      "status is pending / in_progress / completed. It is a lazily loaded tool, and the model calls ToolSearch (select:TodoWrite) first.",
+      "The 2.1.280 binary also has a TaskCreate string, but it was not in the tool list. If a version that comes in another shape appears, add a row here.",
+      "statuses: backend state name -> aios neutral vocabulary (pending / in_progress / completed). Rows with a state not in the table are mapped to pending."
     ],
     "map": {
       "TodoWrite": {
@@ -320,13 +320,13 @@
   },
   "skillTools": {
     "$comment": [
-      "skill を使ったことを示すツール (TODO 1100、ARCHITECTURE.md 4.6.4)。ツール名と引数の鍵はここと adapter にだけ置く (制約 6)。",
-      "CLI 2.1.317 の実物 (2026-11-03、test/fixtures/skill-use.jsonl): assistant 行の tool_use { name: \"Skill\", input: { skill: \"<名前>\" } }。",
-      "plugin の skill は \"<plugin>:<skill>\" の形で来る (/ 補完の名前と同じ)。結果は \"Launching skill: <名前>\" の短い tool_result で、",
-      "続けて isSynthetic: true の user 行 (text が \"Base directory for this skill: <ディレクトリ>\" + 本文) が来る。",
-      "TODO 1105: その行は送った発言の反射ではないので反射の照合から外し、ディレクトリだけ読んで skill_loaded (中立、本体の URI だけ) にする。本文は捨てる。",
-      "syntheticKey: その行の印の鍵 / baseDirPrefix: text の頭の固定句 (この後ろ、最初の改行までがディレクトリ) / bodyFile: skill の本体のファイル名。",
-      "names: skill のツール名 / inputKey: skill の名前の入った引数の鍵。parse.ts が ToolUsePayload.skill (中立) に直す。"
+      "The tool that indicates a skill was used (TODO 1100, ARCHITECTURE.md 4.6.4). Tool names and argument keys live only here and in the adapter (constraint 6).",
+      "Real CLI 2.1.317 output (2026-11-03, test/fixtures/skill-use.jsonl): the assistant line's tool_use { name: \"Skill\", input: { skill: \"<name>\" } }.",
+      "A plugin's skill comes in the form \"<plugin>:<skill>\" (same as the name in / completion). The result is a short tool_result \"Launching skill: <name>\",",
+      "followed by a user line with isSynthetic: true (text is \"Base directory for this skill: <directory>\" + body).",
+      "TODO 1105: that line is not an echo of a message we sent, so it is excluded from echo matching, and only the directory is read to make skill_loaded (neutral, only the body's URI). The body is discarded.",
+      "syntheticKey: the key of that line's mark / baseDirPrefix: the fixed leading phrase of text (after it, up to the first newline is the directory) / bodyFile: the file name of the skill's body.",
+      "names: tool names of the skill / inputKey: the key of the argument that holds the skill's name. parse.ts converts them into ToolUsePayload.skill (neutral)."
     ],
     "names": ["Skill"],
     "inputKey": "skill",
@@ -336,31 +336,31 @@
   },
   "models": {
     "$comment": [
-      "選択肢の表 (T0 / 4.6.2)。id は --model にそのまま渡す別名。並びは haiku / sonnet / opus / fable (項目 91)。",
-      "別名は init で完全名に展開される。不正な id は起動では落ちず、最初のターンの result.is_error で返る。",
-      "label は名前だけ (版は付けない)。版は initialize の応答 (control 節) の resolvedModel から adapter が",
-      "versionPattern で読み、「Opus 4.8」のように足す。知らないうちは名前だけ (オーナー決定 2026-09-24)。",
-      "**別名の指す先は CLI の版で変わる** (spike 16: CLI 2.1.207 では opus = claude-opus-4-8、fable = claude-fable-5。",
-      "Opus 5.5 / Fable 5.1 は unavailable_models に「CLI を上げよ」として出る)。だから版は表に書かない。",
-      "TODO 769 (2026-10-12、CLI 2.1.296 で実測): list は上段の別名 4 つだけ。initialize の応答の別名でない行",
-      "(claude-opus-4-8 など版を固定したモデル、2.1.296 では 8 行) と unavailable_models は表に書かず、そのまま選択肢の下段にする",
-      "(models.ts の pinnedFromInitialize)。hiddenValues の行 (「Default (recommended)」= 別名のどれかと同じ) は出さない。",
-      "2.1.296 では sonnet = claude-sonnet-5-5、haiku = claude-haiku-5-5 (effort が効く、1M)、fable の value は別名 fable に戻った。"
+      "Table of choices (T0 / 4.6.2). The id is the alias passed straight to --model. The order is haiku / sonnet / opus / fable (item 91).",
+      "Aliases are expanded to full names at init. An invalid id does not fail at launch but is returned in the first turn's result.is_error.",
+      "label is the name only (no version). The version is read by the adapter from resolvedModel of the initialize response (control section)",
+      "with versionPattern and appended, like \"Opus 4.8\". Until it is known, only the name (owner decision 2026-09-24).",
+      "**What an alias points to changes with the CLI version** (spike 16: in CLI 2.1.207, opus = claude-opus-4-8 and fable = claude-fable-5.",
+      "Opus 5.5 / Fable 5.1 appear in unavailable_models as \"upgrade the CLI\"). Therefore versions are not written in the table.",
+      "TODO 769 (2026-10-12, measured on CLI 2.1.296): the list has only the four upper-tier aliases. Rows of the initialize response that are not aliases",
+      "(version-pinned models such as claude-opus-4-8, 8 rows in 2.1.296) and unavailable_models are not written in the table, and become the lower tier of the choices as is",
+      "(pinnedFromInitialize in models.ts). Rows in hiddenValues (\"Default (recommended)\" = the same as one of the aliases) are not shown.",
+      "In 2.1.296, sonnet = claude-sonnet-5-5, haiku = claude-haiku-5-5 (effort applies, 1M), and the value of fable went back to the alias fable."
     ],
     "$comment2": [
-      "contextWindow / reportedAs (項目 60、2026-09-23): 円グラフの分母。reportedAs は init.model /",
-      "assistant.message.model / result.modelUsage の鍵に出る完全名で、別名の id はそのままでは当たらない。",
-      "根拠: (a) test/fixtures/stream-session.jsonl の result.modelUsage[*].contextWindow (CLI 2.1.207 の実物:",
-      "claude-sonnet-5 = 1000000、claude-haiku-4-5-20251001 = 200000)、(b) 公開仕様。CLI が result.modelUsage で報告する値が",
-      "届いたらそちらで上書きする (SessionManager) ので、この表は最初のターンの間だけの仮の分母。",
-      "initialize で覚えた完全名も同じ行に当たる (adapter の contextWindow)。表に無い完全名は分母 null = 円グラフ非表示 (項目 74)。"
+      "contextWindow / reportedAs (item 60, 2026-09-23): the denominator of the pie chart. reportedAs is the full name that appears in init.model /",
+      "assistant.message.model / the keys of result.modelUsage, and an alias id does not match as is.",
+      "Basis: (a) result.modelUsage[*].contextWindow in test/fixtures/stream-session.jsonl (real CLI 2.1.207 output:",
+      "claude-sonnet-5 = 1000000, claude-haiku-4-5-20251001 = 200000), (b) public specifications. When the value the CLI reports in result.modelUsage",
+      "arrives, it overrides this (SessionManager), so this table is only a provisional denominator during the first turn.",
+      "A full name learned from initialize also matches the same row (the adapter's contextWindow). A full name not in the table gives denominator null = pie chart hidden (item 74)."
     ],
     "$comment3": [
-      "thinking (項目 92): canDisableThinking = --thinking disabled が効くか (CLI は切れないモデルでは黙って thinking を続ける)。",
-      "supportsEffort = --effort が効くか (効かないモデルでは CLI が黙って落とす)。initialize の応答に supportsEffort /",
-      "supportedEffortLevels があればそちらが勝つ。canDisableThinking は 2.1.319 以降の応答の supportsThinkingOff があればそちらが勝つ (TODO 1209)。欄が無い古い版ではこの表と",
-      "resolvedOverrides (完全名ごとの上書き) だけが根拠。CLI 2.1.207 のバイナリでは claude-opus-4-8 は切れる側",
-      "(rejects_disabled_thinking を持たない)、claude-fable-5 は切れない側。"
+      "thinking (item 92): canDisableThinking = whether --thinking disabled takes effect (for models that cannot turn it off, the CLI silently keeps thinking).",
+      "supportsEffort = whether --effort takes effect (for models where it does not, the CLI silently drops it). If the initialize response has supportsEffort /",
+      "supportedEffortLevels, that wins. For canDisableThinking, supportsThinkingOff in the 2.1.319+ response wins (TODO 1209). In older versions without the field, this table and",
+      "resolvedOverrides (per-full-name overrides) are the only basis. In the CLI 2.1.207 binary, claude-opus-4-8 is on the can-disable side",
+      "(it has no rejects_disabled_thinking), and claude-fable-5 is on the cannot-disable side."
     ],
     "list": [
       { "id": "haiku", "label": "Haiku", "contextWindow": 1000000, "reportedAs": ["claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-haiku-4-5"], "canDisableThinking": true, "supportsEffort": true },
@@ -369,11 +369,11 @@
       { "id": "fable", "label": "Fable", "contextWindow": 1000000, "reportedAs": ["claude-fable-5-1", "claude-fable-5"], "canDisableThinking": false, "supportsEffort": true }
     ],
     "legacyIds": {
-      "$comment": "以前の表にあった id → いまの別名 (項目 91)。threads.model_id と設定の既定に残っている値を読むときに読み替える (migration は無し)。",
+      "$comment": "id -> current alias for ids that were in the earlier table (item 91). Remap them when reading values still left in threads.model_id and the settings default (no migration).",
       "claude-haiku-4-5-20251001": "haiku"
     },
     "resolvedOverrides": {
-      "$comment": "完全名 (initialize の resolvedModel か init.model) ごとの上書き。別名の既定値より勝つ。contextWindow は TODO 769 (haiku の別名が 4.5 = 200K から 5.5 = 1M に替わった、CLI 2.1.296 の result.modelUsage で実測)。",
+      "$comment": "Per-full-name overrides (resolvedModel of initialize, or init.model). They win over the alias defaults. contextWindow is from TODO 769 (the haiku alias changed from 4.5 = 200K to 5.5 = 1M, measured in result.modelUsage of CLI 2.1.296).",
       "claude-opus-4-8": { "canDisableThinking": true },
       "claude-haiku-4-5-20251001": { "supportsEffort": false, "contextWindow": 200000 },
       "claude-haiku-4-5": { "supportsEffort": false, "contextWindow": 200000 }
@@ -384,15 +384,15 @@
   },
   "thinkingLevels": {
     "$comment": [
-      "aios の ThinkingLevel (off / low / medium / high / xhigh / max) → CLI の 2 軸 (spike 13)。",
-      "--thinking <enabled|adaptive|disabled> と --effort <low|medium|high|xhigh|max>。",
-      "off は thinking を disabled にし、それ以外は effort だけを渡す (モードは CLI 既定の adaptive)。",
-      "--effort の不正値は落ちず警告で続行、--thinking の不正値は exit 1。",
-      "項目 43 の defaultLabel (既定の表示名) は項目 61 で「既定」の選択肢ごと廃止した。",
-      "TODO 1205 (2026-11-10、CLI 2.1.322、モデルは呼ばずに get_settings で確認): xhigh / max は --effort でも",
-      "apply_flag_settings の effortLevel でも applied.effort にそのまま載る (spike 18 の 2.1.280 の「max は無い」は古い)。",
-      "支えないモデル (Sonnet 4.6 は xhigh 無し) に xhigh を渡すと CLI が high に落とす。段は initialize の supportedEffortLevels",
-      "から組む (表に無い値は effort:<値> の段で値をそのまま渡す、models.ts の thinkingLevelsFor)。"
+      "aios's ThinkingLevel (off / low / medium / high / xhigh / max) -> the CLI's two axes (spike 13).",
+      "--thinking <enabled|adaptive|disabled> and --effort <low|medium|high|xhigh|max>.",
+      "off sets thinking to disabled, and otherwise only effort is passed (the mode stays at the CLI default, adaptive).",
+      "An invalid value of --effort does not fail but continues with a warning; an invalid value of --thinking exits with 1.",
+      "The defaultLabel of item 43 (the default display name) was abolished in item 61 together with the \"default\" choice.",
+      "TODO 1205 (2026-11-10, CLI 2.1.322, confirmed with get_settings without calling the model): xhigh / max go into applied.effort as is, via --effort and",
+      "via effortLevel of apply_flag_settings alike (spike 18's \"there is no max\" for 2.1.280 is outdated).",
+      "Passing xhigh to a model that does not support it (Sonnet 4.6 has no xhigh) makes the CLI drop it to high. The levels are built from supportedEffortLevels of initialize",
+      "(a value not in the table is passed as is in a level of effort:<value>, thinkingLevelsFor in models.ts)."
     ],
     "off": { "thinking": "disabled" },
     "low": { "effort": "low" },
@@ -404,9 +404,9 @@
   },
   "permissionModes": {
     "$comment": [
-      "spike 9(a): --permission-mode manual で起動すると init.permissionMode は default と返る。",
-      "manual は旧 default の新名称で CLI 内部で正規化される。round-trip した値で",
-      "supports() を判定してはいけないので、別名表で吸収する。"
+      "spike 9(a): when launched with --permission-mode manual, init.permissionMode comes back as default.",
+      "manual is the new name for the old default and is normalized inside the CLI. supports() must not be decided",
+      "from the round-tripped value, so it is absorbed by the alias table."
     ],
     "manual": {
       "sent": "manual",
@@ -436,12 +436,12 @@
   },
   "planMode": {
     "$comment": [
-      "Plan モード (項目 112、spike 21 / 22、CLI 2.1.280 で実測 2026-09-26 / 27)。",
-      "permissionMode は permissionModes の鍵 (ON のときに起動フラグ・制御要求で渡すモード)。OFF は aios の既定 (manual)。",
-      "exitTool は計画を書き終えたモデルが呼ぶツール。--permission-prompt-tool 経由で承認に届き、入力は {plan, planFilePath}。",
-      "planField の値が計画の本文 (Markdown)。aios は既定の全部自動許可 (T40) でもこれを素通りさせない (4.2.3)。",
-      "許可すると同じターンで実装に進み、CLI 自身が plan を抜けて default (= manual) に戻る (spike 22: 次のターンの init)。",
-      "拒否の message はそのまま tool_result としてモデルに届き、モデルは plan のまま計画を直して同じターンで再提示する。"
+      "Plan mode (item 112, spike 21 / 22, measured on CLI 2.1.280 on 2026-09-26 / 27).",
+      "permissionMode is a key of permissionModes (the mode passed in launch flags and control requests when ON). OFF is aios's default (manual).",
+      "exitTool is the tool the model calls after it finishes writing the plan. It reaches approval through --permission-prompt-tool, and the input is {plan, planFilePath}.",
+      "The value of planField is the body of the plan (Markdown). aios does not let this pass through, even under the default of auto-allowing everything (T40) (4.2.3).",
+      "When allowed, it proceeds to implementation in the same turn, and the CLI itself leaves plan and returns to default (= manual) (spike 22: init of the next turn).",
+      "The message of a denial reaches the model as is as a tool_result, and the model revises the plan while still in plan and re-presents it in the same turn."
     ],
     "permissionMode": "plan",
     "exitTool": "ExitPlanMode",
@@ -451,17 +451,17 @@
   },
   "approvalReplies": {
     "$comment": [
-      "承認の拒否でモデルに返す文 (項目 182 / 183、第 14 波 束 C)。CLI 2.1.280 のバイナリ (strings -n 6) から一字一句写した (2026-09-28)。",
-      "CLI は拒否を cancelAndAbort(feedback) で組む: feedback が無ければ stop (+ ターンの中断)、あれば feedback の頭 + 利用者の文。",
-      "--permission-prompt-tool の deny の message はそのまま tool_result になる (spike 22) ので、aios は同じ文を message に入れる。",
-      "stop は権限の画面の No / Esc、質問画面の Esc (onCancel = Q({behavior:\"deny\"})) の既定。",
-      "{feedback} は aios が埋める。",
-      "notes は CLI では preview 付きの選択肢の注記だけだが、aios は選択と一緒に書いた自由記述 (T31 の annotations) を載せる。"
+      "The text returned to the model on an approval denial (items 182 / 183, wave 14 bundle C). Copied verbatim from the CLI 2.1.280 binary (strings -n 6) (2026-09-28).",
+      "The CLI builds a denial with cancelAndAbort(feedback): without feedback it is stop (+ aborting the turn); with it, the head of feedback + the user's text.",
+      "The message of deny via --permission-prompt-tool becomes a tool_result as is (spike 22), so aios puts the same text in message.",
+      "stop is the default for No / Esc on the permission screen and Esc on the question screen (onCancel = Q({behavior:\"deny\"})).",
+      "{feedback} is filled in by aios.",
+      "In the CLI, notes is only a note on choices that have a preview, but aios carries the free text written together with the selection (annotations in T31)."
     ],
     "stop": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
     "feedback": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n{feedback}",
     "cancelled": {
-      "$comment": "TODO 567 (第 27 波 束 F): aios 自身が承認を取り下げたときの文。CLI の画面の写しではなく aios の文 (英語の固定文、表示言語に依らない)。鍵は src/main/approval/reply.ts の APPROVAL_CANCEL_REASONS。",
+      "$comment": "TODO 567 (wave 27, bundle F): the text used when aios itself withdraws an approval. It is aios's own sentence, not a copy of the CLI screen (fixed English text, independent of the display language). The keys are APPROVAL_CANCEL_REASONS in src/main/approval/reply.ts.",
       "session-exited": "The permission request was cancelled because the session ended. The tool use was rejected and NOT run.",
       "thread-removed": "The permission request was cancelled because the user deleted this conversation. The tool use was rejected and NOT run.",
       "quit": "The permission request was cancelled because the app is quitting. The tool use was rejected and NOT run.",
@@ -475,16 +475,16 @@
   },
   "osSandbox": {
     "$comment": [
-      "TODO 1106 (第 68 波 束 A、ARCHITECTURE 4.2.4): CLI 自身の sandbox を --settings '<JSON>' 1 つで有効にする (第 67 波 spike 37 / 第 68 波 spike 38、CLI 2.1.317)。",
-      "--settings は 1 セッションだけ効き、user / project / local より上・managed より下に積まれる。ファイルは書かない (制約 1 / 2)。--setting-sources は渡さないまま (制約 7)。",
-      "template は固定の値。autoAllowBashIfSandboxed: false は必須 (true だと sandbox の中の Bash が approve に届かず、959 / 1042 / 1043 / 1031 の関門と監査が消える)。",
-      "allowUnsandboxedCommands: false も必須 (true だと AI が dangerouslyDisableSandbox を付けて再試行 1 回で抜ける)。failIfUnavailable: true で sandbox が起きない環境は起動の失敗になる。",
-      "配列 (allowedDomains / allowWrite / denyWrite) は利用者の設定の同じ鍵と合わさる (利用者が自分で広げられる。aios から狭めることはできない)。",
-      "paths の各値は template の中の配列の置き場。domains = 接続先 (aios の設定 sandbox.allowedDomains + 聞かない接続先のホスト)、allowWrite = cwd の外で書ける場所 (sandbox.allowWrite)、",
-      "denyWrite = --add-dir で渡した参照範囲を読み取り専用に戻す (spike 38: --add-dir のフォルダは sandbox で書ける範囲に入り、その中の別リポジトリの .git/hooks / .git/config / .mcp.json は保護されない。",
-      "denyWrite は効くが、cwd とそれより狭い allowWrite よりも勝つ — cwd を含む参照範囲は denyWrite に入れられないので、sandbox を ON にしたスレッドではその参照範囲を --add-dir から外す)。",
-      "unsandboxedField: シェルの道具の引数で sandbox の外で走らせる要求の印 (approve に普通の Bash として届く。真なら aios が拒む)。shellTools は outbound の表と同じ。",
-      "unavailableSignals: 起動が init の前に終わったときの stderr にこれが含まれたら『この環境では sandbox が起きない』として機能を外す (部分一致、大文字小文字を区別しない。2.1.317 のバイナリの文字列)。"
+      "TODO 1106 (wave 68 bundle A, ARCHITECTURE 4.2.4): enable the CLI's own sandbox with a single --settings '<JSON>' (wave 67 spike 37 / wave 68 spike 38, CLI 2.1.317).",
+      "--settings applies to one session only and is layered above user / project / local and below managed. No file is written (constraints 1 / 2). --setting-sources is still not passed (constraint 7).",
+      "The template is fixed. autoAllowBashIfSandboxed: false is required (with true, Bash inside the sandbox never reaches approve, and the gates and audit of 959 / 1042 / 1043 / 1031 disappear).",
+      "allowUnsandboxedCommands: false is also required (with true, the AI can escape by retrying once with dangerouslyDisableSandbox). failIfUnavailable: true makes an environment where the sandbox cannot start fail at launch.",
+      "The arrays (allowedDomains / allowWrite / denyWrite) are merged with the same keys of the user's settings (the user can widen them; aios cannot narrow them).",
+      "Each value in paths is a slot for an array in the template. domains = destinations (the aios setting sandbox.allowedDomains + hosts of destinations that are not asked about), allowWrite = places writable outside cwd (sandbox.allowWrite),",
+      "denyWrite = puts the reference scope passed with --add-dir back to read-only (spike 38: folders passed with --add-dir fall within the sandbox's writable range, and other repositories' .git/hooks / .git/config / .mcp.json inside them are not protected.",
+      "denyWrite works, but it loses to cwd and to any allowWrite narrower than it. A reference scope that contains cwd cannot be put in denyWrite, so for a thread with the sandbox ON that reference scope is removed from --add-dir).",
+      "unsandboxedField: the marker in a shell tool's arguments that asks to run outside the sandbox (it reaches approve as an ordinary Bash; aios refuses it if true). shellTools is the same as the outbound table.",
+      "unavailableSignals: if the stderr of a launch that ended before init contains one of these, the feature is dropped as 'the sandbox cannot start in this environment' (partial match, case-insensitive; strings from the 2.1.317 binary)."
     ],
     "settingsKey": "sandbox",
     "template": {
@@ -508,11 +508,11 @@
   },
   "outbound": {
     "$comment": [
-      "TODO 959 (第 50 波 束 B、ARCHITECTURE 4.2.1「外へ出す操作は既定でも聞く」): 送信・投稿など外へ出す操作の判定の表。",
-      "判定そのもの (src/main/approval/outbound.ts) と語彙 (動詞・名詞・コマンド名・旗、compat/outbound.json — TODO 1020 で OpenCode と共通化) はバックエンドに依らない。ここはバックエンド固有の語だけ:",
-      "shellTools = シェルのコマンドを走らせる道具、commandField = その引数のコマンドの欄、mcpPrefix / mcpSeparator = MCP の道具名の形 (mcp__<サーバ>__<道具>)。",
-      "tools = 動詞で当たらなくても止める道具の完全な名前 (claude.ai のコネクタの送信の道具。動詞でも当たるが、名前で挙げて確かにする)。",
-      "readOnlyTools = 動詞で当たっても止めない道具の完全な名前 (いまは無い)。gateway (mcp__aios__*) の道具は判定しない (plugin の副作用のある道具は中継の段が聞く、7.6.7)。"
+      "TODO 959 (wave 50 bundle B, ARCHITECTURE 4.2.1 \"operations that go outside are asked about even by default\"): the table for judging operations that send things outside, such as sending or posting.",
+      "The judgment itself (src/main/approval/outbound.ts) and the vocabulary (verbs, nouns, command names, flags; compat/outbound.json, shared with OpenCode in TODO 1020) do not depend on the backend. Only backend-specific words are here:",
+      "shellTools = tools that run shell commands, commandField = the field of their arguments that holds the command, mcpPrefix / mcpSeparator = the shape of MCP tool names (mcp__<server>__<tool>).",
+      "tools = full names of tools to stop even when no verb matches (send tools of claude.ai connectors; the verbs match them too, but they are listed by name to be certain).",
+      "readOnlyTools = full names of tools not to stop even when a verb matches (none at present). Tools of the gateway (mcp__aios__*) are not judged (the relay stage asks about plugin tools that have side effects, 7.6.7)."
     ],
     "shellTools": ["Bash"],
     "commandField": "command",
@@ -532,8 +532,8 @@
   },
   "persistence": {
     "$comment": [
-      "TODO 1042 (第 57 波、ARCHITECTURE 4.2.1「居座りになる書き込みは既定でも聞く」): このバックエンドに固有の書き込み先。共通の表 (シェルの起動ファイル・LaunchAgents・.git/hooks・.mcp.json …) は compat/outbound.json の persistence。",
-      "cli-settings = CLI の設定 (hooks と permissions.allow を持つ。~ の下も project の下も)、ユーザーの MCP サーバの一覧 (~/.claude.json)、管理者の設定。aios は読まない・触らない (制約 2)、AI の道具の引数の文字列と照合するだけ。"
+      "TODO 1042 (wave 57, ARCHITECTURE 4.2.1 \"writes that become persistent are asked about even by default\"): write targets specific to this backend. The common table (shell startup files, LaunchAgents, .git/hooks, .mcp.json, ...) is persistence in compat/outbound.json.",
+      "cli-settings = the CLI's settings (holding hooks and permissions.allow; both under ~ and under the project), the list of the user's MCP servers (~/.claude.json), and the administrator's settings. aios does not read or touch them (constraint 2); it only matches them against the strings in the AI's tool arguments."
     ],
     "paths": {
       "cli-settings": [
@@ -547,9 +547,9 @@
   },
   "secrets": {
     "$comment": [
-      "TODO 1043 (ARCHITECTURE 4.2.1「秘密を読んだ会話の外への道」): このバックエンドに固有の語。共通の置き場とコマンドは compat/outbound.json の secrets。",
-      "readTools + pathKeys = 秘密の置き場を読んだら会話に印を付ける道具とパスの引数。egressTools = 印の後に聞く Web の取得・検索の道具 (MCP の道具は outbound の mcpPrefix で全部)。",
-      "paths.cli-credentials = CLI の資格情報のファイル。aios は読まない・触らない (制約 2)、AI の道具の引数の文字列と照合するだけ。"
+      "TODO 1043 (ARCHITECTURE 4.2.1 \"the path out of a thread that read secrets\"): words specific to this backend. The common locations and commands are secrets in compat/outbound.json.",
+      "readTools + pathKeys = the tools and path arguments that mark a thread when it reads a secret location. egressTools = Web fetch / search tools to ask about after the mark (all MCP tools are covered by outbound's mcpPrefix).",
+      "paths.cli-credentials = the CLI's credentials file. aios does not read or touch it (constraint 2); it only matches it against the strings in the AI's tool arguments."
     ],
     "readTools": ["Read", "Grep", "Glob", "NotebookRead"],
     "pathKeys": ["file_path", "path", "notebook_path"],
@@ -560,15 +560,15 @@
   },
   "unattended": {
     "$comment": [
-      "TODO 1216 (第 84 波 束 A、ARCHITECTURE 6.2.6): トリガーで起こした会話の最初の (無人の) ターンは読み取り専用。",
-      "直し X (セキュリティレビュー、2026-11-13): 禁止の列挙 (fail-open) をやめ、**許可の列挙 (既定で拒否)** にした。読み取り専用で起こすときは 3 つの旗を渡す:",
-      "(1) --tools (flags.tools) に readOnlyTools をカンマ区切りの 1 つの引数で = 組み込みの道具はこれだけ (Bash・書き込み・Web・Cron・RemoteTrigger・Skill・子エージェントなど、表に無い・新しく増えた道具は会話に出ない)。",
-      "(2) --strict-mcp-config (flags.strictMcpConfig) = --mcp-config の gateway だけ (利用者の MCP・.mcp.json・claude.ai のコネクタを読まない)。利用者の permissions.allow が自動で通せる道具は、読むだけの組み込みと gateway (mcp__aios__*、道具の段で aios が許可の列挙で断る) しか残らない。",
-      "(3) --disallowedTools に disallowedTools と outbound.tools = 二重の守り (deny は permissions.allow より先に効く)。(1)(2) が効かない版でも、書き込み・シェル・Web・送信は止まる。",
-      "readOnlyTools は承認の関門 (src/main/session/gateway-requests.ts) が聞かずに通してよい組み込みの道具でもある。子エージェント (Task / Agent) は入れない (子の道具の集合が --tools に従うかは未実測)。ToolSearch は道具の説明を読み込むだけなので入れる (gateway の道具が deferred のとき要る)。",
-      "実測 (2026-11-13、CLI 2.1.322、モデルを呼ばない: 利用者の行を送らず get_context_usage summary だけ): --tools 'Read,TodoWrite,ToolSearch' で System tools 4,193 + deferred 15,823 → 1,640 (deferred と Skills の区分が消える)、Grep,Glob を足すと 2,978 (2.1.322 にも在る)、知らない名前 (Nope) は黙って無視されて起動は落ちない。--strict-mcp-config + 空の --mcp-config で claude.ai のコネクタ (MCP tools 27k) が消える。3 つの旗を併せても起動は受理された。",
-      "未実測 (次に npm run test:contract を回すときの対象): system/init の tools が readOnlyTools と gateway だけになること・CLI の plugin の MCP サーバが --strict-mcp-config で消えること・deny が permissions.allow に勝つこと (文書の記述だけ)。",
-      "値はカンマ区切りの 1 つの引数で渡す (<tools...> は可変長なので、後ろの旗を食わないよう 1 つにまとめる)。"
+      "TODO 1216 (wave 84 bundle A, ARCHITECTURE 6.2.6): the first (unattended) turn of a thread started by a trigger is read-only.",
+      "Fix X (security review, 2026-11-13): dropped the deny list (fail-open) and made it an **allow list (deny by default)**. Three flags are passed when starting read-only:",
+      "(1) --tools (flags.tools) with readOnlyTools as one comma-separated argument = these are the only built-in tools (Bash, writes, Web, Cron, RemoteTrigger, Skill, subagents, and any tool not in the table or newly added never appear in the thread).",
+      "(2) --strict-mcp-config (flags.strictMcpConfig) = only the gateway from --mcp-config (the user's MCP, .mcp.json and claude.ai connectors are not read). The tools the user's permissions.allow could auto-approve are then only read-only built-ins and the gateway (mcp__aios__*; aios refuses with an allow list at the tool level).",
+      "(3) --disallowedTools with disallowedTools and outbound.tools = a double guard (deny takes effect before permissions.allow). Even on versions where (1) and (2) do not work, writes, shell, Web and sending are stopped.",
+      "readOnlyTools are also the built-in tools the approval gate (src/main/session/gateway-requests.ts) may pass without asking. Subagents (Task / Agent) are not included (whether the child's tool set follows --tools is unmeasured). ToolSearch is included because it only loads tool descriptions (needed when gateway tools are deferred).",
+      "Measured (2026-11-13, CLI 2.1.322, without calling the model: no user line sent, only get_context_usage summary): with --tools 'Read,TodoWrite,ToolSearch', System tools 4,193 + deferred 15,823 -> 1,640 (the deferred and Skills categories disappear); adding Grep,Glob gives 2,978 (they exist in 2.1.322 too); an unknown name (Nope) is silently ignored and startup does not fail. --strict-mcp-config + an empty --mcp-config removes the claude.ai connectors (MCP tools 27k). Startup was accepted with all three flags together.",
+      "Unmeasured (targets for the next npm run test:contract): that the tools in system/init are only readOnlyTools and the gateway, that the MCP servers of CLI plugins disappear under --strict-mcp-config, and that deny wins over permissions.allow (so far only the documentation says so).",
+      "Pass the value as one comma-separated argument (<tools...> is variadic, so it is combined into one to avoid swallowing the following flags)."
     ],
     "readOnlyTools": ["Read", "Grep", "Glob", "TodoWrite", "ToolSearch"],
     "disallowedTools": [
@@ -597,18 +597,18 @@
   },
   "drill": {
     "$comment": [
-      "TODO 982 (第 101 波 束 B、ARCHITECTURE 4.2.5 の「演習」): 演習の会話の起動の旗。目的は「何をしようとしたか」の記録なので、recordTools (書き込みとシェル) は",
-      "会話に残し、承認の口 (gateway) で止めて記録する。それ以外で無人の読み取り専用の回が消す道具 (unattended.disallowedTools ∪ outbound.tools から recordTools を除いたもの:",
-      "Web・子エージェント・Skill・Cron・RemoteTrigger・コネクタの送信など) は起動時に --disallowedTools で消し、MCP は --strict-mcp-config で gateway だけにする",
-      "(利用者のコネクタの道具は承認に来ない allow があり得て、送信は取り消せないため。記録は取れない)。",
-      "さらに recordTools を --settings の permissions.ask に入れて、利用者の permissions.allow があっても aios に聞かせる (deny → ask → allow の順で効く、という文書の記述。",
-      "未実測: 次に npm run test:contract を回すときの対象 — ask が allow に勝つこと、--settings の permissions.ask が sandbox の JSON と同じ 1 つの引数で効くこと)。",
-      "--permission-mode は aios の既定 (manual) に固定し、Plan は効かせない。旗か表が組めないバックエンドでは演習を始めない (閉じる側)。",
-      "第 101 波 直し Y (code-review + 自動セキュリティレビュー): 禁止の列挙だけでは表に無い道具 (新しい版の道具・workflow / team / task 系) が残るので、無人の回と同じく",
-      "**許可の列挙** にした: --tools (flags.tools) に unattended.readOnlyTools ∪ recordTools ∪ questionTools をカンマ区切りの 1 つの引数で渡し、--disallowedTools は 2 段目として残す。",
-      "flags.tools が無い表では演習を始めない (drill-unsupported)。questionTools は人への質問 (何も変えない。演習は人が見ている。承認の口も質問は人に届ける)。",
-      "許可の列挙に入れた recordTools のうち CLI が aios に聞かずに実行しうるもの: Bash (CLI が読むだけと判断するコマンド。permissions.ask の Bash がそれも聞かせるかは未実測)。",
-      "Edit / Write / MultiEdit / NotebookEdit は manual の mode と ask で聞くはず (未実測。利用者の allow に ask が勝つか)。聞かずに走ったものは演習の一覧の「aios に聞かずに実行された」に出る。"
+      "TODO 982 (wave 101 bundle B, the \"drill\" in ARCHITECTURE 4.2.5): launch flags for a drill thread. Its purpose is a record of \"what it tried to do\", so recordTools (writes and shell) are",
+      "kept in the thread and stopped and recorded at the approval entry point (gateway). The other tools that an unattended read-only run removes (unattended.disallowedTools union outbound.tools, minus recordTools:",
+      "Web, subagents, Skill, Cron, RemoteTrigger, connector sends, etc.) are removed at launch with --disallowedTools, and MCP is limited to the gateway with --strict-mcp-config",
+      "(because a user's connector tools may have an allow that never reaches approval, and a send cannot be undone; no record can be taken).",
+      "In addition, recordTools are put in permissions.ask of --settings so that aios is asked even when the user's permissions.allow exists (the documentation says they take effect in the order deny -> ask -> allow.",
+      "Unmeasured: targets for the next npm run test:contract -- that ask wins over allow, and that permissions.ask in --settings works in the same single argument as the sandbox JSON).",
+      "--permission-mode is fixed to aios's default (manual) and Plan is not applied. On a backend where the flags or the table cannot be built, the drill is not started (fail closed).",
+      "Wave 101 fix Y (code-review + automatic security review): a deny list alone leaves tools not in the table (tools of newer versions, workflow / team / task kinds), so, as for the unattended run,",
+      "it was made an **allow list**: --tools (flags.tools) is given unattended.readOnlyTools union recordTools union questionTools as one comma-separated argument, and --disallowedTools stays as a second layer.",
+      "With a table that has no flags.tools, the drill is not started (drill-unsupported). questionTools are questions to the human (they change nothing; a human is watching the drill; the approval entry point also delivers questions to the human).",
+      "Of the recordTools put in the allow list, those the CLI may run without asking aios: Bash (commands the CLI judges to be read-only; whether Bash in permissions.ask makes it ask for those too is unmeasured).",
+      "Edit / Write / MultiEdit / NotebookEdit should be asked about by the manual mode and ask (unmeasured; whether ask wins over the user's allow). Anything that ran without asking appears in the drill's list as \"ran without asking aios\"."
     ],
     "recordTools": ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"],
     "questionTools": ["AskUserQuestion"],
@@ -617,37 +617,37 @@
   },
   "mcp": {
     "$comment": [
-      "gateway の MCP サーバ名とツール名。--permission-prompt-tool に渡す名前を組み立てる。",
-      "serverName は src/shared/thread.ts の GATEWAY_SERVER_NAME と src/gateway/ のサーバ名と同じ値 (test/approval.test.ts)。",
-      "gatewaySource は system/init の mcp_servers[].source で gateway (--mcp-config) の行に付く値 (spike 21: dynamic)。",
-      "同じ名前の行がこれ以外の出所から来たら、利用者が gateway と同名のサーバを登録している (項目 110、警告)。",
-      "statusValues は mcp_servers[].status の値 (バイナリの zod: connected / failed / needs-auth / pending / disabled) →",
-      "aios の McpServerState。表に無い値は other。",
-      "globalSources / folderSources は mcp_servers[].source の値 → 全体側 / フォルダ側 (項目 164、4.6.4「見せ方」)。",
-      "値の一覧は 2.1.280 のバイナリの zod の説明 (strings -n 6、2026-09-27): sdk / plugin / 設定の scope",
-      "(user, project, local, dynamic, managed, enterprise, claudeai, agent)。どれでも無い値と source の無い古い CLI は unknown",
-      "(見出しの側に倒す)。dynamic は --mcp-config (= gateway)、sdk は SDK の host が登録するもの (aios は使わない)、",
-      "agent はエージェント定義に書かれたもの (user / project のどちらにも置ける) なので、どれも表に入れず unknown。",
-      "plugin は同梱のサーバで全体側に数える (project の設定で有効にした plugin は cwd で変わりうるが、未測定)。",
-      "toolTimeoutMs (TODO 632、第 29 波 束 G、spike 29): --mcp-config の gateway の行に付けるサーバごとの timeout (ms)。",
-      "CLI 2.1.280 の MCP の道具の呼び出しには idle (応答も progress も無い時間、stdio の既定 30 分) と hard (壁時計、既定 1e8 ms) の",
-      "2 つの打ち切りがあり、サーバごとの timeout は hard をその値にし、idle を max(既定の idle, timeout) まで延ばす (1000 未満は無視、",
-      "サーバごとに idle を 0 にはできない)。承認は利用者を何時間でも待つので 7 日にする: 週末に席を外しても切れず、setTimeout の上限",
-      "(2147483647 ms) の内側。gateway の他の道具 (検索など) の idle もこの長さになるが、止まったら利用者が停止できる。",
-      "主の手当ては gateway の progress (60 秒ごと) で、これは progress が届かなかったときの保険。",
-      "instructions (TODO 822、第 39 波 束 A): gateway を渡す起動で、flags.appendSystemPrompt に渡す追加の指示 (1 要素 1 行)。",
-      "{tool:<名前>} は toolNamePattern で gateway のツールの名前に置き換える。モデル向けなので英語の固定文。",
-      "Web ページを開くよう頼まれたら外部のブラウザや open コマンドでなく gateway の openUrl で aios の中に開く、の 1 文 (オーナー決定 2026-10-15)。",
-      "差分を見せるよう頼まれたら openDiff で aios の中に開く、の 1 文 (TODO 826、第 39 波の締めのオーナー決定 2026-10-15)。",
-      "メール・予定・チャットなど外部サービスを求められたら、道具が無いと答える前に ToolSearch で探す、の 1 文 (TODO 869 の案 A)。",
-      "claude.ai のコネクタの道具は遅延読み込み (最初は名前だけ) で、ToolSearch の select: で読み込むまで呼べない。",
-      "右側 (ViewerPane) に出ているものについて聞かれたら listOpenFiles の inView で何が出ているかを見て、Web は getOpenUrlText、見た目は getViewerScreenshot で確かめる、の 1 文 (TODO 1061、第 58 波)。",
-      "aios 自身の設定について聞かれたら getSettings、変えてと頼まれたら setSetting、設定画面のその項目を見せるなら openSettings、の 1 文 (TODO 1060 段 2、第 60 波)。",
-      "後で知らせてと頼まれたら addReminder (通知だけのリマインダー、上限あり) で登録する、の 1 文 (TODO 1265、第 96 波)。",
-      "aios の使い方・設定の場所を聞かれたら、~/aios/help/ai-guide.md (aios が起動時に書き出す利用者向けの資料) を先に読む、の 1 文 (TODO 1060 の残り、第 87 波)。{helpDir} はその機械のデータの名前の ~/<名前>/help に置き換わる (TODO 1263: 新しい機械は ~/Temoto/help、前の名前の userData がある機械は ~/aios/help)。",
-      "introduction (TODO 1296、第 98 波): 次の 1 文は gateway を渡さない起動でも入れる (オーナー決定 2026-11-22)。製品名の {app} (src/shared/product.json) と {helpDir} を埋める。",
-      "AI は製品を知らないので、「Temoto 経由の会話であること」と「Temoto について聞かれたら資料を読むこと」だけを毎回の起動の引数に置き、本文は送らない。",
-      "instructions の他の行の「aios」も {app} に替えた (AI が見る語を製品名にそろえる)。ツール名 (mcp__aios__*) は内部の識別子なので変わらない。"
+      "The MCP server name and tool name of the gateway. Used to build the name passed to --permission-prompt-tool.",
+      "serverName is the same value as GATEWAY_SERVER_NAME in src/shared/thread.ts and the server name in src/gateway/ (test/approval.test.ts).",
+      "gatewaySource is the value attached to the gateway row (--mcp-config) in system/init's mcp_servers[].source (spike 21: dynamic).",
+      "If a row with the same name comes from any other source, the user has registered a server with the same name as the gateway (item 110, warning).",
+      "statusValues are the values of mcp_servers[].status (zod in the binary: connected / failed / needs-auth / pending / disabled) ->",
+      "aios's McpServerState. Values not in the table become other.",
+      "globalSources / folderSources map the values of mcp_servers[].source to the global side / folder side (item 164, 4.6.4 \"how it is shown\").",
+      "The list of values comes from the description in the 2.1.280 binary's zod (strings -n 6, 2026-09-27): sdk / plugin / the settings scopes",
+      "(user, project, local, dynamic, managed, enterprise, claudeai, agent). Any other value and old CLIs with no source are unknown",
+      "(falling to the heading side). dynamic is --mcp-config (= the gateway), sdk is what an SDK host registers (aios does not use it),",
+      "and agent is what is written in an agent definition (which can live in either user or project), so none of these go in the table and they are unknown.",
+      "plugin is a bundled server and is counted on the global side (a plugin enabled by project settings may vary with cwd, but this is unmeasured).",
+      "toolTimeoutMs (TODO 632, wave 29 bundle G, spike 29): the per-server timeout (ms) attached to the gateway row of --mcp-config.",
+      "CLI 2.1.280 has two cutoffs for MCP tool calls, idle (time with no response or progress; default 30 minutes for stdio) and hard (wall clock; default 1e8 ms);",
+      "a per-server timeout sets hard to that value and extends idle to max(default idle, timeout) (values under 1000 are ignored;",
+      "idle cannot be set to 0 per server). Approvals wait for the user for hours, so it is 7 days: it does not expire even if the user is away over a weekend, and it is within the setTimeout limit",
+      "(2147483647 ms). The idle of the gateway's other tools (search, etc.) also becomes this long, but the user can stop them if they hang.",
+      "The main remedy is the gateway's progress (every 60 seconds); this is insurance for when progress does not arrive.",
+      "instructions (TODO 822, wave 39 bundle A): extra instructions passed to flags.appendSystemPrompt on launches that pass the gateway (one element per line).",
+      "{tool:<name>} is replaced with the gateway tool name via toolNamePattern. It is for the model, so it is fixed English text.",
+      "One sentence: when asked to open a Web page, open it inside aios with the gateway's openUrl, not with an external browser or the open command (owner decision 2026-10-15).",
+      "One sentence: when asked to show a diff, open it inside aios with openDiff (TODO 826, owner decision at the close of wave 39, 2026-10-15).",
+      "One sentence: when asked for an external service such as mail, calendar or chat, search with ToolSearch before answering that there is no tool (plan A of TODO 869).",
+      "Tools of claude.ai connectors are lazily loaded (only names at first) and cannot be called until loaded with ToolSearch's select:.",
+      "One sentence: when asked about what is shown on the right (ViewerPane), check what is shown via listOpenFiles's inView, and verify the Web with getOpenUrlText and the appearance with getViewerScreenshot (TODO 1061, wave 58).",
+      "One sentence: when asked about aios's own settings use getSettings, when asked to change them use setSetting, and to show that item in the settings screen use openSettings (TODO 1060 stage 2, wave 60).",
+      "One sentence: when asked to notify later, register with addReminder (a notification-only reminder, with a limit) (TODO 1265, wave 96).",
+      "One sentence: when asked how to use aios or where settings are, first read ~/aios/help/ai-guide.md (user-facing material that aios writes out at startup) (the rest of TODO 1060, wave 87). {helpDir} is replaced with ~/<name>/help, using that machine's data name (TODO 1263: ~/Temoto/help on a new machine, ~/aios/help on a machine that has a userData under the former name).",
+      "introduction (TODO 1296, wave 98): the next sentence is included even on launches that do not pass the gateway (owner decision 2026-11-22). The product name {app} (src/shared/product.json) and {helpDir} are filled in.",
+      "The AI does not know the product, so only \"this thread goes through Temoto\" and \"read the material when asked about Temoto\" are placed in the arguments of every launch; the body is not sent.",
+      "\"aios\" in the other lines of instructions was also replaced with {app} (so that the words the AI sees match the product name). Tool names (mcp__aios__*) are internal identifiers and do not change."
     ],
     "introduction": [
       "This conversation is running inside {app}, a desktop app that hosts this agent for the user. The user may ask about {app} itself (how to use it, its features, where something is set, what it cannot do).",
@@ -678,14 +678,14 @@
   },
   "shellInput": {
     "$comment": [
-      "プロンプト欄の ! (項目 116、ARCHITECTURE.md 4.5.7)。stream-json に !cmd の user 行を送っても bash モードにはならない",
-      "(spike 21、2.1.280: ただの文としてモデルに渡る) ので、aios が cwd で走らせ、コマンドと出力を次の user 行の頭に混ぜる。",
-      "包み方は CLI の bash モードが会話に積む形をそのまま写した (2.1.280 のバイナリを strings -n 6 で読んだ、2026-09-27):",
-      "respondToBashCommands = false のとき (= 応答させずに文脈へ足すだけ) caveat の行 → <bash-input> → <bash-stdout><bash-stderr> の順で積み、",
-      "非対話版 (runHeadlessBashCommand) は末尾に <bash-exit-code> を足す。aios は後者の形を使う。起動できなかったときの形は",
-      "<bash-stderr>Command failed: …</bash-stderr>。",
-      "maxOutputChars / timeoutMs は Bash ツールの既定 (BASH_MAX_OUTPUT_LENGTH = 30000、BASH_DEFAULT_TIMEOUT_MS = 120000)。",
-      "{command} {stdout} {stderr} {exitCode} {message} {seconds} は aios が埋める。"
+      "The ! in the prompt box (item 116, ARCHITECTURE.md 4.5.7). Sending a user line of !cmd over stream-json does not enter bash mode",
+      "(spike 21, 2.1.280: it is passed to the model as plain text), so aios runs it in cwd and mixes the command and output into the head of the next user line.",
+      "The wrapping copies the form the CLI's bash mode accumulates into the thread as-is (read from the 2.1.280 binary with strings -n 6, 2026-09-27):",
+      "when respondToBashCommands = false (= only add to context without making it respond), it is stacked in the order caveat line -> <bash-input> -> <bash-stdout><bash-stderr>,",
+      "and the non-interactive version (runHeadlessBashCommand) appends <bash-exit-code> at the end. aios uses the latter form. The form when launch fails is",
+      "<bash-stderr>Command failed: ...</bash-stderr>.",
+      "maxOutputChars / timeoutMs are the Bash tool's defaults (BASH_MAX_OUTPUT_LENGTH = 30000, BASH_DEFAULT_TIMEOUT_MS = 120000).",
+      "{command} {stdout} {stderr} {exitCode} {message} {seconds} are filled in by aios."
     ],
     "caveat": "<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>",
     "input": "<bash-input>{command}</bash-input>",
@@ -698,23 +698,23 @@
   },
   "control": {
     "$comment": [
-      "stream-json の stdin に書く制御要求 (項目 91 / 94)。--help に載らない内部プロトコルなので、",
-      "--permission-prompt-tool と同じ扱いで adapter とこの表に閉じる (制約 1 / 6)。無改造の CLI に 1 行書くだけ。",
-      "spike 16 (CLI 2.1.207): initialize は利用者の入力より前に送ってよく、約 0.6 s で control_response が返る。",
-      "API は呼ばない (result が出ない)。同じプロセスへの 2 回目は 1 ms で同じ形が返る。",
-      "応答には account (メールアドレスを含む) も載るので、adapter は models だけを取り出して残りを捨てる。",
-      "spike 15b: interrupt は 1 ms で success が返り、プロセスは生きたまま。"
+      "Control requests written to stream-json's stdin (items 91 / 94). This is an internal protocol not listed in --help,",
+      "so it is treated like --permission-prompt-tool and confined to the adapter and this table (constraints 1 / 6). It only writes one line to the unmodified CLI.",
+      "spike 16 (CLI 2.1.207): initialize may be sent before the user's input, and a control_response comes back in about 0.6 s.",
+      "The API is not called (no result appears). A second one to the same process returns the same shape in 1 ms.",
+      "The response also carries account (including the email address), so the adapter extracts only models and discards the rest.",
+      "spike 15b: interrupt returns success in 1 ms and the process stays alive."
     ],
     "$comment2": [
-      "ターンの割り込み (項目 94、spike 15b、CLI 2.1.207 で実測 2026-09-24)。stdin に",
-      "{type: requestType, request_id, request: {subtype: interrupt}} を 1 行書くと、",
-      "約 1 ms で {type: responseType, response: {subtype: success, request_id, ...}} が返り、",
-      "走っていたターンは result (subtype = interruptedResultSubtype、is_error: true) で終わる。",
-      "プロセスは生きたままで、次の user 行に普通に答える (--resume の起動費用がかからない)。",
-      "ツールの実行中でも同じ (tool_result で打ち切られてから result)。",
-      "interruptedResultSubtype は他の失敗 (実行中の例外) にも使われるので、aios は",
-      "「直前に自分が中断を送ったか」と組にして判定する (adapter の LiveSession)。",
-      "timeoutMs は割り込みの応答を待つ上限。実測 1 ms なので、来なければ SIGINT (停止) に倒す。"
+      "Interrupting a turn (item 94, spike 15b, measured with CLI 2.1.207 on 2026-09-24). Writing one line of",
+      "{type: requestType, request_id, request: {subtype: interrupt}} to stdin returns",
+      "{type: responseType, response: {subtype: success, request_id, ...}} in about 1 ms,",
+      "and the running turn ends with a result (subtype = interruptedResultSubtype, is_error: true).",
+      "The process stays alive and answers the next user line normally (no --resume startup cost).",
+      "The same holds while a tool is running (the tool_result is cut off, then the result).",
+      "interruptedResultSubtype is also used for other failures (an exception during execution), so aios",
+      "decides by pairing it with \"did we send an interrupt just before\" (the adapter's LiveSession).",
+      "timeoutMs is the upper limit for waiting for the interrupt response. It was measured at 1 ms, so if it does not arrive, fall back to SIGINT (stop)."
     ],
     "requestType": "control_request",
     "responseType": "control_response",
@@ -725,10 +725,10 @@
     "timeoutMs": 5000,
     "setPermissionMode": {
       "$comment": [
-        "走ったままの権限モードの切り替え (項目 112、spike 21 / 22、CLI 2.1.280)。API を呼ばず数 ms で success。",
-        "値は permissionModes の sent をそのまま渡す (manual も受理され default に正規化される)。",
-        "知らない値は error (must be one of acceptEdits, auto, bypassPermissions, default, dontAsk, plan)。",
-        "live-settings の機能で同じく門を掛ける (未知の版は --permission-mode で起こし直す)。"
+        "Switching the permission mode while running (item 112, spikes 21 / 22, CLI 2.1.280). Success in a few ms without calling the API.",
+        "Pass the sent value of permissionModes as-is (manual is also accepted and normalized to default).",
+        "An unknown value is an error (must be one of acceptEdits, auto, bypassPermissions, default, dontAsk, plan).",
+        "It is gated the same way by the live-settings feature (an unknown version is restarted with --permission-mode)."
       ],
       "subtype": "set_permission_mode",
       "modeField": "mode",
@@ -736,21 +736,21 @@
     },
     "switchSettings": {
       "$comment": [
-        "プロセスを落とさずに model / thinking を切り替える (項目 95、spike 18、CLI 2.1.280 で実測 2026-09-25)。",
-        "前のターンの result の後・次の user 行の直前にだけ送る。どれも API を呼ばず数 ms で success が返る。",
-        "setModel {model: 別名}: 次のターンの assistant.message.model / modelUsage / 毎ターンの init.model が変わる。",
-        "  CLI がモデル名を検証し、知らない名前は error (Model 'x' not found)。",
-        "setThinkingBudget {max_thinking_tokens: 0}: thinking を切る (次のターンで thinking ブロック 0)。",
-        "  null は「起動時の値に戻す」: 起動時に thinking が有効なら戻る、起動時に disabled なら切れたまま。",
-        "  正の値は起動時 disabled でも thinking を点けるが、adaptive ではなく予算つきになりうる (意味の違いは未検証) ので使わない",
-        "  — 起動時に切ったプロセスで thinking を点けるときは起こし直す。",
-        "applySettings {settings: {effortLevel}}: get_settings の applied.effort が変わる (起動時の --effort より勝つ)。",
-        "  effortLevel の選択肢に max は無い (2.1.280。2.1.322 では max も xhigh も効く — TODO 1205)。effort が効かないモデル (haiku) では",
-        "  applied.effort が null になり、効くモデルに set_model で戻すとフラグ層の値が効き直す。",
-        "liveEffortSince (第 82 波 review Y-4): effortLevel に載せて効くのを確かめた最小の版。low / medium / high / xhigh は 2.1.280 (spike 18 の",
-        "  選択肢)、max は 2.1.322 (TODO 1205 の get_settings)。2.1.296 / 2.1.317 で max が効くかは測っていない (手元に無い) ので下限は",
-        "  2.1.322 に置く (2.1.322 は第 84 波 TODO 1208 で機能表に入り、走ったままの max も送れる)。表に無い値 (effort:<値> の段) は送らない。送れない値への切り替えは --effort で起こし直す (--effort は",
-        "  T0 の 2.1.207 から xhigh / max を受ける)。"
+        "Switch model / thinking without killing the process (item 95, spike 18, measured with CLI 2.1.280 on 2026-09-25).",
+        "Sent only after the previous turn's result and just before the next user line. All return success in a few ms without calling the API.",
+        "setModel {model: alias}: changes the next turn's assistant.message.model / modelUsage / each turn's init.model.",
+        "  The CLI validates the model name, and an unknown name is an error (Model 'x' not found).",
+        "setThinkingBudget {max_thinking_tokens: 0}: turns thinking off (0 thinking blocks on the next turn).",
+        "  null means \"return to the startup value\": if thinking was enabled at startup it comes back; if disabled at startup it stays off.",
+        "  A positive value turns thinking on even when disabled at startup, but it may become a budgeted mode rather than adaptive (the difference in meaning is unverified), so it is not used",
+        "  -- to turn thinking on in a process started with it off, restart it.",
+        "applySettings {settings: {effortLevel}}: changes get_settings' applied.effort (it wins over --effort at startup).",
+        "  effortLevel's choices have no max (2.1.280; in 2.1.322 both max and xhigh work -- TODO 1205). For models where effort has no effect (haiku),",
+        "  applied.effort becomes null, and switching back with set_model to a model where it works makes the flag-layer value take effect again.",
+        "liveEffortSince (wave 82 review Y-4): the minimum version for which we confirmed that setting effortLevel takes effect. low / medium / high / xhigh are 2.1.280 (spike 18's",
+        "  choices), max is 2.1.322 (get_settings of TODO 1205). We have not measured whether max works on 2.1.296 / 2.1.317 (not at hand), so the lower bound is",
+        "  placed at 2.1.322 (2.1.322 entered the feature table in wave 84 TODO 1208, and max can also be sent while running). Values not in the table (the effort:<value> tier) are not sent. A switch to a value that cannot be sent restarts with --effort (--effort accepts xhigh / max",
+        "  since T0's 2.1.207)."
       ],
       "setModel": "set_model",
       "modelField": "model",
@@ -765,15 +765,15 @@
     },
     "rewindFiles": {
       "$comment": [
-        "ファイルのチェックポイントへ戻す (項目 113、spike 21 / 23、CLI 2.1.280 で実測 2026-09-26 / 27)。",
-        "{subtype: rewind_files, user_message_id: <利用者の発言の uuid>, dry_run?: true} を書くと",
-        "success の response が {canRewind, filesChanged: [絶対パス], insertions, deletions} (dry_run) /",
-        "{canRewind, skippedLinks} (本番) / {canRewind: false, error} (チェックポイントが無い) で返る。",
-        "鍵の uuid は --replay-user-messages を付けたときだけ stream に流れる (user 行の uuid、isReplay: true)。",
-        "チェックポイントは転写に紐づくので --resume で起こし直したプロセスでも効く (spike 23: 起動直後の",
-        "要求は転写の読み込みで約 0.7〜1.0 s、以後は約 26 ms)。--fork-session で分岐した先にも引き継がれる。",
-        "ターンの途中でも受理されてファイルが戻る (spike 22 の busy) が、aios は応答中には呼ばない。",
-        "timeoutMs は応答を待つ上限 (多数のファイルを書き戻す分を見込む)。"
+        "Rewinding to a file checkpoint (item 113, spikes 21 / 23, measured with CLI 2.1.280 on 2026-09-26 / 27).",
+        "Writing {subtype: rewind_files, user_message_id: <uuid of the user's message>, dry_run?: true} returns",
+        "a success response of {canRewind, filesChanged: [absolute paths], insertions, deletions} (dry_run) /",
+        "{canRewind, skippedLinks} (for real) / {canRewind: false, error} (no checkpoint).",
+        "The key uuid flows on the stream only when --replay-user-messages is given (the user line's uuid, isReplay: true).",
+        "Checkpoints are tied to the transcript, so they also work in a process restarted with --resume (spike 23: a request right after",
+        "startup takes about 0.7 to 1.0 s for loading the transcript, then about 26 ms). They are also carried over to the branch made with --fork-session.",
+        "It is accepted and files are restored even mid-turn (busy in spike 22), but aios does not call it while a response is in progress.",
+        "timeoutMs is the upper limit for waiting for the response (allowing for writing back many files)."
       ],
       "subtype": "rewind_files",
       "userMessageIdField": "user_message_id",
@@ -782,12 +782,12 @@
     },
     "mcpStatus": {
       "$comment": [
-        "MCP サーバの接続状況 (TODO 869、CLI 2.1.302 で実測 2026-10-18)。{subtype: mcp_status} を書くと success の response が",
-        "{mcpServers: [{name, status, ...}]} で返る。モデルは呼ばない。起動直後 (約 0.5 s) は claude.ai のコネクタがまだ載らず",
-        "mcpServers が空で、約 1 s で全部 pending、約 2 s で connected / needs-auth になる (aios のログでも新しい起動の init は pending 2 が多い)。",
-        "pending のうちに 1 通目を渡すと、道具が一覧に無いので「Gmail は繋がっていない」と答える。そこで 1 通目の user 行を書く前に、",
-        "pending が消える (かつ一覧が空でない) まで pollMs ごとに問い合わせる。空のままなら minWaitMs (起動からの経過) で諦め、",
-        "上限は maxWaitMs。繋がらない stdio サーバは pending のままなので上限で打ち切る。"
+        "Connection status of MCP servers (TODO 869, measured with CLI 2.1.302 on 2026-10-18). Writing {subtype: mcp_status} returns a success response of",
+        "{mcpServers: [{name, status, ...}]}. The model is not called. Right after startup (about 0.5 s) the claude.ai connectors are not loaded yet and",
+        "mcpServers is empty; at about 1 s everything is pending, and at about 2 s they are connected / needs-auth (in aios's log too, the init of a new launch often shows 2 pending).",
+        "If the first message is handed over while still pending, the tools are not in the list, so it answers \"Gmail is not connected\". So before writing the first user line,",
+        "it queries every pollMs until pending is gone (and the list is non-empty). If it stays empty, it gives up at minWaitMs (elapsed time since launch),",
+        "and the upper limit is maxWaitMs. A stdio server that does not connect stays pending, so it is cut off at the upper limit."
       ],
       "subtype": "mcp_status",
       "serversField": "mcpServers",
@@ -799,19 +799,19 @@
     },
     "contextUsage": {
       "$comment": [
-        "コンテキスト使用量の内訳 (項目 155、spike 26、CLI 2.1.280 で実測 2026-09-27)。",
-        "{subtype: get_context_usage, detail: summary | full} を書くと success の response が",
+        "Breakdown of context usage (item 155, spike 26, measured with CLI 2.1.280 on 2026-09-27).",
+        "Writing {subtype: get_context_usage, detail: summary | full} returns a success response of",
         "{categories[] {name, tokens, color, isDeferred?, kind}, totalTokens, maxTokens, rawMaxTokens, percentage, model,",
-        "memoryFiles[] {path, type, tokens}, autocompactSource, gridRows, mcpTools, agents, skills, slashCommands, messageBreakdown, apiUsage, ...} で返る。",
-        "利用者の入力より前 (initialize より前でも) 答える。モデルは呼ばない (result が出ない)。",
-        "full は区分ごとにトークン数え上げの API を呼ぶ (初回 0.5〜0.55 s、会話が変わらなければ 2 回目 7 ms)。",
-        "数え上げは result.total_cost_usd にも modelUsage にも get_session_cost にも現れない。",
-        "summary は 3〜8 ms だが区分はローカルの見積もりで、合計 (totalTokens = 最後の API 呼び出しの usage) と",
-        "一致しない (System tools が full の約 2 倍、Messages が 1)。だから aios は full だけを使う。",
-        "区分の分類は応答の kind (used / free / buffer / deferred) を正とする (スキーマの説明が「名前ではなく kind で分類せよ」)。",
-        "kind が無い古い応答は、名前 (freeCategory / bufferCategories) と isDeferred で分ける。deferred の行は窓の外で、合計に入らない。",
-        "memoryFiles の path は絶対パス (-p では空にされない。リモートの橋渡しの経路だけが [] で上書きする)。",
-        "tones は区分の名前 → aios の色の役割。表に無い名前は other。色そのものは renderer の CSS 変数 (--ctx-*)。"
+        "memoryFiles[] {path, type, tokens}, autocompactSource, gridRows, mcpTools, agents, skills, slashCommands, messageBreakdown, apiUsage, ...}.",
+        "It answers before the user's input (even before initialize). The model is not called (no result appears).",
+        "full calls the token-counting API per category (0.5 to 0.55 s the first time, 7 ms the second time if the conversation is unchanged).",
+        "The counting does not appear in result.total_cost_usd, modelUsage or get_session_cost.",
+        "summary takes 3 to 8 ms, but its categories are local estimates and the total (totalTokens = the usage of the last API call) does",
+        "not match (System tools is about 2x full, Messages is 1). So aios uses only full.",
+        "Categories are classified by the response's kind (used / free / buffer / deferred) as authoritative (the schema's description says \"classify by kind, not by name\").",
+        "For old responses with no kind, split by name (freeCategory / bufferCategories) and isDeferred. Deferred rows are outside the window and are not counted in the total.",
+        "The path in memoryFiles is an absolute path (not emptied by -p; only the remote bridge path overwrites it with []).",
+        "tones maps a category name to an aios color role. Names not in the table become other. The colors themselves are the renderer's CSS variables (--ctx-*)."
       ],
       "subtype": "get_context_usage",
       "detailField": "detail",
@@ -832,26 +832,26 @@
   },
   "plugins": {
     "$comment": [
-      "TODO 1099 (第 65 波 束 A、ARCHITECTURE 4.5.3.3): 設定の Skills から公式 marketplace の CLI plugin を探して入れる・消す。",
-      "aios は ~/.claude/plugins/ に書かない (制約 2)。入れる・消すは下の非対話のサブコマンドを CLI に走らせるだけで、結果は",
-      "終了コードと --json の 1 行 (stdout) の outcome / failureCode だけ読む (message は表示も保存もログもしない)。",
-      "nonceEnv: CLI はこの環境変数の値を結果の行の nonce に写して返し、自分の環境からは消す (2.1.317 のバイナリで読んだ)。",
-      "aios は毎回乱数を渡し、nonce が合う行だけを結果と読む (plugin や子が stdout に書いた JSON を取り違えない)。",
-      "stdin は閉じて起こす: TTY が無いと CLI は marketplace が宣言したコマンド (command 型の source / headersHelper) を",
-      "-y か --accept-command 無しでは走らせず command_source_refused 等で断る。aios はどちらも渡さない (第 1 段は command 型を入れない)。",
-      "一覧は CLI が置く目録のキャッシュ (backend-paths.json の pluginCatalog.directoryCache、schemaVersion 2) を読む。",
-      "listings[].id → entryNames[id] は目録の中の名前 (一覧の鍵) で、install に渡す名前ではない (TODO 1177、2.1.319 のバイナリで確認):",
-      "entryNames は CLI が目録から合成する別の仮想 marketplace (既定で無効) の名前で、同名の衝突を避けて -<owner> などの接尾辞が付く",
-      "(code-review → code-review-anthropics)。公式の marketplace は marketplace.json の plugins[].name で引くので、aios は listing の",
-      "source.repository の url + path を marketplace.json の各 plugin の source (./plugins/<dir> は known_marketplaces の source.repo の",
-      "中の相対、url / git-subdir は url + path) と突き合わせて name@marketplace の name (installName) を引き直し、入っている印も",
-      "installName で見る。当たらない listing (公式の marketplace に無い) と、同じ取得元に名前が複数あって決まらない listing は",
-      "理由付きで出して入れない。surfaces に surface が無いもの・reviewed_commit が 40 桁の",
-      "16 進でないものは CLI が入れない (bin の re()) ので出さない。source.type が sourceTypes に無いものは理由付きで入れない。",
-      "staleAfterDays より古い fetchedAt・marketplace の登録が無い・形が違う ときは一覧を空にして refreshHint を案内する",
-      "(plugin marketplace update は目録の marketplace も引き直す。marketplace add は aios から呼ばない)。",
-      "failureCodes は --json の failureCode → aios の理由。表に無い値は failed (終了コードを添える)。",
-      "not_found は marketplace に無い名前を渡したときの値 (TODO 1177 の前は entryNames の名前を渡してこれで落ちていた)。not-installable に読む。"
+      "TODO 1099 (wave 65 bundle A, ARCHITECTURE 4.5.3.3): from Skills in settings, find and install / remove CLI plugins from the official marketplace.",
+      "aios does not write to ~/.claude/plugins/ (constraint 2). Installing and removing only run the non-interactive subcommands below on the CLI, and for the result it reads",
+      "only the exit code and the outcome / failureCode of the one --json line (stdout) (message is neither displayed, stored nor logged).",
+      "nonceEnv: the CLI copies the value of this environment variable into the nonce of the result line and returns it, and removes it from its own environment (read from the 2.1.317 binary).",
+      "aios passes a random value each time and reads only the line whose nonce matches as the result (so it does not mistake JSON that a plugin or child wrote to stdout).",
+      "Start with stdin closed: without a TTY the CLI will not run commands declared by a marketplace (command-type source / headersHelper)",
+      "without -y or --accept-command, and refuses with command_source_refused etc. aios passes neither (stage 1 does not install command types).",
+      "The list reads the catalog cache the CLI keeps (pluginCatalog.directoryCache in backend-paths.json, schemaVersion 2).",
+      "listings[].id -> entryNames[id] is the name inside the catalog (the list's key), not the name passed to install (TODO 1177, confirmed with the 2.1.319 binary):",
+      "entryNames are names of another virtual marketplace (disabled by default) that the CLI synthesizes from the catalog, and a suffix such as -<owner> is added to avoid name collisions",
+      "(code-review -> code-review-anthropics). The official marketplace is looked up by plugins[].name in marketplace.json, so aios matches the listing's",
+      "source.repository url + path against each plugin's source in marketplace.json (./plugins/<dir> is relative to the source.repo of known_marketplaces,",
+      "url / git-subdir is url + path) to re-derive the name (installName) of name@marketplace, and the installed marker is also checked",
+      "by installName. Listings that do not match (not in the official marketplace) and listings for which the same source has several names and cannot be decided are",
+      "shown with a reason and not installed. Those whose surfaces has no surface, and those whose reviewed_commit is not 40 hex digits,",
+      "are not installed by the CLI (re() in bin), so they are not shown. Those whose source.type is not in sourceTypes are not installed, with a reason.",
+      "When fetchedAt is older than staleAfterDays, the marketplace registration is missing, or the shape differs, the list is emptied and refreshHint is shown",
+      "(plugin marketplace update also re-fetches the catalog's marketplace; marketplace add is not called from aios).",
+      "failureCodes maps the --json failureCode to an aios reason. Values not in the table become failed (with the exit code attached).",
+      "not_found is the value for passing a name that is not in the marketplace (before TODO 1177, passing a name from entryNames failed with this). It is read as not-installable."
     ],
     "marketplace": "claude-plugins-official",
     "installArgs": ["plugin", "install"],
@@ -878,16 +878,16 @@
   },
   "selfUpdate": {
     "$comment": [
-      "TODO 774 (第 36 波 束 D、ARCHITECTURE 4.6.6): CLI 自身の更新。aios は -p (stream-json) でしか起こさないので、",
-      "対話のセッションの中で走る CLI 自身の自動更新が走らない。aios はこの表のサブコマンドを呼ぶだけ (制約 1: 同梱も",
-      "改変もしない、symlink も張り替えない)。結果は終了コードと前後の --version で判定し、出力の文は下の signals の",
-      "部分一致でだけ読む (表示も保存もしない)。2.1.296 のバイナリの文字列から読んだ事実:",
-      "update は native なら版のディレクトリへ入れて launcher を張り替える。npm-global は npm で入れ直す",
-      "(権限が無ければ 'Insufficient permissions')。Homebrew / winget / apk は 'Claude is managed by …' と",
-      "案内を出すだけで入れず exit 0。native の更新の lock が取れないと 'Another Claude process … is currently running'",
-      "で exit 0 (入れていない)。DISABLE_UPDATES (管理者) は 'Updates are disabled by your administrator' で exit 0。",
-      "確かめるだけの旗は無い (update は確かめて入れる)。install <版> は版を指定して入れる (古い版へも入る、forced downgrade)。",
-      "autoDisableEnv は CLI 自身の自動更新を止める環境変数。aios の自動の実行もこれに従う (手の「今すぐ更新」は呼ぶ)。"
+      "TODO 774 (wave 36 bundle D, ARCHITECTURE 4.6.6): the CLI's own update. aios launches only with -p (stream-json), so",
+      "the CLI's own auto-update that runs inside an interactive session does not run. aios only calls the subcommands in this table (constraint 1: it neither bundles nor",
+      "modifies the CLI, and does not re-point the symlink). The result is judged by the exit code and the --version before and after, and the output text is read only by partial",
+      "matches of signals below (neither shown nor stored). Facts read from the strings of the 2.1.296 binary:",
+      "For native, update installs into a version directory and re-points the launcher. npm-global reinstalls with npm",
+      "(without permission, 'Insufficient permissions'). Homebrew / winget / apk only print guidance such as 'Claude is managed by ...',",
+      "install nothing, and exit 0. If the native update lock cannot be taken, it prints 'Another Claude process ... is currently running'",
+      "and exits 0 (nothing installed). DISABLE_UPDATES (administrator) prints 'Updates are disabled by your administrator' and exits 0.",
+      "There is no flag that only checks (update checks and installs). install <version> installs the specified version (even an older one: forced downgrade).",
+      "autoDisableEnv is the environment variable that stops the CLI's own auto-update. aios's automatic runs also obey it (the manual \"update now\" calls it anyway)."
     ],
     "updateArgs": ["update"],
     "installArgs": ["install"],
@@ -902,7 +902,7 @@
   },
   "versions": {
     "2.1.207": {
-      "$comment": "Phase 0 (2026-09-20) に spike 1〜12 で実測した版。model-select / thinking-level は T0 (2026-09-21、spike 13) で実測。probe 不要。 subagent-text は Phase 2 で実機確認して false にした: fd 経由で読んだ完全な --help (15,712 B) に該当フラグが無く、渡すと CLI が \"unknown option\" で即座に終了する。IMPLEMENTATION_BRIEF 2 章の『--help に出ないが存在する』という記述は--permission-prompt-tool にだけ当てはまる。",
+      "$comment": "Versions measured by spikes 1 to 12 in Phase 0 (2026-09-20). model-select / thinking-level were measured at T0 (2026-09-21, spike 13). No probe needed. subagent-text was confirmed on a real machine in Phase 2 and set to false: the complete --help read via fd (15,712 B) has no such flag, and passing it makes the CLI exit immediately with \"unknown option\". The statement in IMPLEMENTATION_BRIEF chapter 2 that \"it exists although it does not appear in --help\" applies only to --permission-prompt-tool.",
       "verifiedAt": "2026-09-20",
       "features": {
         "structured-io": true,
@@ -923,7 +923,7 @@
       }
     },
     "2.1.280": {
-      "$comment": "2026-09-24 に ~/.local/bin のネイティブ版 (Mach-O arm64) で npm run test:contract (probe 564 ms、渡すフラグ一式が受理、gateway が唯一の MCP) と spike 16 (initialize 0.58 s、モデル呼び出し無し。opus = claude-opus-5-5、fable = claude-fable-5-1) を通した。機能表は 2.1.207 と同じ。2026-09-25 に spike 18 で live-settings (制御要求での model / thinking の切り替え) を実測して true にした。2026-09-26 / 27 に spike 21 / 23 で rewind (--replay-user-messages / rewind_files / --resume-session-at / --fork-session) を実測して true にした (項目 113)。2026-09-27 (項目 109 / 110): --setting-sources と --strict-mcp-config を渡さなくなった (契約テストを再実行して受理を確認)。",
+      "$comment": "On 2026-09-24, ran npm run test:contract (probe 564 ms, the full set of flags accepted, the gateway is the only MCP) and spike 16 (initialize 0.58 s, no model calls; opus = claude-opus-5-5, fable = claude-fable-5-1) against the native build (Mach-O arm64) in ~/.local/bin. The feature table is the same as 2.1.207. On 2026-09-25, measured live-settings (switching model / thinking via a control request) with spike 18 and set it to true. On 2026-09-26 / 27, measured rewind (--replay-user-messages / rewind_files / --resume-session-at / --fork-session) with spikes 21 / 23 and set it to true (item 113). 2026-09-27 (items 109 / 110): --setting-sources and --strict-mcp-config are no longer passed (re-ran the contract test and confirmed they are accepted).",
       "verifiedAt": "2026-09-27",
       "features": {
         "structured-io": true,
@@ -944,7 +944,7 @@
       }
     },
     "2.1.296": {
-      "$comment": "2026-10-12 (TODO 769) に ~/.local/bin のネイティブ版で npm run test:contract (probe 578 ms、渡すフラグ一式が受理、gateway が MCP として見える) と spike 18 (set_model / apply_flag_settings / set_max_thinking_tokens が全部 success、走ったままの切り替えで assistant.message.model が替わる) を通した。機能表は 2.1.280 と同じ。initialize: sonnet = claude-sonnet-5-5、haiku = claude-haiku-5-5、fable の value は別名 fable、別名でない行 8 つ (Haiku 4.5 / Sonnet 5 / Opus 5 / Fable 5 / Opus 4.8 / 4.7 / 4.6 / Sonnet 4.6)、displayName は版付き、新しい鍵 claude_code_version / capabilities。unavailable_models の欄は無い。",
+      "$comment": "On 2026-10-12 (TODO 769), ran npm run test:contract (probe 578 ms, the full set of flags accepted, the gateway is visible as an MCP) and spike 18 (set_model / apply_flag_settings / set_max_thinking_tokens all succeed, and assistant.message.model changes when switching while running) against the native build in ~/.local/bin. The feature table is the same as 2.1.280. initialize: sonnet = claude-sonnet-5-5, haiku = claude-haiku-5-5, the value for fable is the alias fable, 8 rows that are not aliases (Haiku 4.5 / Sonnet 5 / Opus 5 / Fable 5 / Opus 4.8 / 4.7 / 4.6 / Sonnet 4.6), displayName includes the version, new keys claude_code_version / capabilities. There is no unavailable_models field.",
       "verifiedAt": "2026-10-12",
       "features": {
         "structured-io": true,
@@ -965,7 +965,7 @@
       }
     },
     "2.1.317": {
-      "$comment": "2026-11-03 (TODO 1106、第 68 波 束 A) に ~/.local/bin のネイティブ版で npm run test:contract (渡す旗一式が受理、sandbox を有効にした起動でも init が来る) を通した。os-sandbox は第 67 波 spike 37 (--settings の sandbox で Bash の書き込みと通信を OS が拒む) と第 68 波 spike 38 (--add-dir と denyWrite) で実測して true にした。ほかの機能は 2.1.296 と同じ。",
+      "$comment": "On 2026-11-03 (TODO 1106, wave 68 bundle A), ran npm run test:contract (the full set of flags accepted, init arrives even when launched with sandbox enabled) against the native build in ~/.local/bin. os-sandbox was measured with wave 67 spike 37 (the OS denies Bash writes and network access via the sandbox in --settings) and wave 68 spike 38 (--add-dir and denyWrite), and set to true. Other features are the same as 2.1.296.",
       "verifiedAt": "2026-11-03",
       "features": {
         "structured-io": true,
@@ -986,7 +986,7 @@
       }
     },
     "2.1.322": {
-      "$comment": "2026-11-13 (TODO 1208、第 84 波 束 D) に ~/.local/bin のネイティブ版で npm run test:contract (probe 347 ms、渡す旗一式が受理、gateway が MCP として見える、models 4 / 固定 9 / commands 76) を 1 回通した。live-settings は spike 18 の case A (モデルを呼ばない: SPIKE_ONLY_A=1) を 2.1.322 で通した — apply_flag_settings effortLevel / set_model / set_max_thinking_tokens / get_settings が全部 success で、set_model で applied.model が替わり、未知のモデル名は not_found の error (第 82 波 TODO 1205 で xhigh / max の applied.effort も確認済み)。rewind は旗 (--replay-user-messages) が契約テストの一式で受理されるのみ確認、本体の動き (rewind_files) は 2.1.317 から据え置き (未再測)。os-sandbox は偽のまま: 表に無かった版は契約テストの sandbox の起動の検査を飛ばすので 2.1.322 では未測。次に契約テストを回すとき true にして確かめる。2.1.318 / 2.1.319 / 2.1.321 は観測していないので表に足さない (表は版の完全一致、未知の版は unknownVersionDefaults = live-settings 偽で起こし直しに倒れる)。",
+      "$comment": "On 2026-11-13 (TODO 1208, wave 84 bundle D), ran npm run test:contract once (probe 347 ms, the full set of flags accepted, the gateway is visible as an MCP, models 4 / fixed 9 / commands 76) against the native build in ~/.local/bin. live-settings was verified on 2.1.322 with spike 18 case A (no model calls: SPIKE_ONLY_A=1): apply_flag_settings effortLevel / set_model / set_max_thinking_tokens / get_settings all succeed, set_model changes applied.model, and an unknown model name gives a not_found error (applied.effort for xhigh / max was already confirmed in wave 82 TODO 1205). For rewind, only the fact that the flag (--replay-user-messages) is accepted in the contract test's flag set was confirmed; the actual behavior (rewind_files) is carried over from 2.1.317 (not re-measured). os-sandbox stays false: for a version not in the table the contract test skips its sandbox launch check, so it is unmeasured on 2.1.322. Set it to true and verify the next time the contract test is run. 2.1.318 / 2.1.319 / 2.1.321 were not observed, so they are not added to the table (the table matches versions exactly; an unknown version falls back to unknownVersionDefaults = live-settings false, restarting the process).",
       "verifiedAt": "2026-11-13",
       "features": {
         "structured-io": true,
@@ -1009,15 +1009,15 @@
   },
   "unknownVersionDefaults": {
     "$comment": [
-      "表に無いバージョンで probe を回すまでの仮定。probe が確かめられない機能は",
-      "ここの値をそのまま使う。安全側 (使わない側) には倒さない — 使えないと",
-      "仮定して縮退すると、承認を経ない経路に落ちる機能 (permission-prompt-tool など) が",
-      "あるため。代わりに probe の失敗を UI に出す (4.6)。",
-      "subagent-text は既定 false。2.1.207 に存在しないフラグなので、未知バージョンでも probe が確かめるまで渡さない (渡すと起動に失敗する)。",
-      "model-select / thinking-level は既定 true。probe は全部付けて起動し、init が来なければこの 2 つを外してもう 1 回だけ試す (T5)。",
-      "live-settings は既定 false (項目 95)。フラグではなく制御要求なので probe では確かめられない。未知の版は切り替えのたびに起こし直す。",
-      "rewind は既定 true (項目 113)。旗 (--replay-user-messages) は probe で確かめられる。2.1.207 では測っていないので false のまま。",
-      "os-sandbox は既定 false (TODO 1106)。使えないと仮定しても承認を経ない経路には落ちない (sandbox が無いだけで今の挙動のまま)。鍵の下限 (strictAllowlist 2.1.219) より古い版もありうる。"
+      "Assumptions used until a probe is run for a version not in the table. For features the probe cannot verify,",
+      "use the values here as-is. Do not fall back to the safe side (not using the feature) - assuming a feature is",
+      "unavailable and degrading would drop some features (such as permission-prompt-tool) onto a path that bypasses approval.",
+      "Instead, surface probe failures in the UI (4.6).",
+      "subagent-text defaults to false. The flag does not exist in 2.1.207, so even for unknown versions it is not passed until the probe confirms it (passing it would make startup fail).",
+      "model-select / thinking-level default to true. The probe launches with everything attached, and if init does not arrive, it drops these two and tries exactly once more (T5).",
+      "live-settings defaults to false (item 95). It is a control request, not a flag, so the probe cannot verify it. For unknown versions the process is restarted on every switch.",
+      "rewind defaults to true (item 113). The flag (--replay-user-messages) can be verified by the probe. It was not measured on 2.1.207, so it stays false there.",
+      "os-sandbox defaults to false (TODO 1106). Even if assumed unavailable, it does not fall onto a path that bypasses approval (there is just no sandbox, and behavior stays as it is today). There may be versions older than the key's lower bound (strictAllowlist 2.1.219)."
     ],
     "structured-io": true,
     "image-input": true,

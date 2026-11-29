@@ -205,6 +205,11 @@ export interface LiveLifecycleHost {
   adapterFor(thread: Thread): AgentAdapter
   scratchPathOf(thread: Thread): string | null
   workingCwdForSpawn(thread: Thread): Promise<string>
+  /**
+   * TODO 1352: the reference scope actually passed at this launch (the protected-folder deferral drops the deferred places from the
+   * recorded default scope; `src/main/fs/tcc-deferral.ts`). Omitted means the recorded scope as it is.
+   */
+  referenceDirsForLaunch?(dirs: readonly string[], cwds: readonly string[]): readonly string[]
   /** Bundle conversations (TODO 633 stage 3): the name to enter a worktree with on the first launch. null if none. Cleared when it entered the worktree (manager). */
   launchWorktreeName(threadId: string): string | null
   /** TODO 972: the standing instructions of the conversation's role (Teammate), read on every launch. null / omitted means none. */
@@ -525,12 +530,16 @@ export class LiveLifecycle {
         ? (resumeId ?? forkFrom ?? transcript?.sessionId ?? null)
         : null
       const launchWorktree = resumeBackendSessionId === null ? this.host.launchWorktreeName(thread.id) : null
+      const spawnCwd = await this.host.workingCwdForSpawn(thread)
+      const recordedDirs = thread.allowedDirUris.map(uriToPath)
       live.session = await adapter.spawn(
         {
           sessionId,
           threadId: thread.id,
-          cwd: await this.host.workingCwdForSpawn(thread),
-          allowedDirs: thread.allowedDirUris.map(uriToPath),
+          cwd: spawnCwd,
+          // TODO 1352: decided per launch, so a running process keeps its scope and the next launch follows the deferral.
+          allowedDirs:
+            this.host.referenceDirsForLaunch?.(recordedDirs, [uriToPath(thread.cwdUri), spawnCwd]) ?? recordedDirs,
           // **Resume is the default** (spike 5: startup cost dominates). The first launch of a branch uses the original id.
           resumeBackendSessionId,
           ...(launchWorktree === null ? {} : { worktreeName: launchWorktree }),

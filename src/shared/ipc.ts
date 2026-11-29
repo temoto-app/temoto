@@ -729,6 +729,12 @@ export type MenuCommand =
   | 'viewerBack'
   | 'viewerForward'
   /**
+   * Cmd+F (Ctrl+F off mac) pressed while focus was inside a nested document of a viewer (the `aios.html` Preview frame, TODO 1354). Not a menu
+   * item: that frame runs no script, so main's `before-input-event` catches the key (`viewer-find-key.ts`) and sends it to **that window**. The
+   * pane whose viewer holds the focus forwards `find` to its viewer.
+   */
+  | 'viewerFind'
+  /**
    * "Close" (Cmd+W, TODO 531). If a Web tab is in front, the renderer closes that tab; otherwise it closes the window
    * (`window.close()`). It is an accelerator, so it works even if a web page or the viewer (OOPIF) has focus.
    */

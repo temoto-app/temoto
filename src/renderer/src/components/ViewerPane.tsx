@@ -89,6 +89,7 @@ import { useKeybindings } from '../keybindingStore.js'
 import { armsDelay, canAutoSave, planBackgroundSave, watchFrameFocusLoss } from '../viewer-auto-save.js'
 import { autoSaveDelayFor } from '@shared/auto-save.js'
 import { registerPaneSaver, trackSave, type PaneSaveResult } from '../viewer-drafts-close.js'
+import { viewerFindMessageFor } from '../viewer-find.js'
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error'; message: MessageKey }
 
@@ -1237,6 +1238,15 @@ function FileViewerPane(): React.JSX.Element {
     // viewer (OOPIF) has focus. The destination is only the focused window.
     const unsubscribe = window.aios.app.onMenuCommand((command) => {
       if (command === 'save') latestSaveByKey.current()
+      // TODO 1354: Cmd+F inside this viewer's nested document (the `aios.html` Preview), caught by main. Only the pane holding the focus.
+      if (command === 'viewerFind') {
+        const message = viewerFindMessageFor(document.activeElement, frame.current, pushedUri.current)
+        const target = port.current
+        if (message === null || target === null) return
+        // Focus the viewer's iframe first so focus moves into the find field (same as `openSymbols`).
+        frame.current?.focus()
+        target.port.postMessage(message)
+      }
     })
     return () => {
       window.removeEventListener('keydown', onKey)

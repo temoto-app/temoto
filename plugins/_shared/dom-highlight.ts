@@ -79,13 +79,20 @@ interface TextSlice {
   readonly start: number
 }
 
-/** Concatenates the text nodes under `root` in document order. A `\n` is inserted at block boundaries and `<br>`. */
-export function collectText(root: Element): { readonly text: string; readonly slices: readonly TextSlice[] } {
+/**
+ * Concatenates the text nodes under `root` in document order. A `\n` is inserted at block boundaries and `<br>`.
+ * `skip` replaces the selector of elements whose inside is not searched (TODO 1354: the `aios.html` Preview adds elements whose content
+ * cannot hold a `<mark>` once the document is serialized and parsed again).
+ */
+export function collectText(
+  root: Element,
+  skip: string = SKIP_SELECTOR
+): { readonly text: string; readonly slices: readonly TextSlice[] } {
   const doc = root.ownerDocument
   // The NodeFilter constants have these values in both jsdom and Chromium (SHOW_ELEMENT = 1, SHOW_TEXT = 4).
   const walker = doc.createTreeWalker(root, 0x1 | 0x4, {
     acceptNode(node) {
-      if (node.nodeType === 1 && (node as Element).matches(SKIP_SELECTOR)) return 2 // FILTER_REJECT (do not look inside either)
+      if (node.nodeType === 1 && (node as Element).matches(skip)) return 2 // FILTER_REJECT (do not look inside either)
       return 1 // FILTER_ACCEPT
     }
   })
@@ -147,6 +154,42 @@ function wrapRanges(doc: Document, slices: readonly TextSlice[], ranges: readonl
     hits[segment.hit]!.unshift(mark)
   }
   return hits.filter((marks) => marks.length > 0)
+}
+
+/**
+ * Wraps the matches of `terms` under `root` in `<mark class="cm-searchHit">` without any box, scrolling or watcher (TODO 1354: the
+ * `aios.html` Preview marks a detached copy of the document and serializes it into `srcdoc`). Same matching rules as `createDomHits`.
+ * Returns the `<mark>`s per match in document order and the start of each match in the `collectText` string (for `anchorAt`).
+ */
+export function wrapTextMatches(
+  root: Element,
+  terms: readonly string[],
+  options: { readonly limit?: number; readonly skip?: string } = {}
+): { readonly hits: readonly HTMLElement[][]; readonly starts: readonly number[] } {
+  if (terms.length === 0) return { hits: [], starts: [] }
+  const { text, slices } = collectText(root, options.skip)
+  const ranges = dropOverlaps(findTextRanges(text, terms, options.limit))
+  const hits = wrapRanges(root.ownerDocument, slices, ranges)
+  // wrapRanges drops only ranges with no segment, which cannot happen for ranges found in the same text.
+  return { hits, starts: hits.length === ranges.length ? ranges.map((r) => r.from) : [] }
+}
+
+/**
+ * Inserts `element` at the position `offset` of the `collectText` string of `root` (TODO 1354: the anchor that keeps the Preview where the last
+ * match was when the marks are removed). Returns false if the position is past the end (nothing is inserted).
+ */
+export function insertAtTextOffset(root: Element, offset: number, element: Element, skip: string = SKIP_SELECTOR): boolean {
+  const { slices } = collectText(root, skip)
+  for (const slice of slices) {
+    const end = slice.start + slice.node.data.length
+    if (offset < slice.start || offset > end) continue
+    const at = offset - slice.start
+    const target = at > 0 && at < slice.node.data.length ? slice.node.splitText(at) : at === 0 ? slice.node : null
+    if (target === null) slice.node.after(element)
+    else target.parentNode?.insertBefore(element, target)
+    return true
+  }
+  return false
 }
 
 /** Removes the inserted `<mark>`s and restores the original text. */

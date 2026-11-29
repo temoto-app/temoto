@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * `aios.office` のテスト用の小さな .docx / .xlsx を作る (TODO 405 (4)、第 21 波 束 H)。
- * 生成物 (`sample.docx` / `sample.xlsx`) は commit してあり、テストはそれを読むだけ。作り直すときだけ
- * `node test/fixtures/office/make-fixtures.mjs` を回す。中身は手書きの最小の OOXML (Office は使っていない)。
+ * Builds the small .docx / .xlsx used by the `aios.office` tests (TODO 405 (4), wave 21 bundle H).
+ * The generated files (`sample.docx` / `sample.xlsx`) are committed and the tests only read them. Run
+ * `node test/fixtures/office/make-fixtures.mjs` only when they need to be rebuilt. The contents are hand-written minimal OOXML (Office is not used).
  */
 import { Buffer } from 'node:buffer'
 import { writeFileSync } from 'node:fs'
@@ -17,7 +17,7 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 const PKG_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-// zip の時刻を固定して、作り直しても同じバイト列になるようにする。
+// Pin the zip timestamp so a rebuild produces the same bytes.
 const MTIME = new Date('2026-10-04T00:00:00Z')
 
 function zip(files) {
@@ -28,7 +28,7 @@ function zip(files) {
   return zipSync(entries, { level: 6 })
 }
 
-// 1×1 の PNG (赤)。
+// A 1x1 PNG (red).
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
   'base64'
@@ -81,7 +81,7 @@ const docx = zip({
   'word/media/image1.png': new Uint8Array(PNG)
 })
 
-// .xlsx: 表示 2 枚 + 隠し 1 枚。共有文字列 (ふりがな付き)・日付・時刻・真偽・エラー・インライン文字列・数式の値。
+// .xlsx: 2 visible sheets + 1 hidden one. Shared strings (with furigana), dates, times, booleans, errors, inline strings, and formula values.
 const xlsx = zip({
   '[Content_Types].xml':
     XML +

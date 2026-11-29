@@ -836,8 +836,8 @@ export class ThreadStore {
                                  parent_tool_use_id, payload, payload_bytes)
       VALUES (@id, @thread_id, @session_id, @seq, @ts, @kind, @actor,
               @parent_tool_use_id, @payload, @payload_bytes)
-      -- 同じ id で再度書くのは承認要求の決着を反映するとき (pending → allowed/denied)。
-      -- seq は最初に決めたものを保つ。
+      -- Writing again with the same id happens when reflecting the resolution of an approval request (pending -> allowed/denied).
+      -- seq keeps the value decided the first time.
       ON CONFLICT(id) DO UPDATE SET
         payload = excluded.payload, payload_bytes = excluded.payload_bytes, ts = excluded.ts
     `)

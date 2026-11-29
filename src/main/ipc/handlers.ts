@@ -107,6 +107,8 @@ export interface HandlerDeps {
   readonly sessions: SessionManager
   /** Thin client to the index process (P1). Listing / search / scan are all RPC. */
   readonly index: IndexClient
+  /** TODO 1352: told about "Include now" and additions to a reference scope at once, so the next launch's scope follows even if the index process is down. */
+  readonly tccDeferral?: { noteRelease(path?: string): void }
   readonly appInfo: AppInfo
   /** Phase 4: plugin infrastructure (chapter 7). */
   readonly plugins: PluginHost
@@ -274,15 +276,20 @@ export function listDirectoryGuarded(
   fs: Pick<FsAccess, 'assertAllowed'>,
   index: Pick<IndexClient, 'listDirectory'>,
   uri: string,
-  options: ListDirectoryOptions
+  options: ListDirectoryOptions,
+  tccDeferral?: { noteRelease(path?: string): void }
 ): Promise<DirectoryListing> {
+  let path: string
   try {
     // Listing is a read (TODO 520): it can also walk into view-only exceptions (the trash). The scope for create / search stays `'write'`.
-    fs.assertAllowed(uri, true, 'read')
+    path = fs.assertAllowed(uri, true, 'read')
   } catch (err) {
     log.warn('ipc.fsList.denied', errorFields(err))
     return Promise.resolve({ uri, entries: [], live: true, reason: pathDenialReason(err) })
   }
+  // TODO 1352 (review X): opening (the inside of) a deferred place brings the deferral forward. The index process does the same in its
+  // `listDirectory`; main is told here too (the path main just checked), so the launch scope follows while the index process is down.
+  tccDeferral?.noteRelease(path)
   // Re-validate the display options (TODO 261) from their types too. `keep` is only used to match names (nothing is read).
   return index.listDirectory(uri, options)
 }
@@ -730,10 +737,16 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     // URI validation goes through main's choke point first (12.3). The index process re-checks too.
     const uriValue = asString(uri, 'uri')
     // The sort order (TODO 872) is owned by main's setting. A value the renderer attached is not used.
-    return listDirectoryGuarded(fs, index, uriValue, {
-      ...asListDirectoryOptions(options),
-      sortOrder: deps.fileSortOrder()
-    })
+    return listDirectoryGuarded(
+      fs,
+      index,
+      uriValue,
+      {
+        ...asListDirectoryOptions(options),
+        sortOrder: deps.fileSortOrder()
+      },
+      deps.tccDeferral
+    )
   })
 
   ipcMain.handle(
@@ -844,6 +857,8 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   })
   // TODO 805: "Include now" in settings. The index process starts the scan; it is not waited for.
   ipcMain.handle(IpcChannel.fsIncludeProtectedFolders, async () => {
+    // TODO 1352: the launch scope of the backend follows at once (before the index process records it).
+    deps.tccDeferral?.noteRelease()
     await index.releaseTccDeferral()
   })
 
@@ -1133,7 +1148,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     fs.assertAllowed(uri, true)
     const thread = sessions.allowDir(asString(threadId, 'threadId'), uri)
     // Adding (the inside of) a protected folder to the reference scope = the user explicitly included it. End the deferral (TODO 805;
-    // outside a protected folder the index process does nothing). Not waited for.
+    // outside a protected folder the index process does nothing). Not waited for. TODO 1352: the launch scope follows at once, so a
+    // place the user added is never dropped from it, even while the index process cannot record the release.
+    deps.tccDeferral?.noteRelease(uriToPath(uri))
     void index.releaseTccDeferral(uri).catch(() => {})
     return thread
   })

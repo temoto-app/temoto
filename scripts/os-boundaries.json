@@ -1,12 +1,12 @@
 {
   "$comment": [
-    "TODO 986 の段 1 の機械検査 (ARCHITECTURE 3.4「OS の口」)。",
-    "「OS を問う口と OS 固有の道具・API が、OS の口 (gateDirs) の外に無いこと」を lint で確かめる。",
-    "制約 6 / 8 / 8.1 の lint と同じ作り: 検査する語は全てこの JSON にあり、lint 本体 (scripts/lint-os-boundaries.mjs) は literal を持たない。",
-    "見るのは構文木の上のコードだけ (コメントは見ない)。説明のために道具の名前をコメントに書くのは構わない。",
+    "Mechanical check for stage 1 of TODO 986 (ARCHITECTURE 3.4 \"the OS gate\").",
+    "The lint verifies that \"the gate that asks about the OS, and OS-specific tools and APIs, appear nowhere outside the OS gate (gateDirs)\".",
+    "Built the same way as the lints of constraints 6 / 8 / 8.1: every word to check is in this JSON, and the lint itself (scripts/lint-os-boundaries.mjs) has no literals.",
+    "It looks only at code in the syntax tree (comments are not examined). Writing a tool's name in a comment for explanation is fine.",
     "",
-    "OS の名前の文字列 ('darwin' 等) との比較そのものは拒まない: 値の出どころ (process.platform 等) を口の中に閉じたので、",
-    "外で比べられるのは口が返した値か、テストが注入した値だけになる。比較は isMac() で書く約束 (lint はしない)。"
+    "Comparing against an OS name string ('darwin' etc.) is not rejected in itself: the source of the value (process.platform etc.) is closed inside the gate, so",
+    "what can be compared outside is only a value the gate returned or a value injected by a test. The convention is to write comparisons with isMac() (the lint does not enforce it)."
   ],
   "scanDirs": ["src"],
   "sourceExtensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"],
@@ -37,11 +37,11 @@
     "pbcopy", "pbpaste", "launchctl", "lsregister", "ioreg", "system_profiler", "scutil", "networksetup",
     "caffeinate", "afplay", "softwareupdate", "csrutil", "sandbox-exec", "xcrun", "xcode-select", "pkgutil"
   ],
-  "$comment_spawnOnlyToolNames": "ほかの意味でも使う短い名前 ('open' は event 名や kind にもある)。子プロセスを起こす呼び出しの第 1 引数に来たときだけ拒む。",
+  "$comment_spawnOnlyToolNames": "Short names that also have other meanings ('open' is also an event name or a kind). Rejected only when it comes as the first argument of a call that starts a child process.",
   "spawnOnlyToolNames": ["open", "security", "defaults", "say", "killall"],
   "spawnCallees": ["execFile", "execFileSync", "spawn", "spawnSync", "exec", "execSync", "fork", "run", "runCommand", "runCapture"],
   "toolPathPatterns": ["^/(usr/)?s?bin/[^/\\s]+$", "^/usr/libexec/", "^/System/Library/", "^x-apple\\.", "^~/Library(/|$)", "^/Applications(/|$)", "^Library/"],
-  "$comment_macPaths": "段 2: macOS のファイルシステムの形 (~/Library・/Applications・Library/…) の文字列も口の外に書かない。表は src/common/os/macos-paths.ts",
+  "$comment_macPaths": "Stage 2: strings in the shape of macOS file system paths (~/Library, /Applications, Library/...) are not written outside the gate either. The table is src/common/os/macos-paths.ts",
   "exceptions": [
     {
       "path": "src/main/approval/outbound.ts",

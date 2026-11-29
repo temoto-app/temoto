@@ -295,7 +295,7 @@ describe('how the signing identity is decided (TODO 375)', () => {
       '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "aios dev"\n  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "aios dev"\n'
     const r = resolveSignIdentity({ env: undefined, findIdentityOutput: two })
     expect(r.identity).toBe('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
-    expect(r.warning).toMatch(/2 個/)
+    expect(r.warning).toMatch(/2 "/)
   })
 
   it('ad-hoc + a warning when there is none', () => {

@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.base.json",
-  // plugins/ も renderer と同じ DOM 環境で動く (iframe の中)。
-  // ここで型検査しておくと、境界 lint と合わせて二重に守れる。
+  // plugins/ also run in the same DOM environment as the renderer (inside an iframe).
+  // Type-checking them here guards the boundary twice, together with the boundary lint.
   "include": [
     "src/renderer/src/**/*.ts",
     "src/renderer/src/**/*.tsx",

@@ -170,7 +170,9 @@ export const SCAN_DEEP_INTERVAL_MS = integerKey('scan.deepIntervalMs', 'index')
 export const SCAN_PRUNE = integerKey('scan.prune', 'index')
 
 /**
- * TODO 805: the deadline (ms) until which scan and watch of the protected folders (`TCC_DEFERRED_DIRS` = Desktop / Documents / Downloads) are delayed.
+ * TODO 805: the deadline (ms) until which scan and watch of the protected folders (`TCC_DEFERRED_DIRS` = Desktop / Documents / Downloads, and since
+ * TODO 1352 Music / Movies / Pictures / the iCloud Drive root) are delayed. main reads it (never writes) to leave the same places out of the
+ * backend's default reference scope at launch (`src/main/fs/tcc-deferral.ts`).
  * - absent: not decided yet. The index process's first `start()` decides and writes it - if the DB has a record of scans (a record of a completed one or
  *   a row in `scan_runs`) this is someone already using the app, so `0`; otherwise a new user, so "now + 3 days".
  * - `0`: do not delay (an existing user, or the delay is over and the protected folders have been walked).

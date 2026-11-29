@@ -7,6 +7,8 @@
  *   in `preview.ts` (DOMPurify + a CSP at the top); scripts do not run, and not a single external or other file
  *   (including images and CSS in the same folder) is loaded. The nested document is a separate origin, so the selection report
  *   (item 97), search-term highlighting (TODO 56) and link interception do not work in Preview.
+ *   In-document search (Cmd+F, TODO 1354) works by redrawing the frame with the matches marked (`preview-find.ts`). When the nested frame has focus
+ *   its keys reach no script, so main catches Cmd+F there and the host forwards it as `find` (`bridge.onFind`).
  * - **Source**: the same CodeMirror as `aios.text` (`@pluginshared/editor.js`). Editing, saving, drafts (TODO 312),
  *   `highlightQuery`, jumping to a line (item 273) and drop `insert-text` (TODO 366 / 407) behave the same as `aios.text`.
  *
@@ -17,12 +19,15 @@ import './html.css'
 import { connect } from '@pluginshared/bridge.js'
 import { isViewerDisplayMode } from '@shared/viewer-view-mode.js'
 import { createEditor, type Editor } from '@pluginshared/editor.js'
+import { DOM_HIT_CLASS } from '@pluginshared/dom-highlight.js'
+import { createDomFind, isFindKey } from '@pluginshared/dom-find.js'
 import { vt } from '@pluginshared/i18n.js'
 import { planResource, receivedOf, refreshEditor, type ReceivedResource } from '@pluginshared/resource-update.js'
 import type { Theme } from '@shared/theme.js'
 import { INITIAL_MODE, VIEW_MODES, acceptsInsert, revealNeedsRender, type HtmlMode } from './mode.js'
 import { hasExternalReferences } from './external.js'
-import { PREVIEW_SANDBOX, buildPreviewDocument } from './preview.js'
+import { FALLBACK_FIND_COLORS, PREVIEW_SANDBOX, buildPreviewDocument, type FindColors } from './preview.js'
+import { createPreviewFindEngine, type PreviewFindEngine } from './preview-find.js'
 
 const bridge = connect('aios.html')
 const root = document.getElementById('root')
@@ -43,6 +48,52 @@ let banner: HTMLDivElement | null = null
 /** The URI of the file whose external-reference banner was closed (TODO 1074). Only for that file, and not persisted. */
 let dismissedUri: string | null = null
 
+/**
+ * The colors of the Preview marks, read from viewer.css (the yellow of `.cm-searchHit` and `--search-hit-current-bg`) so this plugin writes
+ * no color itself (7.4.1). The nested document cannot see viewer.css, so the values are copied into its style (`findStyle`).
+ */
+function findColors(): FindColors {
+  const probe = document.createElement('mark')
+  probe.className = DOM_HIT_CLASS
+  probe.style.position = 'absolute'
+  probe.style.visibility = 'hidden'
+  document.body.append(probe)
+  const style = getComputedStyle(probe)
+  const colors: FindColors = {
+    hitBackground: style.backgroundColor || FALLBACK_FIND_COLORS.hitBackground,
+    hitColor: style.color || FALLBACK_FIND_COLORS.hitColor,
+    currentBackground:
+      getComputedStyle(document.documentElement).getPropertyValue('--search-hit-current-bg').trim() ||
+      FALLBACK_FIND_COLORS.currentBackground
+  }
+  probe.remove()
+  return colors
+}
+
+/** In-document search of Preview (TODO 1354). Only while in Preview; Source has CodeMirror's search. */
+const previewFrame = (): HTMLIFrameElement | null => root?.querySelector<HTMLIFrameElement>('iframe.html-preview') ?? null
+// The target is the stable `#root` (the engine swaps the frame element inside it on every redraw, `preview-find.ts`).
+/** The engine of the open box (so `render()` can draw the marked document in one go, review Y 4). */
+let previewEngine: PreviewFindEngine | null = null
+const find = createDomFind({
+  host: root ?? document.body,
+  target: () => (hasPreview() ? root : null),
+  engine: () =>
+    (previewEngine = createPreviewFindEngine({ frame: previewFrame, docKey: () => uri, source: () => source, colors: findColors }))
+})
+/** Preview is drawn (not Source, not a message such as "cannot open" / binary / not text: review Y 2). */
+function hasPreview(): boolean {
+  return mode === 'preview' && previewFrame() !== null
+}
+document.addEventListener('keydown', (event) => {
+  if (!hasPreview() || !isFindKey(event)) return
+  if (find.handleKey(event)) event.preventDefault()
+})
+/** Cmd+F pressed while the nested Preview frame had focus (main catches it there; TODO 1354). */
+bridge.onFind(() => {
+  if (hasPreview()) find.open()
+})
+
 function relabel(): void {
   if (banner !== null) banner.textContent = vt('truncated')
 }
@@ -52,6 +103,7 @@ function readOnly(): boolean {
 }
 
 function message(text: string): void {
+  find.close()
   editor?.destroy()
   editor = null
   banner = null
@@ -116,10 +168,14 @@ function render(): void {
     frame.setAttribute('sandbox', PREVIEW_SANDBOX)
     frame.setAttribute('referrerpolicy', 'no-referrer')
     frame.title = label
-    frame.srcdoc = buildPreviewDocument(source)
+    // With the box open the frame gets the marked document right away (one load; `find.refresh()` adopts it).
+    frame.srcdoc = (find.isOpen() ? previewEngine?.documentForRedraw() : null) ?? buildPreviewDocument(source)
     root.append(frame)
+    // Redrawn with the box open (another revision, the draft from Source): mark the new frame with the same query.
+    find.refresh()
     return
   }
+  find.close()
 
   const host = document.createElement('div')
   host.className = 'editor'

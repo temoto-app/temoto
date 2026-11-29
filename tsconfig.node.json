@@ -12,8 +12,8 @@
     "src/preload/**/*.ts",
     "src/shared/**/*.ts"
   ],
-  // shared/markdown は renderer とプラグインだけが使うブラウザ専用のコード
-  // (DOMPurify が DOM を要求する)。main / gateway は読まないので外す。
+  // shared/markdown is browser-only code used just by the renderer and plugins
+  // (DOMPurify needs a DOM). main / gateway never read it, so exclude it.
   "exclude": ["src/shared/markdown/**"],
   "compilerOptions": {
     "composite": true,
@@ -22,8 +22,8 @@
     "baseUrl": ".",
     "paths": {
       "@shared/*": ["src/shared/*"],
-      // このパッケージの package.json "exports" が types を指していないため、
-      // 同梱の index.d.ts を直接参照する。
+      // This package's package.json "exports" does not point at its types,
+      // so reference the bundled index.d.ts directly.
       "better-sqlite3-multiple-ciphers": ["node_modules/better-sqlite3-multiple-ciphers/index.d.ts"]
     }
   }

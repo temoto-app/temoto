@@ -1,8 +1,8 @@
 {
   "$comment": [
-    "利用者に見せる文書 (resources/help/index.html など) の中のバックエンドの名前。",
-    "文書の中は {{backend.<鍵>}} のプレースホルダにし、main が開くときに src/main/help.ts の openHelp でここから埋める。",
-    "固有名を含むため compat/ に置く (制約 6)。lint:terms は resources/ も走査する。"
+    "Names of the backend inside user-facing documents (such as resources/help/index.html).",
+    "Inside documents they are {{backend.<key>}} placeholders, filled from here by openHelp in src/main/help.ts when main opens them.",
+    "Placed in compat/ because it contains proper names (constraint 6). lint:terms also scans resources/."
   ],
   "primary": "Claude Code",
   "primaryInstructionsFile": "CLAUDE.md",

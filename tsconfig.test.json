@@ -3,7 +3,7 @@
   "include": ["test/**/*.ts", "src/**/*.ts", "src/**/*.tsx", "plugins/**/*.ts"],
   "compilerOptions": {
     "composite": true,
-    // テストは main (Node) と renderer (DOM) の両方に手を伸ばすので lib を両方入れる。
+    // Tests reach into both main (Node) and the renderer (DOM), so include both libs.
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["node"],

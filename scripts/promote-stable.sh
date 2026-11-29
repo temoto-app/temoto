@@ -19,7 +19,7 @@ for arg in "$@"; do
   case "$arg" in
     --switch-now) switch_now=1 ;;
     --remake-app) remake_app=1 ;;
-    *) echo "不明な引数: $arg" >&2; exit 2 ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
@@ -36,7 +36,7 @@ running=0
 pgrep -a -u "$(id -u)" -f "^$app/Contents/MacOS/aios(-bin)?\$" >/dev/null 2>&1 && running=1
 target=$(readlink "$link" 2>/dev/null || true)
 if [ "$running" = 1 ] && [ "$target" = "$stable" ]; then
-  echo "aios.app が $stable で動いている。ビルドが足元を書き換えるので、終了してから再実行する。" >&2
+  echo "aios.app is running from $stable. The build rewrites the files under it, so quit it and run this again." >&2
   exit 1
 fi
 
@@ -65,9 +65,9 @@ if [ ! -d node_modules ] || [ "$(cat node_modules/.aios-lock-hash 2>/dev/null ||
     rm -rf node_modules
     if [ -d node_modules.old ]; then
       mv node_modules.old node_modules
-      echo "npm ci が失敗した。前の node_modules に戻した (依存は古いまま)。" >&2
+      echo "npm ci failed. Restored the previous node_modules (dependencies are unchanged)." >&2
     else
-      echo "npm ci が失敗した。" >&2
+      echo "npm ci failed." >&2
     fi
     exit 1
   fi
@@ -77,31 +77,31 @@ if [ "$(cat out/.built-commit 2>/dev/null || true)" != "$head" ]; then
   npm run build
   echo "$head" > out/.built-commit
 else
-  echo "ビルド済み ($head)"
+  echo "built ($head)"
 fi
 
 if [ ! -d "$app" ]; then
   node scripts/make-app.mjs
-  echo "aios.app を作った (初回起動でキーチェーンの確認ダイアログ。「常に許可」)"
+  echo "created aios.app (the first launch shows a keychain confirmation dialog: choose \"Always Allow\")"
 elif [ "$remake_app" = 1 ]; then
   if [ "$running" = 1 ]; then
-    echo "aios.app が動いているので作り直さない。終了してから --remake-app でもう一度走らせる。" >&2
+    echo "aios.app is running, so it is not remade. Quit it and run again with --remake-app." >&2
     exit 1
   fi
   node scripts/make-app.mjs
-  echo "aios.app を作り直した (向き先: $stable)"
+  echo "remade aios.app (pointing at: $stable)"
 elif [ "$target" = "$stable" ]; then
-  echo "aios.app は既に $stable を指している"
+  echo "aios.app already points at $stable"
 elif [ "$running" = 1 ] && [ "$switch_now" = 0 ]; then
-  echo "aios.app が動いているので向き先は替えていない ($target)。終了してからもう一度走らせる。"
+  echo "aios.app is running, so its target was not changed ($target). Quit it and run again."
   exit 0
 else
   ln -sfn "$stable" "$link"
-  echo "aios.app の向き先: $target -> $stable"
+  echo "aios.app target: $target -> $stable"
 fi
-echo "反映した commit: $(git log --oneline -1)"
+echo "applied commit: $(git log --oneline -1)"
 if [ -e "$app/Contents/MacOS/aios-bin" ]; then
-  echo "aios.app は旧い形 (aios-bin、TODO 375)。通知が出るように作り直すには、終了してから --remake-app を付けて走らせる。"
+  echo "aios.app is in the old form (aios-bin, TODO 375). To remake it so notifications appear, quit it and run with --remake-app."
 fi
-[ "$running" = 1 ] && echo "動いている aios は再起動すると新しい版になる。"
+[ "$running" = 1 ] && echo "the running aios becomes the new version when it restarts."
 exit 0

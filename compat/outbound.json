@@ -1,18 +1,18 @@
 {
   "$comment": [
-    "外へ出す操作の判定の語彙 (TODO 959 の表を TODO 1020 で共通化、オーナー決定 2026-10-26、ARCHITECTURE 4.2.1)。",
-    "バックエンドに依らない語 (MCP の道具名の動詞・名詞、シェルのコマンド名・旗・HTTP の method) だけを置く。",
-    "読むのは src/main/approval/outbound-vocabulary.ts だけで、判定 (字句の割り方・組み合わせ方) は src/main/approval/outbound.ts。",
-    "どの道具がシェルか・MCP の道具名の形・名前で挙げる送信の道具はバックエンド固有なので、各 adapter の compat 表の `outbound` に残す",
-    "(compat/claude-code.json / compat/opencode.json)。両 adapter の outboundAction がこの語彙で同じ判定をする。",
-    "ここに語を足すと両方のバックエンドに効く。`git push` の許可リスト (TODO 1013) の「通常の push」の読み取りの表は",
-    "outbound.ts に残した (送る側ではなく、読み違えると素通りになる側の表なので、コードと一緒に読む)。"
+    "Vocabulary for classifying outbound operations (the TODO 959 table made shared in TODO 1020, owner decision 2026-10-26, ARCHITECTURE 4.2.1).",
+    "Only backend-independent terms are placed here (verbs and nouns in MCP tool names, shell command names and flags, HTTP methods).",
+    "Only src/main/approval/outbound-vocabulary.ts reads this, and the classification (how to tokenize and combine) is in src/main/approval/outbound.ts.",
+    "Which tools are shells, the shape of MCP tool names, and which sending tools are listed by name are backend-specific, so they stay in `outbound` of each adapter's compat table",
+    "(compat/claude-code.json / compat/opencode.json). Both adapters' outboundAction make the same classification with this vocabulary.",
+    "Adding a term here affects both backends. The table for reading a 'normal push' in the `git push` allowlist (TODO 1013)",
+    "stays in outbound.ts (it is a table on the side where misreading means slipping through, not the sending side, so it is read together with the code)."
   ],
   "mcp": {
     "$comment": [
-      "MCP の道具の (サーバを除いた) 名前を語に割って見る (`send_message` / `createIssue`)。",
-      "readVerbs: 送る・作る語より先に来たら読むだけ。sendVerbs: どこにあっても送信・投稿。",
-      "writeVerbs: sharedObjects (他の人に届くもの) と組んだときだけ当たる (`create_issue` は当たり、`create_draft` は外れ)。"
+      "The name of an MCP tool (without the server) is split into terms and examined (`send_message` / `createIssue`).",
+      "readVerbs: if it comes before a sending / creating term, it is read-only. sendVerbs: send / post wherever they appear.",
+      "writeVerbs: match only when paired with sharedObjects (things that reach other people) (`create_issue` matches, `create_draft` does not)."
     ],
     "readVerbs": [
       "get", "list", "search", "read", "fetch", "find", "query", "view", "show", "describe", "download", "check",
@@ -32,13 +32,13 @@
   },
   "shell": {
     "$comment": [
-      "シェルのコマンドの形。wrappers: 頭に付いても中身が本体 (`sudo curl …`)。wrapperValueFlags: 包みの旗のうち値を取るもの。",
-      "shells: `<shell> -c \"…\"` の中を見る。",
-      "osascriptWords: AppleScript で送る相手の語。",
-      "chatEndpoints (TODO 1191): チャットの webhook / API の宛先。`host` か `host/パスの頭` で、`*.host` は子のホストも。curl / wget / httpie がここへ書き込むときだけ聞く (汎用の curl は聞かない)。",
-      "publisherValueFlags: 聞かない定番 (quiet.ts) が `npm run` などの位置引数を読むときに値を飛ばす旗 (外へ出す操作の判定では使わない)。",
-      "heredocSinks (TODO 1053): ヒアドキュメントの本文をデータとして読むだけのコマンド (`cat > f <<'EOF'`)。受け手がこれなら本文の行をコマンドとして当てない (当てる側)、狭い字句解析もヒアドキュメントを受ける (通す側)。git (TODO 1166): `git commit -F - <<'EOF'` の本文は commit メッセージ (git は標準入力を走らせない)。",
-      "heredocRunners (TODO 1053): 同じコマンドにこれ (か `./x` / `*.sh` の呼び出し) があれば、受け手が heredocSinks でも本文を読み飛ばさない (書いた本文をその場で走らせうる)。"
+      "Shape of shell commands. wrappers: even when prefixed, the inside is the real command (`sudo curl ...`). wrapperValueFlags: wrapper flags that take a value.",
+      "shells: look inside `<shell> -c \"...\"`.",
+      "osascriptWords: terms for the recipient when sending via AppleScript.",
+      "chatEndpoints (TODO 1191): destinations of chat webhooks / APIs. `host` or `host/path-prefix`, and `*.host` also covers child hosts. Asks only when curl / wget / httpie write to these (generic curl is not asked).",
+      "publisherValueFlags: flags whose values are skipped when the no-ask standards (quiet.ts) read positional arguments such as `npm run` (not used in the outbound-operation classification).",
+      "heredocSinks (TODO 1053): commands that only read a heredoc body as data (`cat > f <<'EOF'`). If the receiver is one of these, body lines are not matched as commands (the matching side), and the narrow lexer also accepts heredocs (the pass-through side). git (TODO 1166): the body of `git commit -F - <<'EOF'` is the commit message (git does not execute stdin).",
+      "heredocRunners (TODO 1053): if the same command contains one of these (or a `./x` / `*.sh` invocation), the body is not skipped even if the receiver is a heredocSink (the written body could be executed on the spot)."
     ],
     "wrappers": ["sudo", "env", "nohup", "time", "command", "exec", "nice", "xargs", "caffeinate", "eval"],
     "wrapperValueFlags": {
@@ -68,16 +68,16 @@
   },
   "quiet": {
     "$comment": [
-      "聞かない定番のコマンド (TODO 1031、オーナー決定 2026-10-28、ARCHITECTURE 4.2.1)。判定は src/main/approval/quiet.ts。",
-      "Bash のコマンドの**全部の区切り** (`;` / `&&` / `||` / `|` / 改行) がこの表に入るときだけ、厳格モードでも外へ出す操作の判定 (959) でも聞かずに通す。",
-      "1 段でも外れたら今までどおり (既定の全部自動許可なら通り、厳格モード・外へ出す操作・停止パターンでは聞く)。",
-      "any: 引数を問わない。forbid: この旗があれば外れる (`-x` は短い旗の塊の中の字も見る。git の長い旗は前方一致の略記も見る)。",
-      "require: この旗のどれかが要る。subcommands: 最初の位置引数がこれのときだけ (`npm run` / `cargo build`)。bareOk: 位置引数なしも可。forbidSubcommands: 最初の位置引数がこれなら外れる。forbidText: どれかの引数がこの字句を含めば外れる (`awk` の `system(` / `|`。旗で捕まらない)。bundledFirst: 最初の引数が `-` で始まらなければ旗の塊として読む (`tar xIf`)。禁止の旗は `--` の後も見て、長い旗は前方一致の略記 (`--use-comp`) も当てる (review 56-1 / 56-3)。tar (`-I` / `--use-compress-program` / `--to-command` …)・sort (`--compress-program`)・zip (`-TT` / `--unzip-command`) は任意のプログラムを走らせられる旗を外す。localPaths: 位置引数が作業フォルダの中の相対パスに見えるものだけ (`/`・`~`・`..` で始まらない、`..` を含まない)。",
-      "git: 下位コマンドごとの表 (push は outbound.ts の「通常の push」の読み取りと同じ)。前置きは `-C <dir>` / `--no-pager` だけ。",
-      "transfers (TODO 1029): ssh / scp / sftp / rsync は宛先のホストが設定の「聞かない接続先」(approval.sshAllowedHosts) にあるときだけ。flags は受ける 1 字の旗 (無ければ forbid 以外の旗を全部受ける)、valueFlags は値を取る旗。`-o` / `-F` / `-J` / `-S` / rsync の `-e` など、別のコマンドや別の宛先を差し込める旗は受けない。",
-      "wrappers: 中身のコマンドを同じ表で見る (`xargs grep …` / `env A=1 npm test` / `time make`)。shells: `<shell> -c \"…\"` の中身を同じ表で見る。",
-      "envDenyPrefixes / envDenySuffixes / envDenyNames: `VAR=値` の前置きのうち、走るコマンドや git の向き先を変えうる変数名 (前方一致 / 後方一致 / 完全一致) — あれば外れる。`VISUAL` (git commit のエディタ)・`XDG_*` (git の設定の置き場 → core.sshCommand)・`LESSOPEN`・`TAR_OPTIONS` のように、別のコマンドを走らせる・設定を差し替える変数も (review 56-2)。",
-      "ここに無いもの (rm / rmdir / curl / wget / open / pbcopy / pbpaste / say / sudo …) と、パス付きの呼び出し (`./x` / `/usr/bin/x`) は聞く。"
+      "Standard commands that are not asked about (TODO 1031, owner decision 2026-10-28, ARCHITECTURE 4.2.1). Classification is in src/main/approval/quiet.ts.",
+      "Only when **every separator** (`;` / `&&` / `||` / `|` / newline) of a Bash command falls into this table, it passes without asking, even in strict mode and in the outbound-operation classification (959).",
+      "If even one segment falls outside, behavior is as before (passes under the default all-auto-allow; asks in strict mode, for outbound operations, and with stop patterns).",
+      "any: arguments do not matter. forbid: falls outside if this flag is present (`-x` also looks at letters inside a bundle of short flags. For git's long flags, prefix abbreviations are also considered).",
+      "require: at least one of these flags is needed. subcommands: only when the first positional argument is one of these (`npm run` / `cargo build`). bareOk: no positional argument is also allowed. forbidSubcommands: falls outside if the first positional argument is one of these. forbidText: falls outside if any argument contains this token (`system(` / `|` of `awk`; not caught by flags). bundledFirst: if the first argument does not start with `-`, read it as a bundle of flags (`tar xIf`). Forbidden flags are also checked after `--`, and long flags also match prefix abbreviations (`--use-comp`) (review 56-1 / 56-3). tar (`-I` / `--use-compress-program` / `--to-command` ...), sort (`--compress-program`), and zip (`-TT` / `--unzip-command`) exclude flags that can run arbitrary programs. localPaths: only positional arguments that look like relative paths inside the working folder (not starting with `/`, `~`, `..`, and not containing `..`).",
+      "git: a table per subcommand (push is the same as outbound.ts's reading of a 'normal push'). The only allowed prefixes are `-C <dir>` / `--no-pager`.",
+      "transfers (TODO 1029): ssh / scp / sftp / rsync only when the destination host is in the settings' 'hosts not asked about' (approval.sshAllowedHosts). flags are the accepted one-letter flags (if absent, all flags other than forbid are accepted), valueFlags are flags that take a value. Flags that can inject another command or another destination, such as `-o` / `-F` / `-J` / `-S` / rsync's `-e`, are not accepted.",
+      "wrappers: look at the inner command with the same table (`xargs grep ...` / `env A=1 npm test` / `time make`). shells: look at the inside of `<shell> -c \"...\"` with the same table.",
+      "envDenyPrefixes / envDenySuffixes / envDenyNames: among `VAR=value` prefixes, variable names that can change the command that runs or where git points (prefix / suffix / exact match) - if present, it falls outside. Also variables that run another command or swap configuration, such as `VISUAL` (the git commit editor), `XDG_*` (the location of git's config -> core.sshCommand), `LESSOPEN`, and `TAR_OPTIONS` (review 56-2).",
+      "Anything not here (rm / rmdir / curl / wget / open / pbcopy / pbpaste / say / sudo ...) and invocations with a path (`./x` / `/usr/bin/x`) are asked about."
     ],
     "commands": {
       "ls": "any", "cat": "any", "tee": "any", "head": "any", "tail": "any", "less": "any", "wc": "any", "file": "any", "stat": "any",
@@ -169,14 +169,14 @@
   },
   "persistence": {
     "$comment": [
-      "居座り・関門外しになる書き込み (TODO 1042、オーナー決定 2026-10-29、ARCHITECTURE 4.2.1)。判定は src/main/approval/persistence.ts。",
-      "既定の全部自動許可でも、規則があっても、聞かない定番 (quiet) でも毎回聞く。バックエンドの CLI の設定の場所は各 adapter の compat 表の `persistence.paths` (制約 6)。",
-      "paths: 名前 (承認の枠の理由に出す) → パスの形。`**` は 0 段以上、`*` は 1 段の中の任意の字。どれも `**/` で始め、`~` / `$HOME` / 絶対パス / 相対パスのどれで書かれても当たるようにする。",
-      "writers: Bash の区切りの頭がこれで、コマンドのどこかに paths に当たる語があれば書き込みとみなす (粗い、聞く側に倒す)。振り向け (`>` / `>>`) も同じ。",
-      "書く形のときだけ書き込みとみなす (persistence.ts の writesByForm、TODO 1071 review): sed/gsed は -i か script の w/W、awk/gawk は > を含む引数、sort は -o/--output、uniq は位置引数 2 つ、tar は展開 (作成は -f の先)、unzip は -l/-t/-p/-Z 以外。jq は stdout にしか書かないので入れない。tar -C / unzip -d の展開先が home か表の親、git の --output=<表のパス> も聞く。",
-      "inPlace: この語の後ろの旗が `-i` / `--in-place` (`-i.bak` も) なら書き込み (sed / perl)。interpreters: 中身は読めないので、paths に当たる語があれば書き込みとみなす。",
-      "crontabReadFlags: `crontab` はこの旗だけなら読み取り (それ以外は全部聞く)。launchctlWrites: `launchctl <これ>` は居座り。",
-      "gitConfigKeyPrefixes: `git config` で書くとき、鍵がこれで始まれば聞く (小文字で比べる)。gitConfigReadFlags: これがあれば読み取り。"
+      "Writes that become persistent or gate-bypassing (TODO 1042, owner decision 2026-10-29, ARCHITECTURE 4.2.1). Classification is in src/main/approval/persistence.ts.",
+      "Asked about every time, even under the default all-auto-allow, even with rules, and even for standard no-ask commands (quiet). The locations of the backend CLI's settings are in `persistence.paths` of each adapter's compat table (constraint 6).",
+      "paths: name (shown in the approval frame's reason) -> path pattern. `**` is zero or more levels, `*` is any characters within one level. All start with `**/` so that they match whether written as `~` / `$HOME` / an absolute path / a relative path.",
+      "writers: if the head of a Bash separator is one of these and any word in the command matches paths, it is regarded as a write (coarse, leaning toward asking). Redirections (`>` / `>>`) are the same.",
+      "Regarded as a write only in a writing form (writesByForm in persistence.ts, TODO 1071 review): sed/gsed with -i or w/W in the script, awk/gawk with an argument containing >, sort with -o/--output, uniq with two positional arguments, tar when extracting (creating is the target of -f), unzip other than -l/-t/-p/-Z. jq only writes to stdout, so it is not included. An extraction target of tar -C / unzip -d that is home or a parent of a table entry, and git's --output=<table path>, are also asked about.",
+      "inPlace: if the flag after this word is `-i` / `--in-place` (including `-i.bak`), it is a write (sed / perl). interpreters: the contents cannot be read, so if any word matches paths, it is regarded as a write.",
+      "crontabReadFlags: `crontab` with only these flags is read-only (everything else is asked about). launchctlWrites: `launchctl <one of these>` is persistence.",
+      "gitConfigKeyPrefixes: when writing with `git config`, ask if the key starts with one of these (compared in lowercase). gitConfigReadFlags: if one of these is present, it is a read."
     ],
     "paths": {
       "shell-startup": [
@@ -205,12 +205,12 @@
   },
   "secrets": {
     "$comment": [
-      "秘密を読んだ会話は外への道を全部聞く (TODO 1043、オーナー決定 2026-10-29、ARCHITECTURE 4.2.1)。判定は src/main/approval/secrets.ts。",
-      "paths: 読んだら会話に印を付ける置き場 (形は persistence と同じ。`.ssh` のようなディレクトリ自体も入れる — grep -r の対象)。excludePaths に当たるもの (公開鍵) は外す。",
-      ".env は入れない (オーナー決定 2026-10-29: 開発で日常的に読むので印が常時付く。978 の検査に任せる)。バックエンドの資格情報の置き場は各 adapter の compat 表の secrets.paths。",
-      "commands: 秘密を標準出力に出すコマンド。words の先頭がコマンド名、残りは位置引数のどこかにあること。anyFlag があれば、そのどれかの旗も要る (1 字の旗は `-wa` のような塊の中の字も見る — review 57-7)。",
-      "egressCommands: 印の後に聞く Bash の区切りの頭 (method を問わない)。egressGit: 印の後に聞く git の下位コマンド。egressPublishers + egressPublishVerbs (TODO 1191 の review。動詞は旗でも当てる: `--push`・`--push=…`、`=` を含む語は部分一致で `--output=type=registry`): `npm publish` / `docker push` など (外へ出す操作の判定から外したので、ここで印の後だけ聞く)。外へ出す操作 (959) に当たるものも聞く。",
-      "nameOnlyCommands (review 57-5): 置き場のパスを引数に取っても中身を読まない (名前と属性だけ) ので印を付けないコマンド (`ls ~/.ssh`)。identityCommands (review 57-5): 鍵を `-i <鍵>` / `-o IdentityFile=<鍵>` で受け取るだけのコマンド。その引数は読み取りに数えない (rsync は `-e \"ssh -i …\"` の中の ssh の後だけ)。"
+      "A conversation that read secrets is asked about on every outbound path (TODO 1043, owner decision 2026-10-29, ARCHITECTURE 4.2.1). Classification is in src/main/approval/secrets.ts.",
+      "paths: locations that mark the conversation when read (same shape as persistence. Directories themselves such as `.ssh` are included - the target of grep -r). Those matching excludePaths (public keys) are removed.",
+      ".env is not included (owner decision 2026-10-29: it is read routinely during development, so the mark would always be set. Left to the check of 978). The backend's credential locations are in secrets.paths of each adapter's compat table.",
+      "commands: commands that output secrets to stdout. The first of words is the command name, and the rest must appear somewhere among the positional arguments. If anyFlag is present, one of those flags is also required (one-letter flags are also looked at inside a bundle such as `-wa` - review 57-7).",
+      "egressCommands: heads of Bash separators that are asked about after the mark (regardless of method). egressGit: git subcommands that are asked about after the mark. egressPublishers + egressPublishVerbs (review of TODO 1191. Verbs also match as flags: `--push`, `--push=...`, and a word containing `=` matches as a substring, `--output=type=registry`): `npm publish` / `docker push` and so on (removed from the outbound-operation classification, so they are asked about here only after the mark). Anything matching outbound operations (959) is also asked about.",
+      "nameOnlyCommands (review 57-5): commands that take a location's path as an argument but do not read the contents (only names and attributes), so they do not set the mark (`ls ~/.ssh`). identityCommands (review 57-5): commands that merely receive a key via `-i <key>` / `-o IdentityFile=<key>`. That argument is not counted as a read (for rsync, only after the ssh inside `-e \"ssh -i ...\"`)."
     ],
     "paths": {
       "ssh-key": ["**/.ssh/id_*", "**/.ssh/*.pem", "**/.ssh/*.key", "**/.ssh"],
@@ -256,7 +256,7 @@
     "identityCommands": ["ssh", "scp", "sftp"]
   },
   "display": {
-    "$comment": "承認の枠に出す宛先・件名・本文を取り出す引数の鍵 (MCP の道具の引数。先に見つかったもの)。",
+    "$comment": "Argument keys from which the destination, subject, and body shown in the approval frame are extracted (arguments of MCP tools; the first one found wins).",
     "to": [
       "to", "cc", "bcc", "recipient", "recipients", "recipient_email", "emails", "email", "channel", "channel_id",
       "channelId", "channel_name", "attendees", "user", "user_id", "userId", "users", "chat_id", "conversation_id",

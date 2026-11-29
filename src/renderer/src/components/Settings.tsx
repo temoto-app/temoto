@@ -236,7 +236,7 @@ function VolumeList(): React.JSX.Element {
 }
 
 /**
- * Deferral of protected folders (Desktop / Documents / Downloads) (TODO 805). The state reads the scan state (`ScanStatus.tccDeferredUntil`)
+ * Deferral of protected folders (Desktop / Documents / Downloads, and since TODO 1352 Music / Movies / Pictures / iCloud Drive) (TODO 805). The state reads the scan state (`ScanStatus.tccDeferredUntil`)
  * as it is. Pressing "include now" makes the index process end the deferral, and the display changes on the state notification.
  */
 function ProtectedFolders(): React.JSX.Element {

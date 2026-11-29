@@ -1,13 +1,13 @@
 {
   "$comment": [
-    "OpenCode をバックエンドにする表 (TODO 529 / 768 / 874、ARCHITECTURE 4.6.1)。OpenCodeAdapter",
-    "(src/main/session/adapter-opencode/) だけがこれを読む。固有の語 (コマンド名・API の path・event の",
-    "型名・設定の鍵) をソースから追い出して 1 か所に集める (制約 6 の OpenCode 版)。",
-    "spike 34 (2026-10-26、OpenCode 2.1.4) で観測した形。API は /api/… (v2)、SSE は /api/event、",
-    "終わりの合図は session.execution.{succeeded|failed|interrupted}。MCP の道具は `execute` (codemode) の",
-    "中から呼ばれ、呼ばれた道具は session.tool.success.metadata.toolCalls[].tool に出る。",
-    "aios は OpenCode の CLI のサブコマンド (auth / models) を呼ばない — 呼ぶと常駐の `serve --service` が",
-    "立つ。自分で起こした `serve` の HTTP だけを使う。認証ファイルには触らない (制約 2 と同じ規律)。"
+    "Table for using OpenCode as a backend (TODO 529 / 768 / 874, ARCHITECTURE 4.6.1). Only OpenCodeAdapter",
+    "(src/main/session/adapter-opencode/) reads this. It pulls backend-specific terms (command names, API paths, event",
+    "type names, config keys) out of the source and gathers them in one place (the OpenCode version of constraint 6).",
+    "Shapes observed in spike 34 (2026-10-26, OpenCode 2.1.4). The API is /api/... (v2), SSE is /api/event,",
+    "and the end-of-turn signal is session.execution.{succeeded|failed|interrupted}. MCP tools are called from inside",
+    "`execute` (codemode), and the tools that were called appear in session.tool.success.metadata.toolCalls[].tool.",
+    "aios does not call OpenCode CLI subcommands (auth / models) - calling them would start a resident `serve --service`.",
+    "It uses only the HTTP of a `serve` it started itself. It does not touch the auth file (same discipline as constraint 2)."
   ],
   "command": "opencode",
   "minVersion": "2.1.0",
@@ -22,25 +22,25 @@
     "startTimeoutMs": 15000
   },
   "install": {
-    "$comment": "TODO 1019: 見つからないときに設定・作成ダイアログへ出す入れ方 (案内だけで aios は実行しない。1st リリースでも同梱・自動インストール・自動更新はしない)。",
+    "$comment": "TODO 1019: install instructions shown in the settings / create dialog when OpenCode is not found (guidance only; aios does not run them. Even in the 1st release it does not bundle, auto-install, or auto-update).",
     "command": "brew install opencode",
     "url": "https://opencode.ai"
   },
   "backend": {
-    "$comment": "登録簿 (4.6.1) の鍵と表示名。id は threads.backend に保存される。",
+    "$comment": "Key and display name in the registry (4.6.1). The id is stored in threads.backend.",
     "id": "opencode",
     "label": "OpenCode"
   },
   "mcp": {
-    "$comment": "aios の gateway を渡す設定の鍵。type local、command に runtime + script、environment に socket / token。道具は `<serverName>.<tool>` で呼ばれる。",
+    "$comment": "Config key for passing aios's gateway. type local, command = runtime + script, environment = socket / token. Tools are called as `<serverName>.<tool>`.",
     "serverName": "aios",
     "timeoutMs": 1800000
   },
   "permission": {
     "$comment": [
-      "OpenCode の permission 表。aios の承認箱 (Broker) に全部を通すため、読むだけの道具を除いて ask にする。",
-      "Broker の既定は自動許可 (T40 / 167) なので体験は Claude の既定と同じで、外へ出す操作・厳格モード・規則は",
-      "Broker が捌く。`always` は返さない (規則は aios が持つ、4.2)。"
+      "OpenCode permission table. To route everything through aios's approval inbox (Broker), everything except read-only tools is set to ask.",
+      "The Broker's default is auto-allow (T40 / 167), so the experience is the same as Claude's default, and outbound operations, strict mode, and rules",
+      "are handled by the Broker. `always` is never returned (aios owns the rules, 4.2)."
     ],
     "rules": {
       "*": "ask",
@@ -57,10 +57,10 @@
     },
     "reply": { "allow": "once", "deny": "reject" },
     "$commentActions": [
-      "permission.asked の action → 承認箱に出す道具名。表に無い action は action をそのまま出す。",
-      "TODO 1020: タイムラインの tool_use の道具名 (session.tool.input.started の name) も同じ表で読み替える (承認箱と揃える)。",
-      "OpenCode 2.1.4 では edit / write / apply_patch の道具がどれも action `edit` で聞く (バイナリの Permission.assert の呼び出しで確認、2026-10-26)。",
-      "external_directory は作業フォルダの外のパスに触る前の確認 (resources は `<ディレクトリ>/*`)。道具名 ExternalDirectory は src/shared/approval-tools.ts と同じ。"
+      "permission.asked action -> tool name shown in the approval inbox. An action not in the table is shown as is.",
+      "TODO 1020: the tool name of tool_use in the timeline (the name of session.tool.input.started) is also mapped through the same table (to match the approval inbox).",
+      "In OpenCode 2.1.4, the edit / write / apply_patch tools all ask with the action `edit` (confirmed from the binary's Permission.assert calls, 2026-10-26).",
+      "external_directory is the confirmation before touching a path outside the working folder (resources is `<directory>/*`). The tool name ExternalDirectory is the same as in src/shared/approval-tools.ts."
     ],
     "actions": {
       "shell": "Bash",
@@ -77,17 +77,17 @@
       "external_directory": "ExternalDirectory"
     },
     "externalDirectory": {
-      "$comment": "TODO 1020: external_directory の要求は、元の道具の引数ではなく {path, resources} を承認箱に渡す (path は resources の末尾の `/*` を外して `, ` で繋いだもの)。",
+      "$comment": "TODO 1020: for an external_directory request, {path, resources} is passed to the approval inbox instead of the original tool's arguments (path is resources with the trailing `/*` removed and joined with `, `).",
       "action": "external_directory",
       "resourceSuffix": "/*"
     },
     "mcp": {
       "$comment": [
-        "TODO 1024 (spike 34 の (b) を rules の `*: ask` で走らせて実測、OpenCode 2.1.4、2026-10-31): MCP の道具は codemode の execute の中から呼ばれても",
-        "Permission.assert を通り、action `<サーバ>_<道具>` (どちらも [^A-Za-z0-9_-] を `_` に替えた名前)、resources [\"*\"]、metadata.input に道具の引数、",
-        "source.id は execute の呼び出しの id で聞いてくる。rules の `*: ask` で aios の承認箱に届く (spike 34 の最初の観測は `*` の規則が無かったので聞かなかった)。",
-        "metadata に inputKey があれば MCP の道具とみなし、承認箱には outbound の mcpPrefix / mcpSeparator の形 (`mcp__<サーバ>__<道具>`) の名前と",
-        "metadata.input を渡す。サーバ名は走っている serve の serversPath (名前の一覧) で引いて最長一致で割る。引けなければ最初の区切りで割る。"
+        "TODO 1024 (measured by running spike 34 (b) with the rules `*: ask`, OpenCode 2.1.4, 2026-10-31): even when an MCP tool is called from inside codemode's execute, it",
+        "goes through Permission.assert, asking with action `<server>_<tool>` (both with [^A-Za-z0-9_-] replaced by `_`), resources [\"*\"], the tool's arguments in metadata.input,",
+        "and source.id being the id of the execute call. With the rules `*: ask` it reaches aios's approval inbox (spike 34's first observation did not ask because there was no `*` rule).",
+        "If metadata has inputKey, it is treated as an MCP tool, and the approval inbox is given a name in the form of outbound's mcpPrefix / mcpSeparator (`mcp__<server>__<tool>`) and",
+        "metadata.input. The server name is looked up via the running serve's serversPath (list of names) and split by longest match. If it cannot be looked up, split at the first separator."
       ],
       "inputKey": "input",
       "actionSeparator": "_",
@@ -97,11 +97,11 @@
   },
   "writes": {
     "$comment": [
-      "TODO 1020: 承認の枠の diff (項目 97 の writePreview) と下書きの衝突 (writeToolTargetPath) のための、書き込みの道具の引数の鍵。",
-      "tools は actions で読み替えた後の名前。形は引数の鍵で決める (edit の action で write の引数が来る): replace の 2 つがあれば置き換え、",
-      "overwrite があればファイル全体、patch があれば patch の本文 (diff は出さず、対象のパスだけ patchFilePattern で読む)。",
-      "OpenCode 2.1.4 の道具の入力 (バイナリの schema で確認、2026-10-26): edit = {path, oldString, newString, replaceAll?}、write = {path, content}、",
-      "apply_patch = {patchText}。旧版 (v1) の filePath も読む。"
+      "TODO 1020: argument keys of write tools, for the approval frame's diff (item 97's writePreview) and draft conflicts (writeToolTargetPath).",
+      "tools are names after mapping through actions. The shape is decided by the argument keys (a write's arguments can arrive under the edit action): if the two replace keys exist it is a replacement,",
+      "if overwrite exists it is the whole file, and if patch exists it is the patch body (no diff is shown; only the target path is read with patchFilePattern).",
+      "Tool inputs in OpenCode 2.1.4 (confirmed from the binary's schema, 2026-10-26): edit = {path, oldString, newString, replaceAll?}, write = {path, content},",
+      "apply_patch = {patchText}. The old version's (v1) filePath is also read."
     ],
     "tools": ["Edit", "Write"],
     "pathKeys": ["path", "filePath"],
@@ -112,11 +112,11 @@
   },
   "approvalReplies": {
     "$comment": [
-      "TODO 1020: 拒否でモデルに返す文。OpenCode 2.1.4 は reject に message が無ければ Permission.DeclinedError (ターンを止める)、",
-      "あれば Permission.CorrectedError{feedback} で、モデルには message がそのまま道具の失敗の文として届く (前置きを付けない。バイナリで確認、2026-10-26)。",
-      "OpenCode の対話画面の「拒否」は message 無し、「拒否して指示」は利用者の文だけなので、それに揃える: stop は空 (= message を付けない)、feedback は {feedback} だけ。",
-      "aios 自身の取り下げ (cancelled) は、止める理由 (終了・停止・割り込み・削除) は空 (= ターンを止める)、続けてよい理由 (時間切れ・定時の締め切り) は文を返す。",
-      "同じセッションで待っている他の要求も同じ message で一緒に断られる (OpenCode の reply の仕様)。"
+      "TODO 1020: text returned to the model on denial. In OpenCode 2.1.4, a reject without a message gives Permission.DeclinedError (stops the turn),",
+      "and one with a message gives Permission.CorrectedError{feedback}, and the model receives the message as is as the tool's failure text (no prefix is added; confirmed from the binary, 2026-10-26).",
+      "OpenCode's interactive 'reject' has no message, and 'reject with instruction' has only the user's text, so we match that: stop is empty (= no message attached), feedback is just {feedback}.",
+      "For aios's own withdrawal (cancelled), reasons to stop (quit, stop, interrupt, delete) are empty (= stop the turn), and reasons to continue (timeout, scheduled deadline) return a text.",
+      "Other requests waiting in the same session are declined together with the same message (OpenCode's reply semantics)."
     ],
     "stop": "",
     "feedback": "{feedback}",
@@ -134,10 +134,10 @@
   },
   "outbound": {
     "$comment": [
-      "TODO 1020 (959 の OpenCode 版): 外へ出す操作の判定のうちバックエンド固有の語。語彙と判定は Claude と共通 (compat/outbound.json + src/main/approval/outbound.ts)。",
-      "shellTools は actions で読み替えた後の名前 (shell → Bash)。",
-      "TODO 1024: MCP の道具は execute の中から呼ばれても permission を聞く (permission.mcp)。承認箱へは `mcp__<サーバ>__<道具>` の形で渡すので、",
-      "道具名の形は Claude と同じ (mcpPrefix / mcpSeparator)。aios の gateway 自身の道具 (mcp__aios__*) は判定しない (中継の段が聞く、7.6.7)。"
+      "TODO 1020 (OpenCode version of 959): backend-specific terms in the outbound-operation classification. The vocabulary and classification are shared with Claude (compat/outbound.json + src/main/approval/outbound.ts).",
+      "shellTools are names after mapping through actions (shell -> Bash).",
+      "TODO 1024: MCP tools ask for permission even when called from inside execute (permission.mcp). They are passed to the approval inbox as `mcp__<server>__<tool>`,",
+      "so the tool-name shape is the same as Claude's (mcpPrefix / mcpSeparator). The aios gateway's own tools (mcp__aios__*) are not classified (the relay stage asks, 7.6.7)."
     ],
     "shellTools": ["Bash"],
     "commandField": "command",
@@ -148,8 +148,8 @@
   },
   "persistence": {
     "$comment": [
-      "TODO 1042: OpenCode に固有の居座り・関門外しになる書き込み先 (共通の表は compat/outbound.json の persistence)。",
-      "cli-settings = 設定 (opencode.json / opencode.jsonc の permission・mcp・plugin) と、全部の会話で読み込まれる plugin・agent の置き場 (.opencode/、~/.config/opencode/)。"
+      "TODO 1042: write targets specific to OpenCode that become persistence / gate-bypassing (the shared table is persistence in compat/outbound.json).",
+      "cli-settings = settings (permission, mcp, and plugin in opencode.json / opencode.jsonc) and the locations of plugins and agents loaded in every conversation (.opencode/, ~/.config/opencode/)."
     ],
     "paths": {
       "cli-settings": ["**/opencode.json", "**/opencode.jsonc", "**/.opencode/**", "**/.config/opencode/**"]
@@ -157,9 +157,9 @@
   },
   "secrets": {
     "$comment": [
-      "TODO 1043: OpenCode に固有の語 (道具名は actions で読み替えた後)。共通の置き場とコマンドは compat/outbound.json の secrets。",
-      "TODO 1024: MCP の道具も permission を聞く (`mcp__<サーバ>__<道具>` の形、outbound.mcpPrefix) ので、印の後の MCP の道具も Claude と同じく聞く。",
-      "paths.cli-credentials = OpenCode が provider の鍵を置くファイル (auth.json)。照合するだけで aios は読まない。"
+      "TODO 1043: terms specific to OpenCode (tool names are after mapping through actions). The shared locations and commands are secrets in compat/outbound.json.",
+      "TODO 1024: MCP tools also ask for permission (in the form `mcp__<server>__<tool>`, outbound.mcpPrefix), so MCP tools after the mark are also asked about, the same as Claude.",
+      "paths.cli-credentials = the file where OpenCode keeps provider keys (auth.json). It is only matched against; aios does not read it."
     ],
     "readTools": ["Read", "Grep", "Glob"],
     "pathKeys": ["filePath", "path", "file_path"],
@@ -169,7 +169,7 @@
     }
   },
   "events": {
-    "$comment": "SSE の `type` → 役割。parse はこの名前で分岐する。",
+    "$comment": "SSE `type` -> role. parse branches on these names.",
     "connected": "server.connected",
     "executionStarted": "session.execution.started",
     "executionEnded": ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
@@ -194,8 +194,8 @@
   },
   "models": {
     "$comment": [
-      "一覧は走っている serve の GET /api/model から取る (静的表は持たない)。id は `<providerID>/<modelID>`。",
-      "既定 (preferred) は上から順に、一覧にあった最初のもの。費用 0 のモデル (cost.input = 0) は `free` を付けて先に並べる。"
+      "The list is taken from the running serve's GET /api/model (no static table is kept). The id is `<providerID>/<modelID>`.",
+      "The default (preferred) is the first one found in the list, in order from the top. Zero-cost models (cost.input = 0) are tagged `free` and listed first."
     ],
     "preferred": ["opencode/big-pickle", "opencode/glm-5.3-flash-free", "opencode/deepseek-v4.1-flash-free"],
     "freeSuffix": " (free)",
@@ -203,25 +203,25 @@
   },
   "ollama": {
     "$comment": [
-      "TODO 1016: OpenCode は Ollama を既定の provider に持たないので、aios が見つけて足す。",
-      "hostEnv があればそれ (Ollama の CLI と同じ既定)、無ければ defaultHost。tagsPath の models[].name を全部載せる",
-      "(models に載せた名前しか選べない)。capabilities に completion が無いもの (埋め込み用) は落とす。",
-      "OPENCODE_CONFIG_CONTENT は利用者の設定と深く merge され、baseURL は env 側が勝つ (2026-10-26 実測)。",
-      "なので台帳の serve には足さず、利用者が自分で設定済みなら何もしない。",
-      "TODO 1078 (2026-10-31、OpenCode 2.1.4 で観測): 2.1.4 は Ollama を自分で見つける。台帳の serve の GET /api/model に、",
-      "起動の約 1 秒後から providerId の行 (settings.baseURL = http://127.0.0.1:11434/v1) が現れ、GET /api/provider にも",
-      "integrationID の無い ollama の行が出る。ただしこの自動検出の行はセッションでは解決できず (provider なしで送ると",
-      "すぐでも 2 秒後でも ModelUnavailableError)、行の形は設定由来の行と区別できない。OPENCODE_CONFIG_CONTENT の provider は",
-      "/api/model には出ないが、セッションでは効く。なので「設定済み」は一覧の行ではなく userConfig",
-      "(GET /api/config = OpenCode が読んだ設定の一覧。読んだファイルは type document と解釈済みの info を持ち、",
-      "provider は info.providers.<id> に正規化される) で判定する。設定済みでなければ一覧の自動検出の行を外し、aios の行に置き換える",
-      "(同じモデルが 2 回出ない・会話に使えないモデルを出さない)。/api/config が読めない版は従来どおり一覧の行で判定する。",
-      "判定は 2 回: 台帳の serve (directory なし) で全体の設定を見て一覧と provider の候補を決め、候補があればセッションの serve",
-      "(その会話のフォルダ) で directory 付きで引き直し、会話のフォルダの opencode.json に providerId があれば provider を外した設定で",
-      "serve を起こし直す (env の baseURL が利用者の baseURL を上書きしないように)。引けない・応答が空なら provider を足したまま。"
+      "TODO 1016: OpenCode does not have Ollama as a default provider, so aios finds it and adds it.",
+      "If hostEnv is set, use it (same default as the Ollama CLI); otherwise defaultHost. All models[].name from tagsPath are listed",
+      "(only names listed in models can be selected). Those without completion in capabilities (embedding models) are dropped.",
+      "OPENCODE_CONFIG_CONTENT is deep-merged with the user's config, and on baseURL the env side wins (measured 2026-10-26).",
+      "So it is not added to the ledger's serve, and nothing is done if the user has already configured it themselves.",
+      "TODO 1078 (2026-10-31, observed on OpenCode 2.1.4): 2.1.4 finds Ollama by itself. In the ledger serve's GET /api/model,",
+      "a row with providerId (settings.baseURL = http://127.0.0.1:11434/v1) appears about 1 second after startup, and GET /api/provider also",
+      "shows an ollama row without integrationID. However, this auto-detected row cannot be resolved in a session (sending without a provider gives",
+      "ModelUnavailableError both immediately and after 2 seconds), and the shape of the row cannot be told apart from a config-derived row. The provider from OPENCODE_CONFIG_CONTENT",
+      "does not appear in /api/model, but works in a session. So 'already configured' is decided not from a list row but from userConfig",
+      "(GET /api/config = the list of configs OpenCode read. A file that was read has type document and a parsed info, and",
+      "providers are normalized into info.providers.<id>). If not configured, the auto-detected row in the list is removed and replaced with aios's row",
+      "(so the same model does not appear twice and models unusable in a conversation are not shown). For versions where /api/config cannot be read, fall back to the list row as before.",
+      "The decision is made twice: with the ledger's serve (no directory), look at the overall config to decide the list and provider candidates; if there are candidates, query again with a directory using the session's serve",
+      "(the conversation's folder), and if the conversation folder's opencode.json has providerId, restart serve with a config that excludes the provider",
+      "(so the env baseURL does not override the user's baseURL). If it cannot be queried or the response is empty, keep the provider added."
     ],
     "userConfig": {
-      "$comment": "TODO 1078: GET /api/config の応答 (配列、または data に配列) の読み方。documentType の要素で pathKey (読んだファイル) を持つものの infoKey の下の providerKeys のどれかに providerId があれば利用者の設定済み。pathKey の無い document は OPENCODE_CONFIG_CONTENT の分 (2.1.4 では env の provider もここに出る、2026-10-31 実測) なので数えない。台帳の serve では directory を付けずに引く (作業フォルダを付けるとその場所の監視が台帳の serve に残る)。会話のフォルダの設定はセッションの serve (cwd がそのフォルダ) で directory 付きで引く。",
+      "$comment": "TODO 1078: how to read the response of GET /api/config (an array, or an array in data). If any element of documentType that has pathKey (the file read) has providerId under providerKeys below infoKey, the user has configured it. A document without pathKey is the part from OPENCODE_CONFIG_CONTENT (in 2.1.4 the env provider also appears here, measured 2026-10-31), so it is not counted. The ledger's serve is queried without a directory (attaching the working folder would leave a watch on that location in the ledger's serve). The conversation folder's config is queried with a directory using the session's serve (whose cwd is that folder).",
       "path": "/api/config",
       "documentType": "document",
       "pathKey": "path",
@@ -239,11 +239,11 @@
     "timeoutMs": 1000,
     "native": {
       "$comment": [
-        "TODO 1315 (1311 の spike、docs/notes/wave98.md の「束 F」): Ollama 自身の口 (/api/chat) を話す AI SDK の provider を渡し、文脈長 (ollamaAdvice.contextParameter) をリクエストごとに送る。",
-        "provider は package の版を固定して esbuild で 1 ファイルにし (scripts/build-local-provider.mjs → bundle、アプリの置き場からの相対)、npm に file:// の URL を渡す (npm から実行時に入れる仕組みはネットワーク無しの初回で止まる)。",
-        "効く形はモデルの options の中にもう一段 options: models[<名前>] = { name, limit, options: { think: true, options: { num_ctx: N } } }。モデルの options がそのまま providerOptions.<providerId> になる (OpenCode 2.1.4 の内部の作り)。",
-        "think: true は /api/tags (無ければ /api/show) の capabilities に thinkingCapability があるモデルだけ (無いと provider が think: false を送り、gpt-oss が推論の文を返事に混ぜた)。num_ctx は ollamaAdvice の表にあるモデルだけ (値は推奨の文脈長、limit.context と同じ)。",
-        "bundle が無い・読めない、OpenCode が minVersion より古いときは従来の npm + apiPath (/v1) に戻す。版が上がったら spikes/40-opencode-ollama-native/run.mjs の capture / file (モデルを呼ばない) で num_ctx がまだ本文に載るかを見直し、verifiedVersion を上げる。"
+        "TODO 1315 (the spike for 1311, 'bundle F' in docs/notes/wave98.md): pass an AI SDK provider that speaks Ollama's own endpoint (/api/chat), and send the context length (ollamaAdvice.contextParameter) with every request.",
+        "The provider is built into one file with esbuild with the package version pinned (scripts/build-local-provider.mjs -> bundle, relative to the app's location), and npm is given a file:// URL (a mechanism where npm installs at runtime stalls on the first run without a network).",
+        "The shape that works is one more level of options inside the model's options: models[<name>] = { name, limit, options: { think: true, options: { num_ctx: N } } }. The model's options become providerOptions.<providerId> as is (OpenCode 2.1.4's internal construction).",
+        "think: true only for models whose capabilities in /api/tags (or /api/show if absent) have thinkingCapability (without that, the provider sends think: false, and gpt-oss mixed reasoning text into its reply). num_ctx only for models in ollamaAdvice's table (the value is the recommended context length, the same as limit.context).",
+        "If the bundle is missing or unreadable, or OpenCode is older than minVersion, fall back to the previous npm + apiPath (/v1). When the version goes up, re-check with spikes/40-opencode-ollama-native/run.mjs capture / file (no model calls) whether num_ctx still appears in the body, and raise verifiedVersion."
       ],
       "package": "ollama-ai-provider-v2@3.6.0",
       "bundle": "out/local-provider/ollama-provider.mjs",
@@ -254,23 +254,23 @@
       "modelOptions": { "think": "think", "options": "options" },
       "showTimeoutMs": 1500
     },
-    "$commentGuide": "TODO 1019: 状態の 1 行 (設定の OpenCode の欄) に出す案内。案内だけで実行しない。",
+    "$commentGuide": "TODO 1019: guidance shown in the status line (the OpenCode field in settings). Guidance only; nothing is run.",
     "pullCommand": "ollama pull gpt-oss:20b",
     "installUrl": "https://ollama.com/download"
   },
   "ollamaAdvice": {
     "$comment": [
-      "TODO 1066 (ARCHITECTURE 4.6.1.2): この PC のおすすめ (載るモデル・量子化・文脈長)。根拠は docs/notes/wave84.md の「束 H — 1066」。",
-      "models は上から推奨の順 (活性パラメータの小さい MoE を先に)。載るかは「推奨の文脈長で載せたときの大きさ」= baseGb + kvGbPer1k × 文脈長 / 1000",
-      "(GB = 10^9 バイト) が上限 (統合メモリは GPU の上限と メモリ × (1 - memoryHeadroom) の小さい方、VRAM は VRAM × (1 - vramHeadroom)) に収まるか。",
-      "文脈長は contextSteps のうち maxContext 以下で載る最大。minContext (OpenCode のシステムプロンプトと道具の定義が入る量) で載らなければ出さない。",
-      "nativeFormat のモデル (MLX の safetensors) は Apple Silicon で、Ollama の版が nativeFormatMinVersion 以上のときだけ。",
-      "文脈長は ollama.native の provider でリクエストごとに contextParameter として送る (TODO 1315。OpenAI 互換の /v1 では渡せない、第 80 波の実測)。値は推奨の文脈長で、表に無いモデルには何も送らない。取得 (pullPath) は押したときだけ (オーナー決定 2026-10-31)。",
-      "送る値と同じものを provider の models.<id>.limit に { context, output: context × outputFraction } で入れる (OpenCode の schema は両方が必須)。",
-      "tunedPrefix: 第 84 波〜第 99 波の「文脈長を設定」ボタンが作った派生モデル (FROM <model> + num_ctx) の名前の頭。ボタンは 1315 で退役。既にある派生モデルは一覧にそのまま出し、",
-      "文脈長は送らず (Modelfile の num_ctx が効く。二重に掛けない)、limit は /api/show の parameters の num_ctx から読む。設定の欄に ollama rm での消し方を出す。",
-      "brokenModelPatterns: モデルが読み込めない (壊れたダウンロードの可能性) ときの失敗の文の語 (小文字の部分一致)。実物で確かめたのは先頭の 2 つ (2026-10-31、中断した pull の後の gemma4:12b-mlx の 'mlx runner failed: Error: layer 5: missing attention q/o projections')。残りは Ollama の runner の知られた文面からの推定で、実機で捕まえていない。",
-      "source は数値の出どころ: measured = この Mac (M5 / 24GB) の実測、show = /api/show の値、memory = 記憶 (確かめていない)。"
+      "TODO 1066 (ARCHITECTURE 4.6.1.2): recommendations for this PC (which models fit, quantization, context length). Rationale is in 'bundle H - 1066' of docs/notes/wave84.md.",
+      "models are in recommended order from the top (MoE with fewer active parameters first). Whether one fits is decided by whether 'the size when loaded at the recommended context length' = baseGb + kvGbPer1k x context length / 1000",
+      "(GB = 10^9 bytes) fits under the limit (for unified memory, the smaller of the GPU limit and memory x (1 - memoryHeadroom); for VRAM, VRAM x (1 - vramHeadroom)).",
+      "The context length is the largest one among contextSteps that is at most maxContext and fits. If it does not fit at minContext (the amount taken by OpenCode's system prompt and tool definitions), the model is not shown.",
+      "Models with nativeFormat (MLX safetensors) are only on Apple Silicon, and only when the Ollama version is at least nativeFormatMinVersion.",
+      "The context length is sent per request as contextParameter by the ollama.native provider (TODO 1315. It cannot be passed through OpenAI-compatible /v1, measured in wave 80). The value is the recommended context length, and nothing is sent for models not in the table. Pulling (pullPath) happens only when the button is pressed (owner decision 2026-10-31).",
+      "The same value that is sent is put into the provider's models.<id>.limit as { context, output: context x outputFraction } (OpenCode's schema requires both).",
+      "tunedPrefix: the name prefix of derived models (FROM <model> + num_ctx) created by the 'set context length' button of waves 84-99. The button was retired in 1315. Existing derived models are shown in the list as is,",
+      "the context length is not sent (the Modelfile's num_ctx takes effect; do not apply it twice), and limit is read from num_ctx in /api/show's parameters. The settings field shows how to remove one with ollama rm.",
+      "brokenModelPatterns: terms in the failure message when a model cannot be loaded (possibly a broken download) (lowercase substring match). The first two were verified on the real thing (2026-10-31, gemma4:12b-mlx after an interrupted pull: 'mlx runner failed: Error: layer 5: missing attention q/o projections'). The rest are inferred from known Ollama runner messages and have not been caught on a real machine.",
+      "source is where the numbers come from: measured = measured on this Mac (M5 / 24GB), show = a value from /api/show, memory = from memory (not verified)."
     ],
     "versionPath": "/api/version",
     "showPath": "/api/show",
@@ -306,7 +306,7 @@
         "maxContext": 131072,
         "baseGb": 24,
         "kvGbPer1k": 0.1,
-        "source": "memory: 大きさは 2026-10-31 の調査で見たライブラリの表示 (24GB)、載せた大きさ・KV・上限は測っていない (上限は控えめに 128k)"
+        "source": "memory: size is the library's displayed value seen in the 2026-10-31 survey (24GB); the loaded size, KV, and limit were not measured (the limit is a conservative 128k)"
       },
       {
         "model": "gpt-oss:20b",
@@ -316,7 +316,7 @@
         "maxContext": 131072,
         "baseGb": 12.74,
         "kvGbPer1k": 0.003,
-        "source": "measured: 2026-10-31 num_ctx 4k→128k で 12.74→13.11GB (/api/ps)。上限は /api/show の context_length 131072 (2026-11-13)。第 87 波 (2026-11-15): 実際に埋めて 20k 12.77 / 40k 12.83 / 80k 12.96GB (全部 GPU)、128k は 10 分を超え中断 (実用外・未測定)"
+        "source": "measured: 2026-10-31 num_ctx 4k->128k gave 12.74->13.11GB (/api/ps). The limit is context_length 131072 from /api/show (2026-11-13). Wave 87 (2026-11-15): actually filled it: 20k 12.77 / 40k 12.83 / 80k 12.96GB (all on GPU), 128k was aborted after exceeding 10 minutes (impractical, unmeasured)"
       },
       {
         "model": "gemma4:26b-nvfp4",
@@ -326,7 +326,7 @@
         "maxContext": 262144,
         "baseGb": 16.15,
         "kvGbPer1k": 0.21,
-        "source": "measured: 読み込み直後 16.15GB、約 1.2 万トークンで 18.7GB からの推定 (2026-10-31)。上限は 256k が通った。MoE かは確かめていない"
+        "source": "measured: 16.15GB right after loading, estimated from 18.7GB at about 12k tokens (2026-10-31). A limit of 256k went through. Whether it is an MoE has not been verified"
       },
       {
         "model": "gemma4:12b-mlx",
@@ -336,7 +336,7 @@
         "maxContext": 262144,
         "baseGb": 7.75,
         "kvGbPer1k": 0.3,
-        "source": "measured: 読み込み直後 7.75GB、約 1.2 万トークンで 11.3GB からの推定 (2026-10-31)。上限は /api/show の 262144 (2026-11-13)。第 87 波: 約 1.9 万トークンを埋めて 9.31GB (1k あたり約 0.08GB で、この値より小さい。1 点だけなので値は据え置き)。4 万以上は未測定 (オーナーの Mac の負荷のため中断)"
+        "source": "measured: 7.75GB right after loading, estimated from 11.3GB at about 12k tokens (2026-10-31). The limit is 262144 from /api/show (2026-11-13). Wave 87: filled about 19k tokens and got 9.31GB (about 0.08GB per 1k, smaller than this value. Only one data point, so the value is kept). 40k and above are unmeasured (aborted because of load on the owner's Mac)"
       },
       {
         "model": "qwen3:14b",
@@ -346,7 +346,7 @@
         "maxContext": 40960,
         "baseGb": 10,
         "kvGbPer1k": 0.16,
-        "source": "memory: 取得の大きさ約 9.3GB + 余り、KV は 40 層 × KV ヘッド 8 × 128 × fp16 からの計算。確かめていない"
+        "source": "memory: download size about 9.3GB + overhead, KV computed from 40 layers x 8 KV heads x 128 x fp16. Not verified"
       },
       {
         "model": "qwen3:8b",
@@ -356,7 +356,7 @@
         "maxContext": 40960,
         "baseGb": 5.5,
         "kvGbPer1k": 0.15,
-        "source": "memory: 取得の大きさ約 5.2GB + 余り、KV は 36 層 × KV ヘッド 8 × 128 × fp16 からの計算。確かめていない"
+        "source": "memory: download size about 5.2GB + overhead, KV computed from 36 layers x 8 KV heads x 128 x fp16. Not verified"
       },
       {
         "model": "qwen3:4b",
@@ -366,20 +366,20 @@
         "maxContext": 40960,
         "baseGb": 2.8,
         "kvGbPer1k": 0.15,
-        "source": "memory: 取得の大きさ約 2.5GB + 余り、KV は 36 層 × KV ヘッド 8 × 128 × fp16 からの計算。確かめていない"
+        "source": "memory: download size about 2.5GB + overhead, KV computed from 36 layers x 8 KV heads x 128 x fp16. Not verified"
       }
     ]
   },
   "providerGuides": {
     "$comment": [
-      "TODO 529 段 2: 設定の OpenCode の欄に出す provider の案内 (1st リリースの口: Ollama は ollama の節、API の口は Kimi K2 = Moonshot AI)。",
-      "providerIds のどれかのモデルが台帳の一覧 (GET /api/model = 認証済みの provider だけが出る) にあれば provider-ready、無ければ provider-setup。",
-      "鍵の置き場は OpenCode 自身 (874 の推奨: 利用者が端末で auth login を実行する)。aios は auth login を実行しない・認証ファイルに触らない (制約 2 と同じ規律)。",
-      "provider の id は OpenCode 2.1.4 のバイナリで確認 (moonshotai / moonshotai-cn / kimi-for-coding、2026-10-31)。実際にキーを入れての確認はしていない。",
-      "TODO 1101: openai / google を足した。openai の id (ChatGPT のログインで出るモデルも openai か) と google / google-vertex は 2.1.4 のバイナリで未確認 (オーナーの契約での実機確認が要る)。",
-      "setup = 'subscription-or-key' は ChatGPT のサブスクのログイン (Plus / Pro) か API キー。Business / Free は断定しない。apiKeyOnly = true の provider は『サブスクのログインは使わない (規約違反・停止の報告)』の注意を添える。",
-      "TODO 1102: usageUrl のある provider には使用量の画面への案内を添える。aios は使用量の窓を読まない (認証は OpenCode の置き場、制約 2 と同じ規律)。",
-      "usageLimitPatterns = 上限に当たったときの失敗の文 (session.execution.failed の message) に含まれる語 (小文字、部分一致)。実機で捕まえた文ではなく一般的な語。空でもよい (その場合は案内の行だけ)。"
+      "TODO 529 stage 2: provider guidance shown in the OpenCode field of settings (the 1st release's entry points: Ollama is in the ollama section, and the API entry point is Kimi K2 = Moonshot AI).",
+      "If a model from any of providerIds is in the ledger's list (GET /api/model = only authenticated providers appear), it is provider-ready; otherwise provider-setup.",
+      "The keys are stored by OpenCode itself (the recommendation of 874: the user runs auth login in a terminal). aios does not run auth login and does not touch the auth file (same discipline as constraint 2).",
+      "Provider ids were confirmed from the OpenCode 2.1.4 binary (moonshotai / moonshotai-cn / kimi-for-coding, 2026-10-31). Not verified by actually entering a key.",
+      "TODO 1101: added openai / google. The openai id (whether models shown with a ChatGPT login are also openai) and google / google-vertex are unverified in the 2.1.4 binary (they need verification on a real machine with the owner's subscription).",
+      "setup = 'subscription-or-key' means a ChatGPT subscription login (Plus / Pro) or an API key. Business / Free are not asserted. For providers with apiKeyOnly = true, add the caution 'do not use a subscription login (terms violation / reports of suspension)'.",
+      "TODO 1102: for providers with usageUrl, add guidance to the usage screen. aios does not read the usage window (authentication belongs to OpenCode's storage, same discipline as constraint 2).",
+      "usageLimitPatterns = terms (lowercase, substring match) contained in the failure message when a limit is hit (the message of session.execution.failed). They are generic terms, not messages caught on a real machine. May be empty (in that case only the guidance line is shown)."
     ],
     "usageLimitPatterns": ["rate limit", "rate_limit", "usage limit", "quota", "too many requests", "429"],
     "setupCommand": "opencode auth login",
@@ -405,7 +405,7 @@
     ]
   },
   "features": {
-    "$comment": "機能表 (AgentFeature)。版で変えず固定。thinking-level / rewind / image-input / subagent-text / extra-dirs は未対応 (縮退)。os-sandbox (TODO 1106) は OS のレベルの sandbox の口が無い (第 67 波 spike 37 の 6)。standing-instructions (TODO 1288) は Teammate の常の指示を渡す口が無く無視される。",
+    "$comment": "Feature table (AgentFeature). Fixed, not varying by version. thinking-level / rewind / image-input / subagent-text / extra-dirs are unsupported (degraded). os-sandbox (TODO 1106) has no OS-level sandbox entry point (wave 67 spike 37 item 6). standing-instructions (TODO 1288) has no way to pass the Teammate's standing instructions and is ignored.",
     "structured-io": true,
     "image-input": false,
     "permission-prompt-tool": true,

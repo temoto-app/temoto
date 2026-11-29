@@ -322,10 +322,10 @@ export class IndexStore {
         name = excluded.name, kind = excluded.kind, ext = excluded.ext,
         size = excluded.size, mtime_ms = excluded.mtime_ms,
         updated_at = excluded.updated_at, seen_at = excluded.seen_at,
-        -- 版が変わったものだけ本文を取り直す (6.2 の Deduplicate 段)。
-        -- 読み取りの失敗 (failed: 開けない・読めない・親の realpath の失敗) は一時的なことがあるので、
-        -- 走査・監視が行を書き直したとき (深い走査・監視の差分) に取り直す (TODO 921)。
-        -- 増分走査は変わらない行を書かないので、取り直しの間隔は深い走査 (既定 7 日) で縛られる。
+        -- Re-fetch the body only for those whose version changed (the Deduplicate stage of 6.2).
+        -- A read failure (failed: cannot open, cannot read, or the parent's realpath failed) may be temporary, so
+        -- it is re-fetched when a scan or watch rewrites the row (deep scan / watch diff) (TODO 921).
+        -- An incremental scan does not write unchanged rows, so the re-fetch interval is bounded by the deep scan (default 7 days).
         index_state = CASE
           WHEN documents.version = excluded.version AND documents.index_state <> 'failed'
             THEN documents.index_state
@@ -435,8 +435,8 @@ export class IndexStore {
         name = excluded.name, name_folded = excluded.name_folded, uri = excluded.uri,
         updated_at = excluded.updated_at, exposure = excluded.exposure,
         metadata = excluded.metadata, seen_at = excluded.seen_at,
-        -- 一時的な失敗 (本文を聞く逆向きの RPC が 1 回落ちた等) は、行が書き直されたときに取り直す。
-        -- fs と同じ扱い (TODO 921 / 1136)。
+        -- A temporary failure (e.g. the reverse RPC asking for the body failed once) is re-fetched when the row is rewritten.
+        -- Handled the same as fs (TODO 921 / 1136).
         index_state = CASE
           WHEN documents.version = excluded.version AND documents.index_state <> 'failed'
             THEN documents.index_state

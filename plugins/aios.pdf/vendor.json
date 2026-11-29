@@ -1,5 +1,5 @@
 {
-  "$comment": "scripts/build-plugins.mjs が out/plugins/aios.pdf/ に写す pdf.js の同梱物 (TODO 405)。from は node_modules から、to は出力先からの相対。worker は viewer が blob の module worker から import する。cmaps は字形を埋め込まない日本語などの PDF、standard_fonts は埋め込まない標準 14 書体、wasm は JPEG 2000 / JBIG2 の復号 (wasm が使えなければ同じ場所の *_nowasm_fallback.js)。qcms (ICC) は useWorkerFetch が真のときしか使われないので入れない。",
+  "$comment": "The pdf.js files that scripts/build-plugins.mjs copies into out/plugins/aios.pdf/ (TODO 405). `from` is relative to node_modules and `to` is relative to the output directory. The worker is imported by the viewer from a blob module worker. cmaps are for PDFs that do not embed glyphs (Japanese and similar), standard_fonts are the 14 standard typefaces that are not embedded, and wasm is the JPEG 2000 / JBIG2 decoder (if wasm is unavailable, the *_nowasm_fallback.js in the same place). qcms (ICC) is only used when useWorkerFetch is true, so it is not included.",
   "copy": [
     { "from": "pdfjs-dist/build/pdf.worker.min.mjs", "to": "vendor/pdf.worker.min.mjs" },
     { "from": "pdfjs-dist/cmaps", "to": "vendor/cmaps" },

@@ -1,14 +1,14 @@
 {
   "$comment": [
-    "IMPLEMENTATION_BRIEF 3 章の制約 6 / ARCHITECTURE.md 4.6.1 を lint で強制する定義。",
-    "CLI 固有の語は Adapter (src/main/session/adapter/) と本ディレクトリ (compat/) の",
-    "外に出さない。これにより AgentAdapter のインターフェースがバックエンド固有の",
-    "語彙を漏らしていないことを機械的に検査できる。",
-    "Phase 2 で許可範囲を src/main/session/ から src/main/session/adapter/ に狭めた:",
-    "SessionManager と ThreadStore も検査対象にするため (制約 6 の「CLI に触れるコードは",
-    "Adapter 1 モジュールに閉じる」を字義どおりに検査できる)。",
-    "この JSON 自体が compat/ にあるため、用語をここに literal で書いてよい。",
-    "lint 本体 (scripts/lint-forbidden-terms.mjs) は用語を literal で持たない。"
+    "A definition that enforces, via lint, constraint 6 of IMPLEMENTATION_BRIEF chapter 3 / ARCHITECTURE.md 4.6.1.",
+    "CLI-specific terms must not appear outside the Adapter (src/main/session/adapter/) and this directory (compat/).",
+    "This makes it possible to check mechanically that the AgentAdapter interface does not leak",
+    "backend-specific vocabulary.",
+    "In Phase 2 the allowed scope was narrowed from src/main/session/ to src/main/session/adapter/:",
+    "so that SessionManager and ThreadStore are also checked (this lets constraint 6, 'code that touches the CLI",
+    "is confined to the single Adapter module', be checked literally).",
+    "Since this JSON itself lives in compat/, the terms may be written here literally.",
+    "The lint itself (scripts/lint-forbidden-terms.mjs) does not hold the terms literally."
   ],
   "terms": [
     "claude",

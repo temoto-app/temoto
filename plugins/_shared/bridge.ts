@@ -375,6 +375,11 @@ export interface ViewerBridge {
   /** The host's "open the symbol list" (TODO 468, the heading button). Only messages addressed to the displayed file arrive. */
   onOpenSymbols(handler: () => void): void
   /**
+   * The host's "open the in-document search" (TODO 1354): Cmd+F pressed while focus was inside a nested document of this viewer, where no
+   * keydown of the viewer sees it. Only messages addressed to the displayed file arrive.
+   */
+  onFind(handler: () => void): void
+  /**
    * Tells the host whether the displayed file has a symbol list (TODO 468). The host shows or hides the heading button.
    * The symbols themselves are not sent.
    */
@@ -495,6 +500,7 @@ export function connect(pluginId: string): ViewerBridge {
   let recenterHandler: ((event: ViewerRecenterEvent) => void) | null = null
   /** The host's "open the symbol list" (TODO 468). */
   let openSymbolsHandler: (() => void) | null = null
+  let findHandler: (() => void) | null = null
   /** The host's "go to declaration / list assignments and uses" (TODO 692). */
   let codeNavHandler: ((action: CodeNavAction) => void) | null = null
   /** Context-menu probe (TODO 692). */
@@ -603,6 +609,11 @@ export function connect(pluginId: string): ViewerBridge {
     // Open the symbol list (TODO 468). Only for the displayed file.
     if (message.type === 'open-symbols') {
       if (typeof message.uri === 'string' && message.uri === last?.uri) openSymbolsHandler?.()
+      return
+    }
+    // Open the in-document search (TODO 1354). Only for the displayed file.
+    if (message.type === 'find') {
+      if (typeof message.uri === 'string' && message.uri === last?.uri) findHandler?.()
       return
     }
     // The context menu's "go to declaration / list assignments and uses" (TODO 692). Only for the displayed file.
@@ -800,6 +811,9 @@ export function connect(pluginId: string): ViewerBridge {
     },
     onOpenSymbols(next) {
       openSymbolsHandler = next
+    },
+    onFind(next) {
+      findHandler = next
     },
     reportSymbols(uri, available) {
       send({ type: 'symbols', uri, available })

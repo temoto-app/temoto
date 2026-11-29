@@ -1,9 +1,9 @@
 {
   "$comment": [
-    "TODO 998: Vision (VNClassifyImageRequest) の分類ラベル → aios の共通の語彙 (vocabulary.json) の語。spike 39 の版。",
-    "map の値は語の配列。先頭がそのラベル自身の訳、2 つ目以降は畳む先 (例 beagle → ビーグル, 犬)。空の配列は「入れない」(抽象的すぎて雑音になるラベル)。",
-    "Windows の段 (TODO 899) は同じ形の表をもう 1 つ足し、語の側 (vocabulary.json) は共有する。",
-    "直したら version を上げる (vocabulary.json と同じく索引し直しの印になる)。"
+    "TODO 998: Vision (VNClassifyImageRequest) classification label -> term in aios's shared vocabulary (vocabulary.json). The spike 39 version.",
+    "A map value is an array of terms. The first is the translation of the label itself, and the second and later are the terms it folds into (e.g. beagle -> the Japanese word for 'beagle', the Japanese word for 'dog'). An empty array means 'do not include' (labels too abstract and just noise).",
+    "The Windows stage (TODO 899) will add one more table of the same shape, and the term side (vocabulary.json) is shared.",
+    "Raise version when changing this (like vocabulary.json, it is the marker for re-indexing)."
   ],
   "version": 1,
   "backend": "apple-vision-classify",

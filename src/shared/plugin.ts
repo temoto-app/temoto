@@ -808,6 +808,12 @@ export type ViewerHostMessage =
    */
   | { readonly type: 'open-symbols'; readonly uri: string }
   /**
+   * Open the viewer's own in-document search (TODO 1354). Cmd+F (Ctrl+F off mac) pressed while focus was inside a nested document of the viewer
+   * (the `aios.html` Preview frame, which runs no script) reaches no keydown of the viewer, so main catches it (`viewer-find-key.ts`) and the host
+   * forwards it here. As with `open-symbols`, `uri` is discarded if it differs from what the viewer is displaying. A one-shot instruction.
+   */
+  | { readonly type: 'find'; readonly uri: string }
+  /**
    * The right-click menu's "Go to declaration" / "List assignments and uses" (TODO 692). The host shows these two only when the viewer reported `codeNav: true`
    * with `context-menu`, and sends this when one is chosen. `uri` is discarded if it differs from what the viewer is displaying.
    * The target is the name at the right-clicked position (which the viewer remembers). A one-shot instruction.

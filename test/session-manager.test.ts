@@ -1135,10 +1135,44 @@ describe('SessionManager - desktop notifications (item 72)', () => {
     expect(notifyCalls[0]).toEqual({ kind: 'approval', threadId: id, threadTitle: title })
   })
 
-  it('does not notify when an approval is queued on the shown thread', async () => {
+  it('notifies when an approval is queued on the shown thread too (TODO 1353)', async () => {
     const { id, session } = await startedStrict()
+    const title = summaries.find((s) => s.thread.id === id)?.thread.title
     manager.openThread(id, 1)
     void manager.handleGatewayRequest({
+      sessionId: session.sessionId,
+      kind: 'approve',
+      payload: { toolName: 'Write', toolUseId: 't1', input: { file_path: '/tmp/x' } }
+    })
+    await vi.waitFor(() => expect(notifyCalls).toHaveLength(1))
+    expect(notifyCalls[0]).toEqual({ kind: 'approval', threadId: id, threadTitle: title })
+  })
+
+  it('notifies once per approval when they queue one after another on the shown thread, and not again when one resolves', async () => {
+    const { id, session } = await startedStrict()
+    manager.openThread(id, 1)
+    for (const n of [1, 2]) {
+      void manager.handleGatewayRequest({
+        sessionId: session.sessionId,
+        kind: 'approve',
+        payload: { toolName: 'Write', toolUseId: `t${n}`, input: { file_path: `/tmp/x${n}` } }
+      })
+      await vi.waitFor(() => expect(notifyCalls).toHaveLength(n))
+    }
+    // Resolving one re-sends the list, which is not a new approval.
+    const first = manager.listApprovals()[0]
+    if (first !== undefined) manager.decideApproval(first.id, { kind: 'allow' })
+    await settle()
+    expect(notifyCalls).toHaveLength(2)
+  })
+
+  it('does not notify for an approval that is auto-allowed (no frame is shown)', async () => {
+    const thread = await manager.createThread({})
+    await manager.send(thread.id, { text: 'hi' })
+    const session = adapter.sessions.at(-1)
+    if (session === undefined) throw new Error('no session')
+    manager.openThread(thread.id, 1)
+    await manager.handleGatewayRequest({
       sessionId: session.sessionId,
       kind: 'approve',
       payload: { toolName: 'Write', toolUseId: 't1', input: { file_path: '/tmp/x' } }

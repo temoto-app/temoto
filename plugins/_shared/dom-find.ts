@@ -11,8 +11,25 @@
  * - The input field is an ASCII-input target (Latin letters can be typed even if the IME is still in Japanese mode).
  */
 import { ASCII_INPUT_ATTRIBUTE } from '@shared/ascii-input.js'
-import { createDomHits, type DomHits } from './dom-highlight.js'
+import { createDomHits } from './dom-highlight.js'
+import type { HitStep } from './hit-nav.js'
 import { vt } from './i18n.js'
+
+/**
+ * What the find box drives (TODO 1354). The default is `createDomHits` over the body's DOM; the `aios.html` Preview, whose document lives in a
+ * nested script-less frame the viewer cannot reach, passes its own engine that redraws the frame with the matches marked.
+ */
+export interface FindEngine {
+  /** Applies the query (null / empty clears). Same options as `DomHits.apply`. */
+  apply(
+    query: string | null,
+    options?: { readonly literal?: boolean; readonly keepIndex?: number; readonly scroll?: boolean }
+  ): void
+  step(step: HitStep): void
+  /** The number of matches and the current match (1-based, 0 if none). */
+  position(): { readonly index: number; readonly count: number }
+  destroy(): void
+}
 
 export interface DomFindOptions {
   /** The element that holds the box and the hits (a vertical flex with position: relative). */
@@ -21,6 +38,8 @@ export interface DomFindOptions {
   readonly target: () => HTMLElement | null
   /** Called after the box is closed and the highlight removed (so a viewer that has a different highlight on the same body, such as the host's query highlight, can restore it. TODO 1110). */
   readonly onClose?: () => void
+  /** Builds the engine for a target (TODO 1354). Omitted = highlight the target's DOM (`createDomHits`, no floating box). */
+  readonly engine?: (target: HTMLElement, host: HTMLElement) => FindEngine
 }
 
 export interface DomFind {
@@ -53,7 +72,7 @@ export function createDomFind(options: DomFindOptions): DomFind {
   const doc = host.ownerDocument
   let opened = false
   let query = ''
-  let hits: DomHits | null = null
+  let hits: FindEngine | null = null
   let hitsBody: HTMLElement | null = null
   // Whether the input field had focus. So refresh can restore focus lost when the box was detached by a redraw (a blur after detaching is not counted).
   let focused = false
@@ -126,7 +145,7 @@ export function createDomFind(options: DomFindOptions): DomFind {
     if (hits === null || hitsBody !== body) {
       dropHits()
       // The only navigation UI is the find box's own (no floating box).
-      hits = createDomHits(body, host, { nav: false })
+      hits = options.engine?.(body, host) ?? createDomHits(body, host, { nav: false })
       hitsBody = body
     }
     hits.apply(query, {

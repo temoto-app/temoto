@@ -29,28 +29,28 @@ for arg in "$@"; do
     --refresh) refresh=1 ;;
     --no-build) build=0 ;;
     --no-agent) agent=0 ;;
-    *) echo "不明な引数: $arg" >&2; exit 2 ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
 if pgrep -f "user-data-dir=$data" >/dev/null 2>&1; then
-  [ "$refresh" = 1 ] && { echo "複製 ($data) を使う aios が動いている。先に終了する。" >&2; exit 1; }
-  echo "複製 ($data) は既に使われている。窓が増えるだけになる。" >&2
+  [ "$refresh" = 1 ] && { echo "An aios using the copy ($data) is running. Quit it first." >&2; exit 1; }
+  echo "The copy ($data) is already in use. This will only open another window." >&2
 fi
 
 if [ "$refresh" = 1 ] && [ -e "$data" ]; then rm -rf "$data"; fi
 if [ ! -e "$data" ]; then
-  [ -d "$real" ] || { echo "実物の userData が無い: $real" >&2; exit 1; }
-  echo "複製を作る: $real -> $data"
+  [ -d "$real" ] || { echo "the real userData does not exist: $real" >&2; exit 1; }
+  echo "creating the copy: $real -> $data"
   cp -Rc "$real" "$data" 2>/dev/null || cp -R "$real" "$data"
   rm -f "$data/SingletonLock" "$data/SingletonCookie" "$data/SingletonSocket" "$data/DevToolsActivePort"
 fi
 
 cd "$root"
 if [ "$build" = 1 ]; then npm run build; fi
-[ -f out/main/index.js ] || { echo "ビルド成果物が無い。--no-build を外す。" >&2; exit 1; }
+[ -f out/main/index.js ] || { echo "no build output. Drop --no-build." >&2; exit 1; }
 
-echo "起動: $root (userData=$data)"
+echo "starting: $root (userData=$data)"
 if [ "$agent" = 0 ]; then
   exec env -u ELECTRON_RUN_AS_NODE AIOS_DISABLE_AGENT=1 ./node_modules/.bin/electron . --user-data-dir="$data"
 fi

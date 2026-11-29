@@ -56,6 +56,7 @@ import { runConversationBackfill } from './index/conversation-backfill.js'
 import { ThemeController } from './theme.js'
 import { LocaleController } from './locale.js'
 import { FsAccess } from './fs/access.js'
+import { TccDeferralGate } from './fs/tcc-deferral.js'
 import { GitStatusReader } from './git/status.js'
 import { createEditorLaunchers } from './editor/launcher.js'
 import { EditorPreference } from './editor/preference.js'
@@ -101,6 +102,7 @@ import type { ApprovalItem, ViewerCommand } from '@shared/thread.js'
 import { widenPathForGuiLaunch } from './path-env.js'
 import { openExternalChecked } from './open-external.js'
 import { navFromAppCommand, navFromSwipe, type ViewerNavCommand } from './navigation-gesture.js'
+import { shouldForwardViewerFind } from './viewer-find-key.js'
 import { installMenus, type InstalledMenus } from './menu.js'
 import { dispatchMenuCommand } from './menu-model.js'
 import { OpenFileBatcher, OpenRequests, createThreadFromDrop, kindOfPath } from './drop.js'
@@ -109,7 +111,7 @@ import { AppUrlInbox, openFromAppUrl } from './app-url.js'
 import { GlobalHotkey, applyHotkeys, retryHotkeys } from './global-hotkey.js'
 import { keyPlatformOfProcess } from './keybindings.js'
 import { effectiveKeybinding, type KeybindingOverrides } from '@shared/keybindings.js'
-import type { OpenRequest } from '@shared/ipc.js'
+import type { MenuCommand, OpenRequest } from '@shared/ipc.js'
 import { DEFAULT_WINDOW_LAYOUT, type LayoutChecks } from '@shared/window-layout.js'
 import { pathToUri } from '../common/uri.js'
 import {
@@ -132,7 +134,7 @@ import {
   type RestoreEntry,
   type WindowBounds
 } from './windows.js'
-import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, type StoredWindowState } from '../common/settings-keys.js'
+import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, FS_TCC_DEFER_UNTIL, type StoredWindowState } from '../common/settings-keys.js'
 import { log, errorFields } from '../common/logger.js'
 import { startFileLogging, closeLogFile } from './log-file.js'
 import { shutdownWithin } from './shutdown.js'
@@ -1208,6 +1210,13 @@ function createWindow(
   }
   window.on('swipe', (_event, direction) => sendNav(navFromSwipe(direction)))
   window.on('app-command', (_event, command) => sendNav(navFromAppCommand(command)))
+  // TODO 1354: Cmd+F inside the `aios.html` Preview frame (a script-less nested document) reaches no keydown; hand it to the viewer's own search.
+  const mac = isMac()
+  window.webContents.on('before-input-event', (event, input) => {
+    if (!shouldForwardViewerFind(input, mac, () => window.webContents.focusedFrame)) return
+    event.preventDefault()
+    if (!window.isDestroyed()) window.webContents.send(IpcEvent.menuCommand, 'viewerFind' satisfies MenuCommand)
+  })
 
   // New-window requests (`target="_blank"` etc.) are always refused, and only `http:` / `https:` / `mailto:` are
   // handed to the external browser (5.1 "external links"). The decision is the same pure function as the IPC path,
@@ -1372,6 +1381,8 @@ async function bootstrap(): Promise<void> {
   // Resolving `system` is nativeTheme's job; if the OS changes, it is pushed to the renderer.
   const settings = new AppSettingsStore(opened.db)
   windowSettings = settings
+  // TODO 1352: the protected-folder deferral as seen by the backend's launch scope. main only reads the index-owned deadline (one key).
+  const tccDeferral = new TccDeferralGate({ home: access.homePath, readUntil: () => settings.readTyped(FS_TCC_DEFER_UNTIL) })
   const theme = new ThemeController({
     settings,
     native: nativeTheme,
@@ -1775,6 +1786,7 @@ async function bootstrap(): Promise<void> {
     // Registry (4.6.1). The first is the default. In TODO 529 the second (a server-type backend) is lined up after it.
     adapters: [adapter, ...createSecondaryAdapters({ appPath: app.getAppPath() })],
     fs: access,
+    tccDeferral,
     index,
     gateway,
     pluginTools,
@@ -1824,7 +1836,9 @@ async function bootstrap(): Promise<void> {
     // Unread decision (TODO 71): even if displayed, when the app is in the background it is "not visible".
     isViewFocused: (viewId) =>
       windows.list().some((window) => window.webContents.id === viewId && window.isFocused()),
-    // Desktop notifications (item 72). SessionManager calls this only when the thread is not being displayed (already narrowed by isSeen).
+    // Desktop notifications (item 72). SessionManager narrows the end of a turn to threads not being displayed (isSeen); a newly queued
+    // approval / question (`approvalPending` / `outboundPending`) is called even for the thread on screen (TODO 1353), except the first turn
+    // of a scheduled run (`scheduledApprovalPending` and the scheduled `outboundPending` keep the isSeen rule).
     // The wording is built here (main may know the language only here, TODO 66's native UI exception).
     notify: {
       approvalPending: (threadId, threadTitle) =>
@@ -2164,6 +2178,7 @@ async function bootstrap(): Promise<void> {
     fs: access,
     sessions,
     index,
+    tccDeferral,
     appInfo,
     plugins: pluginHost,
     surfaces: pluginSurfaces,

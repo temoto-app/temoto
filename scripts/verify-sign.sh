@@ -16,7 +16,7 @@
 set -uo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  echo "verify-sign: macOS 専用。" >&2
+  echo "verify-sign: macOS only." >&2
   exit 1
 fi
 
@@ -33,9 +33,9 @@ failed=0
 target="${1:-}"
 if [ -z "$target" ]; then
   target=$(ls -t "$root"/dist/aios-*-arm64-mac.zip 2>/dev/null | head -1)
-  [ -n "$target" ] || { say "dist/ に zip が無い。npm run release の後か、.app / zip のパスを渡す"; exit 1; }
+  [ -n "$target" ] || { say "no zip in dist/. Run after npm run release, or pass the path of an .app / zip"; exit 1; }
 fi
-[ -e "$target" ] || { say "無い: $target"; exit 1; }
+[ -e "$target" ] || { say "not found: $target"; exit 1; }
 
 work=""
 cleanup() { [ -n "$work" ] && rm -rf "$work"; }
@@ -44,13 +44,13 @@ case "$target" in
   *.zip)
     work=$(mktemp -d /tmp/aios-verify-sign-XXXXXX)
     # Expands with ditto, as the users do (the quarantine mark is not carried over from the zip; for a zip downloaded in a browser, its judgment is seen at 4).
-    ditto -x -k "$target" "$work" || { say "展開できない: $target"; exit 1; }
+    ditto -x -k "$target" "$work" || { say "cannot extract: $target"; exit 1; }
     app="$work/aios.app"
     ;;
   *) app="$target" ;;
 esac
-[ -d "$app/Contents" ] || { say ".app でない: $app"; exit 1; }
-say "対象: $target"
+[ -d "$app/Contents" ] || { say "not an .app: $app"; exit 1; }
+say "target: $target"
 
 # 1. Whether the signature is intact
 if out=$(codesign --verify --deep --strict --verbose=2 "$app" 2>&1); then
@@ -64,10 +64,10 @@ detail=$(codesign -dvv "$app" 2>&1)
 ident=$(printf '%s\n' "$detail" | sed -n 's/^Identifier=//p')
 authority=$(printf '%s\n' "$detail" | sed -n 's/^Authority=//p' | head -1)
 team=$(printf '%s\n' "$detail" | sed -n 's/^TeamIdentifier=//p')
-[ "$ident" = "$BUNDLE_ID" ] && ok "Identifier=$ident" || ng "Identifier が $BUNDLE_ID でない ($ident)"
+[ "$ident" = "$BUNDLE_ID" ] && ok "Identifier=$ident" || ng "Identifier is not $BUNDLE_ID ($ident)"
 case "$authority" in
   "Developer ID Application:"*) ok "Authority=$authority / TeamIdentifier=$team" ;;
-  *) ng "Developer ID でない (Authority=${authority:-なし (ad-hoc)} / TeamIdentifier=$team)" ;;
+  *) ng "not Developer ID (Authority=${authority:-none (ad-hoc)} / TeamIdentifier=$team)" ;;
 esac
 for rel in "" "Contents/Frameworks/Electron Helper.app" "Contents/Frameworks/Electron Helper (Renderer).app"; do
   # Take the output first and then grep it (under pipefail, if grep -q closes first, codesign dies of SIGPIPE and it becomes a false NG).
@@ -75,15 +75,15 @@ for rel in "" "Contents/Frameworks/Electron Helper.app" "Contents/Frameworks/Ele
   if printf '%s\n' "$part" | grep -q '^CodeDirectory .*flags=0x[0-9a-f]*([^)]*runtime'; then
     ok "Hardened Runtime: ${rel:-aios.app}"
   else
-    ng "Hardened Runtime が無い: ${rel:-aios.app}"
+    ng "no Hardened Runtime: ${rel:-aios.app}"
   fi
 done
-if printf '%s\n' "$detail" | grep -q '^Notarization Ticket=stapled'; then ok "Notarization Ticket=stapled"; else ng "公証の ticket が staple されていない"; fi
+if printf '%s\n' "$detail" | grep -q '^Notarization Ticket=stapled'; then ok "Notarization Ticket=stapled"; else ng "the notarization ticket is not stapled"; fi
 
 # 3. entitlements (only shown; the authority on the contents is build/entitlements*.plist)
 for rel in "" "Contents/Frameworks/Electron Helper.app"; do
   keys=$(codesign -d --entitlements - --xml "$app/$rel" 2>/dev/null | grep -o 'com\.apple\.[a-z.-]*' | tr '\n' ' ')
-  echo "  --  entitlements ${rel:-aios.app}: ${keys:-なし}"
+  echo "  --  entitlements ${rel:-aios.app}: ${keys:-none}"
 done
 
 # 4. Gatekeeper
@@ -98,8 +98,8 @@ fi
 if out=$(xcrun stapler validate "$app" 2>&1); then ok "stapler validate"; else ng "stapler validate: $(printf '%s' "$out" | tail -1)"; fi
 
 if [ "$failed" = 0 ]; then
-  say "全部通った (Developer ID で署名・Hardened Runtime・公証済み・staple 済み)"
+  say "all passed (Developer ID signature, Hardened Runtime, notarized, stapled)"
   exit 0
 fi
-say "落ちた項目がある (自己署名 aios dev の版なら Developer ID / spctl / staple が落ちるのは正しい)"
+say "some checks failed (for a build self-signed with aios dev, failing Developer ID / spctl / staple is expected)"
 exit 1

@@ -195,6 +195,9 @@ export class FsAccess {
    *
    * Since P1 this looks at a `readdir` directly under the home rather than the index. It is a few dozen entries of
    * synchronous reading, and simpler for no longer depending on whether the scan has reached it.
+   *
+   * TODO 1352: this stays the full scope that is recorded on the thread. During the protected-folder deferral the launch leaves the deferred
+   * places out of what it passes (`TccDeferralGate.launchDirs`, `./tcc-deferral.ts`), so a thread made in the first 3 days gets them back later.
    */
   defaultReferenceDirs(): readonly string[] {
     const dirs: string[] = []

@@ -34,6 +34,7 @@ import { acceptViewerSelection } from '../viewer-selection.js'
 import { Tooltip } from './Tooltip.js'
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
+import { viewerFindMessageFor } from '../viewer-find.js'
 import { parseHelpUri, prepareHelpDocument, type HelpDocument } from '@shared/help.js'
 
 /** The head of the identifier of a temporary diff display (TODO 1091 item 2). Not a URI; only an addressing marker between host and viewer. */
@@ -323,6 +324,20 @@ function TransientFrame({
     target.postMessage({ type: 'aios-port' }, '*', [channel.port2])
     latestPush.current()
   }, [openEntrySource])
+
+  // TODO 1354: Cmd+F inside this viewer's nested document (an `aios.html` Preview shown temporarily, e.g. from a zip), caught by main.
+  useEffect(
+    () =>
+      window.aios.app.onMenuCommand((command) => {
+        if (command !== 'viewerFind') return
+        const message = viewerFindMessageFor(document.activeElement, frame.current, latestViewUri.current)
+        const target = port.current
+        if (message === null || target === null) return
+        frame.current?.focus()
+        target.postMessage(message)
+      }),
+    []
+  )
 
   /** Chosen in the heading's "view switch" (TODO 969). */
   const changeViewMode = useCallback((mode: ViewerViewMode) => {

@@ -249,7 +249,7 @@ export function resolveSignIdentity({ env, findIdentityOutput, preferDeveloperId
       label: `${first.name} (${first.hash})`,
       adhoc: false,
       warning:
-        matches.length > 1 ? `キーチェーンに "${name}" が ${matches.length} 個ある。最初の 1 つ (${first.hash}) で署名する。` : null,
+        matches.length > 1 ? `There are ${matches.length} "${name}" entries in the keychain. Signing with the first one (${first.hash}).` : null,
       ...developerIdOf(first.name),
     }
   }
@@ -262,8 +262,8 @@ export function resolveSignIdentity({ env, findIdentityOutput, preferDeveloperId
     label: 'ad-hoc',
     adhoc: true,
     warning:
-      `キーチェーンに署名用の "${DEFAULT_SIGN_NAME}" が無いので ad-hoc で署名する。` +
-      '作り直すたびに「aios Safe Storage」の確認が出る。証明書は bash scripts/verify-selfsign.sh cert で作れる。',
+      `There is no "${DEFAULT_SIGN_NAME}" signing identity in the keychain, so signing ad-hoc. ` +
+      'Every rebuild will show the "aios Safe Storage" confirmation. The certificate can be created with bash scripts/verify-selfsign.sh cert.',
     developerId: false,
     teamId: null,
   }
@@ -374,7 +374,7 @@ export function signApp(app, identity, options = {}) {
   })
   for (const step of plan) {
     const args = step.args.slice(0, -1).concat(join(app, step.path))
-    options.log?.(`codesign ${step.kind === 'app' ? '(殻)' : step.path}`)
+    options.log?.(`codesign ${step.kind === 'app' ? '(shell)' : step.path}`)
     execFileSync('codesign', args, { stdio: ['ignore', 'ignore', 'pipe'] })
   }
   return plan

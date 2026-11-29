@@ -321,8 +321,9 @@ export interface SessionManagerEvents {
 }
 
 /**
- * Desktop notifications (item 72). Called only **when the thread is not on screen** (SessionManager
- * filters with `ThreadViews.isSeen`); this side only receives "queued / finished". `threadTitle` is
+ * Desktop notifications (item 72). The end of a turn is called only **when the thread is not on screen** (SessionManager
+ * filters with `ThreadViews.isSeen`); a newly queued approval / question is called whether or not it is on screen (TODO 1353,
+ * except the first turn of a scheduled run). This side only receives "queued / finished". `threadTitle` is
  * passed as an empty string when the title is provisional (main knows neither the language nor the
  * fallback text, per decision 2 of TODO 66; building the native notification is the job of `notify.ts`
  * + `index.ts`).
@@ -438,6 +439,15 @@ export interface SessionManagerDeps {
    */
   readonly adapters: readonly AgentAdapter[]
   readonly fs: FsAccess
+  /**
+   * TODO 1352: the protected-folder deferral's view of the reference scope at launch (`src/main/fs/tcc-deferral.ts`). The recorded
+   * `allowedDirs` keeps the full default scope; only what is passed to the backend at launch follows the deferral. Omitted = as recorded (tests).
+   */
+  readonly tccDeferral?: {
+    launchDirs(dirs: readonly string[], cwds: readonly string[]): readonly string[]
+    /** Review X of TODO 1352: a working folder chosen inside a deferred place brings the deferral forward in main as well. */
+    noteRelease?(path: string): void
+  }
   /** Where conversations are put into the index (6.1). The canonical copy of the body stays `thread_events` (6.5). */
   readonly index: IndexClient
   readonly gateway: GatewayServer
@@ -879,18 +889,20 @@ export class SessionManager {
           this.previousApprovals = items
           deps.events.onApprovalsChanged(items)
           for (const item of added) {
-            if (!this.views.isSeen(item.threadId)) {
-              // The first turn of a scheduled run (TODO 323) gets wording that says it "stopped awaiting approval".
-              // TODO 1216: an unattended trigger turn does not use the scheduled-run wording (the usual approval notification).
-              const scheduled = this.scheduledTurns.has(item.threadId) && !this.unattendedTurns.has(item.threadId)
-              // TODO 959: an outbound operation gets wording that asks "may it be sent?".
-              if (item.outbound != null && deps.notify?.outboundPending !== undefined) {
-                deps.notify.outboundPending(item.threadId, item.threadTitle, scheduled)
-              } else if (scheduled && deps.notify?.scheduledApprovalPending !== undefined) {
-                deps.notify.scheduledApprovalPending(item.threadId, item.threadTitle)
-              } else {
-                deps.notify?.approvalPending(item.threadId, item.threadTitle)
-              }
+            // The first turn of a scheduled run (TODO 323) gets wording that says it "stopped awaiting approval".
+            // TODO 1216: an unattended trigger turn does not use the scheduled-run wording (the usual approval notification).
+            const scheduled = this.scheduledTurns.has(item.threadId) && !this.unattendedTurns.has(item.threadId)
+            // TODO 1353 (owner decision 2026-11-30): a frame that waits for a person's answer notifies (banner + the OS sound,
+            // `silent: false`) even for the thread on screen, unlike the end of a turn. The scheduled-run path
+            // keeps the old rule (not for a thread that is on screen).
+            if (scheduled && this.views.isSeen(item.threadId)) continue
+            // TODO 959: an outbound operation gets wording that asks "may it be sent?".
+            if (item.outbound != null && deps.notify?.outboundPending !== undefined) {
+              deps.notify.outboundPending(item.threadId, item.threadTitle, scheduled)
+            } else if (scheduled && deps.notify?.scheduledApprovalPending !== undefined) {
+              deps.notify.scheduledApprovalPending(item.threadId, item.threadTitle)
+            } else {
+              deps.notify?.approvalPending(item.threadId, item.threadTitle)
             }
           }
         },
@@ -1090,6 +1102,7 @@ export class SessionManager {
       adapterFor: (thread) => this.adapterFor(thread),
       scratchPathOf: (thread) => this.scratchPathOf(thread),
       workingCwdForSpawn: (thread) => this.workingCwdForSpawn(thread),
+      referenceDirsForLaunch: (dirs, cwds) => this.deps.tccDeferral?.launchDirs(dirs, cwds) ?? dirs,
       launchWorktreeName: (threadId) => this.bundles.launchWorktreeName(threadId),
       roleInstructionsOf: (thread) => this.roleInstructionsOf(thread),
       osSandboxPolicy: () => this.osSandboxPolicy(),
@@ -2737,6 +2750,9 @@ export class SessionManager {
    * IndexClient has no such entry point).
    */
   private requestCwdScan(cwd: string): void {
+    // TODO 1352 (review X): the index process ends the deferral from the same request (`scanSubtree`) when the cwd is inside a deferred
+    // place; main's launch scope is told directly, so it follows even while the index process is down or not started.
+    this.deps.tccDeferral?.noteRelease?.(cwd)
     try {
       this.deps.index.scanSubtree(cwd)
     } catch (err) {

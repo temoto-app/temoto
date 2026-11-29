@@ -1,1 +1,11 @@
-[]
+[
+  { "file": "test/comments-i18n.test.ts", "includes": "-- 制御文字", "reason": "TODO 1351: input text of a test (a template literal holding a source with a Japanese comment), not a comment of this file" },
+  { "file": "test/comments-i18n.test.ts", "includes": "-- XML 1.0 に書けない文字", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "-- 説明 -->", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "関数の説明", "reason": "same: input text of a test (block comments in a template literal)" },
+  { "file": "test/comments-i18n.test.ts", "includes": "/* 途中 */", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "/* JSX の注釈 */", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "/* これも */", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "@vitest-environment node\\n * 説明", "reason": "same: input text of a test" },
+  { "file": "test/comments-i18n.test.ts", "includes": "/** 説明 */", "reason": "same: input text of a test" }
+]

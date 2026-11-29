@@ -1,14 +1,14 @@
 {
   "$comment": [
-    "Phase 4 の完了条件 (IMPLEMENTATION_BRIEF 6 章) の機械検査。",
-    "「標準プラグインが main の API を直接呼んでいないこと」を lint で確かめる。",
-    "制約 6 の lint (scripts/lint-forbidden-terms.mjs) と同じ作りにしてある:",
-    "検査する語は全てこの JSON にあり、lint 本体は literal を持たない。",
+    "Mechanical check for the completion condition of Phase 4 (IMPLEMENTATION_BRIEF chapter 6).",
+    "The lint verifies that \"the standard plugins do not call main's API directly\".",
+    "Built the same way as the constraint 6 lint (scripts/lint-forbidden-terms.mjs):",
+    "every word to check is in this JSON, and the lint itself has no literals.",
     "",
-    "許す import は @shared/ と @pluginshared/ と相対パスと bare な外部パッケージだけ。",
-    "@shared/ を許すのは、5.1 が求める「Markdown レンダラは ThreadPane と共有する。",
-    "二系統を持たない」を満たすため。shared/ のコードに特権は無く、",
-    "文字列を受けて文字列を返すだけなので、制約 8 とは無関係である。"
+    "The only imports allowed are @shared/, @pluginshared/, relative paths and bare external packages.",
+    "@shared/ is allowed to satisfy what 5.1 asks for: \"the Markdown renderer is shared with ThreadPane.",
+    "Do not keep two systems.\" Code in shared/ has no privileges and",
+    "only takes a string and returns a string, so it has nothing to do with constraint 8."
   ],
   "scanDirs": ["plugins"],
   "forbiddenImports": [

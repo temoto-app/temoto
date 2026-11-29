@@ -3,6 +3,27 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.111.1] - 2026-11-30
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.111.0 as a build; there are no other user-visible changes.
+
+## [0.111.0] - 2026-11-30
+
+### Added
+
+- Cmd+F now searches inside the Preview of an HTML file. Matches are highlighted as you type, Enter and Shift+Enter move between them, and Esc closes the search box.
+
+### Changed
+
+- When the AI asks a question or needs your approval, you now get the notification and its sound even if you are looking at that conversation. Before, they only came when the conversation was in the background.
+- A fresh install asks for fewer macOS permissions at first launch. Music, Movies, Pictures and iCloud Drive are now left alone for the first three days, like Desktop, Documents and Downloads, and the agent is not pointed at these folders during that time. "Include now" in Settings ends the wait.
+
+### Fixed
+
+- Files in iCloud Drive were not picked up by the full scan of your files, so some of them were missing from search. They are now scanned. On an existing install, macOS may ask once for access to iCloud Drive.
+
 ## [0.110.2] - 2026-11-29
 
 ### Changed

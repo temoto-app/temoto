@@ -380,6 +380,68 @@ describe('lint-comments: swift / html / svg / plist / escapes', () => {
   })
 })
 
+// TODO 1351: comment-like text the lexers cannot see: SQL `--` in template literals, JSONC `//`, JSON note keys.
+describe('lint-comments: SQL comments, JSONC and JSON notes', () => {
+  const bad = (name: string, text: string, where: string) => {
+    write(name, text)
+    const r = run(LINT, [name.split('/')[0] ?? ''])
+    expect(r.status, r.stdout).toBe(1)
+    expect(r.stderr).toContain(where)
+    rmSync(join(dir, name))
+  }
+  const ok = (name: string, text: string) => {
+    write(name, text)
+    const r = run(LINT, [name.split('/')[0] ?? ''])
+    expect(r.status, r.stderr).toBe(0)
+    rmSync(join(dir, name))
+  }
+
+  it('SQL: a `--` comment inside a template literal is caught, a `--` inside an SQL string or a flag is not', () => {
+    bad('src/m.ts', 'export const up = `\n  CREATE TABLE t (\n    -- 日本語の説明\n    id INTEGER\n  );\n`\n', 'src/m.ts:3')
+    bad('src/m.ts', 'export const up = `SELECT 1 -- 日本語`\n', 'src/m.ts:1')
+    bad('src/m.ts', 'const n = 1\nexport const up = `SELECT ${n} -- 日本語\n  FROM t`\n', 'src/m.ts:2')
+    ok('src/m.ts', 'export const up = `\n  -- English comment\n  SELECT \'-- 日本語\' FROM t\n`\n')
+    ok('src/m.ts', 'export const msg = `--skip-build を外す`\nexport const html = `<!-- 日本語 -->`\n')
+    // Outside a template literal a leading `--` is not SQL (a plain string, a comment is handled by the lexers).
+    ok('src/m.ts', 'export const s = "-- 日本語"\n')
+  })
+
+  it('SQL: an unpaired quote in a comment does not hide a later comment, and block comments are checked', () => {
+    bad('src/m.ts', 'export const up = `\n  /* don\'t drop this */\n  -- 日本語のコメント\n  SELECT 1\n`\n', 'src/m.ts:3')
+    bad('src/m.ts', 'export const up = `\n  SELECT it\'s\n  -- 日本語のコメント\n`\n', 'src/m.ts:3')
+    bad('src/m.ts', 'export const up = `\n  /* 日本語 */\n  SELECT 1\n`\n', 'src/m.ts:2')
+    bad('src/m.ts', 'export const up = `\n  SELECT 1 /* a\n  日本語 */\n`\n', 'src/m.ts:2')
+    ok('src/m.ts', 'export const up = `\n  /* English */ SELECT \'/* 日本語 */\' FROM t\n`\n')
+  })
+
+  it('JSON notes: a note written as an object or an array of objects is checked', () => {
+    bad('cfg/t.json', '{\n  "$comment": { "why": "日本語の注記" }\n}\n', 'cfg/t.json:2')
+    bad('cfg/t.json', '{\n  "_comment": [\n    { "text": "日本語" }\n  ]\n}\n', 'cfg/t.json:3')
+    ok('cfg/t.json', '{\n  "$comment": { "why": "English" },\n  "other": { "text": "日本語" }\n}\n')
+  })
+
+  it('JSONC: a `//` or block comment in a .json file is caught, text inside a string is not', () => {
+    bad('cfg/tsconfig.x.json', '{\n  // 日本語の説明\n  "a": 1\n}\n', 'cfg/tsconfig.x.json:2')
+    bad('cfg/tsconfig.x.json', '{\n  "a": 1 /* 日本語 */\n}\n', 'cfg/tsconfig.x.json:2')
+    ok('cfg/tsconfig.x.json', '{\n  // English only\n  "a": "日本語 // not a comment"\n}\n')
+  })
+
+  it('JSON notes: the string values of $comment keys (string or array) are caught, other values are not', () => {
+    bad('cfg/t.json', '{\n  "$comment": "日本語の注記",\n  "a": 1\n}\n', 'cfg/t.json:2')
+    bad('cfg/t.json', '{\n  "x": {\n    "$comment2": [\n      "English line",\n      "日本語の行"\n    ]\n  }\n}\n', 'cfg/t.json:5')
+    bad('cfg/t.json', '{\n  "n": 1,\n  "_comment": "日本語"\n}\n', 'cfg/t.json:3')
+    ok('cfg/t.json', '{\n  "$comment": "English only",\n  "label": "日本語の表示",\n  "words": ["日本語"]\n}\n')
+  })
+
+  it('the allow-list works for the extra passes too', () => {
+    write('cfg/t.json', '{\n  "$comment": "日本語の注記"\n}\n')
+    writeFileSync(join(dir, 'allow.json'), JSON.stringify([{ file: 'cfg/t.json', includes: '日本語' }]))
+    expect(run(LINT, ['--allow', 'allow.json', 'cfg']).status).toBe(0)
+    writeFileSync(join(dir, 'allow.json'), '[]')
+    expect(run(LINT, ['--allow', 'allow.json', 'cfg']).status).toBe(1)
+  })
+})
+
 // Security review (wave 92): the translation JSON is written by an agent, so apply must not trust it.
 describe('apply: refusals', () => {
   it('refuses a translation that turns a comment into a tool directive', () => {

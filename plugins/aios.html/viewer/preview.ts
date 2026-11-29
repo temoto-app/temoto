@@ -23,6 +23,7 @@
  * (same shape as `aios.markdown`'s `reveal-mode.ts`).
  */
 import DOMPurify, { type DOMPurify as Purifier } from 'dompurify'
+import { insertAtTextOffset, wrapTextMatches } from '@pluginshared/dom-highlight.js'
 
 /** The `sandbox` attribute of the nested iframe. Empty = every permission removed. */
 export const PREVIEW_SANDBOX = ''
@@ -95,8 +96,8 @@ function purify(): Purifier {
   return purifier
 }
 
-/** Turn the HTML body into the string that goes into Preview's `srcdoc`. */
-export function buildPreviewDocument(source: string): string {
+/** Sanitize and put the CSP and the base style at the top. Returns the `<html>` element of a detached document. */
+function sanitizedRoot(source: string): Element {
   // WHOLE_DOCUMENT + RETURN_DOM returns the `<html>` element (DOMParser always supplies `<head>`). Instead of cutting and pasting the string,
   // insert at the top via the DOM (so things like `<head>` inside an attribute do not mislead it).
   const root = purify().sanitize(source, { ...PURIFY_CONFIG, RETURN_DOM: true }) as Element
@@ -112,5 +113,152 @@ export function buildPreviewDocument(source: string): string {
   const style = doc.createElement('style')
   style.textContent = PREVIEW_BASE_STYLE
   head.prepend(meta, style)
-  return root.outerHTML
+  return root
+}
+
+/** Turn the HTML body into the string that goes into Preview's `srcdoc`. */
+export function buildPreviewDocument(source: string): string {
+  return sanitizedRoot(source).outerHTML
+}
+
+// ---------------------------------------------------------------------------
+// TODO 1354: in-document search of Preview (ARCHITECTURE 7.4.3)
+// ---------------------------------------------------------------------------
+
+/** The `id` of match n (1-based) in the find document. The viewer navigates the nested frame to `about:srcdoc#<id>` to show it. */
+export function findMatchId(n: number): string {
+  return `${FIND_ID_PREFIX}${n}`
+}
+/** The `id` of the empty anchor left where the last match was when the marks are removed (or when nothing matches). */
+export const FIND_ANCHOR_ID = 'aios-find-anchor'
+const FIND_ID_PREFIX = 'aios-find-'
+/** Marker attribute of the `<mark>`s this builder inserted (the document's own `<mark>`s are left alone). */
+export const FIND_MARK_ATTR = 'data-aios-find'
+/**
+ * Marker of the current match drawn into the document (review Y 4): a redraw that must not scroll (`scroll: false`) cannot navigate to the
+ * fragment, so the current match is lit by this attribute until a fragment is the target.
+ */
+export const FIND_CURRENT_ATTR = 'data-aios-find-current'
+
+/**
+ * Elements whose inside is not searched in Preview. The `dom-highlight.ts` set plus elements whose content cannot hold a `<mark>` after the
+ * document is serialized into `srcdoc` and parsed again (`<select>` / `<option>` drop it, MathML moves it out) and invisible ones.
+ */
+export const FIND_SKIP_SELECTOR =
+  'button, script, style, svg, textarea, select, option, optgroup, datalist, math, noscript, template, title'
+
+/**
+ * The colors of the marks. The viewer reads them from `viewer.css` (the probe in `main.ts`), so no color is written in this file (7.4.1);
+ * values that are not a plain color are replaced by system colors (`sanitizeFindColor`).
+ */
+export interface FindColors {
+  readonly hitBackground: string
+  readonly hitColor: string
+  readonly currentBackground: string
+}
+
+export const FALLBACK_FIND_COLORS: FindColors = {
+  hitBackground: 'Mark',
+  hitColor: 'MarkText',
+  currentBackground: 'Highlight'
+}
+
+/** Accept only a hex color or `rgb()` / `rgba()` with numbers (what `getComputedStyle` returns). Anything else becomes `fallback`. */
+export function sanitizeFindColor(value: string, fallback: string): string {
+  const v = value.trim()
+  return /^#[0-9a-f]{3,8}$/i.test(v) || /^rgba?\([0-9.,\s%/]+\)$/i.test(v) ? v : fallback
+}
+
+/**
+ * The style of the marks inside the nested document. `!important` so that the document's own rules for `mark` / descendants do not hide them.
+ * The current match is the fragment target (`:target`), so moving between matches is a fragment navigation and needs no redraw.
+ * `scroll-margin-block` puts the target about 40 % down instead of at the very top (close to the centering of the other viewers).
+ */
+export function findStyle(colors: FindColors): string {
+  const bg = sanitizeFindColor(colors.hitBackground, FALLBACK_FIND_COLORS.hitBackground)
+  const fg = sanitizeFindColor(colors.hitColor, FALLBACK_FIND_COLORS.hitColor)
+  const cur = sanitizeFindColor(colors.currentBackground, FALLBACK_FIND_COLORS.currentBackground)
+  const mark = `mark[${FIND_MARK_ATTR}]`
+  const drawn = `body:not(:has(:target)) ${mark}[${FIND_CURRENT_ATTR}]`
+  return (
+    `${mark},${mark} *{background-color:${bg}!important;color:${fg}!important}` +
+    `${mark}:target,${mark}:target *,${drawn},${drawn} *{background-color:${cur}!important}` +
+    `${mark}[id],#${FIND_ANCHOR_ID}{scroll-margin-block:40vh}`
+  )
+}
+
+export interface FindDocument {
+  /** The `srcdoc` string. */
+  readonly html: string
+  /** The number of matches. */
+  readonly count: number
+  /** The start of each match in the text of the body (used as the anchor position later). */
+  readonly starts: readonly number[]
+  /** Whether the anchor (`FIND_ANCHOR_ID`) was placed. */
+  readonly anchored: boolean
+  /** The match drawn as current (1-based, clamped to the matches; 0 if none). */
+  readonly current: number
+}
+
+/**
+ * The Preview document with the matches of `query` (one literal term, case-insensitive, the same matching as `dom-find.ts`) wrapped in
+ * `<mark data-aios-find>`. The first `<mark>` of match n has `id = findMatchId(n)`. When there is no match and `anchor` is given, an empty
+ * `<span id="aios-find-anchor">` is put at that text position so the viewer can keep the view where it was. Sanitizing is exactly
+ * `buildPreviewDocument`'s; the marks are added to the sanitized DOM, never to the source string. With `current`, the marks of that match
+ * (clamped) also get `data-aios-find-current`, which lights it while no fragment is the target.
+ */
+export function buildFindDocument(
+  source: string,
+  request: {
+    readonly query: string | null
+    readonly anchor?: number | null
+    readonly current?: number
+    readonly colors: FindColors
+  }
+): FindDocument {
+  const root = sanitizedRoot(source)
+  const doc = root.ownerDocument
+  // The document cannot borrow our ids or marker (a fragment navigation would land on its element instead).
+  for (const el of Array.from(root.querySelectorAll(`[id^="${FIND_ID_PREFIX}"]`))) el.removeAttribute('id')
+  for (const el of Array.from(root.querySelectorAll(`[${FIND_MARK_ATTR}], [${FIND_CURRENT_ATTR}]`))) {
+    el.removeAttribute(FIND_MARK_ATTR)
+    el.removeAttribute(FIND_CURRENT_ATTR)
+  }
+  const body = root.querySelector(':scope > body')
+  const term = request.query?.trim() ?? ''
+  let count = 0
+  let current = 0
+  let starts: readonly number[] = []
+  let anchored = false
+  if (body !== null) {
+    if (term !== '') {
+      const wrapped = wrapTextMatches(body, [term], { skip: FIND_SKIP_SELECTOR })
+      wrapped.hits.forEach((marks, i) => {
+        for (const mark of marks) {
+          // The class from dom-highlight.ts is for viewer.css, which does not reach this document. Our own marker replaces it.
+          mark.removeAttribute('class')
+          mark.removeAttribute('data-search-hit')
+          mark.setAttribute(FIND_MARK_ATTR, '')
+        }
+        marks[0]?.setAttribute('id', findMatchId(i + 1))
+      })
+      count = wrapped.hits.length
+      starts = wrapped.starts
+      if (count > 0 && request.current !== undefined) {
+        current = Math.min(Math.max(request.current, 1), count)
+        for (const mark of wrapped.hits[current - 1] ?? []) mark.setAttribute(FIND_CURRENT_ATTR, '')
+      }
+    }
+    if (count === 0 && typeof request.anchor === 'number' && request.anchor >= 0) {
+      const span = doc.createElement('span')
+      span.id = FIND_ANCHOR_ID
+      anchored = insertAtTextOffset(body, request.anchor, span, FIND_SKIP_SELECTOR)
+    }
+  }
+  if (count > 0 || anchored) {
+    const style = doc.createElement('style')
+    style.textContent = findStyle(request.colors)
+    root.querySelector(':scope > head')?.append(style)
+  }
+  return { html: root.outerHTML, count, starts, anchored, current }
 }

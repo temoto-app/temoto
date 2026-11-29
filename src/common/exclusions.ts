@@ -307,7 +307,9 @@ export const TCC_REASON = 'tcc-protected'
  * (they are subject to index, search and reference), but **scan and watch do not touch them for the first 3 days after they are added**, to avoid
  * a row of "would like to access the Desktop / Documents / Downloads folder" dialogs right after the first launch. Only the index process's scan and watch are
  * delayed; the paths where the user opens something or adds it to the reference scope pass as before, and end the deferral at that point
- * (`FsIndexer.releaseTccDeferral`). It does not overlap with `TCC_DIRS` (always excluded) (`test/tcc-deferral.test.ts`).
+ * (`FsIndexer.releaseTccDeferral`). No `TCC_DIRS` row (always excluded) contains one of them; the one `TCC_DIRS` row inside
+ * (`~/Pictures/Photos Library.photoslibrary`) keeps winning by the longer prefix (`test/tcc-deferral.test.ts`).
+ * TODO 1352: the same places are also left out of the CLI's default reference scope while deferred (`src/main/fs/tcc-deferral.ts`).
  */
 export { TCC_DEFERRED_DIRS }
 
@@ -339,7 +341,11 @@ export function withTccDeferred(rules: ExclusionRules): ExclusionRules {
     action: 'exclude',
     reason: TCC_DEFERRED_REASON
   }))
-  const prefixes = [...rules.prefixes, ...extra].sort((a, b) => b.prefix.length - a.prefix.length)
+  // TODO 1352: the iCloud Drive root is itself an include (`user-documents`) with the same prefix. Drop that include, or the
+  // equal-length tie would let it win, and `watchPlan` would still subscribe to it as an extra watch root.
+  const deferred = new Set(extra.map((rule) => rule.prefix))
+  const kept = rules.prefixes.filter((rule) => !(rule.action === 'include' && deferred.has(rule.prefix)))
+  const prefixes = [...kept, ...extra].sort((a, b) => b.prefix.length - a.prefix.length)
   return { ...rules, prefixes }
 }
 

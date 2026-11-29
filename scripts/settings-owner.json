@@ -1,14 +1,14 @@
 {
   "$comment": [
-    "TODO 85 の完了条件の機械検査。",
+    "Mechanical check for the completion condition of TODO 85.",
     "",
-    "  「`app_settings` の鍵は owner の書いたプロセスでしか write / remove しない」",
+    "  \"Keys of `app_settings` are written / removed only by the process of their owner\"",
     "",
-    "制約 6 の lint (scripts/lint-forbidden-terms.mjs) と P1 の",
-    "scripts/index-boundaries.json / Phase 4 の scripts/plugin-boundaries.json と",
-    "同じ作りにしてある。owner そのものは `src/common/settings-keys.ts` 1 か所にしか",
-    "無い (defineKey / integerKey の第 2 引数) ので、この JSON は**どのディレクトリを",
-    "どちらの owner で縛るか**だけを持つ。"
+    "Built the same way as the constraint 6 lint (scripts/lint-forbidden-terms.mjs), P1's",
+    "scripts/index-boundaries.json and Phase 4's scripts/plugin-boundaries.json.",
+    "The owner itself exists in only one place, `src/common/settings-keys.ts`",
+    "(the second argument of defineKey / integerKey), so this JSON holds only",
+    "**which directory is bound to which owner**."
   ],
   "settingsKeysFile": "src/common/settings-keys.ts",
   "settingsKeysSpecifier": "settings-keys.js",

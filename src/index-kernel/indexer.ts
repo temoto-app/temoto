@@ -84,6 +84,7 @@ import {
   isVolumeMountPath,
   RULES_VERSION,
   TCC_DEFER_MS,
+  tccDeferredPaths,
   withTccDeferred
 } from '../common/exclusions.js'
 import { VolumeRegistry, type VolumeRegistryOptions } from './volumes.js'
@@ -362,6 +363,12 @@ export class FsIndexer {
   private readonly tccDeferral: boolean
   /** The value of `FS_TCC_DEFER_UNTIL` (read / decided by `start()`). 0 means no deferral. */
   private tccDeferUntil = 0
+  /**
+   * Catch-up roots (folded) already walked to the end by a completed run since the deferral ended (review X of TODO 1352). The catch-up
+   * counts as done when none is left, so a partial run (home only) is not walked again and a run with no root containing home can finish.
+   * Memory only: after a restart in the middle, the catch-up walks every root again once (the incremental scan keeps it cheap).
+   */
+  private readonly tccCaughtUpRoots = new Set<string>()
   /** Timer that rechecks the deferral deadline on the wall clock (every `TCC_CHECK_MS`; for the 3 days that pass while resident). */
   private tccTimer: ReturnType<typeof setTimeout> | null = null
   private readonly tccCheckMs: number
@@ -644,11 +651,13 @@ export class FsIndexer {
     )
     // The protected-folder deferral has ended, but protected folders have not been walked yet (TODO 805). A root containing the home
     // directory is added incrementally: protected folders with no rows are walked entirely without pruning, and the rest are pruned by mtime.
-    const root = this.tccCatchUpPending(now) ? this.tccCatchUpRoot() : null
-    if (root === null) return plan
-    if (plan === null) return { roots: [root], deep: false, reason: 'tcc-released', root }
-    if (plan.roots.some((value) => foldPath(value) === foldPath(root))) return plan
-    return { ...plan, roots: [root, ...plan.roots] }
+    // TODO 1352: a scan root that is itself deferred (the iCloud Drive root) is added the same way.
+    const catchUp = this.tccCatchUpPending(now) ? this.tccRemainingCatchUpRoots() : []
+    if (catchUp.length === 0) return plan
+    if (plan === null) return { roots: catchUp, deep: false, reason: 'tcc-released', root: catchUp[0] ?? null }
+    const missing = catchUp.filter((root) => !plan.roots.some((value) => foldPath(value) === foldPath(root)))
+    if (missing.length === 0) return plan
+    return { ...plan, roots: [...missing, ...plan.roots] }
   }
 
   /** The time the next full scan comes due (the status bar's "next full scan"). */
@@ -674,8 +683,8 @@ export class FsIndexer {
   decide(now: number = this.clock()): ScanDecision {
     const decision = shouldFullScan(this.scheduleInput(now))
     if (decision.full || !this.tccCatchUpPending(now)) return decision
-    const root = this.tccCatchUpRoot()
-    if (root === null) return decision
+    const root = this.tccRemainingCatchUpRoots()[0]
+    if (root === undefined) return decision
     return { full: true, reason: 'tcc-released', root, lastFullScanAt: decision.lastFullScanAt }
   }
 
@@ -694,14 +703,25 @@ export class FsIndexer {
     return this.tccDeferred(now) ? withTccDeferred(this.rules) : this.rules
   }
 
-  /** The deepest of the scan roots that contain protected folders (normally the home directory). null if none. */
-  private tccCatchUpRoot(): string | null {
+  /**
+   * The roots the catch-up scan must walk: first the deepest of the scan roots that contain the home directory (normally the home itself; it holds
+   * the protected folders directly under home), then the scan roots that are themselves deferred places (TODO 1352: the iCloud Drive root,
+   * which the walk of home cannot reach because `~/Library` is excluded). Empty if none.
+   */
+  /** The catch-up roots not yet walked to the end by a completed run (review X of TODO 1352). */
+  private tccRemainingCatchUpRoots(): string[] {
+    return this.tccCatchUpRoots().filter((root) => !this.tccCaughtUpRoots.has(foldPath(root)))
+  }
+
+  private tccCatchUpRoots(): string[] {
     let best: string | null = null
+    const deferredRoots: string[] = []
     for (const root of this.scanRoots()) {
+      if (isUnderTccDeferred(root, this.home)) deferredRoots.push(root)
       if (!isUnderHome(this.home, root)) continue
       if (best === null || foldPath(root).length > foldPath(best).length) best = root
     }
-    return best
+    return best === null ? deferredRoots : [best, ...deferredRoots]
   }
 
   /**
@@ -1130,7 +1150,14 @@ export class FsIndexer {
     // The deferral is judged by the wall clock (`clock`).
     const tccNow = this.clock()
     const rules = this.scanRules(tccNow)
-    const tccCatchUp = this.tccCatchUpPending(tccNow) && roots.some((root) => isUnderHome(this.home, root))
+    const tccDeferredNow = this.tccDeferred(tccNow)
+    // TODO 1352 (review X): this run is a catch-up when it holds one of the catch-up roots not yet walked (home or a deferred root such as
+    // iCloud Drive, or only the deferred roots when no root contains home). Each such root is marked done when the run completes, and the
+    // deferral is over once none is left - the same key drives `noPrune`, the release cleanup and the completion.
+    const tccCatchUpInRun = this.tccCatchUpPending(tccNow)
+      ? this.tccRemainingCatchUpRoots().filter((root) => inRun.has(foldPath(root)))
+      : []
+    const tccCatchUp = tccCatchUpInRun.length > 0
     // A catch-up scan, wherever it starts (including a run the scheduled decision `decide()` picked up before the deadline recheck), goes through the release
     // cleanup (timer, state, re-establishing the watch) by the same path. The re-establishment is not waited for (it proceeds alongside the scan).
     if (tccCatchUp) void this.settleTccRelease()
@@ -1151,6 +1178,30 @@ export class FsIndexer {
     const alreadyWalked = (path: string): boolean => {
       const folded = foldPath(path)
       return walked.some((root) => folded === root || folded.startsWith(`${root}/`))
+    }
+    /** While walking `current`, whether `path` is inside a root walked earlier that lies inside `current` (home, while walking `/`). */
+    const walkedInside = (current: string, path: string): boolean => {
+      const base = foldPath(current)
+      const folded = foldPath(path)
+      return walked.some(
+        (root) =>
+          root !== base &&
+          (base === '/' ? root.startsWith('/') : root.startsWith(`${base}/`)) &&
+          (folded === root || folded.startsWith(`${root}/`))
+      )
+    }
+    /**
+     * A root counts as covered by an enclosing root that was already walked only if that walk could reach it (TODO 1352, a bug since
+     * Phase 3): the iCloud Drive root sits under `~/Library` (excluded), so the walk of home never enters it, yet it was skipped here as
+     * "already walked" and iCloud Drive was never scanned. An excluded directory on the way (or the root itself excluded) means it was not reached.
+     */
+    const rootAlreadyWalked = (root: string): boolean => {
+      if (!alreadyWalked(root)) return false
+      for (let dir = root; ; dir = dirname(dir)) {
+        if (walked.includes(foldPath(dir))) return true
+        if (classifyOnDisk(dir, basename(dir), true, rules).excluded) return false
+        if (dirname(dir) === dir) return true
+      }
     }
 
     /** Directories whose mtime differed from last time in an incremental scan (the scope of cleanup). */
@@ -1209,6 +1260,16 @@ export class FsIndexer {
       // Scan history (6.2). First tidy what the previous launch left unfinished when it crashed, then create this time's rows.
       this.index.abortDanglingScanRuns(startedAt)
       this.index.beginScanRun(roots, startedAt)
+      // TODO 1352: rows that already exist inside a deferred place (a DB that was mid-deferral when Music / Movies / Pictures / iCloud Drive
+      // joined the list) are not walked now, so keep them from the cleanup instead of dropping them for the catch-up to rebuild.
+      if (tccDeferredNow) {
+        for (const dir of tccDeferredPaths(this.home)) {
+          const existing = this.index.findByPath(dir)
+          if (existing === null) continue
+          this.index.ensureDirectory(dirname(dir), startedAt)
+          keepSubtrees.push(existing)
+        }
+      }
 
       for (const root of roots) {
         if (this.stopRequested) break
@@ -1220,8 +1281,15 @@ export class FsIndexer {
             excluded: counters.excluded - before.excluded,
             denied: counters.denied - before.denied
           })
-        if (alreadyWalked(root)) {
+        if (rootAlreadyWalked(root)) {
           // The parent root has already been walked. The scan is done, so the row is also made done.
+          finishRoot()
+          continue
+        }
+        if (tccDeferredNow && isUnderTccDeferred(root, this.home)) {
+          // TODO 1352: a scan root that is itself a deferred place (the iCloud Drive root). `walk` would open it, so it is not
+          // entered at all during the deferral. The catch-up scan adds it back (`tccCatchUpRoots`).
+          log.info('fs.scan.root-deferred', {})
           finishRoot()
           continue
         }
@@ -1253,7 +1321,9 @@ export class FsIndexer {
             this.recordDenial(denial.path, denial.code)
           },
           shouldStop: () => this.stopRequested,
-          shouldSkipDirectory: (path) => alreadyWalked(path) || otherRoot(path),
+          // Only roots walked earlier *inside* this one are skipped (home inside `/`). The roots enclosing this one (home, when this is
+          // the iCloud Drive root under it) must not hide its whole contents (TODO 1352).
+          shouldSkipDirectory: (path) => walkedInside(root, path) || otherRoot(path),
           // Even a deep scan looks up the previous row (it does not prune: `prune` is false). To know
           // which rows are "not fully walked" and "need cleanup" if interrupted (item 250). One index lookup per directory.
           shouldPrune: (path: string, mtimeMs: number): boolean => {
@@ -1343,6 +1413,10 @@ export class FsIndexer {
         completed = true
         // Only a run that walked the protected folders to the end without pruning counts as done (an interrupted run does not reach here).
         if (tccCatchUp && this.tccCatchUpPending()) {
+          for (const root of tccCatchUpInRun) this.tccCaughtUpRoots.add(foldPath(root))
+        }
+        if (tccCatchUp && this.tccCatchUpPending() && this.tccRemainingCatchUpRoots().length === 0) {
+          this.tccCaughtUpRoots.clear()
           this.tccDeferUntil = 0
           this.settings.writeTyped(FS_TCC_DEFER_UNTIL, 0)
           log.info('fs.tcc.caught-up', {})

@@ -1,9 +1,9 @@
 {
   "$comment": [
-    "TODO 998: aios の共通の語彙 (OS に依らない、spike 39 の版をそのまま本体へ)。画像の分類ラベルは、バックエンドごとの対応表 (apple-vision.json など) でここの語に畳む。",
-    "words: 語 → aliases (同じものの別の書き方・英語。FTS に一緒に入れる) と broader (広い語。推移的にたどって一緒に入れる)。",
-    "words に無い語は aliases も broader も無い語として扱う (語そのものだけを入れる)。",
-    "直したら version を上げる (src/common/image-labels/terms.ts の IMAGE_TERMS_VERSION に入り、画像の行の版が変わって索引し直す。Vision は回し直さない)。"
+    "TODO 998: aios's common vocabulary (independent of the OS; the spike 39 version taken into the main code as is). Image classification labels are folded into the words here through a per-backend mapping table (apple-vision.json etc.).",
+    "words: word -> aliases (other spellings of the same thing, and English; put into FTS together) and broader (broader words; followed transitively and put in together).",
+    "A word that is not in words is treated as having neither aliases nor broader (only the word itself is put in).",
+    "When this is changed, raise version (it goes into IMAGE_TERMS_VERSION in src/common/image-labels/terms.ts, which changes the version of the image rows so they are re-indexed. Vision is not run again)."
   ],
   "version": 1,
   "words": {

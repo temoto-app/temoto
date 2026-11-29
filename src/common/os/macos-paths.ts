@@ -89,5 +89,17 @@ export const TCC_DIRS = [
   '~/Pictures/Photos Library.photoslibrary' // Photos library (outside ~/Library but under the same TCC)
 ]
 
-/** Places for the user's documents protected by TCC (not excluded, but scan and watch do not touch them for the first 3 days after they are added. TODO 805, `../exclusions.ts`). */
-export const TCC_DEFERRED_DIRS = ['~/Desktop', '~/Documents', '~/Downloads'] as const
+/**
+ * Places for the user's documents protected by TCC (not excluded, but scan and watch do not touch them for the first 3 days after they are added. TODO 805, `../exclusions.ts`).
+ * TODO 1352 added Music / Movies / Pictures (the media library prompt) and the iCloud Drive root (the "files managed by iCloud Drive" prompt, a kind of its own).
+ * `~/Pictures/Photos Library.photoslibrary` stays always excluded (`TCC_DIRS`, the longer prefix wins).
+ */
+export const TCC_DEFERRED_DIRS = [
+  '~/Desktop',
+  '~/Documents',
+  '~/Downloads',
+  '~/Music',
+  '~/Movies',
+  '~/Pictures',
+  `~/${ICLOUD_DRIVE_REL}`
+] as const
