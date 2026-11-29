@@ -3,6 +3,12 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.110.2] - 2026-11-29
+
+### Changed
+
+- Maintenance release. There are no user-visible changes since 0.110.1.
+
 ## [0.110.1] - 2026-11-29
 
 ### Changed
