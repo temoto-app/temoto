@@ -22,8 +22,13 @@ export interface QuitConfirmDeps {
    * background-shell grace applied, which is looser than `blocker` only for background shells). If omitted the mark is never honoured.
    */
   readonly idleRestartStillOk?: () => boolean
-  /** The mark was dropped at `before-quit` because something real is running by now (the normal confirmation follows). */
+  /**
+   * The mark was dropped at `before-quit` because something real is running by now. Wave 110 fix X1: nobody asked for that quit, so `check` answers
+   * 'abandon' (the quit is called off and the app keeps running) instead of going on to the normal confirmation.
+   */
   readonly idleRestartLost?: () => void
+  /** TODO 1337 item 5: the user declined the Cmd+Q confirmation, so this quit is called off (a restart waiting for it is dropped). */
+  readonly declined?: () => void
 }
 
 export type QuitConfirmKind = 'quit' | 'relaunch'
@@ -36,16 +41,20 @@ export class QuitConfirm {
 
   constructor(private readonly deps: QuitConfirmDeps) {}
 
-  /** 'pass' goes straight to the quit processing. 'hold' stops `before-quit` (a confirmation is in progress, or was just shown). */
-  check(): 'pass' | 'hold' {
+  /**
+   * 'pass' goes straight to the quit processing. 'hold' stops `before-quit` (a confirmation is in progress, or was just shown). 'abandon' (wave 110 fix X1):
+   * the quit of an idle restart no longer holds, and since nobody asked for it, it is called off altogether.
+   */
+  check(): 'pass' | 'hold' | 'abandon' {
     if (this.confirmed) return 'pass'
     if (this.deps.systemShutdown?.() === true) return 'pass'
     if (this.idleRestart) {
-      // Only background shells past their grace (and stopped reservations that are carried, TODO 1337) may be ignored; a response, approval, subagent, `!`
-      // or a reservation that would be lost that appeared since sends it to the confirmation.
+      // Only background shells past their grace (and stopped reservations that are carried, TODO 1337) may be ignored; a response, approval, subagent, `!`,
+      // a reservation that would be lost, or a viewer draft that appeared since calls the quit off.
       if (this.deps.idleRestartStillOk?.() === true) return 'pass'
       this.idleRestart = false
       this.deps.idleRestartLost?.()
+      return 'abandon'
     }
     if (this.asking) return 'hold'
     if (this.deps.blocker() === null) return 'pass'
@@ -55,7 +64,10 @@ export class QuitConfirm {
       .catch(() => false)
       .then((ok) => {
         this.asking = false
-        if (!ok) return
+        if (!ok) {
+          this.deps.declined?.()
+          return
+        }
         this.confirmed = true
         this.deps.proceed()
       })
@@ -86,6 +98,11 @@ export class QuitConfirm {
   /** An idle restart for an update is about to quit: skip the confirmation for that quit (see `idleRestartStillOk`). */
   armIdleRestart(): void {
     this.idleRestart = true
+  }
+
+  /** Whether this quit is the idle restart's (nobody asked for it). Wave 110 fix X1: the quit gate calls it off rather than waiting or asking. */
+  get idleRestartArmed(): boolean {
+    return this.idleRestart
   }
 
   /** Take the mark back. Returns whether it was set. */

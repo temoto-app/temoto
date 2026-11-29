@@ -78,7 +78,7 @@ async function windowLayout(): Promise<WindowLayout> {
 
 void windowLayout().then((layout) => {
   applyWindowLayout(layout)
-  installWindowLayoutReport((next, viewerShown) => window.aios.app.setWindowLayout(next, viewerShown), layout)
+  installWindowLayoutReport((next, viewerShown) => window.aios.app.setWindowLayout(next, viewerShown))
   createRoot(root).render(
     <StrictMode>
       <App />

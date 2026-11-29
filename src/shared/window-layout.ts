@@ -11,23 +11,65 @@ export interface WindowLayout {
   readonly sidebarHidden: boolean
   /** ViewerPane is hidden. What it shows (and any draft) is kept; opening something shows it again (5.5). */
   readonly viewerHidden: boolean
+  /**
+   * TODO 1344 (4): the split of ThreadPane / ViewerPane as a ratio in (0, 1) (`paneRatio.ts`). Absent = this window has no value yet
+   * (the renderer then falls back to the old shared `localStorage` value, then to the default).
+   */
+  readonly paneRatio?: number
+  /** TODO 1344 (4): the sidebar's width in px, within `SIDEBAR_WIDTH_MIN..MAX` (`sidebarWidth.ts`). Absent = no value yet, as above. */
+  readonly sidebarWidth?: number
 }
 
-/** Both shown: a new window, a window with no record, and anything unreadable. */
+/** The sidebar width limits, shared by the renderer (`sidebarWidth.ts`) and the validation of a value from outside. */
+export const SIDEBAR_WIDTH_MIN = 180
+export const SIDEBAR_WIDTH_MAX = 640
+
+/**
+ * A pane ratio from outside (IPC, the stored record): a finite number strictly inside (0, 1), rounded to 4 places as it is saved
+ * in `localStorage`. Anything else is undefined (the field is dropped; the other fields of the layout are kept).
+ */
+export function parsePaneRatio(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  const rounded = Math.round(value * 10000) / 10000
+  return rounded > 0 && rounded < 1 ? rounded : undefined
+}
+
+/** A sidebar width from outside: a finite number within the limits, rounded to whole px. Anything else is undefined. */
+export function parseSidebarWidth(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < SIDEBAR_WIDTH_MIN || value > SIDEBAR_WIDTH_MAX) return undefined
+  return Math.round(value)
+}
+
+/** Both shown, no sizes: a new window with nothing to inherit, a window with no record, and anything unreadable. */
 export const DEFAULT_WINDOW_LAYOUT: WindowLayout = { sidebarHidden: false, viewerHidden: false }
 
-/** Reads a layout sent over IPC or stored. Anything that is not exactly two booleans is null. */
+/**
+ * Reads a layout sent over IPC or stored. The two booleans are required (anything else is null); each size is checked on its own,
+ * so a broken size is dropped without losing the booleans (or the other size). Unknown fields are ignored.
+ */
 export function parseWindowLayout(value: unknown): WindowLayout | null {
   if (typeof value !== 'object' || value === null) return null
   const record = value as Record<string, unknown>
   const sidebarHidden = record['sidebarHidden']
   const viewerHidden = record['viewerHidden']
   if (typeof sidebarHidden !== 'boolean' || typeof viewerHidden !== 'boolean') return null
-  return { sidebarHidden, viewerHidden }
+  return withSizes({ sidebarHidden, viewerHidden }, parsePaneRatio(record['paneRatio']), parseSidebarWidth(record['sidebarWidth']))
+}
+
+/** A layout with the sizes that exist (absent ones are not written as undefined keys). */
+export function withSizes(layout: WindowLayout, paneRatio: number | undefined, sidebarWidth: number | undefined): WindowLayout {
+  const base: WindowLayout = { sidebarHidden: layout.sidebarHidden, viewerHidden: layout.viewerHidden }
+  const withRatio = paneRatio === undefined ? base : { ...base, paneRatio }
+  return sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth }
 }
 
 export function sameWindowLayout(a: WindowLayout, b: WindowLayout): boolean {
-  return a.sidebarHidden === b.sidebarHidden && a.viewerHidden === b.viewerHidden
+  return (
+    a.sidebarHidden === b.sidebarHidden &&
+    a.viewerHidden === b.viewerHidden &&
+    a.paneRatio === b.paneRatio &&
+    a.sidebarWidth === b.sidebarWidth
+  )
 }
 
 /**

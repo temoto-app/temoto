@@ -23,7 +23,6 @@ import { WINDOW_BOUNDS } from '../src/common/settings-keys.js'
 import {
   LAYOUT_PANE_SELECTOR,
   applyWindowLayout,
-  currentWindowLayout,
   focusLeavesWith,
   installWindowLayoutReport,
   isViewerHidden,
@@ -140,16 +139,16 @@ describe('the renderer side (windowLayout.ts)', () => {
     expect(useThreads.getState().sidebarCollapsed).toBe(true)
     expect(isViewerHidden()).toBe(true)
     const sent: unknown[] = []
-    const stop = installWindowLayoutReport((layout, shown) => sent.push([layout, shown]), currentWindowLayout())
-    expect(sent).toEqual([[{ sidebarHidden: true, viewerHidden: true }, false]])
+    const stop = installWindowLayoutReport((layout, shown) => sent.push([layout, shown]))
+    expect(sent).toEqual([[{ sidebarHidden: true, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320 }, false]])
     useThreads.setState({ activeThreadId: 'x' } as never)
     setViewerHidden(true)
     expect(sent).toHaveLength(1)
     setViewerHidden(false)
     useThreads.getState().toggleSidebar()
     expect(sent.slice(1)).toEqual([
-      [{ sidebarHidden: true, viewerHidden: false }, true],
-      [{ sidebarHidden: false, viewerHidden: false }, true]
+      [{ sidebarHidden: true, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320 }, true],
+      [{ sidebarHidden: false, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320 }, true]
     ])
     stop()
     setViewerHidden(true)
@@ -158,17 +157,17 @@ describe('the renderer side (windowLayout.ts)', () => {
 
   it('a narrow window folding the viewer to its strip is reported as not on screen, with the layout unchanged', () => {
     const sent: unknown[] = []
-    const stop = installWindowLayoutReport((layout, shown) => sent.push([layout, shown]), currentWindowLayout())
+    const stop = installWindowLayoutReport((layout, shown) => sent.push([layout, shown]))
     sent.length = 0
     setViewerFits(false)
     expect(isViewerShown()).toBe(false)
-    expect(sent).toEqual([[DEFAULT_WINDOW_LAYOUT, false]])
+    expect(sent).toEqual([[{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320 }, false]])
     // Hiding it while folded changes the layout only; it was already off the screen.
     setViewerHidden(true)
-    expect(sent.at(-1)).toEqual([{ sidebarHidden: false, viewerHidden: true }, false])
+    expect(sent.at(-1)).toEqual([{ sidebarHidden: false, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320 }, false])
     setViewerHidden(false)
     setViewerFits(true)
-    expect(sent.at(-1)).toEqual([DEFAULT_WINDOW_LAYOUT, true])
+    expect(sent.at(-1)).toEqual([{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320 }, true])
     expect(sent).toHaveLength(4)
     stop()
   })

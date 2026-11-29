@@ -676,13 +676,13 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle(IpcChannel.appOpenSystemSettings, (_event, kind: unknown) =>
     openSystemSettings(kind, (target) => shell.openExternal(target))
   )
-  // TODO 1327: the per-window layout. The values from the renderer are re-validated; a broken report is dropped whole (the stored
-  // value stays). `viewerShown` (on screen now, folded to the strip counts as not) is kept apart from the remembered layout.
+  // TODO 1327: the per-window layout. The values from the renderer are re-validated; a report whose booleans are broken is dropped whole
+  // (the stored value stays), and a size that fails its check keeps the stored size (`WindowLayouts.report`). `viewerShown` (on screen now, folded to the strip counts as not) is kept apart from the remembered layout.
   ipcMain.handle(IpcChannel.appWindowLayout, (event): WindowLayout => deps.windowLayouts.get(event.sender.id))
   ipcMain.on(IpcChannel.appSetWindowLayout, (event, raw: unknown, viewerShown: unknown) => {
     const layout = parseWindowLayout(raw)
     if (layout === null || typeof viewerShown !== 'boolean') return
-    deps.windowLayouts.set(event.sender.id, layout)
+    deps.windowLayouts.report(event.sender.id, layout)
     deps.windowLayouts.setViewerShown(event.sender.id, viewerShown)
     deps.onWindowLayout?.(event.sender.id)
   })

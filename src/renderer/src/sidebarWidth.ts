@@ -15,6 +15,7 @@
  * `.activity-bar` (48px) is **never moved** (same as VSCode; if it moved, the icon hit areas would lose
  * their meaning). Only the width of `.sidebar-panel` moves.
  */
+import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from '@shared/window-layout.js'
 import { MIN_PANE_PX } from './paneRatio.js'
 import { readNumber, safeStorage, writeNumber, type PrefStorage } from './uiPrefs.js'
 
@@ -28,10 +29,10 @@ export const DEFAULT_SIDEBAR_WIDTH = 320
  * `sidebarCollapse.ts`, T27). 180px is the lower bound at which the thread row's "N pending approvals"
  * and about 20 characters of a file name stay readable.
  */
-export const SIDEBAR_MIN_PX = 180
+export const SIDEBAR_MIN_PX = SIDEBAR_WIDTH_MIN
 
 /** Maximum width. Nobody needs it wider; this is a lid that protects the ThreadPane. */
-export const SIDEBAR_MAX_PX = 640
+export const SIDEBAR_MAX_PX = SIDEBAR_WIDTH_MAX
 
 /** Grabbable width of the divider (`.pane-divider`). Same value as CSS `flex: 0 0 5px`. */
 export const DIVIDER_PX = 5

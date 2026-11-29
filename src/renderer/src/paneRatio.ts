@@ -6,7 +6,8 @@
  * be rounded at the same boundary; otherwise a mismatch remains ("it looks stopped at 280px but the state is 0.02") and it jumps
  * the moment the window is widened.
  *
- * It is stored in `localStorage` (a per-window look that is fine to lose. Decided in TODO_PLAN_2 0.2).
+ * TODO 1344 (4): the value of a window is main's (`WindowLayout.paneRatio`, `windowLayout.ts`). `localStorage` here is only the old
+ * shared value (read for a window main has no value for yet, and still written as a mirror).
  * It looks at neither the DOM nor electron, so these functions can be unit-tested as they are.
  * **The sidebar width is a separate thing held in px**, so it is split into `sidebarWidth.ts` (5.5.1, T24).
  * Only the `localStorage` conventions are shared (`uiPrefs.ts`).

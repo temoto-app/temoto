@@ -4,7 +4,8 @@
  * - The inputs for deciding the install location (`detectInstall`) are taken from `app`. In forms where updating cannot run (a development shell, `npm run dev`, a duplicate)
  *   the IPC is still registered and returns `supported: false` with a reason (the settings screen shows it).
  * - New versions are fetched from the public Release over unauthenticated HTTPS first, then with the user's `gh` (`public-release-source.ts`, `release-source.ts`; TODO 1275). This is the only place in main that reaches the network (plugins do not go through it).
- * - Restart is `app.relaunch({ execPath: <executable of ~/Applications/Temoto.app> })` + `app.quit()`. The swap (rename,
+ * - Restart is a restart intent (`RelaunchIntent`, TODO 1337 item 5: `app.relaunch({ execPath: <executable of ~/Applications/Temoto.app> })` is registered
+ *   only once the quit can no longer be called off) + `app.quit()`. The swap (rename,
  *   TODO 1050) happens inside the shutdown (`applyAtQuit` on `before-quit`) — the .app is never moved while running. Shutdown runs as usual,
  *   and the windows and threads come back through the next launch's restore (item 36).
  */
@@ -34,6 +35,7 @@ import { UpdateService } from './service.js'
 import type { CarriedDraftsService } from './carried-drafts.js'
 import type { CarriedReservationsService } from './carried-reservations.js'
 import { hostPlatform } from '../../common/os/platform.js'
+import type { RelaunchSpec } from '../relaunch-intent.js'
 
 /**
  * A marker added to the next launch started by an idle restart. If there were 0 windows at the previous exit (the app was left in the Dock),
@@ -45,6 +47,10 @@ export interface UpdateWiring {
   readonly settings: AppSettingsStore
   readonly defaultUserData: boolean
   readonly getTargets: () => readonly WebContents[]
+  /**
+   * TODO 1337 item 5: leave "the next quit is a restart" (`RelaunchIntent.request`). `onCancel` runs if that quit is called off. Never `app.relaunch` here.
+   */
+  readonly requestRelaunch: (spec: RelaunchSpec, onCancel: () => void) => void
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
   /** TODO 1333: carrying unsaved drafts over an idle restart (its own handlers are registered here). */
   readonly carriedDrafts: CarriedDraftsService
@@ -143,7 +149,8 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
         }),
     relaunch: () => {
       if (layout === null) return
-      app.relaunch({ execPath: executableOf(layout), args: [UPDATE_RELAUNCH_ARG] })
+      // TODO 1337 item 5: an intent only. If this quit is called off, the service goes back to normal and nothing is left registered.
+      wiring.requestRelaunch({ execPath: executableOf(layout), args: [UPDATE_RELAUNCH_ARG] }, () => service.cancelRestart())
       app.quit()
     },
     onChanged: (status) => {

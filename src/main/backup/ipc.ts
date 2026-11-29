@@ -27,7 +27,8 @@ import { verifyExportFile } from '../data-transfer/service.js'
 import { nodeTransferFiles } from '../data-transfer/files.js'
 import { BackupService, type BackupTransfer } from './service.js'
 import { passphraseStore, restorePassphraseStore, type PassphraseKeychain } from './passphrase.js'
-import { RESTORE_PASSPHRASE_FILE, removeRestoreMarker, writeRestoreMarker } from './restore.js'
+import { RESTORE_PASSPHRASE_FILE, removeRestoreMarker, restoreRelaunchHooks, writeRestoreMarker } from './restore.js'
+import type { RelaunchHooks } from '../relaunch-intent.js'
 
 export const BACKUP_CONFIG_FILE = 'backup.json'
 export const BACKUP_PASSPHRASE_FILE = 'backup.pass'
@@ -81,7 +82,11 @@ export interface BackupWiring {
   readonly assertDirAllowed: (path: string) => void
   /** The choke point before a restart (running conversations, unsaved drafts). false = the user backed out. */
   readonly settleForRestart: () => Promise<boolean>
-  readonly relaunch: () => void
+  /**
+   * Leave a restart intent and quit (TODO 1337 item 5: `RelaunchIntent`; never `app.relaunch` directly). The hooks hear a restart that does not happen.
+   * false = refused (the quit was already decided without a restart).
+   */
+  readonly relaunch: (hooks: RelaunchHooks) => boolean
 }
 
 export function registerBackupHandlers(wiring: BackupWiring): BackupService {
@@ -180,7 +185,20 @@ export function registerBackupHandlers(wiring: BackupWiring): BackupService {
       const committed = await service.commitRestore(prepared.value)
       if (committed.kind !== 'done') return committed
       try {
-        wiring.relaunch()
+        // TODO 1337 item 5 / wave 110 fix X2: if the restart does not happen after all, do not leave a restore for an ordinary launch later (as below);
+        // which ends keep it is `restoreRelaunchHooks`. If the marker cannot be removed, the next launch restores (logged).
+        const hooks = restoreRelaunchHooks((reason) => {
+          log.info('backup.restore.unscheduled', { reason })
+          try {
+            removeRestoreMarker(wiring.userDataDir)
+          } catch (err) {
+            log.warn('backup.restore.markerClearFailed', errorFields(err))
+          }
+        })
+        if (!wiring.relaunch(hooks)) {
+          hooks.onRefused()
+          return { kind: 'failed', reason: 'io' }
+        }
       } catch (err) {
         // Not restarting now: do not leave a restore that would surprise the next ordinary launch.
         log.warn('backup.restore.relaunchFailed', errorFields(err))

@@ -23,6 +23,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { basename, isAbsolute, join } from 'node:path'
 import { errorFields, log } from '../../common/logger.js'
 import { generationTime } from './generations.js'
+import type { RelaunchHooks } from '../relaunch-intent.js'
 
 export const RESTORE_MARKER_FILE = 'backup-restore.json'
 /** The passphrase typed for the pending restore, sealed by the keychain (written by `ipc.ts`, removed with the marker). */
@@ -52,6 +53,29 @@ function writeAtomic(path: string, text: string): void {
 
 export function writeRestoreMarker(userDataDir: string, marker: RestoreMarker): void {
   writeAtomic(markerPath(userDataDir), JSON.stringify(marker))
+}
+
+/**
+ * Wave 110 fix X2: when the restart for a restore does not happen, whether the marker goes (`unschedule`). The rule of `ipc.ts` — "not restarting now:
+ * do not leave a restore that would surprise the next ordinary launch" — holds for every end that is a failure: the quit was called off (the app keeps
+ * running), the shutdown ran out of time, electron refused the registration, or the request came after the quit was decided (`onRefused`).
+ * **The OS shutting down keeps it**: the user confirmed the restore moments before and saw the app quit for it, so the next launch finishing the restore
+ * they asked for is the expected outcome; dropping it silently would leave them believing the backup had been restored.
+ */
+export function restoreRelaunchHooks(
+  unschedule: (reason: string) => void
+): RelaunchHooks & { readonly onRefused: () => void } {
+  return {
+    onCancel: () => unschedule('quit-abandoned'),
+    onNotRegistered: (reason) => {
+      if (reason === 'system-shutdown') {
+        log.info('backup.restore.keptForNextLaunch', { reason })
+        return
+      }
+      unschedule(reason)
+    },
+    onRefused: () => unschedule('quit-decided')
+  }
 }
 
 /** Removes the marker and the passphrase sealed for it (they live and die together). */

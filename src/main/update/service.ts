@@ -1,6 +1,6 @@
 /**
  * Auto-update (TODO 103 stage 1, wave 28 bundle G, ARCHITECTURE.md 8.5). The core, independent of electron
- * (`ipc.ts` connects it to ipcMain and `app.relaunch`).
+ * (`ipc.ts` connects it to ipcMain and the restart intent, `RelaunchIntent`).
  *
  * Owner decisions (do not change):
  * - **Update without asking the user** (no "Update now?" prompt). A setting `update.auto` turns it off; the default is ON.
@@ -98,7 +98,7 @@ export interface UpdateServiceDeps {
   readonly carryReservations: () => boolean
   /**
    * The idle restart is about to quit the app: the caller marks that quit as already decided (no 1004 confirmation), valid only while nothing real is running.
-   * `disarmIdleRestart` takes the mark back (the swap failed). `cancelIdleRestart()` is for a quit abandoned later.
+   * `disarmIdleRestart` takes the mark back (the swap failed). `cancelRestart()` is for a quit abandoned later.
    */
   readonly armIdleRestart?: () => void
   readonly disarmIdleRestart?: () => void
@@ -108,7 +108,10 @@ export interface UpdateServiceDeps {
   readonly systemIdleSeconds: () => number
   /** Whether shutdown has begun (nothing is started afterwards, 12.9). */
   readonly closing: () => boolean
-  /** Start again on version `version` (`app.relaunch` + `app.quit`). */
+  /**
+   * Start again on version `version`: leave the restart intent and `app.quit()` (TODO 1337 item 5: `RelaunchIntent` registers `app.relaunch` only once the
+   * quit can no longer be called off; a quit called off calls `cancelRestart`).
+   */
   readonly relaunch: (version: string) => void
   /**
    * Confirmation before "restart and update" (TODO 606: finish writing / ask about the viewer's unsaved drafts). If false, abort — neither the re-point nor
@@ -120,7 +123,10 @@ export interface UpdateServiceDeps {
    * If omitted, false. A failure (exception) falls to true.
    */
   readonly keychainPromptExpected?: (version: string) => Promise<boolean>
-  /** The re-point failed after `confirmRestart` passed and no restart happened (reset the confirmation's "done"). */
+  /**
+   * The re-point failed after `confirmRestart` passed and no restart happened, or (wave 110 fix X4) the quit of "restart and update" / a relaunch was called
+   * off: reset the confirmation's "done" and the drafts' approval.
+   */
   readonly restartAborted?: () => void
   readonly onChanged: (status: UpdateStatus) => void
   /**
@@ -170,6 +176,8 @@ export class UpdateService {
   private cancelTick: (() => void) | null = null
   private stopped = false
   private restarting = false
+  /** Which restart `restarting` is (TODO 1337 item 5: `cancelRestart` drops carried drafts only for an idle one). */
+  private restartTrigger: 'idle' | 'manual' | 'relaunch' | null = null
   /** The last "what blocked the restart" written to the log (so the same reason is not written every minute). */
   private lastBlocker: string | null = null
   /** TODO 1333: when `staged` was installed (persisted in `update.stagedAt`, so a restart of the app does not count again). */
@@ -324,7 +332,7 @@ export class UpdateService {
   /**
    * A restart for a reason other than an update (e.g. after the screen-recording permission of TODO 967). The caller has already confirmed the drafts.
    * If a version is installed, restart on that version through the same `restartInto` as "restart and update" and return `true`. If none is installed or
-   * the swap failed, return `false` — the caller restarts on the current version (with plain `app.relaunch()`, even if `applyAtQuit`
+   * the swap failed, return `false` — the caller restarts on the current version (with a plain restart intent, even if `applyAtQuit`
    * re-points the symlink at quit, what launches is `process.execPath` = the old version's executable).
    */
   relaunchIntoStaged(): boolean {
@@ -616,17 +624,24 @@ export class UpdateService {
   }
 
   /**
-   * The quit that an idle restart started was called off by another `before-quit` route (a settling sheet, a reload in progress, or a conversation that became
-   * active, which sends the user to the confirmation). Drop the stored drafts and make the service live again: it ticks, and a later tick may try again.
+   * The quit that a restart started (idle, "restart and update", or a relaunch into the installed version) was called off by a `before-quit` route (a
+   * settling sheet, a reload in progress, a declined confirmation, or a conversation that became active during an idle restart). The restart intent is
+   * gone too (TODO 1337 item 5: `RelaunchIntent.cancel` calls this). Make the service live again: it ticks, and a later tick (or the button) may try again.
+   * Only an idle restart stored carried drafts / reservations, so only then are they dropped.
    */
-  cancelIdleRestart(): void {
+  cancelRestart(): void {
     if (!this.restarting) return
+    const trigger = this.restartTrigger
     this.restarting = false
+    this.restartTrigger = null
     this.stopped = false
     this.lastBlocker = null
     this.cancelTick ??= this.schedule(() => this.tick(), TICK_MS)
-    this.deps.discardCarried?.()
-    log.info('update.restart.cancelled', { reason: 'quit-abandoned' })
+    if (trigger === 'idle') this.deps.discardCarried?.()
+    // Wave 110 fix X4: a restart a person asked for settled the drafts and confirmed the running conversation for that quit; take both back, so a draft
+    // made afterwards is asked about at the next Cmd+Q (the same clean-up as a failed swap).
+    else this.deps.restartAborted?.()
+    log.info('update.restart.cancelled', { reason: 'quit-abandoned', trigger })
   }
 
   /**
@@ -641,6 +656,7 @@ export class UpdateService {
   ): boolean {
     if (this.deps.deferSwap?.() !== true && !this.applyLink(version)) return false
     this.restarting = true
+    this.restartTrigger = trigger
     log.info('update.restart', { version, trigger, idleSeconds, ignoredShells })
     this.stop()
     this.deps.relaunch(version)

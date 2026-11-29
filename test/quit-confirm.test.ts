@@ -46,15 +46,20 @@ describe('QuitConfirm: the quit of an idle restart for an update (wave 105 revie
     expect(t.ask).toHaveBeenCalledTimes(1)
   })
 
-  it('if something real started running after the idle decision, the mark is dropped, the update is told, and the normal confirmation follows', () => {
+  it('if something real started running after the idle decision, the mark is dropped, the update is told, and the quit is called off without asking (wave 110 fix X1)', () => {
     let ok = true
     const t = makeIdle(() => ok)
     t.gate.armIdleRestart()
+    expect(t.gate.idleRestartArmed).toBe(true)
     ok = false
-    expect(t.gate.check()).toBe('hold')
+    expect(t.gate.check()).toBe('abandon')
     expect(t.lost).toHaveBeenCalledTimes(1)
-    expect(t.ask).toHaveBeenCalledTimes(1)
+    expect(t.ask).not.toHaveBeenCalled()
+    expect(t.gate.idleRestartArmed).toBe(false)
     expect(t.gate.disarmIdleRestart()).toBe(false)
+    // A Cmd+Q by hand afterwards gets the normal confirmation.
+    expect(t.gate.check()).toBe('hold')
+    expect(t.ask).toHaveBeenCalledTimes(1)
   })
 
   it('the mark does not survive an abandoned quit (reset / disarm)', () => {
@@ -71,7 +76,7 @@ describe('QuitConfirm: the quit of an idle restart for an update (wave 105 revie
   it('the mark is never honoured when the update gives no way to check (idleRestartStillOk omitted)', () => {
     const gate = new QuitConfirm({ blocker: () => 'session', ask: async () => false, proceed: vi.fn() })
     gate.armIdleRestart()
-    expect(gate.check()).toBe('hold')
+    expect(gate.check()).toBe('abandon')
   })
 })
 
@@ -151,6 +156,21 @@ describe('QuitConfirm', () => {
     expect(gate.check()).toBe('hold')
     await flush()
     expect(proceed).not.toHaveBeenCalled()
+  })
+
+  it('TODO 1337 item 5: reports a declined (or failed) confirmation, and not an accepted one', async () => {
+    const answers: readonly (readonly [() => Promise<boolean>, number])[] = [
+      [() => Promise.resolve(false), 1],
+      [() => Promise.reject(new Error('boom')), 1],
+      [() => Promise.resolve(true), 0]
+    ]
+    for (const [answer, reported] of answers) {
+      const declined = vi.fn()
+      const gate = new QuitConfirm({ blocker: () => 'x', ask: answer, proceed: vi.fn(), declined })
+      expect(gate.check()).toBe('hold')
+      await flush()
+      expect(declined).toHaveBeenCalledTimes(reported)
+    }
   })
 
   it('the text exists in en / ja', () => {

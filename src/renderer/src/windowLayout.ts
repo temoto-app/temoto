@@ -13,12 +13,19 @@
  *   strip because the window is too narrow (`viewerFits`, measured by `App.tsx`). The report carries it next to the layout; main mutes
  *   the window's Web pages while it is false and checks View > Viewer with it, and the title bar button shows the same.
  *
+ * - **The two sizes are part of the layout too** (TODO 1344 (4)): the pane ratio and the sidebar width, per window like the hide flags.
+ *   They live in `useWindowSizes`, which `App.tsx` writes **once at the end of a drag** (not per pointermove: the drag itself is local
+ *   state, so it stays smooth and sends nothing). A window with no value yet in main takes the old shared `localStorage` value, then
+ *   the default (`applyWindowLayout`); the old keys are still written as a mirror, see `commitPaneRatio`.
+ *
  * The viewer coming back by itself when something is opened in it is `viewerUnfold.ts`.
  */
 import { create } from 'zustand'
-import { DEFAULT_WINDOW_LAYOUT, sameWindowLayout, type WindowLayout } from '@shared/window-layout.js'
+import { DEFAULT_WINDOW_LAYOUT, parsePaneRatio, parseSidebarWidth, sameWindowLayout, type WindowLayout } from '@shared/window-layout.js'
 import { useThreads } from './threadStore.js'
 import { viewerFolded } from './viewer-collapse.js'
+import { DEFAULT_PANE_RATIO, loadPaneRatio, savePaneRatio } from './paneRatio.js'
+import { DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, saveSidebarWidth } from './sidebarWidth.js'
 
 interface ViewerLayoutState {
   /** The user hid ViewerPane (the title bar button, Alt+Cmd+B, or dragging the divider to the right edge). */
@@ -34,6 +41,37 @@ export const useViewerLayout = create<ViewerLayoutState>(() => ({
   viewerHidden: DEFAULT_WINDOW_LAYOUT.viewerHidden,
   viewerFits: true
 }))
+
+interface WindowSizesState {
+  /** The ratio of ThreadPane / ViewerPane (0..1). Kept while the viewer is hidden or folded. */
+  readonly paneRatio: number
+  /** The sidebar's width in px. Kept while the sidebar is hidden. */
+  readonly sidebarWidth: number
+}
+
+/** This window's two sizes. Only committed values are here (the end of a drag), never a value in the middle of one. */
+export const useWindowSizes = create<WindowSizesState>(() => ({
+  paneRatio: DEFAULT_PANE_RATIO,
+  sidebarWidth: DEFAULT_SIDEBAR_WIDTH
+}))
+
+/**
+ * Commits the ratio of this window (reported to main by `installWindowLayoutReport`). The old `localStorage` key is written too, as a
+ * mirror: windows that main has no value for yet (a restored window from an older record, a window opened with none open) read it,
+ * and an older version of the app that is run again finds the latest ratio rather than the one from the update.
+ */
+export function commitPaneRatio(ratio: number): void {
+  savePaneRatio(ratio)
+  const checked = parsePaneRatio(ratio)
+  if (checked !== undefined && useWindowSizes.getState().paneRatio !== checked) useWindowSizes.setState({ paneRatio: checked })
+}
+
+/** Commits the sidebar width of this window (see `commitPaneRatio`). */
+export function commitSidebarWidth(width: number): void {
+  saveSidebarWidth(width)
+  const checked = parseSidebarWidth(width)
+  if (checked !== undefined && useWindowSizes.getState().sidebarWidth !== checked) useWindowSizes.setState({ sidebarWidth: checked })
+}
 
 export function isViewerHidden(): boolean {
   return useViewerLayout.getState().viewerHidden
@@ -59,25 +97,29 @@ export function isViewerShown(): boolean {
 
 /** This window's layout now. */
 export function currentWindowLayout(): WindowLayout {
-  return { sidebarHidden: useThreads.getState().sidebarCollapsed, viewerHidden: isViewerHidden() }
+  const { paneRatio, sidebarWidth } = useWindowSizes.getState()
+  return { sidebarHidden: useThreads.getState().sidebarCollapsed, viewerHidden: isViewerHidden(), paneRatio, sidebarWidth }
 }
 
 /** Puts main's value for this window in place (before the first render, so nothing flickers). */
 export function applyWindowLayout(layout: WindowLayout): void {
   if (useThreads.getState().sidebarCollapsed !== layout.sidebarHidden) useThreads.setState({ sidebarCollapsed: layout.sidebarHidden })
   setViewerHidden(layout.viewerHidden)
+  // A size main has no value for yet starts from the old shared `localStorage` value (read only), then the default.
+  useWindowSizes.setState({
+    paneRatio: layout.paneRatio ?? loadPaneRatio(),
+    sidebarWidth: layout.sidebarWidth ?? loadSidebarWidth()
+  })
 }
 
 /**
  * Reports the layout, with whether the viewer is on screen now (`isViewerShown`), at once and then on each real change of either.
- * `initial` is what main already has. The first report is not skipped: main may still hold whether the viewer was on screen before a
- * reload of this renderer (and mute the window's pages by it). Returns the unsubscribe.
+ * The first report is **this window's current layout** (`currentWindowLayout`), not what main handed over: a size main had no value
+ * for was filled from `localStorage` by `applyWindowLayout`, and only this report makes it main's. It is never skipped: main may
+ * still hold whether the viewer was on screen before a reload of this renderer (and mute the window's pages by it). Returns the unsubscribe.
  */
-export function installWindowLayoutReport(
-  send: (layout: WindowLayout, viewerShown: boolean) => void,
-  initial: WindowLayout
-): () => void {
-  let last = initial
+export function installWindowLayoutReport(send: (layout: WindowLayout, viewerShown: boolean) => void): () => void {
+  let last = currentWindowLayout()
   let lastShown = isViewerShown()
   send(last, lastShown)
   const report = (): void => {
@@ -90,9 +132,11 @@ export function installWindowLayoutReport(
   }
   const stopThreads = useThreads.subscribe(report)
   const stopViewer = useViewerLayout.subscribe(report)
+  const stopSizes = useWindowSizes.subscribe(report)
   return () => {
     stopThreads()
     stopViewer()
+    stopSizes()
   }
 }
 

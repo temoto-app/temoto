@@ -16,7 +16,7 @@ import { ScheduleEditor } from './components/ScheduleEditor.js'
 import { ExtensionPanel } from './components/ExtensionDetailPane.js'
 import { ViewerPane } from './components/ViewerPane.js'
 import { ViewerStrip } from './components/ViewerStrip.js'
-import { DEFAULT_PANE_RATIO, clampRatio, loadPaneRatio, savePaneRatio } from './paneRatio.js'
+import { DEFAULT_PANE_RATIO, clampRatio } from './paneRatio.js'
 import { dragEndRatio, dragSplit, viewerFits, viewerFolded, viewerSlot } from './viewer-collapse.js'
 import {
   LAYOUT_PANE_SELECTOR,
@@ -26,7 +26,10 @@ import {
   setViewerHidden,
   toggleSidebarLayout,
   toggleViewerLayout,
-  useViewerLayout
+  useViewerLayout,
+  commitPaneRatio,
+  commitSidebarWidth,
+  useWindowSizes
 } from './windowLayout.js'
 import { LayoutToggles } from './components/LayoutToggles.js'
 import {
@@ -34,9 +37,7 @@ import {
   SIDEBAR_MAX_PX,
   SIDEBAR_MIN_PX,
   clampSidebarWidth,
-  loadSidebarWidth,
   maxSidebarWidth,
-  saveSidebarWidth,
   widthFromPointer
 } from './sidebarWidth.js'
 import { appShortcut, webTabShortcut } from './shortcuts.js'
@@ -219,7 +220,7 @@ export function App(): React.JSX.Element {
   }, [])
 
   // ---- ThreadPane / ViewerPane split (chapter 5, T15) ----
-  const [ratio, setRatio] = useState<number>(() => loadPaneRatio())
+  const [ratio, setRatio] = useState<number>(() => useWindowSizes.getState().paneRatio)
   const [dragging, setDragging] = useState(false)
   const workspace = useRef<HTMLDivElement | null>(null)
   /** Alive only during a drag. Read as a **ref, not state** (so it does not wait for a re-render on every pointermove). */
@@ -333,13 +334,13 @@ export function App(): React.JSX.Element {
     const next = dragEndRatio(dragStartRatio.current, latest.current, isViewerHidden())
     latest.current = next
     setRatio(next)
-    savePaneRatio(next)
+    commitPaneRatio(next)
   }, [])
 
   /** Double-click resets to an even split (and opens a folded viewer). */
   const onDoubleClick = useCallback(() => {
     setRatio(DEFAULT_PANE_RATIO)
-    savePaneRatio(DEFAULT_PANE_RATIO)
+    commitPaneRatio(DEFAULT_PANE_RATIO)
     unfoldViewer()
   }, [unfoldViewer])
 
@@ -360,7 +361,7 @@ export function App(): React.JSX.Element {
       // `latest.current`, which is assigned after rendering, still holds the first value, and three steps collapse into one.
       latest.current = next
       setRatio(next)
-      savePaneRatio(next)
+      commitPaneRatio(next)
     },
     [splitBox, unfoldViewer]
   )
@@ -370,7 +371,7 @@ export function App(): React.JSX.Element {
    * The panes use a ratio; the sidebar uses **px**. The mechanism (capture / `.workspace.dragging` /
    * double-click for the default) rides on the same one as T15; only how the value is stored differs.
    */
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth())
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => useWindowSizes.getState().sidebarWidth)
   const sidebarDrag = useRef<{ left: number; limit: number } | null>(null)
   const latestSidebar = useRef(sidebarWidth)
   latestSidebar.current = sidebarWidth
@@ -408,12 +409,12 @@ export function App(): React.JSX.Element {
     if (sidebarDrag.current === null) return
     sidebarDrag.current = null
     setDragging(false)
-    saveSidebarWidth(latestSidebar.current)
+    commitSidebarWidth(latestSidebar.current)
   }, [])
 
   const onSidebarDoubleClick = useCallback(() => {
     setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)
-    saveSidebarWidth(DEFAULT_SIDEBAR_WIDTH)
+    commitSidebarWidth(DEFAULT_SIDEBAR_WIDTH)
   }, [])
 
   const onSidebarKeyDown = useCallback(
@@ -430,7 +431,7 @@ export function App(): React.JSX.Element {
       const next = clampSidebarWidth(latestSidebar.current + step, box?.limit ?? SIDEBAR_MAX_PX)
       latestSidebar.current = next
       setSidebarWidth(next)
-      saveSidebarWidth(next)
+      commitSidebarWidth(next)
     },
     [sidebarBox]
   )

@@ -47,6 +47,8 @@ import { KEY_FILE, loadDatabaseKey } from './db/key.js'
 import { DatabaseTooNewError } from '../common/migrations.js'
 import { nativeText } from './i18n-native.js'
 import { QuitConfirm } from './quit-confirm.js'
+import { QuitGate } from './quit-gate.js'
+import { RelaunchIntent } from './relaunch-intent.js'
 import { ConversationExporter, electronPdfRenderer } from './export/conversation-pdf.js'
 import { embedImages } from './export/embed-images.js'
 import { AppSettingsStore } from '../common/settings.js'
@@ -125,6 +127,7 @@ import {
   MIN_WINDOW_SIZE,
   SINGLETON_FILES,
   WindowLayouts,
+  openerViewId,
   WindowSet,
   type RestoreEntry,
   type WindowBounds
@@ -381,7 +384,7 @@ const FIRST_PAINT_TIMEOUT_MS = 3000
 const FIRST_FRAME_SETTLE_MS = 0
 /** Whether the launch is being abandoned (a quit came while starting). `bootstrap` checks it after every `await`. */
 function launchAbandoned(): boolean {
-  return quitting || closingDown
+  return quitGate.quitting || closingDown
 }
 
 /**
@@ -655,6 +658,27 @@ function settleDraftsForRestart(): Promise<boolean> {
 /** The OS is shutting down (logout / restart / shutdown). A marker so the confirmation does not block the OS from quitting (TODO 1004). */
 let systemShuttingDown = false
 
+/**
+ * TODO 1337 item 5: "the next quit is a restart". Nobody calls `app.relaunch` directly: it cannot be taken back (the relauncher starts at once and fires at
+ * whatever exit comes later), so the shutdown registers it once, at the `relaunch.commit` step, and every route that calls the quit off cancels it.
+ */
+const relaunchIntent = new RelaunchIntent({
+  register: (spec) => {
+    if (spec.execPath === undefined && spec.args === undefined) app.relaunch()
+    else app.relaunch({ ...(spec.execPath === undefined ? {} : { execPath: spec.execPath }), ...(spec.args === undefined ? {} : { args: [...spec.args] }) })
+  }
+})
+
+/**
+ * A restart a person asked for did not happen (the swap failed, or wave 110 fix X4: its quit was called off): `settleDraftsForRestart` approved the
+ * drafts and confirmed the running conversation for that quit, so take both back — a draft made afterwards is asked about at the next Cmd+Q.
+ */
+function takeBackQuitApproval(): void {
+  if (quitGate.quitting) return
+  quitApproved = false
+  quitConfirm.reset()
+}
+
 /** Cmd+Q confirmation (TODO 1004): once, and only while a conversation is running. `before-quit` looks at it. */
 const quitConfirm = new QuitConfirm({
   blocker: () => (sessions === null ? null : sessions.activityBlocker()),
@@ -662,7 +686,12 @@ const quitConfirm = new QuitConfirm({
   // update's grace excepted); otherwise the normal confirmation follows and the update service is made live again.
   idleRestartStillOk: () =>
     sessions?.restartBlocker(Date.now(), { ignoreBackgroundShells: updates?.backgroundShellsIgnorable() === true }) === null,
-  idleRestartLost: () => updates?.cancelIdleRestart(),
+  // TODO 1337 item 5: the restart intent goes with the mark (its cancel makes the update service live again; `cancelRestart` is idempotent).
+  idleRestartLost: () => {
+    relaunchIntent.cancel('idle-restart-lost')
+    updates?.cancelRestart()
+  },
+  declined: () => relaunchIntent.cancel('quit-declined'),
   // Do not ask while the OS is logging out / restarting / shutting down (`powerMonitor`'s 'shutdown').
   systemShutdown: () => systemShuttingDown,
   ask: async (kind) => {
@@ -744,7 +773,7 @@ function reloadWindow(window: BrowserWindow, kind: ReloadKind): void {
       else reloadSettling.delete(window)
     },
     settle: () => draftsCloser?.settleReload(window) ?? Promise.resolve('proceed' as const),
-    quitting: () => closingDown || quitting,
+    quitting: () => closingDown || quitGate.quitting,
     // TODO 1125: on cancel or when the window is gone, drop the Cmd+Q / Cmd+W remembered for this window during the settling (quit / close are
     // regarded as called off too). A Cmd+Q remembered for another window stays (review fix).
     dropPending: () => {
@@ -802,7 +831,12 @@ function openWindow(placement?: WindowBounds, maximized = false, look?: { readon
     placement ?? chooseBounds({ saved: savedBounds(), open: openBounds(), displays })
   const locale = look?.locale ?? localeController?.locale ?? localeFromTag(app.getLocale())
   const threadCollapseDays = threadCollapsePreference?.get() ?? DEFAULT_COLLAPSE_OLD_AFTER_DAYS
+  // TODO 1344 (4): the window in front when this one is opened (the focused one, else the latest) lends its pane ratio / sidebar width.
+  const open = windows.list().filter((candidate) => !candidate.isDestroyed()).map((candidate) => candidate.webContents.id)
+  const focused = BrowserWindow.getFocusedWindow()
+  const openerId = openerViewId(focused === null || focused.isDestroyed() ? null : focused.webContents.id, open)
   const window = createWindow(theme, locale, bounds, threadCollapseDays)
+  windowLayouts.inheritSizes(window.webContents.id, openerId)
   if (maximized) window.maximize()
   windows.add(window)
 
@@ -870,7 +904,7 @@ function openWindow(placement?: WindowBounds, maximized = false, look?: { readon
   // TODO 1308: reload a crashed renderer (bounded), and log hangs.
   let queuedReopen: OpenRequest | null = null
   recoveryHandles.set(window, attachRendererRecovery(window, {
-    isShuttingDown: () => closingDown || quitting,
+    isShuttingDown: () => closingDown || quitGate.quitting,
     // TODO 1319: after a reload the thread the window showed is opened again (it is read before `did-navigate` closes the view). A thread that was
     // removed or sent to the trash in the meantime is not (`hasThread` is false for it), and nothing is opened for a window that showed none.
     threadOf: () => sessions?.threadOfView(viewId) ?? null,
@@ -1995,6 +2029,9 @@ async function bootstrap(): Promise<void> {
     hasDrafts: () => sessions?.hasDrafts() ?? false,
     defaultUserData: userDataLabel === null,
     getTargets: () => windows.list().map((window) => window.webContents),
+    requestRelaunch: (spec, onCancel) => {
+      relaunchIntent.request('update', spec, { onCancel })
+    },
     restartBlocker: (options) => sessions?.restartBlocker(Date.now(), options) ?? 'session',
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
     closing: () => closingDown,
@@ -2005,12 +2042,7 @@ async function bootstrap(): Promise<void> {
     disarmIdleRestart: () => {
       quitConfirm.disarmIdleRestart()
     },
-    restartAborted: () => {
-      if (!quitting) {
-        quitApproved = false
-        quitConfirm.reset()
-      }
-    },
+    restartAborted: () => takeBackQuitApproval(),
     // TODO 1277: after the swap at quit / restart, register the login item again (does nothing while it is off).
     afterSwap: () => osSettingsHandle?.openAtLogin.refresh('update-applied'),
     pluginRelease,
@@ -2149,7 +2181,8 @@ async function bootstrap(): Promise<void> {
     relaunch: async () => {
       if (!(await settleDraftsForRestart())) return false
       if (updates?.relaunchIntoStaged() !== true) {
-        app.relaunch()
+        // Wave 110 fix X4: called off, the approval of this restart's quit goes too.
+        relaunchIntent.request('permission', {}, { onCancel: () => takeBackQuitApproval() })
         app.quit()
       }
       return true
@@ -2344,9 +2377,16 @@ async function bootstrap(): Promise<void> {
       access.assertAllowed(pathToUri(path), true)
     },
     settleForRestart: settleDraftsForRestart,
-    relaunch: () => {
-      app.relaunch()
+    relaunch: (hooks) => {
+      const accepted = relaunchIntent.request('backup-restore', {}, {
+        ...hooks,
+        onCancel: () => {
+          takeBackQuitApproval()
+          hooks.onCancel?.()
+        }
+      })
       app.quit()
+      return accepted
     }
   })
   // Wave 14 bundle M: voice input (item 226, 4.5.10). The helper is an artifact of `npm run build:speech`, and
@@ -2866,60 +2906,39 @@ app.on('window-all-closed', () => {
   if (!isMac()) app.quit()
 })
 
-let quitting = false
 // TODO 1308: a GPU / utility / other child went away. Only the reason is logged.
 app.on('child-process-gone', (_event, details) => logChildProcessGone(details))
-/** Wave 105 review: an idle restart for an update decided this quit, and another `before-quit` route is now calling it off: drop the mark and make the update service live again. */
-function abandonIdleRestart(): void {
-  if (quitConfirm.disarmIdleRestart()) updates?.cancelIdleRestart()
-}
 
-app.on('before-quit', (event) => {
-  if (quitting) return
-  // TODO 636 (code-review fix): if any window is in the middle of settling drafts for a reload, do not ask anew here;
-  // remember only the request and defer it until after the settling (`reloadOrDefer` of `reloadWindow` looks at it).
-  const reloadingWindows = windows.list().filter((window) => reloadSettling.has(window))
-  if (reloadingWindows.length > 0) {
-    abandonIdleRestart()
-    event.preventDefault()
-    // TODO 1125 review fix: remember it only for the windows that are settling right now (not dropped by another window's cancel).
-    reloadPending.requestQuit(reloadingWindows)
-    return
-  }
-  // TODO 1004 (review): do nothing for a Cmd+Q while a window's close-settling "save?" is showing (neither the confirmation nor a second sheet is
-  // stacked). Checked before the confirmation.
-  if (windows.list().some((window) => closeSettling.has(window))) {
-    abandonIdleRestart()
-    event.preventDefault()
-    return
-  }
-  // TODO 1004: if a conversation is running, ask once here (once done, `app.quit()` re-enters and passes through).
-  // Before the draft settling: if the user backs out, dialogs are not stacked. A relaunch or an update restart has already been confirmed, so it does not ask.
-  if (quitConfirm.check() === 'hold') {
-    event.preventDefault()
-    return
-  }
-  // TODO 606: if any window has unsaved viewer drafts, settle them first (write out if autosave is ON, ask if OFF).
-  // A dialog waits for the user, so it is outside the 30-second limit (`shutdownWithin`); steps that can be abandoned go before shutdown starts.
-  // Once done, `app.quit()` re-enters and passes through because of `quitApproved`.
-  if (!quitApproved && draftsCloser?.needsSettle(windows.list()) === true) {
-    abandonIdleRestart()
-    event.preventDefault()
-    // Do not stack a Cmd+Q while one window's "save?" is showing (no second dialog on the same window).
-    if (quitSettling !== null || windows.list().some((window) => closeSettling.has(window))) return
-    void settleDraftsForQuit().then((ok) => {
-      if (ok) app.quit()
-      else quitConfirm.reset()
-    })
-    return
-  }
+/**
+ * The decision of `before-quit` (TODO 1337 item 5, `quit-gate.ts`): what waits, what is called off (which also drops a waiting restart intent and the idle
+ * restart's mark), and the point of no return that starts the shutdown. A second Cmd+Q during the shutdown is held, so the shutdown is not cut short.
+ */
+const quitGate = new QuitGate({
+  reloading: () => windows.list().some((window) => reloadSettling.has(window)),
+  // TODO 636 (code-review fix): remember the request only for the windows settling for a reload right now (`reloadOrDefer` of `reloadWindow` looks
+  // at it); TODO 1125 review fix: not dropped by another window's cancel.
+  deferToReload: () => reloadPending.requestQuit(windows.list().filter((window) => reloadSettling.has(window))),
+  closeSettling: () => windows.list().some((window) => closeSettling.has(window)),
+  confirm: quitConfirm,
+  // Once settled, `app.quit()` re-enters and passes through because of `quitApproved`.
+  needsDraftSettle: () => !quitApproved && draftsCloser?.needsSettle(windows.list()) === true,
+  draftSettleBusy: () => quitSettling !== null || windows.list().some((window) => closeSettling.has(window)),
+  settleDrafts: settleDraftsForQuit,
+  systemShutdown: () => systemShuttingDown,
+  relaunch: relaunchIntent,
+  quit: () => app.quit(),
+  beginShutdown: () => runShutdown()
+})
+
+app.on('before-quit', (event) => quitGate.onBeforeQuit(event))
+
+/** The shutdown after `before-quit` let the quit through (`QuitGate.beginShutdown`). It ends with `quitGate.finish()` (the last `app.quit()`). */
+function runShutdown(): void {
   quitApproved = true
   // Clean up the session processes and the gateway socket, then finish.
   // Without stopping them here, the CLI's child processes become orphans.
-  quitting = true
   // TODO 807: a quit during the launch: the renderers still waiting load nothing, and `bootstrap` stops at its next `await`.
   bootGate.abort()
-  event.preventDefault()
   // Each step is caught individually, so whichever throws, the rest are not skipped, and `app.quit()` is always
   // reached at the end. The overall limit is 30 seconds, after which `app.exit(1)` (TODO 566, `shutdown.ts`).
   void shutdownWithin(
@@ -2993,6 +3012,9 @@ app.on('before-quit', (event) => {
       // TODO 1337: likewise for the carried reservations (a copy written for the restart stays in the DB).
       { name: 'carriedReservations.stop', run: () => carriedReservations?.stop() },
       { name: 'db.close', run: () => db?.close() },
+      // TODO 1337 item 5: the one place a restart is registered with electron (`app.relaunch`), now that the quit can no longer be called off. Before the
+      // swap, as before (the relauncher starts from the running bundle and starts `execPath` once this process has ended). Not while the OS logs out.
+      { name: 'relaunch.commit', run: () => relaunchIntent.commit(systemShuttingDown ? 'system-shutdown' : null) },
       // If a version was installed, switch the symlink of ~/Applications/aios.app (TODO 103). The new version from the next launch.
       // It does not touch the DB. Placed after all child processes were stopped (after nothing is started from the running .app).
       { name: 'update.applyAtQuit', run: () => updates?.applyAtQuit() },
@@ -3001,16 +3023,18 @@ app.on('before-quit', (event) => {
       { name: 'closeLogFile', run: () => closeLogFile() }
     ],
     {
-      quit: () => app.quit(),
+      quit: () => quitGate.finish(),
       // Past the limit: finish writing the log (without waiting too long) and then exit. The DB is not closed, but the WAL is recovered at the next launch.
+      // A restart not registered yet is dropped (TODO 1337 item 5): what is stuck may still hold the DB, so the app does not come back on its own.
       onTimeout: () => {
+        relaunchIntent.drop('shutdown-timeout')
         void Promise.race([closeLogFile(), new Promise((resolve) => setTimeout(resolve, 1_000))]).finally(() =>
           app.exit(1)
         )
       }
     }
   )
-})
+}
 
 // Handler for main's uncaught exceptions and rejections (TODO 566). Electron's default is to show a dialog (exception) or
 // leave nothing (reject). Leave one line in the log file (TODO 376) and keep running: a single miss

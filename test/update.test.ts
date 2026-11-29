@@ -1423,11 +1423,31 @@ describe('wave 105 review: the waiting reason and cancelling an idle restart', (
     h.tick()
     expect(h.relaunch).toHaveBeenCalledTimes(1)
     expect(h.ticking).toBe(false)
-    h.service.cancelIdleRestart()
+    h.service.cancelRestart()
     expect(h.ticking).toBe(true)
     expect(discardCarried).toHaveBeenCalledTimes(1)
     h.tick()
     expect(h.relaunch).toHaveBeenCalledTimes(2)
+  })
+
+  it('TODO 1337 item 5: a called-off "restart and update" makes the service live again without touching carried drafts', async () => {
+    const discardCarried = vi.fn()
+    const h = harness({ deferSwap: () => true, discardCarried })
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    expect(h.relaunch).toHaveBeenCalledTimes(1)
+    expect(h.ticking).toBe(false)
+    h.service.cancelRestart()
+    expect(h.ticking).toBe(true)
+    expect(discardCarried).not.toHaveBeenCalled()
+    // The button works again (before, `restarting` stayed true and it did nothing until the app quit).
+    await h.service.restartNow()
+    expect(h.relaunch).toHaveBeenCalledTimes(2)
+    // Cancelling that one, then once more with nothing in flight: still no carried drafts touched.
+    h.service.cancelRestart()
+    h.service.cancelRestart()
+    expect(discardCarried).not.toHaveBeenCalled()
   })
 })
 

@@ -3,6 +3,25 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.110.1] - 2026-11-29
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.110.0 as a build; there are no other user-visible changes.
+
+## [0.110.0] - 2026-11-29
+
+### Changed
+
+- Each window now remembers its own sidebar width and its own split between the conversation and the viewer. Before, all windows shared one value. A new window starts with the sizes of the window you opened it from, and the sizes you had before the update are kept.
+
+### Fixed
+
+- Quitting the app after a restart was called off (for example an update restart that was cancelled) no longer starts the app again.
+- Pressing Cmd+Q a second time while the app is shutting down no longer cuts the shutdown short.
+- After you cancel "Restart to update", the next quit asks about unsaved drafts again instead of skipping the question.
+- A backup restore whose restart did not happen no longer runs by surprise at a later launch.
+
 ## [0.109.1] - 2026-11-28
 
 ### Changed

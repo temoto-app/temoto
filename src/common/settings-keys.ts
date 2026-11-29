@@ -43,6 +43,7 @@ import { DEFAULT_THEME_PREFERENCE, isThemePreference, type ThemePreference } fro
 import { DEFAULT_EDITOR_ID, isEditorId, type EditorId } from '@shared/editor.js'
 import { parseUsageSnapshot, type UsageSnapshot } from '@shared/usage.js'
 import { normalizeRedmineBase } from '@shared/redmine-link.js'
+import { parsePaneRatio, parseSidebarWidth } from '@shared/window-layout.js'
 import { sanitizeSshHosts } from '@shared/ssh-hosts.js'
 import {
   DEFAULT_SANDBOX_ALLOWED_DOMAINS,
@@ -349,6 +350,9 @@ export interface StoredWindowState extends StoredWindowBounds {
   readonly maximized?: true
   readonly sidebarHidden?: true
   readonly viewerHidden?: true
+  /** TODO 1344 (4): the window's pane ratio / sidebar width (`WindowLayout`), on a `restore` element only. Absent = no value (old record). */
+  readonly paneRatio?: number
+  readonly sidebarWidth?: number
 }
 
 function isStoredThreadId(value: unknown): value is string {
@@ -392,7 +396,12 @@ export function parseStoredBoundsList(value: unknown): readonly StoredWindowStat
       const withSize = maximized ? { ...withThread, maximized: true as const } : withThread
       // TODO 1327: the hidden panes, kept only as `true` (anything else is the default, shown).
       const withSidebar = record['sidebarHidden'] === true ? { ...withSize, sidebarHidden: true as const } : withSize
-      list.push(record['viewerHidden'] === true ? { ...withSidebar, viewerHidden: true as const } : withSidebar)
+      const withViewer = record['viewerHidden'] === true ? { ...withSidebar, viewerHidden: true as const } : withSidebar
+      // TODO 1344 (4): each size is checked on its own; a broken one is dropped and the rest of the element is kept.
+      const paneRatio = parsePaneRatio(record['paneRatio'])
+      const sidebarWidth = parseSidebarWidth(record['sidebarWidth'])
+      const withRatio = paneRatio === undefined ? withViewer : { ...withViewer, paneRatio }
+      list.push(sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth })
       restored += 1
     } else {
       list.push(bounds)

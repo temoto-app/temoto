@@ -21,7 +21,7 @@ import {
   type StoredWindowBounds,
   type StoredWindowState
 } from '../common/settings-keys.js'
-import { DEFAULT_WINDOW_LAYOUT, sameWindowLayout, type LayoutChecks, type WindowLayout } from '@shared/window-layout.js'
+import { DEFAULT_WINDOW_LAYOUT, sameWindowLayout, withSizes, type LayoutChecks, type WindowLayout } from '@shared/window-layout.js'
 
 /**
  * The `app_settings` key. Holds the positions of windows in the order closed, and the windows that were open at the previous quit (item 36), as
@@ -261,7 +261,10 @@ export function snapshotSession(
 /** TODO 1327: a restore element with the hidden panes written in (only `true`, so a default window keeps the old shape). */
 function withLayout(state: WindowState, layout: WindowLayout): WindowState {
   const sidebar = layout.sidebarHidden ? { ...state, sidebarHidden: true as const } : state
-  return layout.viewerHidden ? { ...sidebar, viewerHidden: true as const } : sidebar
+  const viewer = layout.viewerHidden ? { ...sidebar, viewerHidden: true as const } : sidebar
+  // TODO 1344 (4): the sizes the window has (absent = none yet, the old shape).
+  const withRatio = layout.paneRatio === undefined ? viewer : { ...viewer, paneRatio: layout.paneRatio }
+  return layout.sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth: layout.sidebarWidth }
 }
 
 /** One window to bring back at launch. */
@@ -306,9 +309,13 @@ export function planRestore(input: {
         maximized: state.maximized === true
       }
       // TODO 1327: only a window that hid something carries a layout (absent = both shown, the old shape).
-      return state.sidebarHidden === true || state.viewerHidden === true
-        ? { ...entry, layout: { sidebarHidden: state.sidebarHidden === true, viewerHidden: state.viewerHidden === true } }
-        : entry
+      // TODO 1344 (4): so does a window that has a size (the stored sizes were validated on read).
+      const layout = withSizes(
+        { sidebarHidden: state.sidebarHidden === true, viewerHidden: state.viewerHidden === true },
+        state.paneRatio,
+        state.sidebarWidth
+      )
+      return sameWindowLayout(layout, DEFAULT_WINDOW_LAYOUT) ? entry : { ...entry, layout }
     })
 }
 
@@ -530,7 +537,27 @@ export class WindowLayouts {
 
   set(viewId: number, layout: WindowLayout): void {
     if (sameWindowLayout(layout, DEFAULT_WINDOW_LAYOUT)) this.layouts.delete(viewId)
-    else this.layouts.set(viewId, { sidebarHidden: layout.sidebarHidden, viewerHidden: layout.viewerHidden })
+    else this.layouts.set(viewId, withSizes(layout, layout.paneRatio, layout.sidebarWidth))
+  }
+
+  /**
+   * A report from the window's renderer (already through `parseWindowLayout`). A size the report lacks (it did not pass the check)
+   * keeps the value main already had; the renderer never reports "no size" on purpose (after its first report it always carries both).
+   */
+  report(viewId: number, layout: WindowLayout): void {
+    const before = this.get(viewId)
+    this.set(viewId, withSizes(layout, layout.paneRatio ?? before.paneRatio, layout.sidebarWidth ?? before.sidebarWidth))
+  }
+
+  /**
+   * TODO 1344 (4): a new window starts with the sizes (pane ratio, sidebar width) the window it was opened from has now, and both
+   * panes shown (the hidden flags are not inherited). From then on the two are independent. Nothing to copy (no opener, or one
+   * with no sizes) leaves the new window with none, and its renderer falls back to the old shared value, then the default.
+   */
+  inheritSizes(viewId: number, fromViewId: number | null): void {
+    if (fromViewId === null || fromViewId === viewId) return
+    const from = this.get(fromViewId)
+    this.set(viewId, withSizes(DEFAULT_WINDOW_LAYOUT, from.paneRatio, from.sidebarWidth))
   }
 
   get(viewId: number): WindowLayout {
@@ -555,4 +582,13 @@ export class WindowLayouts {
     this.layouts.delete(viewId)
     this.viewerOnScreen.delete(viewId)
   }
+}
+
+/**
+ * TODO 1344 (4) review: the window a new window is opened from. The focused window counts only if it is one of the app's windows
+ * (`open`, in opening order; a DevTools window or another native window may be the focused one), else the latest opened. Null with none.
+ */
+export function openerViewId(focused: number | null, open: readonly number[]): number | null {
+  if (focused !== null && open.includes(focused)) return focused
+  return open.at(-1) ?? null
 }
