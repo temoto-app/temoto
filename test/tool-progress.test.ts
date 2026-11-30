@@ -60,7 +60,7 @@ function subtask(taskId: string, toolUseId: string): RunningSubtask {
   return {
     taskId,
     toolUseId,
-    description: '子',
+    description: 'child',
     subagentType: 'general-purpose',
     status: 'running',
     startedAt: 0,
@@ -143,7 +143,7 @@ describe("applyToolProgressEvent: main's cache (item 259)", () => {
     const shell = event('tool_progress', { toolUseId: 'toolu_agent', toolName: 'Bash', elapsedSeconds: 12, heartbeat: false })
     expect(applyToolProgressEvent(progress, subtasks, shell)).toBe(true)
     expect(progress.size).toBe(0)
-    expect(subtasks.get('task-a')).toMatchObject({ lastToolName: 'Bash', activity: 'Bash (12s)', description: '子' })
+    expect(subtasks.get('task-a')).toMatchObject({ lastToolName: 'Bash', activity: 'Bash (12s)', description: 'child' })
     expect(applyToolProgressEvent(progress, subtasks, shell)).toBe(false)
   })
 
@@ -181,7 +181,7 @@ describe('elapsed seconds of a tool row (renderer pure function, item 259)', () 
     expect(translate('en', 'tool.runningFor', { elapsed: '12s' })).toBe('Running 12s')
   })
 
-  it('does not create a row in the timeline (no 「未知のイベント」 either), and the tool row stays awaiting its result', () => {
+  it('does not create a row in the timeline (no "Unknown event" either), and the tool row stays awaiting its result', () => {
     counter = 0
     const folded = foldTimeline([toolUse(), ...fixtureEvents()])
     expect(folded.items.map((i) => i.kind)).toEqual(['tool'])

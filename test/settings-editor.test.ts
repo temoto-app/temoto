@@ -501,7 +501,7 @@ describe('rendering the settings editor (item 187)', () => {
     expect(label?.textContent).toBe(en['settings.item.autoAllowAll.description'])
   })
 
-  it("only items changed from default get a vertical line, and the gear's 「既定に戻す」 calls the setter with the default value", async () => {
+  it("only items changed from default get a vertical line, and the gear's 'Reset Setting' calls the setter with the default value", async () => {
     expect(item('autoAllowAll').classList.contains('modified')).toBe(true)
     expect(item('theme').classList.contains('modified')).toBe(false)
     expect(item('autoAllowAll').querySelector('.settings-item-modified')).not.toBeNull()
@@ -516,7 +516,7 @@ describe('rendering the settings editor (item 187)', () => {
     expect(item('autoAllowAll').classList.contains('modified')).toBe(false)
   })
 
-  it('「既定に戻す」 of an unchanged item cannot be pressed. An item with no value has no gear', async () => {
+  it('"Reset Setting" of an unchanged item cannot be pressed. An item with no value has no gear', async () => {
     const gear = item('theme').querySelector<HTMLButtonElement>('.settings-item-gear button')
     await act(async () => gear?.click())
     expect(item('theme').querySelector<HTMLButtonElement>('[role="menuitem"]')?.disabled).toBe(true)
@@ -524,7 +524,7 @@ describe('rendering the settings editor (item 187)', () => {
     expect(item('agentCli').querySelector('.settings-item-gear')).toBeNull()
   })
 
-  it('search narrows the items and table of contents, and shows 「該当なし」 if nothing matches', async () => {
+  it('search narrows the items and table of contents, and shows "No matches" if nothing matches', async () => {
     const search = container.querySelector<HTMLInputElement>('.settings-search')
     if (search === null) throw new Error('no search')
     const type = async (value: string): Promise<void> => {
@@ -567,7 +567,7 @@ describe('rendering the settings editor (item 187)', () => {
     expect(approvalIds[0]).toBe('cliAllowNotice')
   })
 
-  it('TODO 1175: full delegation mode shows a confirmation inside the field on check and sends only on 「有効にする」. 「やめる」 does not send. Turning it off is not confirmed', async () => {
+  it('TODO 1175: full delegation mode shows a confirmation inside the field on check and sends only on "Enable". "Cancel" does not send. Turning it off is not confirmed', async () => {
     const entry = item('fullDelegation')
     expect(entry.querySelector('.settings-item-title')?.textContent).toContain(en['settings.item.fullDelegation.title'])
     const checkbox = (): HTMLInputElement => item('fullDelegation').querySelector('input[type="checkbox"]') as HTMLInputElement
@@ -682,7 +682,7 @@ describe('rendering the settings editor (item 187)', () => {
     expect(item('voiceLocale').classList.contains('modified')).toBe(true)
   })
 
-  it('TODO 103: the 「更新」 section shows the current and latest versions and 「更新を確認」. If an installed version exists, 「再起動して更新」. OFF is the changed mark', async () => {
+  it('TODO 103: the "Update" section shows the current and latest versions and "Check for updates". If an installed version exists, "Restart to update". OFF is the changed mark', async () => {
     const { useUpdate } = await import('../src/renderer/src/updateStore.js')
     const base = {
       supported: true,
@@ -699,7 +699,8 @@ describe('rendering the settings editor (item 187)', () => {
       justUpdated: null,
       keychainPromptExpected: false,
       stagedAt: null,
-      waiting: null
+      waiting: null,
+      viewerDrafts: null
     }
     const check = vi.fn(async () => ({ ...base, phase: 'up-to-date' as const, latest: '0.28.0', checkedAt: 1 }))
     ;(window as unknown as { aios: Record<string, unknown> }).aios['update'] = { check }
@@ -743,7 +744,57 @@ describe('rendering the settings editor (item 187)', () => {
     useUpdate.setState({ status: null })
   })
 
-  it('TODO 774: the agent CLI version, unverified version and 「今すぐ更新」. 「前の版に戻す」 only when the check fails', async () => {
+  it('TODO 1361: names the files whose viewer drafts hold the update; one in this window opens on a click, others are only named, the rest is a count', async () => {
+    const { useUpdate } = await import('../src/renderer/src/updateStore.js')
+    const { useStore } = await import('../src/renderer/src/store.js')
+    const status = {
+      supported: true,
+      unsupportedReason: null,
+      auto: true,
+      current: '0.110.2',
+      latest: '0.111.1',
+      staged: '0.111.1',
+      phase: 'staged' as const,
+      checkedAt: 1,
+      failure: null,
+      held: null,
+      justUpdated: null,
+      keychainPromptExpected: false,
+      stagedAt: 1,
+      waiting: 'update-wait-viewer-draft' as const,
+      viewerDrafts: { total: 5, uris: ['file:///home/me/notes/a.md', 'file:///home/me/b.txt', 'file:///tmp/c.txt'] }
+    }
+    const previous = useStore.getState()
+    const select = vi.fn()
+    await act(async () => {
+      useStore.setState({
+        viewerDrafts: { 'file:///home/me/b.txt': { text: 'draft', baseMtimeMs: 1 } },
+        select
+      })
+      useUpdate.setState({ status })
+    })
+    const section = item('updateStatus')
+    expect(section.textContent).toContain(en['update.viewerDrafts.title'].replace('{count}', '5'))
+    // No home known yet (appInfo not loaded): the full path, never a wrong `~`.
+    expect(section.textContent).toContain('/home/me/notes/a.md')
+    expect(section.textContent).toContain('/tmp/c.txt')
+    expect(section.textContent).toContain(en['update.viewerDrafts.more'].replace('{count}', '2'))
+    // Only the draft this window holds is a button (another window's draft would open here without its edits).
+    const buttons = [...section.querySelectorAll('.update-viewer-drafts button')]
+    expect(buttons.map((b) => b.textContent)).toEqual(['/home/me/b.txt'])
+    expect(section.querySelectorAll('.update-viewer-drafts-elsewhere')).toHaveLength(2)
+    await act(async () => (buttons[0] as HTMLButtonElement).click())
+    expect(select).toHaveBeenCalledWith('file:///home/me/b.txt')
+    // Gone once nothing is named (saved or discarded).
+    await act(async () => useUpdate.setState({ status: { ...status, waiting: 'update-wait-input' as const, viewerDrafts: null } }))
+    expect(item('updateStatus').querySelector('.update-viewer-drafts')).toBeNull()
+    await act(async () => {
+      useStore.setState({ viewerDrafts: previous.viewerDrafts, select: previous.select })
+      useUpdate.setState({ status: null })
+    })
+  })
+
+  it('TODO 774: the agent CLI version, unverified version and "Update now". "Roll back to the previous version" only when the check fails', async () => {
     const { useAgentUpdate } = await import('../src/renderer/src/agentUpdateStore.js')
     const base = {
       supported: true,

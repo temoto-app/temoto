@@ -637,7 +637,7 @@ describe('SessionManager - noticing at startup a worktree deleted outside aios (
     expect(threadOf(thread.id).cwdUri).toBe(pathToUri(repo))
   })
 
-  it('if a worktree 「残した」 in the deleted list does not exist, removes it from the table (the branch mark N disappears)', async () => {
+  it('if a worktree kept in the deleted list does not exist, removes it from the table (the branch mark N disappears)', async () => {
     const thread = await manager.createThread({ cwdUri: pathToUri(repo) })
     await manager.send(thread.id, { text: 'go' })
     const session = adapter.sessions.at(-1)!
@@ -964,7 +964,7 @@ describe('SessionManager - replaying cleanup that overlapped shutdown at the nex
     expect(restored?.worktreeUri).toBe(pathToUri(worktree))
   })
 
-  it('for what git had finished removing (gone) it leaves 「HEAD 不明」 in the table, and restore does not recreate it but marks worktree_lost', async () => {
+  it('for what git had finished removing (gone) it leaves HEAD unknown in the table, and restore does not recreate it but marks worktree_lost', async () => {
     const { id, worktree } = await enteredThread('retry-gone')
     deletedWithoutCleanup(id)
     cleanupAnswers.set(worktree, 'gone')
@@ -1056,7 +1056,7 @@ describe("SessionManager - copying another conversation's cleanup result to rows
     expect(recreateCalls.map((c) => c.path)).toEqual([shared, shared])
   })
 
-  it("if already gone (gone) in B's cleanup, A's row is 「HEAD 不明」 - restoring A is marked worktree_lost", async () => {
+  it("if already gone (gone) in B's cleanup, A's row is HEAD unknown - restoring A is marked worktree_lost", async () => {
     const { a, b, shared } = await twoInShared('shared-gone')
     cleanupAnswers.set(shared, 'gone')
     await manager.remove(b)
@@ -1075,7 +1075,7 @@ describe("SessionManager - copying another conversation's cleanup result to rows
     expect(new ThreadStore(db).threadWorktrees(a).map((w) => [w.removedHead, w.kept])).toEqual([[null, 'shared']])
   })
 
-  it('a shared row left from before this fix (the worktree already gone) becomes 「HEAD 不明」 at startup', async () => {
+  it('a shared row left from before this fix (the worktree already gone) becomes HEAD unknown at startup', async () => {
     const { a, b, shared } = await twoInShared('shared-legacy')
     // Before the fix: B's cleanup removed the worktree, but wrote nothing to A's row.
     const store = new ThreadStore(db)

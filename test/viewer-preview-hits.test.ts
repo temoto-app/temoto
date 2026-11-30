@@ -103,7 +103,7 @@ describe('highlighting the Preview DOM', () => {
   })
 
   it('wraps body matches in mark, makes the first match the current one and centers it; the box is n / N', () => {
-    const { body, pane } = preview('# Needle 見出し\n\n本文に needle がある。\n\n- 項目の NEEDLE\n')
+    const { body, pane } = preview('# Needle Heading\n\nThe body has needle in it.\n\n- Item NEEDLE\n')
     const hits = createDomHits(body, pane)
     hits.apply('needle')
     const found = marks(body)
@@ -115,7 +115,7 @@ describe('highlighting the Preview DOM', () => {
     expect(box.hidden).toBe(false)
     expect(box.querySelector('.hit-nav-pos')!.textContent).toBe('1 / 3')
     // The look of the body (the characters) does not change. The heading's data-line (the correspondence for the list in 318) also remains.
-    expect(body.querySelector('h1')!.textContent).toBe('Needle 見出し')
+    expect(body.querySelector('h1')!.textContent).toBe('Needle Heading')
     expect(body.querySelector('h1')!.getAttribute('data-line')).not.toBeNull()
   })
 

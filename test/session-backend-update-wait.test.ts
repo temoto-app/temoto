@@ -184,11 +184,11 @@ describe('waits at the wake entry point while the backend is updating (code-revi
     const manager = build(adapter, { isBackendUpdating: () => updating })
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
-    const first = manager.send(thread.id, { text: '最初' })
+    const first = manager.send(thread.id, { text: 'first' })
     await vi.advanceTimersByTimeAsync(2_000)
     expect(adapter.spawn).not.toHaveBeenCalled()
     // A second message while waiting is mid-send, so it becomes a reservation.
-    const second = await manager.send(thread.id, { text: '次' })
+    const second = await manager.send(thread.id, { text: 'next' })
     expect(second.kind).toBe('queued')
     updating = false
     await vi.advanceTimersByTimeAsync(1_000)
@@ -203,7 +203,7 @@ describe('waits at the wake entry point while the backend is updating (code-revi
     const manager = build(adapter, { isBackendUpdating: () => false })
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
-    const sent = manager.send(thread.id, { text: 'すぐ' })
+    const sent = manager.send(thread.id, { text: 'right away' })
     await vi.advanceTimersByTimeAsync(100)
     await sent
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
@@ -215,7 +215,7 @@ describe('waits at the wake entry point while the backend is updating (code-revi
     const manager = build(adapter, { isBackendUpdating: () => true })
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
-    const sent = manager.send(thread.id, { text: '待つ' }).catch(() => undefined)
+    const sent = manager.send(thread.id, { text: 'wait' }).catch(() => undefined)
     await vi.advanceTimersByTimeAsync(1_000)
     const stopping = manager.stop()
     await vi.advanceTimersByTimeAsync(2_000)
@@ -232,7 +232,7 @@ describe('waits at the wake entry point while the backend is updating (code-revi
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
     let outcome: 'pending' | 'resolved' | 'rejected' = 'pending'
-    const sent = manager.send(thread.id, { text: '定時の回' }).then(
+    const sent = manager.send(thread.id, { text: 'scheduled run' }).then(
       () => {
         outcome = 'resolved'
       },
@@ -257,7 +257,7 @@ describe('waits at the wake entry point while the backend is updating (code-revi
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
     manager.beginStop()
-    const sent = manager.send(thread.id, { text: '終了の途中' }).then(
+    const sent = manager.send(thread.id, { text: 'mid-exit' }).then(
       () => 'resolved',
       () => 'rejected'
     )
@@ -277,7 +277,7 @@ describe('reading the state before a send also waits during an update (TODO 800)
     await vi.advanceTimersByTimeAsync(100)
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
     adapter.statusCalls.mockClear()
-    const first = manager.send(thread.id, { text: '最初' })
+    const first = manager.send(thread.id, { text: 'first' })
     await vi.advanceTimersByTimeAsync(2_000)
     expect(adapter.statusCalls).not.toHaveBeenCalled()
     updating = false

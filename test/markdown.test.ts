@@ -13,7 +13,7 @@ const render = (src: string): string => renderMarkdown(src).html
 
 describe('plain Markdown', () => {
   it('renders headings, bullet lists, tables and code blocks', () => {
-    expect(render('# 見出し')).toContain('<h1>見出し</h1>')
+    expect(render('# Heading')).toContain('<h1>Heading</h1>')
     expect(render('- a\n- b')).toContain('<li>a</li>')
     expect(render('| a | b |\n|---|---|\n| 1 | 2 |')).toContain('<table>')
     expect(render('```ts\nconst a = 1\n```')).toContain('<code class="language-ts">')
@@ -28,7 +28,7 @@ describe('plain Markdown', () => {
   it("puts the destination in the title of external links and does not let the author's title override it (5.1)", () => {
     expect(render('[x](https://example.com/a)')).toContain('title="https://example.com/a"')
     expect(render('[x](mailto:a@example.com)')).toContain('title="mailto:a@example.com"')
-    const forged = render('[安全](https://evil.example/ "https://safe.example/")')
+    const forged = render('[safe](https://evil.example/ "https://safe.example/")')
     expect(forged).toContain('title="https://evil.example/"')
     expect(forged).not.toContain('safe.example')
     // Not added to file: links opened inside the app (faking the destination matters only for outward links).
@@ -38,7 +38,7 @@ describe('plain Markdown', () => {
 
 describe('disallows raw HTML (5.1)', () => {
   it('does not let a script tag through', () => {
-    const html = render('<script>alert(1)</script>\n\nあと')
+    const html = render('<script>alert(1)</script>\n\nafter')
     expect(html).not.toContain('<script')
     expect(html).not.toContain('alert(1)</')
   })
@@ -252,7 +252,7 @@ describe('code block wrapper and the original text for copying (5.1.2, T17)', ()
 
   it('makes a separate wrapper for each fence and does not wrap inline code', () => {
     const el = document.createElement('div')
-    el.innerHTML = render('```js\na\n```\n\n本文 `x` です\n\n```py\nb\n```')
+    el.innerHTML = render('```js\na\n```\n\nBody `x` here\n\n```py\nb\n```')
     expect(
       Array.from(el.querySelectorAll<HTMLElement>('.code-block')).map((b) =>
         decodeCodeBlock(b.dataset['code'])
@@ -285,36 +285,36 @@ describe('also wraps indented code blocks (5.1.2.1, T25)', () => {
   }
 
   it('wraps a 4-space indented block in code-block', () => {
-    const html = render('本文\n\n    const a = 1\n')
+    const html = render('Body\n\n    const a = 1\n')
     expect(html).toContain('<div class="code-block" data-code="')
     expect(html).toContain('<pre><code>')
   })
 
   it('builds data-code the same as a fence (the original text without indentation round-trips)', () => {
-    expect(codes('本文\n\n    const a = 1\n    const b = 2\n')).toEqual([
+    expect(codes('Body\n\n    const a = 1\n    const b = 2\n')).toEqual([
       'const a = 1\nconst b = 2\n'
     ])
   })
 
   it('keeps nested indentation (leading whitespace) and the trailing newline', () => {
     // What is left after removing four spaces starts with "  deeper". This is what disappears when passed raw to DOMPurify.
-    expect(codes('本文\n\n      deeper\n    back\n')).toEqual(['  deeper\nback\n'])
-    expect(render('本文\n\n      deeper\n')).not.toContain('data-code="  ')
+    expect(codes('Body\n\n      deeper\n    back\n')).toEqual(['  deeper\nback\n'])
+    expect(render('Body\n\n      deeper\n')).not.toContain('data-code="  ')
   })
 
   it('does not highlight indented code (the markdown-it highlight applies to fences only)', () => {
-    expect(render('本文\n\n    def f(x):\n')).not.toContain('data-hl=')
+    expect(render('Body\n\n    def f(x):\n')).not.toContain('data-hl=')
   })
 
   it('adds no elements even for an indented block containing quotes or angle brackets', () => {
     const el = document.createElement('div')
-    el.innerHTML = render('本文\n\n    a = "<img src=x>"\n')
+    el.innerHTML = render('Body\n\n    a = "<img src=x>"\n')
     expect(el.querySelectorAll('.code-block')).toHaveLength(1)
     expect(el.querySelectorAll('img')).toHaveLength(0)
-    expect(codes('本文\n\n    a = "<img src=x>"\n')).toEqual(['a = "<img src=x>"\n'])
+    expect(codes('Body\n\n    a = "<img src=x>"\n')).toEqual(['a = "<img src=x>"\n'])
   })
 
   it('keeps the button out of the rendered output (the host overlays the UI)', () => {
-    expect(render('本文\n\n    const a = 1\n')).not.toContain('<button')
+    expect(render('Body\n\n    const a = 1\n')).not.toContain('<button')
   })
 })

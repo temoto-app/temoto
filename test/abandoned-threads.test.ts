@@ -9,7 +9,7 @@
  *
  * The DB is a real in-memory one (with migrations). Neither the CLI nor the model is started (the Adapter is a minimal stub).
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -121,7 +121,7 @@ describe('ThreadStore: abandoned threads (TODO 526)', () => {
 
   it('only rows with a provisional title and no send or reply are candidates, and rows created after the cutoff are excluded', () => {
     create(store, 'plain')
-    create(store, 'named', { title: '名前', titleAuto: false })
+    create(store, 'named', { title: 'Name', titleAuto: false })
     create(store, 'scheduled', { scheduleJobId: 'job-1' })
     create(store, 'forked', {
       forkOrigin: { threadId: 'x', title: 'x', eventId: 'e', backendSessionId: null, responseId: null } as never
@@ -255,17 +255,17 @@ describe('SessionManager.purgeAbandonedThreads (TODO 526)', () => {
     expect(manager.purgeAbandonedThreads(later())).toBe(1)
   })
 
-  it('TODO 103 (code-review) / TODO 1333: a viewer draft for a file elsewhere (the count in the table) still stops the idle restart, and is not a draft to carry', () => {
+  it('TODO 103 (code-review) / TODO 1333: a viewer draft for a file elsewhere (the URIs in the table) still stops the idle restart, and is not a draft to carry', () => {
     expect(manager.restartBlocker()).toBeNull()
     // The file on screen has no draft (reportDraft is null), but the table has two from other files.
     manager.reportDraft(3, null)
-    manager.reportStoredViewerDrafts(3, 2)
+    manager.reportStoredViewerDrafts(3, ['file:///Work/B.md', 'file:///Work/C.md'])
     expect(manager.restartBlocker()).toBe('viewer-draft')
     expect(manager.hasDrafts()).toBe(false)
-    manager.reportStoredViewerDrafts(3, 0)
+    manager.reportStoredViewerDrafts(3, [])
     expect(manager.restartBlocker()).toBeNull()
     // Forget it when the window closes or is reloaded.
-    manager.reportStoredViewerDrafts(4, 1)
+    manager.reportStoredViewerDrafts(4, ['file:///Work/D.md'])
     expect(manager.restartBlocker()).toBe('viewer-draft')
     manager.closeView(4)
     expect(manager.restartBlocker()).toBeNull()
@@ -275,15 +275,31 @@ describe('SessionManager.purgeAbandonedThreads (TODO 526)', () => {
     manager.reportDraft(3, null)
   })
 
+  it('TODO 1361: names the files whose viewer drafts hold the restart, tells the listener on every report and close, and not after stop', () => {
+    const changed = vi.fn()
+    manager.onViewerDraftsChanged(changed)
+    manager.reportStoredViewerDrafts(3, ['file:///Work/B.md'])
+    manager.reportDraft(4, 'file:///Work/A.md')
+    expect(manager.viewerDraftUris().sort()).toEqual(['file:///Work/A.md', 'file:///Work/B.md'])
+    expect(changed).toHaveBeenCalledTimes(2)
+    manager.closeView(4)
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(manager.viewerDraftUris()).toEqual(['file:///Work/B.md'])
+    manager.reportStoredViewerDrafts(3, [])
+    expect(manager.viewerDraftUris()).toEqual([])
+    expect(manager.restartBlocker()).toBeNull()
+    manager.onViewerDraftsChanged(null)
+  })
+
   it('TODO 1333: the Composer draft does not block the idle restart (it is carried); activityBlocker never looks at drafts; the carried threads are protected from the purge', () => {
     manager.reportComposerDrafts(3, ['x'])
     expect(manager.restartBlocker()).toBeNull()
     expect(manager.activityBlocker()).toBeNull()
     expect(manager.hasDrafts()).toBe(true)
     expect([...manager.draftsOfView(3).composerThreads]).toEqual(['x'])
-    manager.reportStoredViewerDrafts(3, 2)
+    manager.reportStoredViewerDrafts(3, ['file:///Work/B.md', 'file:///Work/C.md'])
     expect(manager.activityBlocker()).toBeNull()
-    manager.reportStoredViewerDrafts(3, 0)
+    manager.reportStoredViewerDrafts(3, [])
     manager.reportComposerDrafts(3, [])
     // The carried threads are protected from the purge until released.
     create(store, 'carried', {}, join(home, 'work'))

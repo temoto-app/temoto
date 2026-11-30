@@ -371,8 +371,8 @@ function makeBroker(store: RoleGrantPersistence | null = new MemoryGrants(), pol
   return { broker, queued, decided }
 }
 
-const ROLE_A = { key: 'job:A', name: '朝の集計' }
-const ROLE_B = { key: 'job:B', name: '夜の掃除' }
+const ROLE_A = { key: 'job:A', name: 'Morning report' }
+const ROLE_B = { key: 'job:B', name: 'Night cleanup' }
 
 function bash(command: string, over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
   return {
@@ -398,7 +398,7 @@ describe('Broker stage 2.7 (TODO 983)', () => {
     const { broker } = makeBroker(store)
     const first = broker.request(bash('docker build .'))
     const item = broker.list()[0]
-    expect(item?.roleGrant).toEqual({ roleName: '朝の集計', subjects: [{ kind: 'command-prefix', value: 'docker build' }] })
+    expect(item?.roleGrant).toEqual({ roleName: 'Morning report', subjects: [{ kind: 'command-prefix', value: 'docker build' }] })
     expect(item !== undefined && canAllowForRole(item)).toBe(true)
     // Within the strict role frame, the line for 994 is not shown.
     expect(item !== undefined && canAllowForThread(item)).toBe(false)

@@ -178,7 +178,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
     expect(selectedText()).toContain('No project')
   })
 
-  it('filters by term and shows 「一致なし」 for 0 matches; no owner always shows', async () => {
+  it('filters by term and shows the ja "no match" text for 0 matches; no owner always shows', async () => {
     await type('BETA')
     expect(historyPaths()).toEqual(['~/src/beta'])
     await type('zzz')
@@ -234,7 +234,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
     expect(closed).toBe(1)
   })
 
-  it('TODO 815: the 「所属なし」 row is a pressable row, not a heading (focusable, creates on Enter, frame CSS)', async () => {
+  it('TODO 815: the ja "no owner" row is a pressable row, not a heading (focusable, creates on Enter, frame CSS)', async () => {
     const row = host.querySelector<HTMLElement>('.cwd-row.scratch')
     if (row === null) throw new Error('no scratch row')
     expect(row.tabIndex).toBe(0)
@@ -260,7 +260,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
     expect(css).toContain('.cwd-row:focus-visible')
   })
 
-  it('TODO 742: pressing the 「所属なし」 row creates in scratch', async () => {
+  it('TODO 742: pressing the ja "no owner" row creates in scratch', async () => {
     const scratchRow = host.querySelector<HTMLElement>('.cwd-row.scratch')
     if (scratchRow === null) throw new Error('no scratch row')
     await click(scratchRow)
@@ -268,7 +268,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
     expect(closed).toBe(1)
   })
 
-  it('TODO 742: the 「Conversations」 button does not create when pressed; it only selects that row (the field below opens)', async () => {
+  it('TODO 742: the "Conversations" button does not create when pressed; it only selects that row (the field below opens)', async () => {
     const button = row('~/src/alpha').querySelector<HTMLButtonElement>('.cwd-transcripts')
     if (button === null) throw new Error('no conversations button')
     await click(button)
@@ -291,7 +291,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
     expect(closed).toBe(0)
   })
 
-  it('TODO 742: creates as is in the folder chosen with 「Open Folder…」', async () => {
+  it('TODO 742: creates as is in the folder chosen with "Open Folder…"', async () => {
     const aios = (
       window as unknown as { aios: { fs: { pickDirectory: ReturnType<typeof vi.fn> } } }
     ).aios
@@ -305,7 +305,7 @@ describe('NewThreadDialog (TODO 462 / TODO 742)', () => {
 })
 
 describe('shrinking of the CLI conversation field (TODO 486-1, the 28th proxy verification)', () => {
-  it('does not shrink a closed field (the 「続ける」 row is not cut off even next to 100 history entries)', async () => {
+  it('does not shrink a closed field (the ja "continue" row is not cut off even next to 100 history entries)', async () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
     const css = readFileSync(join(process.cwd(), 'src/renderer/src/styles.css'), 'utf8')

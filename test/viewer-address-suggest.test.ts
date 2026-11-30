@@ -18,6 +18,8 @@ import {
   addressFileRows,
   addressSuggestQuery,
   addressSuggestions,
+  autoAddressCursor,
+  effectiveAddressCursor,
   moveAddressCursor
 } from '../src/renderer/src/viewer-address-suggest.js'
 import { ViewerAddressBar } from '../src/renderer/src/components/ViewerAddressBar.js'
@@ -90,6 +92,42 @@ describe('addressFileRows / addressSuggestions / moveAddressCursor', () => {
     expect(moveAddressCursor(-1, 3, -1)).toBe(2)
     expect(moveAddressCursor(0, 3, -1)).toBe(-1)
     expect(moveAddressCursor(0, 0, 1)).toBe(-1)
+  })
+})
+
+describe('autoAddressCursor / effectiveAddressCursor (TODO 1362)', () => {
+  const one = addressFileRows([file(`${CWD}/src/App.tsx`)], CWD)
+  const two = addressFileRows([file(`${CWD}/src/App.tsx`), file(`${CWD}/src/app.css`)], CWD)
+
+  it('picks the file row only when there is exactly one file row', () => {
+    expect(autoAddressCursor(addressSuggestions('app', one), true)).toBe(0)
+    expect(autoAddressCursor(addressSuggestions('app', two), true)).toBe(-1)
+    expect(autoAddressCursor(addressSuggestions('app', []), true)).toBe(-1)
+  })
+
+  it('does not pick a row for input that Enter can resolve by itself unless the row is that very file (TODO 1362 review)', () => {
+    const base = `${CWD}/notes/a.md`
+    const rows = addressSuggestions('x', addressFileRows([file(`${CWD}/docs/todo.md`)], CWD))
+    // Whitespace input cannot be a host name or a plain relative file: picked.
+    expect(autoAddressCursor(addressSuggestions('todo md', rows.slice(0, 1)), true, { typed: 'todo md', baseUri: base })).toBe(0)
+    // One word: Enter would open `notes/todo.md` (or the Web for `example.com`), so a row elsewhere must not win.
+    expect(autoAddressCursor(rows, true, { typed: 'todo.md', baseUri: base })).toBe(-1)
+    expect(autoAddressCursor(rows, true, { typed: 'example.com', baseUri: base })).toBe(-1)
+    // The same file as the typed path resolves to: picking is harmless.
+    expect(autoAddressCursor(rows, true, { typed: '../docs/todo.md', baseUri: base })).toBe(0)
+    expect(autoAddressCursor(rows, true, { typed: 'todo.md', baseUri: `${CWD}/docs/a.md` })).toBe(0)
+  })
+
+  it('picks nothing while the rows are not the answer to the current words', () => {
+    expect(autoAddressCursor(addressSuggestions('app', one), false)).toBe(-1)
+  })
+
+  it("keeps the user's cursor once the user has moved it, and follows the automatic pick before that", () => {
+    const rows = addressSuggestions('app', one)
+    expect(effectiveAddressCursor({ cursor: -1, moved: false }, rows, true)).toBe(0)
+    expect(effectiveAddressCursor({ cursor: -1, moved: true }, rows, true)).toBe(-1)
+    expect(effectiveAddressCursor({ cursor: 1, moved: true }, rows, true)).toBe(1)
+    expect(effectiveAddressCursor({ cursor: 5, moved: true }, rows, true)).toBe(-1)
   })
 })
 
@@ -230,5 +268,106 @@ describe('ViewerAddressBar drop-down (TODO 1298, jsdom)', () => {
     await type('https://example.com')
     expect(rows()).toEqual([])
     expect(searchFiles).not.toHaveBeenCalled()
+  })
+
+  describe('a single file row is picked automatically (TODO 1362)', () => {
+    const picked = (): string[] =>
+      Array.from(container.querySelectorAll('.viewer-address-menu li[aria-selected="true"]')).map((li) => li.textContent ?? '')
+
+    it('highlights the only file row and Enter opens it; two rows or none leave nothing picked', async () => {
+      searchFiles.mockImplementation(async (q: string) =>
+        result(q === 'todo md' ? [file(`${CWD}/TODO.md`)] : q === 'none' ? [] : [file(`${CWD}/a/x.md`), file(`${CWD}/b/x.md`)])
+      )
+      await mount(CWD)
+      await type('none')
+      expect(picked()).toEqual([])
+      await type('both')
+      expect(picked()).toEqual([])
+      await type('todo md')
+      expect(picked()).toEqual(['TODO.md'])
+      expect(field().getAttribute('aria-activedescendant')).toMatch(/-0$/)
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: `${CWD}/TODO.md` }))
+      expect(newTab).not.toHaveBeenCalled()
+    })
+
+    it('typing more so that two rows come back drops the automatic pick', async () => {
+      searchFiles.mockImplementation(async (q: string) =>
+        result(q === 'a' ? [file(`${CWD}/a/x.md`), file(`${CWD}/b/x.md`)] : [file(`${CWD}/a/x.md`)])
+      )
+      await mount(CWD)
+      await type('a b')
+      expect(picked()).toEqual(['x.mda'])
+      await type('a')
+      expect(picked()).toEqual([])
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: 'a' }))
+    })
+
+    it('does not move the pick again after the user moved it with the arrow keys', async () => {
+      searchFiles.mockImplementation(async () => result([file(`${CWD}/TODO.md`)]))
+      await mount(CWD)
+      await type('todo md')
+      expect(picked()).toEqual(['TODO.md'])
+      await press('ArrowDown')
+      expect(picked()).toEqual([en['viewer.address.google'].replace('{query}', 'todo md')])
+      await press('ArrowDown')
+      expect(picked()).toEqual([])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(picked()).toEqual([])
+    })
+
+    it('does not pick from an answer that belongs to older words (Enter opens what is typed while the lookup is pending)', async () => {
+      let release: (value: FileSearchResult) => void = () => undefined
+      searchFiles.mockImplementationOnce(async () => result([file(`${CWD}/TODO.md`)]))
+      await mount(CWD)
+      await type('todo md')
+      expect(picked()).toEqual(['TODO.md'])
+      searchFiles.mockImplementationOnce(() => new Promise<FileSearchResult>((resolve) => (release = resolve)))
+      await type('todo mdx')
+      expect(picked()).toEqual([])
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: 'todo mdx' }))
+      expect(resolveLink).not.toHaveBeenCalledWith(expect.objectContaining({ href: `${CWD}/TODO.md` }))
+      release(result([]))
+    })
+
+    it('Enter during IME composition does not open the picked row', async () => {
+      searchFiles.mockImplementation(async () => result([file(`${CWD}/TODO.md`)]))
+      await mount(CWD)
+      await type('todo md')
+      await act(async () => {
+        field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(resolveLink).not.toHaveBeenCalled()
+    })
+
+    it('a one-word input that Enter resolves by itself is not redirected to a row elsewhere in the cwd (TODO 1362 review)', async () => {
+      searchFiles.mockImplementation(async () => result([file(`${CWD}/proj/todo.md`)]))
+      await mount(CWD)
+      await type('todo.md')
+      expect(picked()).toEqual([])
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: 'todo.md', baseUri: FILE }))
+    })
+
+    it('a one-word input whose single row is the same file Enter would open is picked', async () => {
+      searchFiles.mockImplementation(async () => result([file(`${CWD}/docs/b.md`)]))
+      await mount(CWD)
+      await type('b.md')
+      expect(picked()).toEqual(['b.mddocs'])
+    })
+
+    it('a complete path gets no drop-down and Enter opens it as typed', async () => {
+      searchFiles.mockImplementation(async () => result([file(`${CWD}/TODO.md`)]))
+      await mount(CWD)
+      await type('/Users/me/git/aios/TODO.md')
+      expect(rows()).toEqual([])
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: '/Users/me/git/aios/TODO.md' }))
+    })
   })
 })

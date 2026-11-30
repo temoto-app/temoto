@@ -80,12 +80,12 @@ function parseArgs(argv) {
     if (arg === '--keep') opts.keep = true
     else if (arg === '--break') opts.breakStep = argv[++i] ?? null
     else {
-      console.error(`smoke: 不明な引数: ${arg}`)
+      console.error(`smoke: unknown argument: ${arg}`)
       process.exit(2)
     }
   }
   if (opts.breakStep !== null && !SMOKE_STEPS.some((s) => s.id === opts.breakStep)) {
-    console.error(`smoke: --break の段は ${SMOKE_STEPS.map((s) => s.id).join(' / ')} のどれか`)
+    console.error(`smoke: the --break step must be one of ${SMOKE_STEPS.map((s) => s.id).join(' / ')}`)
     process.exit(2)
   }
   return opts
@@ -193,23 +193,23 @@ const clickSettings = `(() => {
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
   if (process.platform !== 'darwin') {
-    console.error('smoke: macOS だけで動く (--use-mock-keychain と lsappinfo を前提にしている)')
+    console.error('smoke: runs on macOS only (it relies on --use-mock-keychain and lsappinfo)')
     process.exit(2)
   }
   const appProblem = appDirProblem(ROOT, existsSync)
   if (appProblem !== null) {
-    console.error(`smoke: ${appProblem}。`)
+    console.error(`smoke: ${appProblem}.`)
     process.exit(2)
   }
   const missing = missingBuildFiles((rel) => existsSync(join(ROOT, rel)))
   if (missing.length > 0) {
-    console.error(`smoke: ビルド成果物が無い (${missing.join(', ')})。先に npm run build を走らせる。`)
+    console.error(`smoke: build output not found (${missing.join(', ')}). Run npm run build first.`)
     process.exit(2)
   }
   const require = createRequire(import.meta.url)
   const electronBin = require('electron')
   if (typeof electronBin !== 'string' || !existsSync(electronBin)) {
-    console.error('smoke: Electron の本体が無い (node node_modules/electron/install.js で取れる)')
+    console.error('smoke: Electron is missing (fetch it with node node_modules/electron/install.js)')
     process.exit(2)
   }
 
@@ -231,7 +231,7 @@ async function main() {
   mkdirSync(userData)
   mkdirSync(work)
   installFakeBackend(fakeBin)
-  if (!socketPathFits(userData)) throw new Error(`userData のパスが長すぎる: ${userData}`)
+  if (!socketPathFits(userData)) throw new Error(`userData path is too long: ${userData}`)
   const nonce = Math.random().toString(36).slice(2, 10)
   const noteMarker = `smoke-note-${nonce}`
   const notePath = join(work, `smoke-note-${nonce}.txt`)
@@ -279,7 +279,7 @@ async function main() {
         const deadline = t0 + QUIT_GRACE_MS
         while (!exited() && Date.now() < deadline) await delay(100)
         quit = { ms: Date.now() - t0, forced: !exited() }
-        if (quit.forced) notes.push(`SIGTERM から ${QUIT_GRACE_MS / 1000} 秒で終わらなかったので SIGKILL した`)
+        if (quit.forced) notes.push(`did not exit within ${QUIT_GRACE_MS / 1000} s of SIGTERM, so it was killed with SIGKILL`)
       }
       // Whatever is left of this run (the group, then anything seen earlier that is still the same process) is killed.
       try {
@@ -296,7 +296,7 @@ async function main() {
       }
       await delay(300)
       const left = survivors(known, psRows())
-      if (left.length > 0) notes.push(`後始末の後も残ったプロセス: ${left.map((r) => r.pid).join(', ')}`)
+      if (left.length > 0) notes.push(`processes still alive after cleanup: ${left.map((r) => r.pid).join(', ')}`)
     }
     closeSync(outFd)
     closeSync(errFd)
@@ -311,19 +311,19 @@ async function main() {
     const logs = join(userData, 'logs')
     if (existsSync(logs)) cpSync(logs, join(runDir, 'app-logs'), { recursive: true })
     const stray = psRows().filter((row) => row.command.includes(tmp))
-    if (stray.length > 0) notes.push(`一時ディレクトリを参照するプロセスが残っている: ${stray.map((r) => r.pid).join(', ')}`)
-    if (opts.keep) notes.push(`--keep: ${tmp} を残した`)
+    if (stray.length > 0) notes.push(`processes still referencing the temporary directory: ${stray.map((r) => r.pid).join(', ')}`)
+    if (opts.keep) notes.push(`--keep: ${tmp} kept`)
     else rmSync(tmp, { recursive: true, force: true })
   }
 
   const hardStop = globalThis.setTimeout(() => {
-    console.error(`smoke: 全体の上限 ${TOTAL_TIMEOUT_MS / 1000} 秒を超えた。止める。`)
+    console.error(`smoke: exceeded the overall limit of ${TOTAL_TIMEOUT_MS / 1000} s. Stopping.`)
     failed = true
     void cleanup().finally(() => process.exit(1))
   }, TOTAL_TIMEOUT_MS)
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {
-      console.error(`smoke: ${signal} を受けた。止める。`)
+      console.error(`smoke: received ${signal}. Stopping.`)
       void cleanup().finally(() => process.exit(130))
     })
   }
@@ -336,7 +336,7 @@ async function main() {
       writeFileSync(file, Buffer.from(data, 'base64'))
       return file
     } catch (err) {
-      notes.push(`スクリーンショットに失敗: ${err instanceof Error ? err.message : String(err)}`)
+      notes.push(`screenshot failed: ${err instanceof Error ? err.message : String(err)}`)
       return null
     }
   }
@@ -357,9 +357,9 @@ async function main() {
   }
 
   async function typeAndSend(text) {
-    await until('Composer に focus が入る', focusComposer, (v) => v === true, 10_000)
+    await until('the Composer gets focus', focusComposer, (v) => v === true, 10_000)
     await page.send('Input.insertText', { text })
-    await until('Composer に文が入る', composerValue, (v) => v === text, 5000)
+    await until('text goes into the Composer', composerValue, (v) => v === text, 5000)
     const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
     await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
     await page.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...key })
@@ -376,33 +376,33 @@ async function main() {
         detached: true
       })
       child.on('exit', (code, signal) => {
-        if (!cleaned) notes.push(`アプリが途中で終わった (code=${code}, signal=${signal})`)
+        if (!cleaned) notes.push(`the app exited midway (code=${code}, signal=${signal})`)
       })
       // The DevTools port must be this run's: Chromium writes it into this userData.
       await waitFor(
         'DevToolsActivePort',
         async () => {
-          if (child.exitCode !== null || child.signalCode !== null) throw new WaitAbort('アプリが起動直後に終わった (electron.stderr.log を見る)')
+          if (child.exitCode !== null || child.signalCode !== null) throw new WaitAbort('the app exited right after launch (see electron.stderr.log)')
           const file = join(userData, 'DevToolsActivePort')
-          if (!existsSync(file)) return { ok: false, seen: 'まだ無い' }
+          if (!existsSync(file)) return { ok: false, seen: 'not yet' }
           const got = devToolsPortOf(readFileSync(file, 'utf8'))
-          if (got !== port) throw new WaitAbort(`DevTools のポートが違う: ${got} (期待 ${port})`)
+          if (got !== port) throw new WaitAbort(`DevTools port differs: ${got} (expected ${port})`)
           return { ok: true, value: got }
         },
         { timeoutMs: 30_000 }
       )
       const target = await waitFor(
-        '主窓の page target',
+        'the main window page target',
         async () => {
           const found = pageTargetOf(await listTargets(port))
-          return found ? { ok: true, value: found } : { ok: false, seen: 'page なし' }
+          return found ? { ok: true, value: found } : { ok: false, seen: 'no page' }
         },
         { timeoutMs: 30_000 }
       )
       snapshot()
       page = await CdpSession.connect(target.webSocketDebuggerUrl)
       const state = await until(
-        '画面が描かれる (window.aios と Activity Bar と帯)',
+        'the screen renders (window.aios, the Activity Bar and the banner)',
         PAGE_STATE,
         // The band arrives one async step after the Activity Bar, so it is part of the wait (a missing band times out here).
         (v) => v?.ready === 'complete' && v.api === 'object' && v.activity > 0 && v.banner !== null,
@@ -416,15 +416,15 @@ async function main() {
       await page.send('Emulation.setFocusEmulationEnabled', { enabled: true })
       // The band of a non-default profile (item 192) proves this is the disposable profile, not the real one.
       if (state.banner === null || !state.banner.includes(userData)) {
-        throw new Error(`既定以外のプロファイルの帯が無い、または別のパス: ${JSON.stringify(state.banner)}`)
+        throw new Error(`the non-default profile banner is missing or shows a different path: ${JSON.stringify(state.banner)}`)
       }
-      if (state.visibility !== 'visible') throw new Error(`窓が見えていない (visibilityState=${state.visibility})`)
+      if (state.visibility !== 'visible') throw new Error(`the window is not visible (visibilityState=${state.visibility})`)
       const front = frontPid()
       if (front !== null && front !== frontBefore && lastSnapshot.some((row) => row.pid === front)) {
-        notes.push('smoke の窓が前面を取った (AIOS_SHOW_INACTIVE が効いていない)')
+        notes.push('the smoke window took the foreground (AIOS_SHOW_INACTIVE had no effect)')
       }
       await breakIf('window')
-      return `帯 ${JSON.stringify(state.banner)}`
+      return `banner ${JSON.stringify(state.banner)}`
     },
 
     async reply() {
@@ -434,18 +434,18 @@ async function main() {
         return { id: t.id, backend: t.backend ?? null }
       })()`)
       await waitFor(
-        '会話の行が一覧に出て選べる',
+        'the conversation row appears in the list and can be selected',
         async () => {
           const clicked = await evaluate(clickByText('.thread-row', title))
-          if (!clicked) return { ok: false, seen: '行なし' }
+          if (!clicked) return { ok: false, seen: 'no row' }
           const ready = await evaluate(focusComposer)
-          return ready ? { ok: true, value: true } : { ok: false, seen: 'Composer なし' }
+          return ready ? { ok: true, value: true } : { ok: false, seen: 'no Composer' }
         },
         { timeoutMs: 15_000 }
       )
       const probe = replyProbe(nonce)
       await typeAndSend(probe.text)
-      await until(`返事「${probe.expected}」が描かれる`, bodyHas(probe.expected), (v) => v === true, 25_000)
+      await until(`the reply "${probe.expected}" is rendered`, bodyHas(probe.expected), (v) => v === true, 25_000)
       snapshot()
       await breakIf('reply')
       return `thread ${thread.id}`
@@ -454,26 +454,26 @@ async function main() {
     async viewer() {
       await typeAndSend(linkPrompt(notePath))
       await waitFor(
-        '返事のリンクを押す',
-        async () => ((await evaluate(clickLinkTo(notePath))) ? { ok: true, value: true } : { ok: false, seen: 'リンクなし' }),
+        'click the link in the reply',
+        async () => ((await evaluate(clickLinkTo(notePath))) ? { ok: true, value: true } : { ok: false, seen: 'no link' }),
         { timeoutMs: 15_000 }
       )
       const frames = await until(
-        'ViewerPane に aios.text の iframe が出る',
+        'the aios.text iframe appears in the ViewerPane',
         viewerFrameState,
         (v) => Array.isArray(v) && v.some((src) => typeof src === 'string' && src.startsWith('aios-plugin://aios.text/')),
         15_000
       )
       // The file's contents must be drawn inside the plugin's own frame (a separate target, reached over its own session).
       await waitFor(
-        `viewer の中に「${noteMarker}」が描かれる`,
+        `"${noteMarker}" is rendered inside the viewer`,
         async () => {
           const target = viewerTargetOf(await listTargets(port), 'aios.text')
-          if (target === null) return { ok: false, seen: 'viewer の target なし' }
+          if (target === null) return { ok: false, seen: 'no viewer target' }
           const frame = await CdpSession.connect(target.webSocketDebuggerUrl)
           try {
             const has = await frame.evaluate(bodyHas(noteMarker))
-            return has ? { ok: true, value: true } : { ok: false, seen: '本文なし' }
+            return has ? { ok: true, value: true } : { ok: false, seen: 'no body text' }
           } finally {
             frame.close()
           }
@@ -482,19 +482,19 @@ async function main() {
       )
       snapshot()
       await breakIf('viewer')
-      return `iframe ${frames.length} 枚`
+      return `${frames.length} iframe(s)`
     },
 
     async settings() {
       const clicked = await evaluate(clickSettings)
-      if (!clicked) throw new Error('Activity Bar に設定の歯車が無い')
-      const state = await until('設定の項目が並ぶ', settingsState, (v) => v?.items > 0, 10_000)
+      if (!clicked) throw new Error('the Activity Bar has no settings gear')
+      const state = await until('the settings items are listed', settingsState, (v) => v?.items > 0, 10_000)
       await breakIf('settings')
-      return `項目 ${state.items} 件`
+      return `${state.items} item(s)`
     }
   }
 
-  console.log(`smoke: 一時プロファイル ${userData} / CDP 127.0.0.1:${port}`)
+  console.log(`smoke: temporary profile ${userData} / CDP 127.0.0.1:${port}`)
   setupTmp = null
   try {
     for (const step of SMOKE_STEPS) {
@@ -510,7 +510,7 @@ async function main() {
         const shot = await screenshot(step.id)
         results.push({ id: step.id, title: step.title, ok: false, ms, error: message, screenshot: shot })
         console.log(`  FAIL ${step.id.padEnd(8)} ${step.title} (${ms} ms)\n       ${message}`)
-        if (shot !== null) console.log(`       スクリーンショット: ${shot}`)
+        if (shot !== null) console.log(`       screenshot: ${shot}`)
         failed = true
         break
       }
@@ -527,18 +527,18 @@ async function main() {
     : []
   if (effects.length > 0) {
     failed = true
-    results.push({ id: 'isolation', title: '使い捨てのプロファイルの外に触れていない', ok: false, error: effects })
-    console.log('  FAIL isolation 使い捨てのプロファイルの外に触れた:')
+    results.push({ id: 'isolation', title: 'nothing outside the throwaway profile was touched', ok: false, error: effects })
+    console.log('  FAIL isolation something outside the throwaway profile was touched:')
     for (const e of effects) console.log(`       ${e.event} — ${e.why} (${e.ts})`)
   } else if (!existsSync(appLogs)) {
-    notes.push('アプリのログが無かったので、外に触れていないかは見ていない')
+    notes.push('there was no app log, so whether anything outside was touched was not checked')
   }
 
   const total = Date.now() - startedAt.getTime()
   const summary = { startedAt: startedAt.toISOString(), totalMs: total, ok: !failed, quit, results, notes }
   writeFileSync(join(runDir, 'result.json'), JSON.stringify(summary, null, 2) + '\n')
   for (const note of notes) console.log(`  note ${note}`)
-  console.log(`smoke: ${failed ? '失敗' : '4 つとも通った'} (${(total / 1000).toFixed(1)} 秒) — ${runDir}`)
+  console.log(`smoke: ${failed ? 'failed' : 'all 4 steps passed'} (${(total / 1000).toFixed(1)} s) — ${runDir}`)
   process.exit(failed ? 1 : 0)
 }
 
@@ -546,7 +546,7 @@ async function main() {
 async function waitForStep(step, run) {
   let timer
   const limit = new Promise((_, reject) => {
-    timer = globalThis.setTimeout(() => reject(new WaitTimeout(`段 ${step.id} の上限 ${step.timeoutMs} ms`)), step.timeoutMs)
+    timer = globalThis.setTimeout(() => reject(new WaitTimeout(`step ${step.id} exceeded its limit of ${step.timeoutMs} ms`)), step.timeoutMs)
   })
   try {
     return await Promise.race([run(), limit])
@@ -559,7 +559,7 @@ async function waitForStep(step, run) {
 let setupTmp = null
 
 main().catch((err) => {
-  console.error(`smoke: 例外で止まった: ${err instanceof Error ? err.stack : String(err)}`)
+  console.error(`smoke: stopped on an exception: ${err instanceof Error ? err.stack : String(err)}`)
   if (setupTmp !== null) rmSync(setupTmp, { recursive: true, force: true })
   process.exit(1)
 })

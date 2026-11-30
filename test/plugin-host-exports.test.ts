@@ -42,7 +42,7 @@ describe('manifest: one entry point', () => {
     const manifest = parseManifest({
       ...base,
       host: { entry: 'host/index.js' },
-      command: { commands: [{ id: 'sync', title: '同期' }] },
+      command: { commands: [{ id: 'sync', title: 'Sync' }] },
       mcp: {},
       indexer: { interval: '15m' }
     })

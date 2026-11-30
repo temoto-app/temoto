@@ -229,7 +229,7 @@ describe("relaying a child process's lines", () => {
   })
 })
 
-describe('revealLogFile (Settings 「ログのフォルダを開く」)', () => {
+describe('revealLogFile (Settings "open the log folder" button)', () => {
   it('selects the current file in Finder; false if there is none, and does not throw', () => {
     const show = vi.fn()
     expect(revealLogFile({ path: '/L/aios/aios-20261003-120000.log', show })).toBe(true)

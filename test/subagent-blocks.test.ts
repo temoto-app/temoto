@@ -65,7 +65,7 @@ function child(parent: string, kind: 'tool_use' | 'tool_result' | 'assistant_tex
   if (kind === 'tool_result') {
     return { ...base, kind, payload: { toolUseId: `${parent}-c${n}`, ok: n !== 2, bytes: 10, text: 'body' } }
   }
-  return { ...base, kind, payload: { text: `発言 ${n}` } }
+  return { ...base, kind, payload: { text: `Remark ${n}` } }
 }
 
 describe('child agent blocks - sorting the real thing (spike 19)', () => {
@@ -104,9 +104,9 @@ describe('child agent blocks - sorting the real thing (spike 19)', () => {
     // The child's tool call arrives while the parent is still receiving its text (the background child runs alongside the parent's turn; spike 19).
     const delta = (id: string, text: string): AiosEvent =>
       ({ id, sessionId: 's', threadId: 't', ts: 1, actor: 'main', kind: 'assistant_delta', payload: { text } }) as AiosEvent
-    const events = [delta('d1', '親の'), child(AGENT_1, 'tool_use', 1, 2), delta('d2', '本文')]
-    expect(foldTimeline(events).streaming).toBe('本文') // The previous single list: the 'parent' prefix disappears.
-    expect(foldTimeline(splitChildEvents(events).main).streaming).toBe('親の本文')
+    const events = [delta('d1', 'Parent '), child(AGENT_1, 'tool_use', 1, 2), delta('d2', 'body')]
+    expect(foldTimeline(events).streaming).toBe('body') // The previous single list: the 'parent' prefix disappears.
+    expect(foldTimeline(splitChildEvents(events).main).streaming).toBe('Parent body')
   })
 
   it("for a batch containing no child rows, the parent's column is the very array passed in (the reference does not change)", () => {
@@ -131,7 +131,7 @@ describe('child agent blocks - the latest few steps and 「+N」', () => {
     expect(items).toHaveLength(6)
     const collapsed = subagentBlockView(items, false)
     expect(collapsed.hidden).toBe(3)
-    expect(shape(collapsed.items)).toEqual(['tool:Read:f4.ts:ok', 'tool:Read:f5.ts:ok', 'subagent:発言 9'])
+    expect(shape(collapsed.items)).toEqual(['tool:Read:f4.ts:ok', 'tool:Read:f5.ts:ok', 'subagent:Remark 9'])
     expect(collapsed).toMatchObject({ total: 6, toolUses: 5, failed: 1, collapsible: true })
     const expanded = subagentBlockView(items, true)
     expect(expanded.hidden).toBe(0)
@@ -152,14 +152,14 @@ describe('child agent blocks - the latest few steps and 「+N」', () => {
     expect(items[0]!.kind === 'tool' && items[0]!.interrupted).toBeUndefined()
   })
 
-  it('observation of item 333 (wave 18): passing { live: false } makes the rows of tools of children with no result 「中断」', () => {
+  it('observation of item 333 (wave 18): passing { live: false } makes the rows of tools of children with no result "Interrupted"', () => {
     // When the child becomes Stopped / Failed, SubagentBlock passes this option (`item.interrupted` on ToolBlock shows 'interrupted' instead of 'running'; the same key as in timeline-interrupted.test.ts).
     const items = foldSubagentBlock([child('tp', 'tool_use', 1, 1)], { live: false })
     expect(items).toHaveLength(1)
     expect(items[0]!.kind === 'tool' && items[0]!.interrupted).toBe(true)
   })
 
-  it('a tool of a child whose result arrived does not become 「中断」 even with { live: false }', () => {
+  it('a tool of a child whose result arrived does not become "Interrupted" even with { live: false }', () => {
     const items = foldSubagentBlock(
       [child('tp', 'tool_use', 1, 1), child('tp', 'tool_result', 1, 2)],
       { live: false }
@@ -168,7 +168,7 @@ describe('child agent blocks - the latest few steps and 「+N」', () => {
     expect(items[0]!.kind === 'tool' && items[0]!.interrupted).toBeUndefined()
   })
 
-  it("by default (equivalent to { live: true }), an unfinished child's tool does not become 「中断」 (stays a running block)", () => {
+  it("by default (equivalent to { live: true }), an unfinished child's tool does not become Interrupted (stays a running block)", () => {
     const items = foldSubagentBlock([child('tp', 'tool_use', 1, 1)])
     expect(items[0]!.kind === 'tool' && items[0]!.interrupted).toBeUndefined()
   })
@@ -233,7 +233,7 @@ describe('child agent blocks - approval requests and how they arrive (add, mix, 
     expect(mergeChildEvents({}, NO_BUCKETS)).toBe(NO_BUCKETS)
   })
 
-  it("a child's rows from the page before 「さらに読む」 are added to the head of the block, and ids already present are not added", () => {
+  it("a child's rows from the page before Load more are added to the head of the block, and ids already present are not added", () => {
     const current = { a: [child('a', 'tool_result', 1, 3)] }
     const next = prependChildEvents(current, { a: [child('a', 'tool_use', 1, 1), child('a', 'tool_result', 1, 3)] })
     expect(next['a']!.map((event) => event.kind)).toEqual(['tool_use', 'tool_result'])
@@ -252,7 +252,7 @@ describe('child agent blocks - saving and re-reading (the real DB code)', () => 
     store = new ThreadStore(db, '/Users/tester')
     store.createThread({
       id: 'thread-1',
-      title: 'テスト',
+      title: 'Test',
       cwd: '/Users/tester/work',
       allowedDirs: ['/Users/tester/work'],
       retention: 'forever',

@@ -94,18 +94,14 @@ describe('list rows (TODO 367 / 368)', () => {
     expect(list.find((p) => p.id === 'aios.html')?.host).toBe('none')
   })
 
-  it('TODO 523: aios.gmail has an Activity Bar contribution and is bundled but disabled by default (until the user enables it)', () => {
+  it('TODO 523 / 1360: aios.gmail has no Activity Bar contribution (removed in 1360) and is bundled but disabled by default (until the user enables it)', () => {
     const plugins = host()
     const gmail = plugins.summaries().find((p) => p.id === 'aios.gmail')
     expect(gmail?.bundled).toBe(true)
     expect(gmail?.required).toBe(false)
     expect(gmail?.enabled).toBe(false)
-    // TODO 721: opens in the default browser (because Google's login refuses the embedded browser).
-    expect(gmail?.activityBar).toEqual({
-      title: 'Gmail',
-      openUrl: 'https://mail.google.com/',
-      openWith: 'external'
-    })
+    // TODO 1360: the sidebar entry was removed; the manifest no longer declares activityBar.
+    expect(gmail?.activityBar).toBeNull()
     expect(gmail?.hasViewer).toBe(false)
     // TODO 952 stage 2: the background import (the periodic task `sync`) runs in plugin-host. Only the task's time wakes it.
     expect(gmail?.host).toBe('stopped')
@@ -341,13 +337,13 @@ describe('disabling individual built-ins (TODO 460, 12.9)', () => {
     expect(hostOn(db).summaries().find((p) => p.id === 'aios.markdown')?.enabled).toBe(true)
   })
 
-  it('disabling aios.pdf drops .pdf to the fallback (aios.text) (the fallback shows binaries as 「表示できません」)', () => {
+  it('disabling aios.pdf drops .pdf to the fallback (aios.text) (the fallback shows binaries as the ja "cannot display" text)', () => {
     const plugins = hostOn(freshDb())
     plugins.setEnabled('aios.pdf', false)
     expect(plugins.resolveViewer('file:///tmp/a.pdf')?.pluginId).toBe('aios.text')
   })
 
-  it('disabling aios.diff leaves no viewer that claims the diff kind (「差分を見る」 gives 「開けるビューアがありません」)', () => {
+  it('disabling aios.diff leaves no viewer that claims the diff kind (the ja "view diff" gives the ja "no viewer can open it")', () => {
     const plugins = hostOn(freshDb())
     expect(plugins.resolvePayloadViewer('diff')?.pluginId).toBe('aios.diff')
     plugins.setEnabled('aios.diff', false)

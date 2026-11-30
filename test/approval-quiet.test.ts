@@ -525,7 +525,7 @@ describe('TODO 1053: heredoc', () => {
   /** Real case (a): the never-asked command where `/wave` writes TODO.working.md and then commits and pushes. */
   const WAVE_START = [
     "cat > TODO.working.md <<'EOF'",
-    '# 第 7 波 (2026-10-29) — 実行中',
+    '# Wave 7 (2026-10-29) — running',
     '- A: 1053 (opus) $(rm -rf x) `whoami` \\',
     'EOF',
     'git add TODO.working.md && git commit -q -m "wave 7: start (TODO.working.md)',

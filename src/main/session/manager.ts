@@ -798,6 +798,8 @@ export class SessionManager {
   private stopping = false
   /** TODO 1337: told when reservations change (`onReservationsChanged`), until shutdown begins. */
   private reservationsListener: (() => void) | null = null
+  /** TODO 1361: told when a window reports its viewer drafts (or closes), until shutdown begins. */
+  private viewerDraftsListener: (() => void) | null = null
   /** A login-status re-check in progress (TODO 893). Overlapping calls wait on it. */
   private loginRecheck: Promise<AgentStatus> | null = null
   /** TODO 960: the entry point for automatic recovery from auth expiry (`setAuthRecovery`). */
@@ -3058,6 +3060,7 @@ export class SessionManager {
     this.viewerReplies.forgetView(viewId)
     this.viewerShown.delete(viewId)
     this.composerDrafts.close(viewId)
+    this.viewerDraftsChanged()
   }
 
   /**
@@ -3082,14 +3085,30 @@ export class SessionManager {
   /** That window's draft URI changed (item 97, second half). `null` = no draft. */
   reportDraft(viewId: number, uri: string | null): void {
     this.draftConflicts.reportDraft(viewId, uri)
+    this.viewerDraftsChanged()
   }
 
   /**
-   * The count of that window's viewer draft table (TODO 312, including files switched away from) changed (code-review of TODO 103).
-   * Used only as input for blocking the idle restart (`restartBlocker`).
+   * The URIs of that window's viewer draft table (TODO 312, including files switched away from) changed (code-review of TODO 103; URIs since TODO 1361).
+   * Input for blocking the idle restart (`restartBlocker`) and for naming the files that block it (`viewerDraftUris`).
    */
-  reportStoredViewerDrafts(viewId: number, count: number): void {
-    this.draftConflicts.reportStored(viewId, count)
+  reportStoredViewerDrafts(viewId: number, uris: readonly string[]): void {
+    this.draftConflicts.reportStored(viewId, uris)
+    this.viewerDraftsChanged()
+  }
+
+  /** TODO 1361: every file with an unsaved viewer draft, over all windows (display only: the settings screen names what holds the update). */
+  viewerDraftUris(): string[] {
+    return this.draftConflicts.draftUris()
+  }
+
+  /** TODO 1361: called whenever a window reports its viewer drafts or closes, until shutdown begins (one listener). */
+  onViewerDraftsChanged(listener: (() => void) | null): void {
+    this.viewerDraftsListener = listener
+  }
+
+  private viewerDraftsChanged(): void {
+    if (!this.stopping && !this.stopped) this.viewerDraftsListener?.()
   }
 
   /** Whether window `viewId` has an unsaved viewer draft (TODO 606, the decision before closing the window / quitting). */

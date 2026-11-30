@@ -95,7 +95,7 @@ beforeAll(async () => {
     store,
     conversation: {
       readEventText: async (id) => (unreadable.has(id) ? null : (events.get(id) ?? null)),
-      threadTitle: async () => 'テストスレッド',
+      threadTitle: async () => 'Test thread',
       liveEventIds: async (ids) => ids.filter((id) => events.has(id))
     },
     transcripts: null,
@@ -180,7 +180,7 @@ describe('Japanese search recall (6.4.1 / regression test of spike 11a)', () => 
   ]
 
   for (const [query, expected] of needles) {
-    it(`「${query}」 finds ${expected}`, async () => {
+    it(`"${query}" finds ${expected}`, async () => {
       const result = await index.search(query, 'files')
       expect(result.hits.map((hit) => hit.title)).toContain(expected)
     })
@@ -319,8 +319,8 @@ describe('file name filters (TODO 813)', () => {
     events.set('f813a', { text: '22719.md を見直したい', threadId: 't813', ts: 5000 })
     events.set('f813b', { text: '22719 の件は電話で済ませた', threadId: 't813', ts: 5001 })
     index.indexConversationEvents([
-      { id: 'f813a', threadId: 't813', title: 'あなた', ts: 5000 },
-      { id: 'f813b', threadId: 't813', title: 'あなた', ts: 5001 }
+      { id: 'f813a', threadId: 't813', title: 'user', ts: 5000 },
+      { id: 'f813b', threadId: 't813', title: 'user', ts: 5001 }
     ])
     await index.idle()
     const ids = async (query: string): Promise<readonly (string | null)[]> =>
@@ -349,8 +349,8 @@ describe('conversation index (6.1)', () => {
     events.set('e1', { text: '承認インボックスの実装を進めたい', threadId: 't1', ts: 1000 })
     events.set('e2', { text: 'インデックスの構築は背景で行います', threadId: 't1', ts: 2000 })
     index.indexConversationEvents([
-      { id: 'e1', threadId: 't1', title: 'あなた', ts: 1000 },
-      { id: 'e2', threadId: 't1', title: '回答', ts: 2000 }
+      { id: 'e1', threadId: 't1', title: 'user', ts: 1000 },
+      { id: 'e2', threadId: 't1', title: 'assistant', ts: 2000 }
     ])
     // Here we only want to wait for the write queue. stop() is the termination, and it accepts no writes afterward.
     await index.idle()
@@ -378,8 +378,8 @@ describe('conversation index (6.1)', () => {
     events.set('e3', { text: 'Kernel panic を見た', threadId: 't2', ts: 3000 })
     events.set('e4', { text: 'kernel panic はもう出ない', threadId: 't2', ts: 4000 })
     index.indexConversationEvents([
-      { id: 'e3', threadId: 't2', title: 'あなた', ts: 3000 },
-      { id: 'e4', threadId: 't2', title: '回答', ts: 4000 }
+      { id: 'e3', threadId: 't2', title: 'user', ts: 3000 },
+      { id: 'e4', threadId: 't2', title: 'assistant', ts: 4000 }
     ])
     await index.idle()
     const cased = await index.search('Kernel panic', 'conversation')
@@ -485,9 +485,9 @@ describe('conversation index (6.1)', () => {
   })
 
   it('TODO 860: entries removed by the retention period (ts < before) are dropped with pruneConversations; they appear in neither search nor counts', async () => {
-    events.set('r1', { text: 'retentionword の古い発言', threadId: 'tr', ts: 1000 })
-    events.set('r2', { text: 'retentionword の新しい発言', threadId: 'tr', ts: 9000 })
-    events.set('r3', { text: 'retentionword の別スレッド', threadId: 'tr2', ts: 1000 })
+    events.set('r1', { text: 'retentionword an old message', threadId: 'tr', ts: 1000 })
+    events.set('r2', { text: 'retentionword a new message', threadId: 'tr', ts: 9000 })
+    events.set('r3', { text: 'retentionword another thread', threadId: 'tr2', ts: 1000 })
     index.indexConversationEvents([
       { id: 'r1', threadId: 'tr', title: 'user', ts: 1000 },
       { id: 'r2', threadId: 'tr', title: 'user', ts: 9000 },
@@ -509,9 +509,9 @@ describe('conversation index (6.1)', () => {
   })
 
   it('TODO 860: hits without a canonical copy are discarded and filled from the candidates below, and that document is dropped from the index', async () => {
-    events.set('o1', { text: 'orphanword その一', threadId: 'to', ts: 1 })
-    events.set('o2', { text: 'orphanword その二', threadId: 'to', ts: 2 })
-    events.set('o3', { text: 'orphanword その三', threadId: 'to', ts: 3 })
+    events.set('o1', { text: 'orphanword first', threadId: 'to', ts: 1 })
+    events.set('o2', { text: 'orphanword second', threadId: 'to', ts: 2 })
+    events.set('o3', { text: 'orphanword third', threadId: 'to', ts: 3 })
     index.indexConversationEvents([
       { id: 'o1', threadId: 'to', title: 'user', ts: 1 },
       { id: 'o2', threadId: 'to', title: 'user', ts: 2 },
@@ -535,9 +535,9 @@ describe('conversation index (6.1)', () => {
   })
 
   it('TODO 863: in-thread search does not return ids of messages missing from the canonical copy, and drops that document from the index', async () => {
-    events.set('g1', { text: 'ghostword その一', threadId: 'tg', ts: 1 })
-    events.set('g2', { text: 'ghostword その二', threadId: 'tg', ts: 2 })
-    events.set('g3', { text: 'Ghostword その三', threadId: 'tg', ts: 3 })
+    events.set('g1', { text: 'ghostword first', threadId: 'tg', ts: 1 })
+    events.set('g2', { text: 'ghostword second', threadId: 'tg', ts: 2 })
+    events.set('g3', { text: 'Ghostword third', threadId: 'tg', ts: 3 })
     index.indexConversationEvents([
       { id: 'g1', threadId: 'tg', title: 'user', ts: 1 },
       { id: 'g2', threadId: 'tg', title: 'user', ts: 2 },
@@ -565,8 +565,8 @@ describe('conversation index (6.1)', () => {
   })
 
   it('TODO 863: the smart case path does not drop documents of live messages that are merely unreadable', async () => {
-    events.set('u1', { text: 'Unreadword その一', threadId: 'tu', ts: 1 })
-    events.set('u2', { text: 'Unreadword その二', threadId: 'tu', ts: 2 })
+    events.set('u1', { text: 'Unreadword first', threadId: 'tu', ts: 1 })
+    events.set('u2', { text: 'Unreadword second', threadId: 'tu', ts: 2 })
     index.indexConversationEvents([
       { id: 'u1', threadId: 'tu', title: 'user', ts: 1 },
       { id: 'u2', threadId: 'tu', title: 'user', ts: 2 }
@@ -588,9 +588,9 @@ describe('conversation index (6.1)', () => {
   })
 
   it('TODO 863: the list of thread ids that have conversation documents (compared by the startup cleanup)', async () => {
-    events.set('l1', { text: 'listword その一', threadId: 'tl1', ts: 1 })
-    events.set('l2', { text: 'listword その二', threadId: 'tl1', ts: 2 })
-    events.set('l3', { text: 'listword その三', threadId: 'tl2', ts: 3 })
+    events.set('l1', { text: 'listword first', threadId: 'tl1', ts: 1 })
+    events.set('l2', { text: 'listword second', threadId: 'tl1', ts: 2 })
+    events.set('l3', { text: 'listword third', threadId: 'tl2', ts: 3 })
     index.indexConversationEvents([
       { id: 'l1', threadId: 'tl1', title: 'user', ts: 1 },
       { id: 'l2', threadId: 'tl1', title: 'user', ts: 2 },
@@ -716,7 +716,7 @@ describe('gateway paging (TODO 839)', () => {
     await fs.scan()
     await index.build()
     events.set('paging-ev', { text: PAGED, threadId: 'tp', ts: 9000 })
-    index.indexConversationEvents([{ id: 'paging-ev', threadId: 'tp', title: '回答', ts: 9000 }])
+    index.indexConversationEvents([{ id: 'paging-ev', threadId: 'tp', title: 'assistant', ts: 9000 }])
     await index.idle()
   }, 60_000)
 

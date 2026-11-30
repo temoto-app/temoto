@@ -311,7 +311,7 @@ describe('WebViewHost (fake electron)', () => {
     expect(isEmbedRefusedLogin('https://mail.google.com/mail/')).toBe(false)
   })
 
-  it('TODO 857: even if a 「ログイン」 link inside the page leads to the login screen, what opens is the first URL (not the login screen)', () => {
+  it('TODO 857: even if a "Log in" link inside the page leads to the login screen, what opens is the first URL (not the login screen)', () => {
     const { host, views, external } = setup()
     const draft = 'https://mail.google.com/mail/?authuser=a@example.com#all?compose=thread-a:r-1'
     host.load(draft)

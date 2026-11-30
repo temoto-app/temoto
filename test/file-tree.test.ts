@@ -204,7 +204,7 @@ describe('appearance and dictionary (items 255 / 260 / 263)', () => {
     )
   })
 
-  it('"新しいスレッド…" (dialog) and "そこで新しいスレッド" (create immediately) have different text', () => {
+  it('ja locale: the new-thread-with-dialog label and the create-immediately label have different text', () => {
     expect(translate('ja', 'threads.new')).toBe('新しいスレッド…')
     expect(translate('en', 'threads.new')).toBe('New thread…')
     expect(translate('ja', 'threads.newInFolder', { name: 'papoo' })).toBe('papoo で新しいスレッド')

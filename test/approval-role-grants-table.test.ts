@@ -56,7 +56,7 @@ function makeBroker(store: MemoryGrants, readOnly: ((tool: string, threadId: str
   return broker
 }
 
-const ROLE_A = { key: 'job:A', name: '朝の集計' }
+const ROLE_A = { key: 'job:A', name: 'Morning report' }
 
 function bash(command: string, over: Partial<ApprovalRequestInput> = {}): ApprovalRequestInput {
   return {

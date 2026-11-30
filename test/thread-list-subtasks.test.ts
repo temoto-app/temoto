@@ -32,7 +32,7 @@ afterEach(() => {
 const subtask = (taskId: string): RunningSubtask => ({
   taskId,
   toolUseId: null,
-  description: `子 ${taskId}`,
+  description: `Child ${taskId}`,
   subagentType: 'general-purpose',
   status: 'running',
   startedAt: 0,
@@ -47,7 +47,7 @@ function summaryOf(subtasks: readonly RunningSubtask[]): ThreadSummary {
   return {
     thread: {
       id: 't1',
-      title: 'タイトル',
+      title: 'Title',
       cwdName: 'proj',
       forkedFrom: null,
       rainbow: null,

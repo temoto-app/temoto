@@ -47,6 +47,7 @@ export const KEYBINDING_COMMAND_IDS = [
   'view.extensions',
   'view.toggleSidebar',
   'view.toggleViewer',
+  'view.maximizeViewer',
   'view.hiddenFiles',
   'app.settings',
   'file.save',
@@ -98,6 +99,9 @@ export const KEYBINDING_COMMANDS: readonly KeybindingCommand[] = [
   { id: 'view.toggleSidebar', scope: 'menu', defaults: both('CmdOrCtrl+B') },
   // Hide / show ViewerPane (TODO 1327): VS Code's Toggle Secondary Side Bar (Alt+Cmd+B / Ctrl+Alt+B). No other row or reserved key uses it.
   { id: 'view.toggleViewer', scope: 'menu', defaults: both('CmdOrCtrl+Alt+B') },
+  // The viewer alone fills the window (TODO 1359): VS Code's Toggle Maximized Editor Group is a chord (Cmd+K Cmd+M) this table cannot
+  // hold, so Cmd+Shift+M / Ctrl+Shift+M. No other row or reserved key uses it, and the CodeMirror keymaps the viewers load have no Mod-Shift-m.
+  { id: 'view.maximizeViewer', scope: 'menu', defaults: both('CmdOrCtrl+Shift+M') },
   { id: 'view.hiddenFiles', scope: 'menu', defaults: both('CmdOrCtrl+Shift+.') },
   { id: 'app.settings', scope: 'menu', defaults: both('CmdOrCtrl+,') },
   { id: 'file.save', scope: 'menu', defaults: both('CmdOrCtrl+S') },

@@ -9,31 +9,31 @@ const bytes = (...values: number[]): Uint8Array => Uint8Array.from(values)
 const decode = (buffer: Uint8Array, truncated = false): string | null => decodeLegacyJapanese(buffer, truncated)
 
 describe('decodeLegacyJapanese', () => {
-  it('Shift_JIS of half-width kana only (「ﾌﾘｺﾐ,100」) is not mistaken for EUC-JP kanji (「蒙歳」)', () => {
+  it('Shift_JIS of half-width kana only (furikomi, 100) is not mistaken for EUC-JP kanji', () => {
     expect(decode(bytes(0xcc, 0xd8, 0xba, 0xd0, 0x2c, 0x31, 0x30, 0x30, 0x0a))).toBe('ﾌﾘｺﾐ,100\n')
   })
 
-  it('Shift_JIS of kanji only (「東京」) is read as Shift_JIS', () => {
+  it('Shift_JIS of kanji only (Tokyo) is read as Shift_JIS', () => {
     expect(decode(bytes(0x93, 0x8c, 0x8b, 0x9e, 0x0a))).toBe('東京\n')
   })
 
-  it('Shift_JIS mixed with kana (「東京,あ」 CRLF) is read as Shift_JIS', () => {
+  it('Shift_JIS mixed with kana (Tokyo + a, CRLF) is read as Shift_JIS', () => {
     expect(decode(bytes(0x93, 0x8c, 0x8b, 0x9e, 0x2c, 0x82, 0xa0, 0x0d, 0x0a))).toBe('東京,あ\r\n')
   })
 
-  it('EUC-JP mixed with kana (「東京,あ」) is read as EUC-JP', () => {
+  it('EUC-JP mixed with kana (Tokyo + a) is read as EUC-JP', () => {
     expect(decode(bytes(0xc5, 0xec, 0xb5, 0xfe, 0x2c, 0xa4, 0xa2, 0x0a))).toBe('東京,あ\n')
   })
 
-  it('EUC-JP hiragana readable both ways (「あい」) takes EUC-JP by the kana ratio (in Shift_JIS it would be a run of half-width kana)', () => {
+  it('EUC-JP hiragana readable both ways (ai) takes EUC-JP by the kana ratio (in Shift_JIS it would be a run of half-width kana)', () => {
     expect(decode(bytes(0xa4, 0xa2, 0xa4, 0xa4, 0x0a))).toBe('あい\n')
   })
 
-  it('GBK 「你好,世界」 is null rather than random kanji (the caller uses U+FFFD)', () => {
+  it('GBK Chinese text (hello, world) is null rather than random kanji (the caller uses U+FFFD)', () => {
     expect(decode(bytes(0xc4, 0xe3, 0xba, 0xc3, 0x2c, 0xca, 0xc0, 0xbd, 0xe7))).toBeNull()
   })
 
-  it('EUC-KR 「안녕하세요」 is also null rather than random kanji', () => {
+  it('EUC-KR Korean text (hello) is also null rather than random kanji', () => {
     expect(decode(bytes(0xbe, 0xc8, 0xb3, 0xe7, 0xc7, 0xcf, 0xbc, 0xbc, 0xbf, 0xe4, 0x0a))).toBeNull()
   })
 
@@ -42,7 +42,7 @@ describe('decodeLegacyJapanese', () => {
     expect(decode(bytes(0xc5, 0xec, 0xb5, 0xfe, 0x0a))).toBeNull()
   })
 
-  it('Latin-1 that cannot be read as either (「café !」) is null', () => {
+  it('Latin-1 that cannot be read as either ("café !") is null', () => {
     expect(decode(bytes(0x63, 0x61, 0x66, 0xe9, 0x20, 0x21, 0x0a))).toBeNull()
   })
 

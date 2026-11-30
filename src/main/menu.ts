@@ -149,9 +149,13 @@ export function installMenus(actions: MenuActions, locale: Locale): InstalledMen
   }
 }
 
-/** TODO 1327: the ids of the two layout check items (looked up by `setLayoutChecks`). */
-const LAYOUT_ITEM_IDS = { toggleSidebar: 'aios.layout.sidebar', toggleViewer: 'aios.layout.viewer' } as const
-const LAYOUT_COMMANDS: readonly LayoutCommand[] = ['toggleSidebar', 'toggleViewer']
+/** TODO 1327 / 1359: the ids of the layout check items (looked up by `setLayoutChecks`). */
+const LAYOUT_ITEM_IDS = {
+  toggleSidebar: 'aios.layout.sidebar',
+  toggleViewer: 'aios.layout.viewer',
+  toggleViewerMaximized: 'aios.layout.viewerMaximized'
+} as const
+const LAYOUT_COMMANDS: readonly LayoutCommand[] = ['toggleSidebar', 'toggleViewer', 'toggleViewerMaximized']
 
 function applyLayoutCheck(item: { enabled: boolean; checked: boolean }, state: { enabled: boolean; checked: boolean }): void {
   item.enabled = state.enabled

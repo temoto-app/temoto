@@ -120,19 +120,19 @@ describe('atReferencePath: relative inside cwd, absolute outside', () => {
 
 describe('completeAt: the string to insert and the input position', () => {
   it('replaces @query with @path and puts one space after it', () => {
-    const text = '見て @comp'
+    const text = 'look @comp'
     const token = tokenAtEnd(text)!
     expect(completeAt(text, token, 'src/Composer.tsx')).toEqual({
-      text: '見て @src/Composer.tsx ',
-      caret: '見て @src/Composer.tsx '.length
+      text: 'look @src/Composer.tsx ',
+      caret: 'look @src/Composer.tsx '.length
     })
   })
 
   it('does not add one when whitespace already follows, and puts the input position after it', () => {
-    const text = '@co と @x'
+    const text = '@co and @x'
     const token = atTokenAt(text, 3)!
     const done = completeAt(text, token, 'a.ts')
-    expect(done.text).toBe('@a.ts と @x')
+    expect(done.text).toBe('@a.ts and @x')
     expect(done.caret).toBe('@a.ts '.length)
   })
 

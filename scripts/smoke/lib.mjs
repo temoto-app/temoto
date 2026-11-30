@@ -13,10 +13,10 @@ import { join } from 'node:path'
  * regression shows up). `timeoutMs` bounds each step on its own; the whole run has `TOTAL_TIMEOUT_MS` on top.
  */
 export const SMOKE_STEPS = Object.freeze([
-  Object.freeze({ id: 'window', title: '起動して窓が出る', timeoutMs: 60_000 }),
-  Object.freeze({ id: 'reply', title: '1 通送って返事が描かれる', timeoutMs: 30_000 }),
-  Object.freeze({ id: 'viewer', title: 'ファイルをビューアで開く', timeoutMs: 30_000 }),
-  Object.freeze({ id: 'settings', title: '設定を開く', timeoutMs: 15_000 })
+  Object.freeze({ id: 'window', title: 'launches and a window appears', timeoutMs: 60_000 }),
+  Object.freeze({ id: 'reply', title: 'sends one message and the reply is rendered', timeoutMs: 30_000 }),
+  Object.freeze({ id: 'viewer', title: 'opens a file in the viewer', timeoutMs: 30_000 }),
+  Object.freeze({ id: 'settings', title: 'opens settings', timeoutMs: 15_000 })
 ])
 
 /** The hard limit for one whole run (launch, the four steps and the cleanup). Past it the runner stops everything it started. */
@@ -46,8 +46,8 @@ export function missingBuildFiles(exists) {
  * port that never comes, 30 s), so the run checks the directory and its `package.json` first. `exists(absolutePath)` is a probe.
  */
 export function appDirProblem(appDir, exists) {
-  if (!exists(appDir)) return `アプリのフォルダが無い (${appDir})`
-  if (!exists(join(appDir, 'package.json'))) return `アプリのフォルダに package.json が無い (${appDir})`
+  if (!exists(appDir)) return `app folder not found (${appDir})`
+  if (!exists(join(appDir, 'package.json'))) return `package.json not found in the app folder (${appDir})`
   return null
 }
 
@@ -153,7 +153,7 @@ export function survivors(snapshot, laterRows) {
 /** A timeout error that carries what the probe saw last (shown in the report). */
 export class WaitTimeout extends Error {
   constructor(what, last) {
-    super(`時間切れ: ${what}${last === undefined ? '' : ` (最後に見えたもの: ${JSON.stringify(last)})`}`)
+    super(`timed out: ${what}${last === undefined ? '' : ` (last seen: ${JSON.stringify(last)})`}`)
     this.name = 'WaitTimeout'
     this.last = last
   }
@@ -200,20 +200,20 @@ export async function waitFor(what, probe, { timeoutMs, intervalMs = 250, sleep,
  * - `open-external.opened`: handed something to the OS opener (a browser or another app).
  */
 export const SIDE_EFFECT_EVENTS = Object.freeze([
-  Object.freeze({ event: 'thread.scratch.swept', why: '実物のホームの scratch を掃除した' }),
-  Object.freeze({ event: 'help.sync', why: '実物のホームの Help の写しを書いた', unless: (row) => row.result === 'skipped-copy' }),
-  Object.freeze({ event: 'tray.created', why: 'メニューバーにアイコンを出した (既定以外の userData では出さない)' }),
-  Object.freeze({ event: 'notify.shown', why: 'デスクトップ通知を出した' }),
-  Object.freeze({ event: 'input.helper.sent', why: 'Mac の入力ソースを切り替えた' }),
-  Object.freeze({ event: 'open-external.opened', why: 'OS の既定のアプリに渡した' }),
+  Object.freeze({ event: 'thread.scratch.swept', why: 'swept scratch in the real home' }),
+  Object.freeze({ event: 'help.sync', why: 'wrote the Help copy in the real home', unless: (row) => row.result === 'skipped-copy' }),
+  Object.freeze({ event: 'tray.created', why: 'created the menu bar icon (not created for a non-default userData)' }),
+  Object.freeze({ event: 'notify.shown', why: 'showed a desktop notification' }),
+  Object.freeze({ event: 'input.helper.sent', why: 'switched the Mac input source' }),
+  Object.freeze({ event: 'open-external.opened', why: 'handed off to the OS default app' }),
   // TODO 1306: automatic backup never runs in a non-default userData (unless AIOS_BACKUP_IN_INSTANCE=1, which smoke never sets).
-  Object.freeze({ event: 'backup.saved', why: 'バックアップを書いた (既定以外の userData では書かない)' }),
-  Object.freeze({ event: 'backup.passphrase.saved', why: 'バックアップのパスフレーズをキーチェーンで封じて書いた' }),
-  Object.freeze({ event: 'backup.dir.changed', why: 'バックアップの置き場を変えた' }),
-  Object.freeze({ event: 'backup.restore.scheduled', why: 'バックアップから戻す予約をした' }),
-  Object.freeze({ event: 'backup.restore.applied', why: 'DB を別名へ退けた (バックアップから戻す)' }),
-  Object.freeze({ event: 'backup.restore.abandoned', why: '戻しの印を消した (戻さずに今のまま使う)' }),
-  Object.freeze({ event: 'backup.id.created', why: 'バックアップの持ち主の id を userData に書いた (既定以外の userData では書かない)' })
+  Object.freeze({ event: 'backup.saved', why: 'wrote a backup (not written for a non-default userData)' }),
+  Object.freeze({ event: 'backup.passphrase.saved', why: 'sealed and saved the backup passphrase in the keychain' }),
+  Object.freeze({ event: 'backup.dir.changed', why: 'changed the backup location' }),
+  Object.freeze({ event: 'backup.restore.scheduled', why: 'scheduled a restore from a backup' }),
+  Object.freeze({ event: 'backup.restore.applied', why: 'moved the DB aside under another name (restore from a backup)' }),
+  Object.freeze({ event: 'backup.restore.abandoned', why: 'cleared the restore mark (keep using the current data)' }),
+  Object.freeze({ event: 'backup.id.created', why: 'wrote the backup owner id into userData (not written for a non-default userData)' })
 ])
 
 /** The side effects found in the app's log (one JSON object per line; other lines are ignored). */

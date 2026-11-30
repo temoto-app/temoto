@@ -8,7 +8,11 @@
  * - No working folder (an old row, a conversation without one): only the Google row.
  * - **A complete URL or path (`https://…`, `~/…`, `/…`, `file:`) gets no drop-down**, so Enter keeps opening it directly.
  *   Neither does a refused scheme (`javascript:` …): Enter shows the reason as before.
- * - Nothing is highlighted at first: Enter opens what was typed, as before. ↑ / ↓ pick a row (wrapping through "none").
+ * - Usually nothing is highlighted: Enter opens what was typed, as before. ↑ / ↓ pick a row (wrapping through "none").
+ *   **Exception (TODO 1362): when exactly one file row is offered, that row is highlighted so Enter opens it** (it is never
+ *   opened by itself). `autoAddressCursor` / `effectiveAddressCursor`: the pick is derived, not stored, so it goes away when
+ *   more rows come back, and it is not made while the rows still belong to older words. Once the user has moved the cursor
+ *   (↑ / ↓ / hover) the automatic pick no longer applies, until the next keystroke.
  * - Nothing typed leaves the machine while typing: the file lookup is local, and Google sees the words only when its row
  *   is chosen.
  */
@@ -85,4 +89,65 @@ export function moveAddressCursor(cursor: number, length: number, delta: 1 | -1)
   const current = cursor < 0 || cursor >= length ? length : cursor
   const next = (current + delta + slots) % slots
   return next === length ? -1 : next
+}
+
+/** What was typed and the file shown, needed to tell whether Enter would already open something by itself. */
+export interface AddressTyping {
+  readonly typed: string
+  /** The URI of the file in the viewer: the base `submit()` resolves a relative path against. */
+  readonly baseUri: string
+}
+
+/**
+ * Whether Enter on the typed text can resolve by itself (TODO 1362 review). `viewerAddressTarget` treats every one-word input as a path
+ * (relative to the shown file's folder) or a host name (`example.com`), and the renderer cannot know whether it exists, so such input is
+ * "resolvable". Only text with whitespace (`todo md`) is not a host name and is practically never a real file name.
+ */
+function resolvesByItself(typed: string): boolean {
+  return !/\s/.test(typed.trim())
+}
+
+/** The URI that `submit()` would open for a relative one-word input (the shown file's folder is the base), or null. */
+function submitUri(typed: string, baseUri: string): string | null {
+  try {
+    return decodeSafe(new URL(typed.trim(), baseUri).href)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The automatic pick (TODO 1362): the index of the only file row, or -1. `fresh` is false while the rows are still the answer to
+ * older words (a lookup is in flight), so a stale single hit is never highlighted.
+ *
+ * The line (review of 1362): Enter must never open a different file than the typed text means. Input with whitespace cannot resolve by
+ * itself, so the lone row is picked (`todo md` -> `TODO.md`, the original request). A one-word input (`todo.md`, `example.com`, `TODO`)
+ * is picked only when the row is exactly the file `submit()` would open (the shown file's folder + the typed path); otherwise the
+ * typed text keeps its meaning. A relative path that does not exist is not told apart from one that does (the renderer cannot
+ * see the disk), so it also falls on the safe side: not picked.
+ */
+export function autoAddressCursor(
+  suggestions: readonly AddressSuggestion[],
+  fresh: boolean,
+  typing?: AddressTyping
+): number {
+  if (!fresh) return -1
+  const files = suggestions.filter((suggestion) => suggestion.kind === 'file')
+  const only = files[0]
+  if (files.length !== 1 || only === undefined || only.kind !== 'file') return -1
+  if (typing !== undefined && resolvesByItself(typing.typed)) {
+    if (submitUri(typing.typed, typing.baseUri) !== decodeSafe(only.uri)) return -1
+  }
+  return suggestions.indexOf(only)
+}
+
+/** The cursor the drop-down shows: the user's once they moved it, otherwise the automatic pick. Out-of-range = -1. */
+export function effectiveAddressCursor(
+  state: { readonly cursor: number; readonly moved: boolean },
+  suggestions: readonly AddressSuggestion[],
+  fresh: boolean,
+  typing?: AddressTyping
+): number {
+  if (!state.moved) return autoAddressCursor(suggestions, fresh, typing)
+  return state.cursor >= 0 && state.cursor < suggestions.length ? state.cursor : -1
 }

@@ -1,0 +1,101 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Math inside GFM table cells (TODO 1357): a `|` inside `$…$` / `\(…\)` must not split the cell.
+ */
+import { describe, expect, it } from 'vitest'
+import { renderMarkdown } from '../src/shared/markdown/render.js'
+
+const math = (src: string): string => renderMarkdown(src, { math: true }).html
+const hasMath = (html: string): boolean => html.includes('class="katex')
+const tags = (html: string, selector: string): number =>
+  new DOMParser().parseFromString(html, 'text/html').querySelectorAll(selector).length
+const count = (html: string): number => html.match(/class="katex"/g)?.length ?? 0
+
+const table = (cell: string): string => `| n | value |\n|---|---|\n| 1 | $1$ |\n| 2 | ${cell} |\n`
+const forms = [
+  '$\\sum_{d|n}\\mu(d)$',
+  '\\(\\sum_{d|n}\\mu(d)\\)',
+  '$\\prod_{p\\mid n}(1-p)$',
+  '$\\lvert x|y \\rvert$',
+  '$\\mu(n)=\\begin{cases}1 & n=1 \\\\ 0 & n|4\\end{cases}$',
+  '$\\mu(n)=\\begin{cases}1 & n=1 \\\\ 0 & \\text{otherwise}\\end{cases}$'
+]
+
+describe('math inside table cells (TODO 1357)', () => {
+  for (const cell of forms) {
+    it(`draws a formula with a bar or cases in a cell: ${cell}`, () => {
+      const html = math(table(cell))
+      expect(count(html)).toBe(2)
+      expect(tags(html, 'td')).toBe(4)
+      expect(html).not.toContain('math-raw')
+    })
+  }
+  it('passes the bar to KaTeX unchanged and keeps the cell count', () => {
+    const html = math('| a | b |\n|---|---|\n| $x|y$ | z |\n')
+    expect(html).toContain('<annotation encoding="application/x-tex">x|y</annotation>')
+    expect(tags(html, 'td')).toBe(2)
+    expect(html).not.toContain('')
+  })
+  it('keeps an escaped bar working as before', () => {
+    const html = math('| a | b |\n|---|---|\n| $x\\|y$ | z |\n')
+    expect(count(html)).toBe(1)
+    expect(tags(html, 'td')).toBe(2)
+  })
+  it('does not swallow cell separators next to prices, shell variables and code spans', () => {
+    for (const row of ['| $5 | $10 |', '|$5|$10|', '| $HOME | $PATH |', '| `$a|b` | x |', '| $5 and | $10 |']) {
+      const html = math(`| a | b |\n|---|---|\n${row}\n`)
+      expect(hasMath(html), row).toBe(false)
+      expect(tags(html, 'td'), row).toBe(2)
+    }
+  })
+  it('keeps two columns when stray dollars sit in different cells', () => {
+    const rows = [
+      '| $HOME | home dir ($) |',
+      '| 5$ | ($) |',
+      '| a $ b | c $ d |',
+      '| $HOME | $PATH |',
+      '| $ | cost $x |',
+      '| lone $ | plain |'
+    ]
+    for (const row of rows) {
+      const html = math(`| a | b |\n|---|---|\n${row}\n`)
+      expect(tags(html, 'td'), row).toBe(2)
+      expect(tags(html, 'tbody td:empty'), row).toBe(0)
+      expect(html, row).not.toContain('')
+    }
+  })
+  it('protects a formula bar next to a stray dollar in another cell', () => {
+    const html = math('| a | b | c |\n|---|---|---|\n| $x|y$ | cost ($) | z |\n')
+    expect(count(html)).toBe(1)
+    expect(tags(html, 'td')).toBe(3)
+  })
+  // A generous wall-clock bound instead of a tight one (load makes tight timings flaky): the quadratic version took about 2.5 s for this row, the linear one 0.15 s.
+  it('handles a very long row of formulas in linear time', () => {
+    const row = `| ${'$a|b$ '.repeat(16_000)}| z |`
+    const started = Date.now()
+    const html = math(`| a | b |\n|---|---|\n${row}\n`)
+    expect(Date.now() - started).toBeLessThan(1500)
+    expect(tags(html, 'td')).toBe(2)
+  })
+  it('handles long rows of unmatched openers in linear time', () => {
+    for (const piece of ['$a|', '\\(a|', '`a|', '$$a|']) {
+      const row = `| ${piece.repeat(15_000)} | z |`
+      const started = Date.now()
+      math(`| a | b |\n|---|---|\n${row}\n`)
+      expect(Date.now() - started, piece).toBeLessThan(3000)
+    }
+  })
+  it('does not throw while a table row or formula is still being written', () => {
+    const rows = ['| 3 | $\\sum_{d|n', '| 3 | $\\sum_{d|n}\\mu(d)', '| 3 | $\\sum_{d|n}\\mu(d)$', '| 3 | $\\sum_{d|n}\\mu(d)$ |']
+    const out = rows.map((r) => math(`| n | v |\n|---|---|\n| 1 | $1$ |\n${r}`))
+    expect(count(out[0]!)).toBe(1)
+    expect(count(out[1]!)).toBe(1)
+    expect(count(out[2]!)).toBe(2)
+    expect(count(out[3]!)).toBe(2)
+  })
+  it('does not change a table when math is off', () => {
+    const html = renderMarkdown(table(forms[0]!)).html
+    expect(hasMath(html)).toBe(false)
+  })
+})

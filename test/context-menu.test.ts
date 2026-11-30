@@ -212,7 +212,7 @@ describe('ContextMenu (jsdom)', () => {
   it('opens on right click, and pressing an item calls onSelect and closes', async () => {
     const onSelect = vi.fn()
     await act(async () => {
-      root.render(createElement(Harness, { items: [{ key: 'a', label: 'エディタで開く', onSelect }] }))
+      root.render(createElement(Harness, { items: [{ key: 'a', label: 'Open in editor', onSelect }] }))
     })
     const target = host.querySelector('[data-testid="target"]')!
     await act(async () => {
@@ -220,7 +220,7 @@ describe('ContextMenu (jsdom)', () => {
     })
     const menuItem = document.querySelector('.context-menu-item')
     expect(menuItem).not.toBeNull()
-    expect(menuItem!.textContent).toBe('エディタで開く')
+    expect(menuItem!.textContent).toBe('Open in editor')
     await act(async () => {
       ;(menuItem as HTMLButtonElement).click()
     })

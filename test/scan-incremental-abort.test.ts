@@ -98,8 +98,8 @@ beforeAll(async () => {
   dbDir = makeTestDir('incr-abortdb-test')
   mkdirSync(dirA(), { recursive: true })
   mkdirSync(dirQ(), { recursive: true })
-  writeFileSync(join(dirA(), 'old.md'), '# 消える\n')
-  writeFileSync(join(dirQ(), 'kept.md'), '# 静かな側\n')
+  writeFileSync(join(dirA(), 'old.md'), '# vanishing\n')
+  writeFileSync(join(dirQ(), 'kept.md'), '# quiet side\n')
   for (let i = 0; i < BULK; i += 1) writeFileSync(join(home(), `bulk-${i}.txt`), 'x')
 
   db = new Database(join(dbDir, 'aios.db'))
@@ -125,12 +125,12 @@ describe('cleanup after an interrupted incremental scan (item 250)', () => {
     const quietBefore = mtimeOf(dirQ())
     expect(quietBefore).toBeGreaterThan(0)
     rmSync(join(dirA(), 'old.md'))
-    writeFileSync(join(dirA(), 'new.md'), '# 増えた\n')
+    writeFileSync(join(dirA(), 'new.md'), '# added\n')
     utimesSync(dirA(), new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
     // A directory that did not exist last time (no clean-up is needed, but its contents do not get in unless it is opened).
     const born = join(home(), 'born')
     mkdirSync(born)
-    writeFileSync(join(born, 'child.md'), '# 新しいディレクトリの中\n')
+    writeFileSync(join(born, 'child.md'), '# inside the new directory\n')
     utimesSync(born, new Date('2019-01-01T00:00:00Z'), new Date('2019-01-01T00:00:00Z'))
 
     // The first batch is written in the middle of listing the root's direct children (2,500 + 2 entries) → interrupt there.
@@ -158,11 +158,11 @@ describe('cleanup after an interrupted incremental scan (item 250)', () => {
 
   it('a "changed directory" that finished walking but was interrupted before cleanup is cleaned by the next incremental scan', async () => {
     rmSync(join(dirA(), 'new.md'))
-    writeFileSync(join(dirA(), 'newer.md'), '# もう 1 つ\n')
+    writeFileSync(join(dirA(), 'newer.md'), '# one more\n')
     utimesSync(dirA(), new Date('2021-01-01T00:00:00Z'), new Date('2021-01-01T00:00:00Z'))
     const fresh = join(home(), 'fresh')
     mkdirSync(fresh)
-    writeFileSync(join(fresh, 'inside.md'), '# 新しいディレクトリ\n')
+    writeFileSync(join(fresh, 'inside.md'), '# new directory\n')
     utimesSync(fresh, new Date('2022-01-01T00:00:00Z'), new Date('2022-01-01T00:00:00Z'))
 
     // Interrupted after the last batch was written (= everything was walked) → the clean-up does not run.
@@ -188,7 +188,7 @@ describe('cleanup after an interrupted incremental scan (item 250)', () => {
 
   it('even if a manual rescan (deep scan) is stopped by shutdown, the next startup incremental scan picks it up', async () => {
     rmSync(join(dirA(), 'newer.md'))
-    writeFileSync(join(dirA(), 'newest.md'), '# 3 つ目\n')
+    writeFileSync(join(dirA(), 'newest.md'), '# third\n')
     utimesSync(dirA(), new Date('2023-01-01T00:00:00Z'), new Date('2023-01-01T00:00:00Z'))
     const quietBefore = mtimeOf(dirQ())
 

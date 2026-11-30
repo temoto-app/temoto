@@ -9,8 +9,8 @@ import {
 
 describe('parseQueryFilter (TODO 813)', () => {
   it('a query without a filter is left as it is', () => {
-    const f = parseQueryFilter('会議 の 記録')
-    expect(f).toEqual({ text: '会議 の 記録', exts: [], names: [], images: false })
+    const f = parseQueryFilter('meeting notes today')
+    expect(f).toEqual({ text: 'meeting notes today', exts: [], names: [], images: false })
     expect(isPlainQuery(f)).toBe(true)
   })
 
@@ -32,8 +32,8 @@ describe('parseQueryFilter (TODO 813)', () => {
   })
 
   it('a mix of name: and body words', () => {
-    const f = parseQueryFilter('設計 name:22719 ext:md レビュー')
-    expect(f).toEqual({ text: '設計 レビュー', exts: ['md'], names: ['22719'], images: false })
+    const f = parseQueryFilter('design name:22719 ext:md review')
+    expect(f).toEqual({ text: 'design review', exts: ['md'], names: ['22719'], images: false })
     expect(isPlainQuery(f)).toBe(false)
   })
 

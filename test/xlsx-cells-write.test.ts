@@ -50,7 +50,7 @@ function book(level: 0 | 6 = 6): Buffer {
   return Buffer.from(
     makeXlsx({
       sheets: [{ name: 'Data', body: BODY }, { name: 'Two', body: '<sheetData/>' }],
-      sharedStrings: ['名前'],
+      sharedStrings: ['Name'],
       parts: { 'xl/media/image1.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), 'customXml/item1.xml': '<x/>' },
       level
     })
@@ -61,7 +61,7 @@ describe('applyCellEdits (diff rewrite)', () => {
   it('local entries other than the rewritten sheet and workbook.xml have identical bytes', async () => {
     for (const level of [0, 6] as const) {
       const before = book(level)
-      const after = await applyCellEdits(before, [edit('A1', { t: 's', v: '東京' })])
+      const after = await applyCellEdits(before, [edit('A1', { t: 's', v: 'Tokyo' })])
       const a = rawLocalRecords(before)
       const b = rawLocalRecords(after)
       expect([...b.keys()]).toEqual([...a.keys()])
@@ -192,9 +192,9 @@ describe('applyCellEdits (diff rewrite)', () => {
 
   it('the existing fixture (sample.xlsx) also round-trips', async () => {
     const before = readFileSync(join(process.cwd(), 'test/fixtures/office/sample.xlsx'))
-    const after = await applyCellEdits(before, [edit('B2', { t: 'n', v: 43 }), edit('A2', { t: 's', v: '大阪府' })])
+    const after = await applyCellEdits(before, [edit('B2', { t: 'n', v: 43 }), edit('A2', { t: 's', v: 'Osaka' })])
     const rows = readWorkbook(after).sheets[0]?.rows ?? []
-    expect(rows[1]?.slice(0, 2)).toEqual(['大阪府', 43])
+    expect(rows[1]?.slice(0, 2)).toEqual(['Osaka', 43])
     // Formula values are not calculated (they stay cached).
     expect(rows[4]?.[2]).toBe('名前x')
     const a = rawLocalRecords(before)
@@ -221,7 +221,7 @@ describe('writing formulas (TODO 1212 stage 2)', () => {
     const base = Buffer.from(
       makeXlsx({
         sheets: [{ name: 'Data', body: BODY }, { name: 'My Sheet', body: '<sheetData/>' }],
-        sharedStrings: ['名前'],
+        sharedStrings: ['Name'],
         parts: { 'xl/calcChain.xml': '<calcChain xmlns="x"><c r="C3" i="1"/></calcChain>', 'xl/media/image1.png': new Uint8Array([1, 2, 3]) }
       })
     )
@@ -320,7 +320,7 @@ describe('.xlsm (TODO 1212 stage 2)', () => {
     const base = Buffer.from(
       makeXlsx({
         sheets: [{ name: 'Data', body: BODY }],
-        sharedStrings: ['名前'],
+        sharedStrings: ['Name'],
         parts: {
           'xl/vbaProject.bin': VBA,
           'xl/calcChain.xml': '<calcChain xmlns="x"><c r="C3" i="1"/></calcChain>',
@@ -350,7 +350,7 @@ describe('.xlsm (TODO 1212 stage 2)', () => {
 
   it('even when writing values and formulas, the macro parts and [Content_Types].xml stay as bytes', async () => {
     const before = await macroBook()
-    const after = await applyCellEdits(before, [edit('A1', { t: 's', v: '値' }), edit('D1', { t: 'f', v: 'A3*2' })])
+    const after = await applyCellEdits(before, [edit('A1', { t: 's', v: 'Value' }), edit('D1', { t: 'f', v: 'A3*2' })])
     const a = rawLocalRecords(before)
     const b = rawLocalRecords(after)
     expect([...b.keys()]).toEqual([...a.keys()])
@@ -363,7 +363,7 @@ describe('.xlsm (TODO 1212 stage 2)', () => {
     if (vba === undefined) throw new Error('vbaProject.bin')
     expect(Buffer.compare(await readEntry(zip, vba, 1 << 20), Buffer.from(VBA))).toBe(0)
     expect(await partText(after, '[Content_Types].xml')).toBe(MACRO_CT)
-    expect(readWorkbook(after).sheets[0]?.rows[0]?.[0]).toBe('値')
+    expect(readWorkbook(after).sheets[0]?.rows[0]?.[0]).toBe('Value')
   })
 
   it('even when turning a formula into a value and dropping calcChain, the macro type and relations remain, and [Content_Types].xml loses only the calcChain row', async () => {

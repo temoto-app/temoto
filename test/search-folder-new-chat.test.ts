@@ -88,7 +88,7 @@ afterEach(() => {
   host.remove()
 })
 
-describe('「新しいスレッド」 on a folder hit (TODO 820)', () => {
+describe('"New thread" on a folder hit (TODO 820)', () => {
   it('shown only on a folder row, and pressing it creates one in that folder immediately', async () => {
     const { SearchMode } = await import('../src/renderer/src/components/SearchMode.js')
     act(() => reactRoot.render(createElement(SearchMode)))

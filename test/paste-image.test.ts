@@ -49,7 +49,7 @@ describe('pasteAction (item 319)', () => {
   })
 
   it('when both image and text exist, prefers text (the image is ignored)', () => {
-    expect(pasteAction(data({ files: [{ type: 'image/png' }], text: 'セルの値' }), uriFor)).toEqual({ kind: 'default' })
+    expect(pasteAction(data({ files: [{ type: 'image/png' }], text: 'cell value' }), uriFor)).toEqual({ kind: 'default' })
   })
 
   it('default for a non-image file without a path and when there is nothing', () => {

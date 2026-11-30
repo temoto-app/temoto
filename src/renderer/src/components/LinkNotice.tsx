@@ -23,6 +23,7 @@ import { searchFileName } from '../shortcut-actions.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 import { revealLabelKey } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
+import { claimEscape } from '../escape-claim.js'
 
 export function LinkNotice(): React.JSX.Element | null {
   const t = useT()
@@ -34,7 +35,10 @@ export function LinkNotice(): React.JSX.Element | null {
   useEffect(() => {
     if (notice === null) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !event.isComposing) clear()
+      if (event.key !== 'Escape' || event.isComposing) return
+      // The band used this Esc (TODO 1359 review: a maximized viewer gives way to it, `escape-claim.ts`).
+      claimEscape(event)
+      clear()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

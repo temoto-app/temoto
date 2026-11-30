@@ -305,7 +305,7 @@ describe('TODO 1009: indexing and the re-extraction safety net (the real IndexSe
   it('when the extraction output changes (hash mismatch), shows no excerpt and queues re-indexing', async () => {
     const id = rowOf('paper.pdf').id
     try {
-      mode.prefix = '先頭に増えた行\n'
+      mode.prefix = 'a line added at the head\n'
       clearDerivedTextCache()
       const result = await index.search('pdfuniqueword', 'files', {})
       expect(result.hits.find((h) => h.title === 'paper.pdf')).toBeUndefined()

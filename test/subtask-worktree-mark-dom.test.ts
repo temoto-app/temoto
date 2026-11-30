@@ -39,7 +39,7 @@ const childTool = {
 const running: RunningSubtask = {
   taskId: 'task-1',
   toolUseId: 'agent-1',
-  description: 'ファイルを読む',
+  description: 'Read the file',
   subagentType: 'general-purpose',
   status: 'running',
   startedAt: Date.now() - 5_000,
@@ -117,7 +117,7 @@ describe('TODO 633 stage 2: worktree mark of a child', () => {
       ts: 100,
       taskId: 'task-1',
       toolUseId: 'agent-1',
-      description: 'ファイルを読む',
+      description: 'Read the file',
       subagentType: null,
       status: 'completed',
       summary: null,

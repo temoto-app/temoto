@@ -276,16 +276,21 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .diff-view .cm-editor .diff-coarse-del { background-color: var(--diff-del-bg); }
 .diff-view .cm-editor .diff-coarse-add { background-color: var(--diff-add-bg); }
 .diff-view .cm-editor .cm-collapsedLines { color: var(--fg-dim); background: var(--bg-raised); }
-/* ---- .diff / .patch files (TODO 901, aios.diff). Single column, read-only. Colors only from --diff-*. ---- */
-.patch-view { overflow: auto; flex: 1; min-height: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+/* ---- .diff / .patch files (TODO 901, aios.diff). Single column, read-only. Colors only from --diff-*. ----
+ * Long lines wrap, as in the unified / split views (`EditorView.lineWrapping`), and the view never scrolls sideways (TODO 1358):
+ * with one scroller for both axes, a slightly diagonal trackpad swipe moved the line numbers and the start of every line out of
+ * view, and the overlay scroll bar hid that it had moved. `overflow-wrap: anywhere` breaks a token longer than the pane too.
+ * The number columns get one width for the whole view (`--patch-no-width`, set by patch-view.ts from the widest number), so rows
+ * with one number and rows with two start their code at the same place. */
+.patch-view { overflow-x: hidden; overflow-y: auto; flex: 1; min-height: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .patch-file { margin-bottom: 16px; }
-.patch-file-name { position: sticky; top: 0; padding: 4px 10px; background: var(--bg-raised); border-bottom: 1px solid var(--line); font-weight: 600; }
-.patch-note, .patch-hunk { padding: 2px 10px; color: var(--fg-dim); }
+.patch-file-name { position: sticky; top: 0; padding: 4px 10px; background: var(--bg-raised); border-bottom: 1px solid var(--line); font-weight: 600; overflow-wrap: anywhere; }
+.patch-note, .patch-hunk { padding: 2px 10px; color: var(--fg-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch-hunk { background: var(--bg-raised); }
-.patch-line { display: flex; white-space: pre; }
-.patch-no { flex: 0 0 4ch; padding: 0 4px; text-align: right; color: var(--fg-dim); user-select: none; }
-.patch-mark { flex: 0 0 2ch; text-align: center; user-select: none; }
-.patch-text { flex: 1 1 auto; }
+.patch-line { display: flex; }
+.patch-no { flex: 0 0 auto; width: var(--patch-no-width, 4ch); padding: 0 4px; text-align: right; color: var(--fg-dim); user-select: none; white-space: pre; }
+.patch-mark { flex: 0 0 2ch; text-align: center; user-select: none; white-space: pre; }
+.patch-text { flex: 1 1 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .patch-add { background: var(--diff-add-bg); }
 .patch-add .patch-mark { color: var(--diff-add-mark); }
 .patch-del { background: var(--diff-del-bg); }

@@ -97,7 +97,7 @@ describe('no OS-specific entry outside the OS gate (TODO 986)', () => {
   })
 
   it('does not reject a tool name inside a comment', () => {
-    expect(check('// pmset -g を読む\n/** `process.platform` は口で読む */\nconst a = 1\n')).toEqual([])
+    expect(check('// read pmset -g\n/** `process.platform` is read through the gate */\nconst a = 1\n')).toEqual([])
   })
 
   it('also catches on the tree and does not look at the gate and exception directories', () => {

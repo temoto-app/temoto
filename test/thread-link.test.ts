@@ -101,7 +101,7 @@ describe('threadLinkStep (TODO 1155)', () => {
     })
   })
 
-  it('a deleted one shows the 「元に戻して開く」 band, and not found otherwise', () => {
+  it('a deleted one shows the "Restore and open" band, and not found otherwise', () => {
     expect(threadLinkStep(target, 'deleted')).toEqual({ kind: 'deleted', target })
     expect(threadLinkStep(target, 'missing')).toEqual({ kind: 'missing' })
   })
@@ -151,7 +151,7 @@ describe('ThreadStore.locateThreadLink (TODO 1155)', () => {
       ts: Date.now(),
       actor: 'main',
       kind: 'user_text',
-      payload: { text: 'こんにちは' }
+      payload: { text: 'Hello' }
     } as AiosEvent
     store.appendEvents(record, null, [event])
   }

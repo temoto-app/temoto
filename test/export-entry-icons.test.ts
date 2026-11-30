@@ -20,7 +20,7 @@ let saveHtml: ReturnType<typeof vi.fn>
 
 const TURNS = [
   { number: 1, question: { id: 'e1', ts: 1, text: 'Q1' }, answers: ['A1'] },
-  { number: 2, question: { id: 'e2', ts: 2, text: 'Q2' }, answers: ['![図](/w/a.png)'] }
+  { number: 2, question: { id: 'e2', ts: 2, text: 'Q2' }, answers: ['![figure](/w/a.png)'] }
 ]
 
 beforeEach(async () => {

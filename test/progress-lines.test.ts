@@ -29,9 +29,9 @@ const progressLineText = (line: ProgressLine): string => progressLineTextRaw(t, 
 
 describe('table from tool name to kind (constraint 6: the table lives only in compat/)', () => {
   it('web search yields the search term', () => {
-    expect(toolProgressHint('WebSearch', { query: '日本語 形態素解析' })).toEqual({
+    expect(toolProgressHint('WebSearch', { query: 'cat facts' })).toEqual({
       kind: 'search',
-      label: '日本語 形態素解析'
+      label: 'cat facts'
     })
   })
 
@@ -84,7 +84,7 @@ describe('table from tool name to kind (constraint 6: the table lives only in co
   it('URL shortening and taking the path tail also work on their own', () => {
     expect(shortenUrl('https://example.com')).toBe('example.com')
     expect(shortenUrl('https://example.com/only.html')).toBe('example.com/only.html')
-    expect(shortenUrl('ちがう')).toBe('ちがう')
+    expect(shortenUrl('not a url')).toBe('not a url')
     expect(tailLabel('/a.md')).toBe('a.md')
     expect(tailLabel('/x/y/z.md')).toBe('y/z.md')
   })
@@ -125,17 +125,17 @@ const file = (label: string, href: string): ToolProgressHint => ({ kind: 'file',
 describe('buildProgressTurns (5.1.3)', () => {
   it('turns are cut at user_text; the list of past turns stays as it is', () => {
     const turns = buildProgressTurns([
-      ev({ id: 'u1', kind: 'user_text', payload: { text: '1 つ目' } }),
+      ev({ id: 'u1', kind: 'user_text', payload: { text: 'first' } }),
       tool('Read', file('docs/a.md', 'file:///docs/a.md'), 't1'),
       ev({ id: 'r1', kind: 'result', payload: { ok: true } as never }),
-      ev({ id: 'u2', kind: 'user_text', payload: { text: '2 つ目' } }),
-      tool('WebSearch', { kind: 'search', label: '猫' }, 't2')
+      ev({ id: 'u2', kind: 'user_text', payload: { text: 'second' } }),
+      tool('WebSearch', { kind: 'search', label: 'cat' }, 't2')
     ])
     expect(turns).toHaveLength(2)
     expect(turns[0]!.lines.map((l) => l.label)).toEqual(['docs/a.md'])
     // The drawing position is "the last event that has its own line" = result
     expect(turns[0]!.afterId).toBe('r1')
-    expect(turns[1]!.lines.map((l) => l.label)).toEqual(['猫'])
+    expect(turns[1]!.lines.map((l) => l.label)).toEqual(['cat'])
   })
 
   it('events that are folded (tool_result) do not become a render position', () => {
@@ -152,18 +152,18 @@ describe('buildProgressTurns (5.1.3)', () => {
     const turns = buildProgressTurns([
       ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
       tool('Read', same, 't1'),
-      tool('WebSearch', { kind: 'search', label: '猫' }, 't2'),
+      tool('WebSearch', { kind: 'search', label: 'cat' }, 't2'),
       tool('Read', same, 't3')
     ])
     const lines = turns[0]!.lines
-    expect(lines.map((l) => l.label)).toEqual(['docs/a.md', '猫'])
+    expect(lines.map((l) => l.label)).toEqual(['docs/a.md', 'cat'])
     expect(lines[0]!.count).toBe(2)
     expect(lines[0]!.id).toBe('t1')
     expect(progressLineText(lines[0]!)).toBe('資料: docs/a.md ×2')
-    expect(progressLineText(lines[1]!)).toBe('検索: 猫')
+    expect(progressLineText(lines[1]!)).toBe('検索: cat')
   })
 
-  it('other without a display string is folded into "ほか N 件の操作"', () => {
+  it('other without a display string is folded into the ja "N more operations" row', () => {
     const turns = buildProgressTurns([
       ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
       tool('Bash', { kind: 'other', label: '' }, 't1'),
@@ -213,7 +213,7 @@ describe('buildProgressTurns (5.1.3)', () => {
       ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
       tool('Read', file('docs/a.md', 'file:///docs/a.md'), 't1'),
       tool('WebFetch', { kind: 'fetch', label: 'example.com/x', href: 'https://example.com/x' }, 't2'),
-      tool('WebSearch', { kind: 'search', label: '猫' }, 't3')
+      tool('WebSearch', { kind: 'search', label: 'cat' }, 't3')
     ])
     expect(turns[0]!.lines.map((l) => l.href)).toEqual([
       'file:///docs/a.md',

@@ -197,6 +197,20 @@ function asString(value: unknown, label: string): string {
   return value
 }
 
+/** TODO 1361: the most viewer-draft URIs kept per window report (only "some exist" and the first few names are used). */
+export const MAX_REPORTED_VIEWER_DRAFTS = 1000
+
+/** TODO 1361: a window's report of its viewer draft table, narrowed to non-empty strings (not an array = none). */
+export function reportedViewerDraftUris(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const entry of value) {
+    if (typeof entry === 'string' && entry !== '') out.push(entry)
+    if (out.length >= MAX_REPORTED_VIEWER_DRAFTS) break
+  }
+  return out
+}
+
 /**
  * Normalizes a handler's exception into a form the renderer may see (TODO 572, a miss of item 141).
  * - An exception that is already a reason code (`reasonError`, a bare code) passes through.
@@ -686,11 +700,13 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // TODO 1327: the per-window layout. The values from the renderer are re-validated; a report whose booleans are broken is dropped whole
   // (the stored value stays), and a size that fails its check keeps the stored size (`WindowLayouts.report`). `viewerShown` (on screen now, folded to the strip counts as not) is kept apart from the remembered layout.
   ipcMain.handle(IpcChannel.appWindowLayout, (event): WindowLayout => deps.windowLayouts.get(event.sender.id))
-  ipcMain.on(IpcChannel.appSetWindowLayout, (event, raw: unknown, viewerShown: unknown) => {
+  // TODO 1359: `viewerMaximized` (the viewer fills the window now) is kept apart too; a report without a boolean there is dropped whole.
+  ipcMain.on(IpcChannel.appSetWindowLayout, (event, raw: unknown, viewerShown: unknown, viewerMaximized: unknown) => {
     const layout = parseWindowLayout(raw)
-    if (layout === null || typeof viewerShown !== 'boolean') return
+    if (layout === null || typeof viewerShown !== 'boolean' || typeof viewerMaximized !== 'boolean') return
     deps.windowLayouts.report(event.sender.id, layout)
     deps.windowLayouts.setViewerShown(event.sender.id, viewerShown)
+    deps.windowLayouts.setViewerMaximized(event.sender.id, viewerMaximized)
     deps.onWindowLayout?.(event.sender.id)
   })
   // TODO 967: restart (the screen recording permission takes effect only after a restart). If a conversation is running, ask first.
@@ -1510,12 +1526,11 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle(IpcChannel.viewerReportDraft, (event, uri: unknown) => {
     sessions.reportDraft(event.sender.id, typeof uri === 'string' && uri !== '' ? uri : null)
   })
-  // The count in a window's viewer draft table (code-review of TODO 103). If it is not a number, treated as 0 (= none) (the shape of item 86).
-  ipcMain.handle(IpcChannel.viewerReportStoredDrafts, (event, count: unknown) => {
-    sessions.reportStoredViewerDrafts(
-      event.sender.id,
-      typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
-    )
+  // The URIs in a window's viewer draft table (code-review of TODO 103; URIs instead of a count since TODO 1361, so the settings screen can name them).
+  // Only non-empty strings are kept, at most `MAX_REPORTED_VIEWER_DRAFTS`; anything else is treated as none (the shape of item 86). Display material only:
+  // opening one of them goes through the viewer's own checks.
+  ipcMain.handle(IpcChannel.viewerReportStoredDrafts, (event, uris: unknown) => {
+    sessions.reportStoredViewerDrafts(event.sender.id, reportedViewerDraftUris(uris))
   })
   // TODO 832 (1): how the window handled the gateway's openFile "open" command. The receiver (`ViewerCommandReplies.reply`) validates the values
   // (an unknown id, a window that is not the destination, or an unknown result is discarded; the shape of item 86).

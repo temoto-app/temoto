@@ -39,15 +39,15 @@ const COMMANDS = reportedCommands()
 describe('slashName', () => {
   it('takes the leading `/name` (leading whitespace ignored, followed by whitespace or the end)', () => {
     expect(slashName('/compact')).toBe('compact')
-    expect(slashName('  /compact 要約して')).toBe('compact')
-    expect(slashName('/compact\n続き')).toBe('compact')
+    expect(slashName('  /compact summarize')).toBe('compact')
+    expect(slashName('/compact\nmore')).toBe('compact')
   })
 
   it('does not treat a path or a normal sentence as a command', () => {
-    expect(slashName('/Users/me/x を見て')).toBeNull()
+    expect(slashName('/Users/me/x look')).toBeNull()
     expect(slashName('/')).toBeNull()
-    expect(slashName('/ 空白')).toBeNull()
-    expect(slashName('ねえ /compact')).toBeNull()
+    expect(slashName('/ blank')).toBeNull()
+    expect(slashName('hey /compact')).toBeNull()
     expect(slashName('')).toBeNull()
   })
 })
@@ -59,7 +59,7 @@ describe('checkSlash', () => {
 
   it('stops `/btw`, which is not usable non-interactively and is not in the list (unknown)', () => {
     // The origin of TODO 68. The stream-json list of CLI 2.1.207 does not have btw.
-    expect(checkSlash('/btw ちょっと質問', COMMANDS)).toEqual({ kind: 'unknown', name: 'btw' })
+    expect(checkSlash('/btw quick question', COMMANDS)).toEqual({ kind: 'unknown', name: 'btw' })
   })
 
   it('does not stop when the list is not yet known (unverified)', () => {
@@ -67,7 +67,7 @@ describe('checkSlash', () => {
   })
 
   it('does nothing when it is not in command form', () => {
-    expect(checkSlash('こんにちは', COMMANDS)).toEqual({ kind: 'none' })
+    expect(checkSlash('hello', COMMANDS)).toEqual({ kind: 'none' })
     expect(checkSlash('/Users/me/a.txt', COMMANDS)).toEqual({ kind: 'none' })
   })
 
@@ -91,7 +91,7 @@ describe('suggestSlash', () => {
 
   it('does not show after typing whitespace (once in the arguments)', () => {
     expect(suggestSlash('/compact ', COMMANDS)).toBe(NO_SUGGESTIONS)
-    expect(suggestSlash('ふつうの文', COMMANDS)).toBe(NO_SUGGESTIONS)
+    expect(suggestSlash('plain text', COMMANDS)).toBe(NO_SUGGESTIONS)
   })
 
   it('does not show when it matches only the one name that has been typed in full', () => {

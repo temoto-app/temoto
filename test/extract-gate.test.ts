@@ -20,7 +20,7 @@ function sparse(path: string, size: number): void {
 describe('extractGate', () => {
   it('normal text passes', async () => {
     const p = join(dir, 'a.md')
-    writeFileSync(p, '本文\n')
+    writeFileSync(p, 'body\n')
     expect(await extractGate(p)).toBeNull()
   })
 

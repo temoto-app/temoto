@@ -165,7 +165,7 @@ describe('Cmd+V dispatch (item 319)', () => {
   it('text only, and text plus image, use the default paste (neither entry point is called)', async () => {
     const textarea = await render()
     const text = paste(textarea, clipboard({ text: 'hello' }))
-    const both = paste(textarea, clipboard({ files: [{ type: 'image/png' }], text: 'セルの値' }))
+    const both = paste(textarea, clipboard({ files: [{ type: 'image/png' }], text: 'cell value' }))
     await settle()
     expect(text.defaultPrevented).toBe(false)
     expect(both.defaultPrevented).toBe(false)

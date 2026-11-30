@@ -29,18 +29,18 @@ const list: QuestionKeyContext = { numbered: 4, inText: false, caretAtStart: fal
 const text: QuestionKeyContext = { ...list, inText: true }
 
 const single: ApprovalQuestion = {
-  question: 'どれ?',
+  question: 'Which?',
   header: '',
   multiSelect: false,
   options: [
-    { label: 'A', description: 'a の説明' },
+    { label: 'A', description: 'description of a' },
     { label: 'B', description: '' },
     { label: 'C', description: '' }
   ]
 }
 
 describe('questionRows (item 895)', () => {
-  it('only choices + other (even for multi-select there is no row for 「次へ」 or 「話す」)', () => {
+  it('only choices + other (even for multi-select there is no row for "Next" or "Talk")', () => {
     expect(questionRows(single)).toEqual({ options: 3, other: 3, count: 4, numbered: 4 })
     expect(questionRows({ ...single, multiSelect: true })).toEqual({ options: 3, other: 3, count: 4, numbered: 4 })
   })
@@ -89,7 +89,7 @@ describe('questionKeyAction (list)', () => {
   })
 })
 
-describe('questionKeyAction (inside the 「その他」 field)', () => {
+describe('questionKeyAction (inside the "Other" field)', () => {
   it('Enter commits the answer, and Shift+Enter is a newline (left to the field)', () => {
     expect(questionKeyAction(key('Enter'), text)).toEqual({ kind: 'commitText' })
     expect(questionKeyAction(key('Enter', { shiftKey: true }), text)).toEqual({ kind: 'none' })
@@ -118,7 +118,7 @@ describe('questionKeyAction (inside the 「その他」 field)', () => {
 })
 
 describe('moveQuestionCursor (vertical cursor across all questions)', () => {
-  const two = [single, { ...single, question: 'もう 1 つ', options: [single.options[0]!] }]
+  const two = [single, { ...single, question: 'another one', options: [single.options[0]!] }]
   it('crosses the question boundary and stops at the ends', () => {
     expect(moveQuestionCursor({ q: 0, row: 3 }, 1, two)).toEqual({ q: 1, row: 0 })
     expect(moveQuestionCursor({ q: 1, row: 0 }, -1, two)).toEqual({ q: 0, row: 3 })

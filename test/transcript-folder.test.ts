@@ -85,11 +85,11 @@ describe('visibleSessions (item 122)', () => {
     expect(visibleSessions(seven, false)).toEqual({ shown: [1, 2, 3, 4, 5], hidden: 2 })
   })
 
-  it('after 「もっと見る」 it is all', () => {
+  it('after "Show more" it is all', () => {
     expect(visibleSessions(seven, true)).toEqual({ shown: seven, hidden: 0 })
   })
 
-  it('with 5 or fewer, 「もっと見る」 does not appear', () => {
+  it('with 5 or fewer, "Show more" does not appear', () => {
     expect(visibleSessions([1, 2, 3, 4, 5], false)).toEqual({ shown: [1, 2, 3, 4, 5], hidden: 0 })
     expect(visibleSessions([], false)).toEqual({ shown: [], hidden: 0 })
   })
@@ -100,7 +100,7 @@ describe('visibleSessions (item 122)', () => {
 })
 
 describe('transcriptEntryMode (item 122)', () => {
-  it('when the folder has conversations, 「新規会話作成」 and a list, and the link is to other folders', () => {
+  it('when the folder has conversations, "New conversation" and a list, and the link is to other folders', () => {
     expect(transcriptEntryMode(false, 3)).toEqual({ mode: 'folder', link: 'otherFolders' })
   })
 
@@ -123,7 +123,7 @@ describe('dictionary (item 121 / 122)', () => {
     }
   })
 
-  it('「もっと見る」 inserts the number remaining', () => {
+  it('"Show more" inserts the number remaining', () => {
     for (const dict of [en, ja] as Record<string, string>[]) {
       expect(dict['newThread.transcript.more']).toContain('{count}')
     }

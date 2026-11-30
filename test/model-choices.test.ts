@@ -100,7 +100,7 @@ describe('initialize response (the real one from spike 16)', () => {
     })
   })
 
-  it('adds the version to the label (「Opus 4.8」); unknown aliases get the name only', () => {
+  it('adds the version to the label ("Opus 4.8"); unknown aliases get the name only', () => {
     const learned = learnedFromFixture()
     expect(buildModelChoices(table, learned).map((m) => m.label)).toEqual([
       'Haiku 4.5',
@@ -219,7 +219,7 @@ describe('effective thinking levels (item 92)', () => {
     expect(none.length).toBeGreaterThan(0)
   })
 
-  it('owner decision (2026-09-26): only models where effort has no effect (Haiku 4.5) get the 「なし / あり」 two-way mark', () => {
+  it('owner decision (2026-09-26): only models where effort has no effect (Haiku 4.5) get the ja "none / on" two-way mark', () => {
     // TODO 769: when the alias haiku is known to point at Haiku 4.5 (the passive path of init, supportsEffort unknown), it is a two-way choice via a full-name override.
     expect(
       isBinaryThinkingModel(table, entry('haiku'), {
@@ -295,7 +295,7 @@ describe('control request rows (common entry for items 91 / 94)', () => {
     expect(readControlResponse(table.control, '{"type":"result","subtype":"success"}')).toBeNull()
     const quoted = JSON.stringify({
       type: 'assistant',
-      message: { content: [{ type: 'text', text: '"control_response" と書いた' }] }
+      message: { content: [{ type: 'text', text: 'wrote "control_response"' }] }
     })
     expect(readControlResponse(table.control, quoted)).toBeNull()
     expect(readControlResponse(table.control, 'not json "control_response"')).toBeNull()
@@ -309,7 +309,7 @@ describe("TODO 1205: build the Thinking levels from the response's effort list (
     effortLevels
   })
 
-  it('appends only the levels the response lists above 「深く」 at the end in response order; adds none before being told', () => {
+  it('appends only the levels the response lists above the "deep" level at the end in response order; adds none before being told', () => {
     expect(thinkingLevelsFor(table, entry('sonnet'), known('claude-sonnet-5-5', ['low', 'medium', 'high', 'xhigh', 'max']))).toEqual(
       ['off', 'low', 'medium', 'high', 'xhigh', 'max']
     )
@@ -372,14 +372,14 @@ describe("TODO 1205: build the Thinking levels from the response's effort list (
     for (const level of ['effort:', 'effort:a b', 'ultra', 'bogus', '', null]) expect(isThinkingLevel(level)).toBe(false)
   })
 
-  it('values passed to the CLI: xhigh / max and unnamed levels go to --effort as the value; only 「なし」 is --thinking', () => {
+  it('values passed to the CLI: xhigh / max and unnamed levels go to --effort as the value; only the "none" level is --thinking', () => {
     expect(thinkingArgs(table, 'xhigh')).toEqual(['--effort', 'xhigh'])
     expect(thinkingArgs(table, 'max')).toEqual(['--effort', 'max'])
     expect(thinkingArgs(table, 'effort:ultra')).toEqual(['--effort', 'ultra'])
     expect(thinkingArgs(table, 'off')).toEqual(['--thinking', 'disabled'])
   })
 
-  it('when a model change removes the level, moves to the nearest lower level (shallower at equal distance, but never 「なし」)', () => {
+  it('when a model change removes the level, moves to the nearest lower level (shallower at equal distance, but never the "none" level)', () => {
     // 4.6 series without xhigh: "even deeper" → "high" (not max).
     expect(nearestThinkingLevel('xhigh', ['low', 'medium', 'high', 'max'])).toBe('high')
     // A model with no level above: max → high.
@@ -402,7 +402,7 @@ describe("TODO 1209: the response's supportsThinkingOff wins over the table's ca
     return parseReportedModels(reply.response)
   }
 
-  it('2.1.322: Sonnet 5.5 / Haiku 5.5 / Fable cannot choose 「なし」 (the table said true)', () => {
+  it('2.1.322: Sonnet 5.5 / Haiku 5.5 / Fable cannot choose the "none" level (the table said true)', () => {
     const reported = load('initialize-response-2.1.322.json')
     const learned = learnFromInitialize(table, reported)
     const choices = buildModelChoices(table, learned, { pinned: pinnedFromInitialize(table, reported, learned), unavailable: [] })
@@ -427,7 +427,7 @@ describe("TODO 1209: the response's supportsThinkingOff wins over the table's ca
     expect(back.get('sonnet')?.canDisableThinking).toBe(false)
   })
 
-  it('switching to a model that cannot turn it off moves a selected 「なし」 to the nearest level', () => {
+  it('switching to a model that cannot turn it off moves a selected "none" level to the nearest level', () => {
     const levels = thinkingLevelsFor(table, entry('sonnet'), {
       resolved: 'claude-sonnet-5-5',
       supportsEffort: true,

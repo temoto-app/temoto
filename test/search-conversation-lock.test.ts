@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * TODO 1199: while the conversation search (⌘K) has a word, the fields for full-text search (⌘⇧F) and file-name search (⌘P) are gray (disabled) and cannot take input.
- * The contents are kept, and when emptied they become enabled again as before. Shortcuts while gray do nothing (they change neither focus nor mode).
+ * The contents are kept, and when emptied they become enabled again as before. TODO 1363 (owner decision 2026-11-30 / 12-01): the keys and routes clear the conversation term and release the lock.
  * The reverse (a word in files does not gray out conversation) is not done.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -95,26 +95,84 @@ describe('conversation search term greys out body search and file name search (T
     expect(conv.disabled).toBe(false)
   })
 
-  it('while greyed out, Cmd+Shift+F / Cmd+P / seed-carrying requests do nothing. Cmd+K passes. Passes again once emptied', async () => {
+  it('while greyed out, Cmd+Shift+F / Cmd+P clear the conversation term, release the lock and focus their field (TODO 1363). Cmd+K passes', async () => {
     const { useSearch, isConversationLocked } = await import('../src/renderer/src/searchStore.js')
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
-    const { openSearch, searchFileName } = await import('../src/renderer/src/shortcut-actions.js')
-    const [, , conv] = inputs()
+    const { openSearch } = await import('../src/renderer/src/shortcut-actions.js')
+    act(() => useSearch.setState({ setConversationQuery: (query: string) => useSearch.setState({ conversationQuery: query }) }))
+    const [files, names, conv] = inputs()
+    type(files, 'alpha')
+    type(names, 'beta')
     type(conv, 'x')
+    act(() => useSearch.setState({ conversationQuery: 'x' }))
     expect(isConversationLocked(useSearch.getState())).toBe(true)
-    act(() => {
-      openSearch('files')
-      openSearch('names')
-      searchFileName('n')
-    })
-    expect(useSearch.getState().focusRequest).toBeNull()
-    expect(useThreads.getState().mode).toBe('files')
+    // Cmd+P: the field shown for the conversation search is emptied too (the local React draft), and the other fields keep their terms.
+    act(() => openSearch('names'))
+    expect(useSearch.getState().conversationQuery).toBe('')
+    expect(useSearch.getState().conversationDraft).toBe('')
+    expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(conv.value).toBe('')
+    expect(names.disabled).toBe(false)
+    expect(names.value).toBe('beta')
+    expect(files.value).toBe('alpha')
+    expect(useSearch.getState().focusRequest?.target).toBe('names')
+    expect(useThreads.getState().mode).toBe('search')
+    expect(document.activeElement).toBe(names)
+    // Cmd+Shift+F, the same.
+    type(conv, 'y')
+    act(() => useSearch.setState({ conversationQuery: 'y' }))
+    useThreads.setState({ mode: 'files' })
+    act(() => openSearch('files'))
+    expect(conv.value).toBe('')
+    expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(useSearch.getState().focusRequest?.target).toBe('files')
+    expect(document.activeElement).toBe(files)
+    // The pending debounce does not bring the term back.
+    expect(conv.value).toBe('')
+    // Cmd+K passes and keeps the term.
+    type(conv, 'z')
     act(() => openSearch('conversation'))
     expect(useSearch.getState().focusRequest?.target).toBe('conversation')
-    type(conv, '')
-    expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(conv.value).toBe('z')
+  })
+
+  it('without a conversation term, the keys do not touch the conversation field or the clear counter', async () => {
+    const { useSearch } = await import('../src/renderer/src/searchStore.js')
+    const { openSearch } = await import('../src/renderer/src/shortcut-actions.js')
+    const before = useSearch.getState().conversationClearSeq
     act(() => openSearch('names'))
-    expect(useSearch.getState().focusRequest?.target).toBe('names')
+    expect(useSearch.getState().conversationClearSeq).toBe(before)
+  })
+
+  it('a later mount does not wipe a new conversation term because of an earlier clear', async () => {
+    const { useSearch } = await import('../src/renderer/src/searchStore.js')
+    const { openSearch } = await import('../src/renderer/src/shortcut-actions.js')
+    act(() => useSearch.setState({ setConversationQuery: (query: string) => useSearch.setState({ conversationQuery: query }) }))
+    const [, , conv] = inputs()
+    type(conv, 'x')
+    act(() => useSearch.setState({ conversationQuery: 'x' }))
+    act(() => openSearch('names'))
+    act(() => useSearch.setState({ conversationQuery: 'later' }))
+    act(() => reactRoot.unmount())
+    reactRoot = createRoot(host)
+    const { SearchMode } = await import('../src/renderer/src/components/SearchMode.js')
+    await act(async () => {
+      reactRoot.render(createElement(SearchMode))
+    })
+    expect(inputs()[2]?.value).toBe('later')
+  })
+
+  it('"search file names" from the unopenable-link strip clears the term and runs (TODO 1363)', async () => {
+    const { useSearch, isConversationLocked } = await import('../src/renderer/src/searchStore.js')
+    const { searchFileName } = await import('../src/renderer/src/shortcut-actions.js')
+    act(() => useSearch.setState({ setConversationQuery: (query: string) => useSearch.setState({ conversationQuery: query }) }))
+    const [, names, conv] = inputs()
+    type(conv, 'x')
+    act(() => useSearch.setState({ conversationQuery: 'x' }))
+    act(() => searchFileName('n'))
+    expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(conv.value).toBe('')
+    expect(names.value).toBe('n')
   })
 
   it('right-click body / file name search on a selection clears the conversation search term and runs (owner decision 2026-11-16)', async () => {
@@ -154,24 +212,28 @@ describe('conversation search term greys out body search and file name search (T
     reactRoot = createRoot(host)
   })
 
-  it('the lock works even when conversationQuery is set directly. Lifted when emptied back', async () => {
+  it('the lock works even when conversationQuery is set directly. A key clears it (TODO 1363)', async () => {
     const { useSearch, isConversationLocked } = await import('../src/renderer/src/searchStore.js')
     const { openSearch } = await import('../src/renderer/src/shortcut-actions.js')
-    act(() => useSearch.setState({ conversationQuery: 'hello' }))
+    act(() => useSearch.setState({ conversationQuery: 'hello', setConversationQuery: (query: string) => useSearch.setState({ conversationQuery: query }) }))
     expect(isConversationLocked(useSearch.getState())).toBe(true)
     act(() => openSearch('files'))
-    expect(useSearch.getState().focusRequest).toBeNull()
-    act(() => useSearch.setState({ conversationQuery: '' }))
     expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(useSearch.getState().focusRequest?.target).toBe('files')
   })
 
-  it('「このフォルダ内を検索」 while greyed out does not change the scope either', async () => {
-    const { useSearch } = await import('../src/renderer/src/searchStore.js')
+  it('"search in this folder" while greyed out clears the term, sets the scope and focuses body search (TODO 1363)', async () => {
+    const { useSearch, isConversationLocked } = await import('../src/renderer/src/searchStore.js')
     const { openSearchInFolder } = await import('../src/renderer/src/shortcut-actions.js')
     const setRange = vi.fn()
-    useSearch.setState({ conversationQuery: 'hello', setRange })
+    useSearch.setState({
+      conversationQuery: 'hello',
+      setRange,
+      setConversationQuery: (query: string) => useSearch.setState({ conversationQuery: query })
+    })
     act(() => openSearchInFolder('file:///tmp/x'))
-    expect(setRange).not.toHaveBeenCalled()
-    expect(useSearch.getState().focusRequest).toBeNull()
+    expect(isConversationLocked(useSearch.getState())).toBe(false)
+    expect(setRange).toHaveBeenCalledWith('file:///tmp/x')
+    expect(useSearch.getState().focusRequest?.target).toBe('files')
   })
 })

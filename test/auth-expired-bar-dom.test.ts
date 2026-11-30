@@ -46,7 +46,7 @@ afterEach(() => {
 })
 
 describe('AuthExpiredBar', () => {
-  it('shows /login guidance while login is expired and clears it when logged-in arrives (the resend button stays)', () => {
+  it('ja locale: shows /login guidance while login is expired and clears it when logged-in arrives (the resend button stays)', () => {
     act(() => root.render(createElement(AuthExpiredBar, { threadId: 't1' })))
     expect(host.textContent).toContain('ログインが切れました。ターミナルで CLI の /login を実行してから')
     expect(host.querySelector('.auth-expired.logged-in')).toBeNull()
@@ -69,7 +69,7 @@ describe('AuthExpiredBar', () => {
     expect(recheckLogin).toHaveBeenCalledTimes(1)
   })
 
-  it("「もう一度送る」 calls main's resendLast; if refused, shows the reason in the error field", async () => {
+  it("'Send again' (ja locale) calls main's resendLast; if refused, shows the reason in the error field", async () => {
     act(() => root.render(createElement(AuthExpiredBar, { threadId: 't1' })))
     const button = host.querySelector<HTMLButtonElement>('button.auth-resend-button')!
     await act(async () => {
@@ -84,7 +84,7 @@ describe('AuthExpiredBar', () => {
     expect(useThreads.getState().error).toContain('resend-unavailable')
   })
 
-  it('「もう一度送る」 winds the scroll to the sent input like other send paths (markSendScroll, TODO 906)', async () => {
+  it('"Send again" (ja locale) winds the scroll to the sent input like other send paths (markSendScroll, TODO 906)', async () => {
     useThreads.setState({ sendScroll: null })
     act(() => root.render(createElement(AuthExpiredBar, { threadId: 't1' })))
     await act(async () => {
@@ -93,7 +93,7 @@ describe('AuthExpiredBar', () => {
     expect(useThreads.getState().sendScroll?.threadId).toBe('t1')
   })
 
-  it('「ターミナルで開く」 passes only the conversation id to main; shows the reason if it cannot open (TODO 908)', async () => {
+  it('"Open in terminal" (ja locale) passes only the conversation id to main; shows the reason if it cannot open (TODO 908)', async () => {
     useThreads.setState({ error: null })
     act(() => root.render(createElement(AuthExpiredBar, { threadId: 't1' })))
     const button = host.querySelector<HTMLButtonElement>('button.auth-terminal-button')!

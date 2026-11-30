@@ -52,7 +52,7 @@ describe('PluginCatalog', () => {
     expect(host.textContent).toContain('agent plugin marketplace update')
   })
 
-  it('「入れる」 passes the name, reports with the band and re-reads the list; not shown for installed ones and command type', async () => {
+  it('"install" (ja locale) passes the name, reports with the band and re-reads the list; not shown for installed ones and command type', async () => {
     const catalog = vi.fn().mockResolvedValue({
       ...base,
       total: 3,
@@ -103,7 +103,7 @@ describe('PluginCatalog', () => {
     expect(install).toHaveBeenCalledWith('code-review-official')
   })
 
-  it('shows the reason instead of 「入れる」 and 「消す」 in a form that does not work', async () => {
+  it('shows the reason instead of "install" and "remove" (ja locale) in a form that does not work', async () => {
     const host = await mount({
       pluginCatalog: vi.fn().mockResolvedValue({
         ...base,

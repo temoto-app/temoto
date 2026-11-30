@@ -29,7 +29,7 @@ import { resetScheduleForTest, scheduleDot, useSchedule } from '../src/renderer/
 const t = (key: string, params?: Readonly<Record<string, string | number>>): string => translate('en', key, params)
 
 describe('schedule-format (pure functions)', () => {
-  it('summary of the notation', () => {
+  it('summary of the notation (incl. ja locale)', () => {
     expect(describeSpec(t, { kind: 'daily', time: '8:00' })).toBe('Every day at 08:00')
     expect(describeSpec(t, { kind: 'weekdays', time: '18:30' })).toBe('Weekdays at 18:30')
     expect(describeSpec(t, { kind: 'interval', minutes: 30 })).toBe('Every 30 min')
@@ -37,7 +37,7 @@ describe('schedule-format (pure functions)', () => {
     expect(translate('ja', 'schedule.summary.daily', { time: '08:00' })).toBe('毎日 08:00')
   })
 
-  it('TODO 527: weekday summary (starts on Monday; all days is every day, Monday to Friday is weekdays) and check toggling', () => {
+  it('TODO 527: weekday summary (starts on Monday; all days is every day, Monday to Friday is weekdays) and check toggling (incl. ja locale)', () => {
     expect(describeSpec(t, { kind: 'days', days: [5, 1, 3], time: '9:00' })).toBe('Mon, Wed, Fri at 09:00')
     expect(describeSpec(t, { kind: 'days', days: [0, 6], time: '10:00' })).toBe('Sat, Sun at 10:00')
     expect(describeSpec(t, { kind: 'days', days: [1, 2, 3, 4, 5], time: '8:00' })).toBe('Weekdays at 08:00')
@@ -76,7 +76,7 @@ describe('schedule-format (pure functions)', () => {
     expect(draft.action).toMatchObject({ cwdUri: null, modelId: 'm', thinking: 'high', approvalStrict: false })
   })
 
-  it('TODO 725: a row disabled after being used up shows 「完了 (N/N)」, and a row stopped by hand shows 「止めています」', () => {
+  it('TODO 725: a row disabled after being used up shows "Completed (N/N)", and a row stopped by hand shows "Paused"', () => {
     const now = Date.now()
     const completed = { enabled: false, nextRunAt: null, maxRuns: 3, runCount: 3 }
     const pausedByHand = { enabled: false, nextRunAt: null, maxRuns: 3, runCount: 1 }
@@ -95,7 +95,7 @@ describe('schedule-format (pure functions)', () => {
     )
   })
 
-  it('TODO 725: an interval of less than once a day (since the interval limit was widened to 7 days) shows 「1 日に 1 回未満」', () => {
+  it('TODO 725: an interval of less than once a day (since the interval limit was widened to 7 days) shows "Less than 1× a day"', () => {
     expect(describePerDay(t, 0)).toBe(t('schedule.perDayLessThanOne'))
     expect(describePerDay(t, 1)).toBe(t('schedule.perDay', { count: 1 }))
   })
@@ -250,7 +250,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(container.querySelector('.schedule-item .schedule-item-spec')?.textContent).toBe('Mon, Wed, Fri at 09:00')
   })
 
-  it("TODO 351: a skipped run (lastSkipAt) is shown with that run's time, separate from 「前回」", async () => {
+  it("TODO 351: a skipped run (lastSkipAt) is shown with that run's time, separate from Last", async () => {
     useSchedule.setState({
       overview: {
         jobs: [
@@ -267,7 +267,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     )
   })
 
-  it('a duplicated instance shows a band, and the next time is 「止めています」', async () => {
+  it('a duplicated instance shows a band, and the next time is "Paused"', async () => {
     useSchedule.setState({ overview: { jobs: [job()], autoRun: false, resumeReservations: [], laterSends: [] } })
     await render()
     expect(container.querySelector('.schedule-banner')?.textContent).toBe(en['schedule.autoRunOff'])
@@ -302,7 +302,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(run?.closest('.composer-icon-tip')).not.toBeNull()
   })
 
-  it('TODO 739: a used-up 「1 回だけ」 also looks disabled (aligned with 629)', async () => {
+  it('TODO 739: a used-up "Once" also looks disabled (aligned with 629)', async () => {
     overview = {
       jobs: [job({ enabled: false, spec: { kind: 'once', at: new Date(NOW + 1000).toISOString() } })],
       autoRun: true,
@@ -326,7 +326,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(run?.disabled).toBe(false)
   })
 
-  it('351-2: a push from main adds / removes 「実行中」 (no need to reopen)', async () => {
+  it('351-2: a push from main adds / removes "Running" (no need to reopen)', async () => {
     await render()
     expect(container.querySelector('.schedule-running')).toBeNull()
     await act(async () => useSchedule.getState().setOverview({ jobs: [job({ running: true })], autoRun: true, resumeReservations: [], laterSends: [] }))
@@ -347,7 +347,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(useSchedule.getState().editing).toEqual({ id: null })
   })
 
-  it('TODO 725: a row disabled after using up its count shows 「完了 (N/N)」', async () => {
+  it('TODO 725: a row disabled after using up its count shows "Completed (N/N)"', async () => {
     useSchedule.setState({
       overview: { jobs: [job({ enabled: false, nextRunAt: null, maxRuns: 2, runCount: 2 })], autoRun: true, resumeReservations: [], laterSends: [] }
     })
@@ -355,7 +355,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(container.querySelector('.schedule-item')?.textContent).toContain(en['schedule.completed'].replace('{count}', '2').replace('{max}', '2'))
   })
 
-  it('an empty list explains 「まだありません」', async () => {
+  it('an empty list explains "None yet"', async () => {
     useSchedule.setState({ overview: { jobs: [], autoRun: true, resumeReservations: [], laterSends: [] } })
     await render()
     expect(container.textContent).toContain(en['schedule.empty'])
@@ -492,7 +492,7 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     expect(useSchedule.getState().editing).toBeNull()
   })
 
-  it('TODO 983 stage 2: 「このジョブに許したこと」 is listed, and ✕ removes one row at a time without confirmation (the key is job:<id>)', async () => {
+  it('TODO 983 stage 2: "Allowed for this job" is listed, and ✕ removes one row at a time without confirmation (the key is job:<id>)', async () => {
     roleGrants = [
       {
         id: 'g1',
@@ -590,7 +590,7 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     expect(whenTitle.querySelector('.settings-item-control select[aria-label="When"]')).not.toBeNull()
   })
 
-  it('TODO 725: switching the unit (minutes / hours) of 「一定の間隔」 still saves in minutes', async () => {
+  it('TODO 725: switching the unit (minutes / hours) of "At an interval" still saves in minutes', async () => {
     overview = { jobs: [], autoRun: true, resumeReservations: [], laterSends: [] }
     useSchedule.setState({ editing: { id: null }, overview })
     await render()
@@ -670,7 +670,7 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     expect(create.mock.calls[0]?.[0]).toMatchObject({ spec: { kind: 'interval', minutes: 60 } })
   })
 
-  it('TODO 725: count limit (default unlimited -> choose 「N 回で止める」 and enter a number)', async () => {
+  it('TODO 725: count limit (default unlimited -> choose "Stop after N runs" and enter a number)', async () => {
     overview = { jobs: [], autoRun: true, resumeReservations: [], laterSends: [] }
     useSchedule.setState({ editing: { id: null }, overview })
     await render()
@@ -689,7 +689,7 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     expect(create.mock.calls[0]?.[0]).toMatchObject({ maxRuns: 5 })
   })
 
-  it('TODO 725: the count limit field is not shown for 「1 回だけ」', async () => {
+  it('TODO 725: the count limit field is not shown for "Once"', async () => {
     overview = { jobs: [], autoRun: true, resumeReservations: [], laterSends: [] }
     useSchedule.setState({ editing: { id: null }, overview })
     await render()
@@ -738,7 +738,7 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     expect(create.mock.calls[0]?.[0]).toMatchObject({ spec: { kind: 'days', days: [3, 0], time: '09:15' } })
   })
 
-  it('TODO 527: an old weekdays job opens as Monday to Friday of 「曜日を指定」', async () => {
+  it('TODO 527: an old weekdays job opens as Monday to Friday of "Specific days"', async () => {
     overview = { jobs: [job({ spec: { kind: 'weekdays', time: '07:00' } })], autoRun: true, resumeReservations: [], laterSends: [] }
     useSchedule.setState({ editing: { id: 'job-1' }, overview })
     await render()
@@ -841,7 +841,7 @@ describe('drawing plugin periodic tasks differently (kind: plugin, TODO 372)', (
     container.remove()
   })
 
-  it('list: a plugin badge instead of ⏰, disabled by default, and a run of 「未対応」', async () => {
+  it('list: a plugin badge instead of ⏰, disabled by default, and a run of "unsupported"', async () => {
     const { ScheduleList } = await import('../src/renderer/src/components/ScheduleList.js')
     await act(async () => root.render(createElement(ScheduleList)))
     const row = container.querySelector('.schedule-item')
@@ -884,7 +884,7 @@ describe('drawing plugin periodic tasks differently (kind: plugin, TODO 372)', (
   })
 })
 
-describe('the activity bar 「定期実行」 (Sidebar, TODO 372)', () => {
+describe('the activity bar "Scheduled runs" (Sidebar, TODO 372)', () => {
   let host: HTMLDivElement
   let sidebarRoot: Root
 

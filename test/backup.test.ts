@@ -246,7 +246,7 @@ function harness(label: string, owner: string | null = OWNER, files: TransferFil
   return h
 }
 
-function seed(h: Harness, title = 'バックアップのテスト'): void {
+function seed(h: Harness, title = 'Backup test'): void {
   const thread = h.store.createThread({
     id: randomUUID(),
     title,
@@ -257,7 +257,7 @@ function seed(h: Harness, title = 'バックアップのテスト'): void {
     modelId: null,
     thinking: null
   })
-  h.store.appendEvents(thread, 's-1', [event(thread.id, 'user_text', 'こんにちは'), event(thread.id, 'assistant_text', '読みました')])
+  h.store.appendEvents(thread, 's-1', [event(thread.id, 'user_text', 'hello'), event(thread.id, 'assistant_text', 'Read it')])
 }
 
 /** A transfer whose export / import are replaced (the rest is the harness's real one). */
@@ -379,9 +379,9 @@ describe('BackupService: writing a generation', () => {
     const names = readdirSync(h.dir)
     expect(names).toEqual([name(T0)])
     const bytes = readFileSync(join(h.dir, names[0]!))
-    expect(bytes.includes(Buffer.from('バックアップのテスト'))).toBe(false)
+    expect(bytes.includes(Buffer.from('Backup test'))).toBe(false)
     const plain = (await open(bytes, PASS)).toString('utf8')
-    expect(plain).toContain('バックアップのテスト')
+    expect(plain).toContain('Backup test')
     expect((await stat(join(h.dir, names[0]!))).mode & 0o777).toBe(0o600)
     expect(service.status().generations).toEqual([{ fileName: name(T0), at: T0, bytes: bytes.length }])
   })
@@ -516,7 +516,7 @@ describe('BackupService: the partial file is created exclusively (review 9)', ()
     const target = join(root, 'manual-export', 'chosen.aiosdata')
     writeFileSync(target, 'an older export')
     expect(await h.transfer.runExport(target, PASS)).toMatchObject({ kind: 'done' })
-    expect((await open(readFileSync(target), PASS)).toString('utf8')).toContain('バックアップのテスト')
+    expect((await open(readFileSync(target), PASS)).toString('utf8')).toContain('Backup test')
   })
 })
 
@@ -878,7 +878,7 @@ describe('BackupService: damaged DB and restore', () => {
   it('review 5: a passphrase typed for the restore is used for the import only; the remembered one is not changed', async () => {
     const h = harness('typed')
     h.passphrase.value = PASS
-    seed(h, '戻るはずのスレッド')
+    seed(h, 'Thread to restore')
     await h.service().runNow()
     // Later the remembered passphrase was changed (the newest backup opens only with the old one), then the DB broke.
     h.passphrase.value = 'the newer remembered passphrase'
@@ -897,7 +897,7 @@ describe('BackupService: damaged DB and restore', () => {
     const service = h.service({ transfer: fresh.transfer })
     await service.importPending(pending)
     expect(service.status().restore).toMatchObject({ kind: 'restored', threads: 1 })
-    expect(fresh.store.listThreads().map((t) => t.title)).toEqual(['戻るはずのスレッド'])
+    expect(fresh.store.listThreads().map((t) => t.title)).toEqual(['Thread to restore'])
     expect(h.passphrase.value).toBe('the newer remembered passphrase')
     expect(h.restorePassphrase.value).toBeNull()
     expect(readRestoreMarker(h.userData)).toBeNull()
@@ -906,7 +906,7 @@ describe('BackupService: damaged DB and restore', () => {
   it('across a restart: marker -> the broken files are moved aside (not deleted) -> import into a fresh DB', async () => {
     const h = harness('restore')
     h.passphrase.value = PASS
-    seed(h, '戻るはずのスレッド')
+    seed(h, 'Thread to restore')
     const before = h.service()
     await before.runNow()
     // The DB could not be opened because its key is unreadable: the restore also moves db.key aside.
@@ -938,7 +938,7 @@ describe('BackupService: damaged DB and restore', () => {
     await service.importPending(pending!)
     expect(readRestoreMarker(h.userData)).toBeNull()
     expect(service.status().restore).toMatchObject({ kind: 'restored', threads: 1, events: 2 })
-    expect(fresh.store.listThreads().map((t) => t.title)).toEqual(['戻るはずのスレッド'])
+    expect(fresh.store.listThreads().map((t) => t.title)).toEqual(['Thread to restore'])
   })
 
   it('review 1: the DB is not moved aside when the backup file is gone', async () => {
@@ -1188,7 +1188,7 @@ describe('BackupService: no backup for 3 days and dropped counts (TODO 1331 item
     expect(h.records.skipped).toBeNull()
     expect(clean.status().skipped).toBeNull()
     // The record holds a name and counts only.
-    expect(JSON.stringify(h.records.skipped)).not.toContain('バックアップのテスト')
+    expect(JSON.stringify(h.records.skipped)).not.toContain('Backup test')
   })
 })
 

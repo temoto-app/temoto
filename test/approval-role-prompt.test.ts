@@ -25,7 +25,7 @@ const item = (over: Partial<ApprovalItem> = {}): ApprovalItem =>
     subtask: null,
     reason: { kind: 'strict' },
     roleGrant: {
-      roleName: '朝の集計',
+      roleName: 'Morning report',
       subjects: [
         { kind: 'command-prefix', value: 'docker build' },
         { kind: 'command-prefix', value: 'docker push' }
@@ -68,7 +68,7 @@ describe('ApprovalPrompt: allow this role from now on (TODO 983)', () => {
     const frame = await render()
     const labels = [...host.querySelectorAll('.question-choice .question-label')].map((label) => label.textContent ?? '')
     expect(labels).toHaveLength(4)
-    expect(labels[3]).toContain('朝の集計')
+    expect(labels[3]).toContain('Morning report')
     expect(labels[3]).toContain('docker build …, docker push …')
     expect(labels.some((label) => label.includes('Bash'))).toBe(false)
     const select = host.querySelector<HTMLSelectElement>('.approval-role-scope')!
@@ -97,12 +97,12 @@ describe('ApprovalPrompt: allow this role from now on (TODO 983)', () => {
 
   it('stage 4: a Teammate row says Teammate (not job) and still sends only the expiry', async () => {
     const { translate } = await import('../src/renderer/src/i18n/index.js')
-    const frame = await render({ roleGrant: { roleName: '秘書', roleKind: 'teammate', subjects: [{ kind: 'command-prefix', value: 'docker build' }] } })
+    const frame = await render({ roleGrant: { roleName: 'Secretary', roleKind: 'teammate', subjects: [{ kind: 'command-prefix', value: 'docker build' }] } })
     const labels = [...host.querySelectorAll('.question-choice .question-label')].map((label) => label.textContent ?? '')
-    const teammateWord = translate('en', 'approval.allowRoleTeammate', { role: '秘書', subject: '' }).split('(')[0]!.trim()
-    const jaWord = translate('ja', 'approval.allowRoleTeammate', { role: '秘書', subject: '' }).split('(')[0]!.trim()
+    const teammateWord = translate('en', 'approval.allowRoleTeammate', { role: 'Secretary', subject: '' }).split('(')[0]!.trim()
+    const jaWord = translate('ja', 'approval.allowRoleTeammate', { role: 'Secretary', subject: '' }).split('(')[0]!.trim()
     expect(labels[3]?.includes(teammateWord) || labels[3]?.includes(jaWord)).toBe(true)
-    expect(labels[3]).toContain('秘書')
+    expect(labels[3]).toContain('Secretary')
     press(frame, '4')
     expect(decide).toHaveBeenCalledWith('req-1', { kind: 'allow-role', scope: 'forever' })
   })

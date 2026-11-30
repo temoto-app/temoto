@@ -23,7 +23,7 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
 
-describe('formatTurnDuration: total time', () => {
+describe('formatTurnDuration: total time (ja locale)', () => {
   it('under 60 seconds is seconds in 0.1-second steps', () => {
     expect(formatTurnDuration(12_345, ja)).toBe('12.3 秒')
     expect(formatTurnDuration(59_900, ja)).toBe('59.9 秒')
@@ -54,7 +54,7 @@ describe('formatTurnDuration: total time', () => {
 describe('formatEndedAgo: when it ended', () => {
   const now = new Date(2026, 9, 4, 22, 27, 0).getTime()
 
-  it('under 1 minute is 「たった今」, and the future (clock skew) is the same', () => {
+  it('under 1 minute is "Just now" (ja locale), and the future (clock skew) is the same', () => {
     expect(formatEndedAgo(now - 59_999, now, 'ja', ja)).toBe('たった今')
     expect(formatEndedAgo(now + 5000, now, 'ja', ja)).toBe('たった今')
     expect(formatEndedAgo(now - 10_000, now, 'en', en)).toBe('just now')

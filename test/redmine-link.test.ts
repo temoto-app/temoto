@@ -54,11 +54,11 @@ describe('renderMarkdown: Redmine ticket numbers', () => {
     expect(hrefs(render('#22955', 'http://r.example.com'))).toEqual([])
   })
   it("in a table, only the numbers in the column headed '#' or 'チケット' become links", () => {
-    const md = ['| # | 件名 | 数 |', '|---|---|---|', '| 22955 | 直す | 12345 |', '| #22956 | 足す | 7 |'].join('\n')
+    const md = ['| # | Subject | Count |', '|---|---|---|', '| 22955 | fix | 12345 |', '| #22956 | add | 7 |'].join('\n')
     expect(hrefs(render(md))).toEqual([`${BASE}/issues/22955`, `${BASE}/issues/22956`])
-    const other = ['| ID | 件名 |', '|---|---|', '| 22955 | 直す |'].join('\n')
+    const other = ['| ID | Subject |', '|---|---|', '| 22955 | fix |'].join('\n')
     expect(hrefs(render(other))).toEqual([])
-    const ja = ['| チケット | 件名 |', '|---|---|', '| 5 | 直す |'].join('\n')
+    const ja = ['| チケット | Subject |', '|---|---|', '| 5 | fix |'].join('\n')
     expect(hrefs(render(ja))).toEqual([`${BASE}/issues/5`])
   })
   it('does not touch code, the inside of existing links, or code blocks', () => {
@@ -72,7 +72,7 @@ describe('renderMarkdown: Redmine ticket numbers', () => {
 
 describe('restoring after a table (code-review)', () => {
   it('a paragraph of only digits after a table with a ticket column does not become a link', () => {
-    const html = render('| タイトル | # |\n| --- | --- |\n| a | 42 |\n\n42\n')
+    const html = render('| Title | # |\n| --- | --- |\n| a | 42 |\n\n42\n')
     expect(hrefs(html)).toEqual([`${BASE}/issues/42`])
   })
 })
@@ -85,7 +85,7 @@ describe('surrounding formatting and false positives (TODO 1210 a)', () => {
     ['italic (_)', '_#12345_'],
     ['strikethrough', '~~#12345~~'],
     ['a sentence inside bold', '**直した #12345 を確認**'],
-    ['a heading', '## 対応 #12345'],
+    ['a heading', '## Fix #12345'],
     ['a bullet list', '- #12345 を直す\n- 次'],
     ['a numbered list', '1. #12345 を直す'],
     ['a quote', '> #12345 を見て'],

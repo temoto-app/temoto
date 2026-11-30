@@ -31,7 +31,7 @@ describe('showsRowNewChat (TODO 488)', () => {
   })
 })
 
-describe("ThreadRow: the row's 「このフォルダで新しいチャット」 (TODO 488)", () => {
+describe("ThreadRow: the row's 'New chat in this folder' (TODO 488)", () => {
   let root: Root
   let host: HTMLDivElement
 
@@ -49,7 +49,7 @@ describe("ThreadRow: the row's 「このフォルダで新しいチャット」 
   const summary = {
     thread: {
       id: 't1',
-      title: 'タイトル',
+      title: 'Title',
       cwdName: 'aios',
       cwdUri: 'file:///Users/me/git/aios',
       forkedFrom: null,

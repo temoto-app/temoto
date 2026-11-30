@@ -676,7 +676,7 @@ describe('list rows', () => {
     expect(group(rows, 'tomorrow')).toEqual(['00:00–00:00 Zero at midnight'])
   })
 
-  it("too many events are cut at the limit and shown as 「ほか N 件」; the number of rows, depth and id fit the Broker's limits", () => {
+  it(`too many events are cut at the limit and shown as the ja "N more" row; the number of rows, depth and id fit the Broker's limits`, () => {
     const many = Array.from({ length: 100 }, (_, i) =>
       toChange(PRIMARY, {
         ...standup,
@@ -785,7 +785,7 @@ describe('tools (the entry read by the AI)', () => {
     await expect(getEvent({ calendarId: PRIMARY, eventId: 'nope' }, f.api)).rejects.toThrow(/Not found/)
   })
 
-  it('refuses with words that make clear 「ログインして」 when not connected', async () => {
+  it('refuses with words that make clear that logging in is needed (ja text) when not connected', async () => {
     const f = fake(() => ({ status: 401, body: {} }))
     await expect(listEvents({}, f.api)).rejects.toThrow(/sign in under Extensions/)
   })
@@ -1051,7 +1051,7 @@ describe('login: a read-only name holds no token with a broader scope than reque
   })
 })
 
-describe("when the list is opened (renderer): if there are no rows yet, 「今すぐ実行」 that extension's task just once", () => {
+describe(`when the list is opened (renderer): if there are no rows yet, "run now" (ja locale) that extension's task just once`, () => {
   const job = (id: string, pluginId: string, extra: Partial<ScheduledJob> = {}): ScheduledJob =>
     ({ id, action: { kind: 'plugin', pluginId, taskId: 'refresh' }, enabled: true, running: false, ...extra }) as unknown as ScheduledJob
   const overview = (jobs: ScheduledJob[], autoRun = true): ScheduleOverview =>

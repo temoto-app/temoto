@@ -184,7 +184,7 @@ afterEach(async () => {
 /** A thread where one turn was sent and finished, and is now `idle`. */
 async function idleThread(): Promise<{ threadId: string; first: SlowExitSession }> {
   const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/work' })
-  await manager.send(thread.id, { text: '1 つ目' })
+  await manager.send(thread.id, { text: 'first' })
   const first = adapter.sessions[0]
   if (first === undefined) throw new Error('not spawned')
   first.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
@@ -198,15 +198,15 @@ describe('a process being stopped and the next send', () => {
     void manager.stopThread(threadId)
     expect(first.alive).toBe(true)
 
-    const sending = manager.send(threadId, { text: '2 つ目' })
+    const sending = manager.send(threadId, { text: 'second' })
     // The old process ends while waiting.
     await new Promise((resolve) => setTimeout(resolve, 5))
     first.close()
     await sending
 
-    expect(first.sent.map((input) => input.text)).toEqual(['1 つ目'])
+    expect(first.sent.map((input) => input.text)).toEqual(['first'])
     const second = adapter.sessions[1]
-    expect(second?.sent.map((input) => input.text)).toEqual(['2 つ目'])
+    expect(second?.sent.map((input) => input.text)).toEqual(['second'])
     expect(runtimeOf(threadId).live).toBe(true)
     expect(runtimeOf(threadId).state).toBe('running')
   })
@@ -214,7 +214,7 @@ describe('a process being stopped and the next send', () => {
   it("a late exit of an old process does not remove the new process's registration", async () => {
     const { threadId, first } = await idleThread()
     void manager.stopThread(threadId)
-    const sending = manager.send(threadId, { text: '2 つ目' })
+    const sending = manager.send(threadId, { text: 'second' })
     // A shape where `close` does not arrive even after the wait limit has passed (only the registration is removed, and the next one is woken).
     vi.useFakeTimers({ toFake: ['setTimeout'] })
     try {
@@ -224,14 +224,14 @@ describe('a process being stopped and the next send', () => {
     }
     await sending
     const second = adapter.sessions[1]
-    expect(second?.sent.map((input) => input.text)).toEqual(['2 つ目'])
+    expect(second?.sent.map((input) => input.text)).toEqual(['second'])
 
     // Here the old `close` finally arrives.
     first.close()
     expect(runtimeOf(threadId).live).toBe(true)
     expect(runtimeOf(threadId).state).toBe('running')
     // The "in response" state of the new turn remains: the next send becomes a reservation.
-    const outcome = await manager.send(threadId, { text: '3 つ目' })
+    const outcome = await manager.send(threadId, { text: 'third' })
     expect(outcome.kind).toBe('queued')
     // A row (`result`) from the old process also does not bring down the new turn.
     first.emit({ threadId, kind: 'result', payload: RESULT })

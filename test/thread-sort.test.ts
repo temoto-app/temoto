@@ -205,7 +205,7 @@ describe('arrangeThreads', () => {
 })
 
 describe('arrangeThreads: collapse (TODO 659)', () => {
-  it('recent / unread: collapsible rows go to the trailing 「さらに表示」 keeping their order, and when expanded they follow it', () => {
+  it('recent / unread: collapsible rows go to the trailing "Show more" keeping their order, and when expanded they follow it', () => {
     const collapsibleRows = [
       row('a'),
       row('b', { collapsible: true }),
@@ -216,7 +216,7 @@ describe('arrangeThreads: collapse (TODO 659)', () => {
     expect(ids(arrangeThreads('recent', collapsibleRows, null, true))).toEqual(['a', 'c', '(more:2)', 'b', 'd'])
   })
 
-  it('「さらに表示」 does not appear when there is no collapsible row', () => {
+  it('"Show more" does not appear when there is no collapsible row', () => {
     expect(ids(arrangeThreads('recent', [row('a'), row('b')]))).toEqual(['a', 'b'])
   })
 

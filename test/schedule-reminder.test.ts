@@ -177,7 +177,7 @@ describe('JobScheduler: reminders (fake clock + in-memory DB)', () => {
     expect(() => scheduler.update(r.id, prompt())).toThrow(/invalid-value/)
   })
 
-  it('what was missed while stopped is shown only once at startup, with 「過ぎていた」 (the scheduled time) attached', () => {
+  it('what was missed while stopped is shown only once at startup, with "was overdue" (the scheduled time) attached', () => {
     const scheduler = make()
     const job = scheduler.create(reminder()).jobs[0]!
     // aios was stopped from 07:00 to 12:00: 08:00 is caught up once, marked late.
@@ -188,7 +188,7 @@ describe('JobScheduler: reminders (fake clock + in-memory DB)', () => {
     expect(shown).toHaveLength(1)
   })
 
-  it('a 「1 回だけ」 job is disabled after it rings, and one more than 24 hours past is not shown and is recorded as 「飛ばした」 (629)', () => {
+  it('a "once only" job is disabled after it rings, and one more than 24 hours past is not shown and is recorded as "skipped" (629)', () => {
     const scheduler = make()
     const once = scheduler.create(reminder({ spec: { kind: 'once', at: '2026-10-05T09:00' } })).jobs[0]!
     clock = mon(9) + 1_000
@@ -230,7 +230,7 @@ describe('JobScheduler: reminders (fake clock + in-memory DB)', () => {
     expect(store.get(job.id)?.runCount).toBe(1)
   })
 
-  it('snooze also rings for a used-up 「1 回だけ」 (automatically disabled); canceled when the user disables it; there is also an entry point to cancel', () => {
+  it('snooze also rings for a used-up "once only" job (automatically disabled); canceled when the user disables it; there is also an entry point to cancel', () => {
     const scheduler = make()
     const once = scheduler.create(reminder({ spec: { kind: 'once', at: '2026-10-05T09:00' } })).jobs[0]!
     clock = mon(9) + 1_000
@@ -267,7 +267,7 @@ describe('JobScheduler: reminders (fake clock + in-memory DB)', () => {
     expect(store.get(r.id)?.snoozeAt).toBeNull()
   })
 
-  it('run now (try the notification) only shows it, and does not move the record, the count, or the used-up state of a 「1 回だけ」', () => {
+  it('run now (try the notification) only shows it, and does not move the record, the count, or the used-up state of a "once only" job', () => {
     const scheduler = make()
     const once = scheduler.create(reminder({ spec: { kind: 'once', at: '2026-10-05T09:00' } })).jobs[0]!
     scheduler.runNow(once.id)

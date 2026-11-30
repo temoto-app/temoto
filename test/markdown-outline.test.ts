@@ -100,8 +100,8 @@ describe('extractHeadings (item 318)', () => {
   })
 
   it('does not add data-line to the default rendering (ThreadPane)', () => {
-    expect(renderMarkdown('# 見出し').html).toContain('<h1>見出し</h1>')
-    expect(renderMarkdown('# 見出し', { headingLines: true }).html).toContain('<h1 data-line="1">見出し</h1>')
+    expect(renderMarkdown('# Heading').html).toContain('<h1>Heading</h1>')
+    expect(renderMarkdown('# Heading', { headingLines: true }).html).toContain('<h1 data-line="1">Heading</h1>')
   })
 
   it('extracts up to 200 headings and keeps lines aligned with CRLF', () => {

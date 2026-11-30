@@ -46,7 +46,7 @@ describe('toolInputView (item 286)', () => {
 
   it('Grep shape: in the order pattern → path → glob, and fields not in the table (output_mode / -i) kept as JSON', () => {
     const view = toolInputView({ path: 'src', glob: '*.ts', pattern: 'foo\\(', output_mode: 'content', '-i': true })
-    if (view.kind !== 'formatted') throw new Error('formatted のはず')
+    if (view.kind !== 'formatted') throw new Error('expected formatted')
     expect(view.fields.map((f) => f.key)).toEqual(['pattern', 'path', 'glob'])
     expect(view.fields[0]!.value).toBe('foo\\(')
     expect(JSON.parse(view.rest ?? 'null')).toEqual({ output_mode: 'content', '-i': true })
@@ -54,16 +54,16 @@ describe('toolInputView (item 286)', () => {
 
   it('Edit shape: only file_path as a row, and old_string / new_string kept as JSON (no information lost)', () => {
     const view = toolInputView({ file_path: '/x', old_string: 'a', new_string: 'b', replace_all: false })
-    if (view.kind !== 'formatted') throw new Error('formatted のはず')
+    if (view.kind !== 'formatted') throw new Error('expected formatted')
     expect(view.fields).toEqual([{ key: 'file_path', value: '/x', kind: 'path' }])
     expect(JSON.parse(view.rest ?? 'null')).toEqual({ old_string: 'a', new_string: 'b', replace_all: false })
   })
 
   it('shapes of WebFetch / Glob', () => {
-    const fetch = toolInputView({ url: 'https://example.com/a', prompt: '要約して' })
-    if (fetch.kind !== 'formatted') throw new Error('formatted のはず')
+    const fetch = toolInputView({ url: 'https://example.com/a', prompt: 'Summarize' })
+    if (fetch.kind !== 'formatted') throw new Error('expected formatted')
     expect(fetch.fields).toEqual([{ key: 'url', value: 'https://example.com/a', kind: 'text' }])
-    expect(JSON.parse(fetch.rest ?? 'null')).toEqual({ prompt: '要約して' })
+    expect(JSON.parse(fetch.rest ?? 'null')).toEqual({ prompt: 'Summarize' })
     const glob = toolInputView({ pattern: '**/*.md' })
     expect(glob).toMatchObject({ kind: 'formatted', fields: [{ key: 'pattern', value: '**/*.md' }], rest: null })
   })
@@ -78,7 +78,7 @@ describe('toolInputView (item 286)', () => {
 
   it("when a field's type differs from expected, keeps it as JSON instead of a row (command is an object, offset is a string, empty file_path)", () => {
     const view = toolInputView({ command: { nested: 1 }, file_path: '/ok', offset: '10', path: '  ' })
-    if (view.kind !== 'formatted') throw new Error('formatted のはず')
+    if (view.kind !== 'formatted') throw new Error('expected formatted')
     expect(view.command).toBeNull()
     expect(view.fields).toEqual([{ key: 'file_path', value: '/ok', kind: 'path' }])
     expect(JSON.parse(view.rest ?? 'null')).toEqual({ command: { nested: 1 }, offset: '10', path: '  ' })
@@ -86,7 +86,7 @@ describe('toolInputView (item 286)', () => {
 
   it('description does not become a row without a command (it stays in JSON)', () => {
     const view = toolInputView({ file_path: '/x', description: 'd' })
-    if (view.kind !== 'formatted') throw new Error('formatted のはず')
+    if (view.kind !== 'formatted') throw new Error('expected formatted')
     expect(view.description).toBeNull()
     expect(JSON.parse(view.rest ?? 'null')).toEqual({ description: 'd' })
   })
@@ -96,13 +96,13 @@ describe('toolInputView (item 286)', () => {
       command: 'curl -H "Authorization: Bearer abcdefghijklmnop1234" https://x',
       env: 'GITHUB=ghp_abcdefghijklmnopqrstuvwxyz0123'
     })
-    if (view.kind !== 'formatted') throw new Error('formatted のはず')
+    if (view.kind !== 'formatted') throw new Error('expected formatted')
     expect(view.command).toContain('[redacted]')
     expect(view.command).not.toContain('abcdefghijklmnop1234')
     expect(view.rest).not.toContain('ghp_')
     // Applying masking twice to a row that is already masked (saved) does not change its shape.
     const again = toolInputView({ command: view.command ?? '' })
-    if (again.kind !== 'formatted') throw new Error('formatted のはず')
+    if (again.kind !== 'formatted') throw new Error('expected formatted')
     expect(again.command).toBe(view.command)
   })
 })
@@ -162,15 +162,15 @@ describe('item 321: heading key order and emphasis markers', () => {
 
   it('summaries of Bash / WebFetch / Agent', () => {
     expect(summarizeToolInput({ command: 'rm -rf /tmp/x', description: 'Clean temp' })).toBe('rm -rf /tmp/x')
-    expect(summarizeToolInput({ url: 'https://example.com/a', prompt: '要約して' })).toBe('https://example.com/a')
+    expect(summarizeToolInput({ url: 'https://example.com/a', prompt: 'Summarize' })).toBe('https://example.com/a')
     expect(
-      summarizeToolInput({ description: '束 G: 子の塊', prompt: 'あなたは aios の第 17 波 **束 G** を担当する', subagent_type: 'general-purpose' })
-    ).toBe('束 G: 子の塊')
+      summarizeToolInput({ description: 'Bundle G: child chunk', prompt: 'You handle wave 17 **Bundle G**', subagent_type: 'general-purpose' })
+    ).toBe('Bundle G: child chunk')
   })
 
   it('an old saved row (the summary is still the prompt) rebuilds the heading from the argument description', () => {
-    const input = { description: '束 **A**: 版情報', prompt: 'あなたは aios の第 17 波 **束 A** を担当する…', subagent_type: 'general-purpose' }
-    expect(displayToolSummary(input, 'あなたは aios の第 17 波 **束 A** を担当する…')).toBe('束 A: 版情報')
+    const input = { description: 'Bundle **A**: version info', prompt: 'You handle wave 17 **Bundle A**…', subagent_type: 'general-purpose' }
+    expect(displayToolSummary(input, 'You handle wave 17 **Bundle A**…')).toBe('Bundle A: version info')
     // Rows with no arguments (a child's tool call), and rows decided by a key that is not prose, stay as the saved summary.
     expect(displayToolSummary(null, 'f1.ts')).toBe('f1.ts')
     expect(displayToolSummary({ command: 'ls', description: 'd' }, 'ls')).toBe('ls')
@@ -187,6 +187,6 @@ describe('item 321: heading key order and emphasis markers', () => {
     expect(hover.more).toBe(true)
     expect(toolHover({ prompt: 'p' }, 'p')).toEqual({ text: 'p', more: false })
     // If it matches the summary with the emphasis marks removed, `more` is false (no bubble is shown).
-    expect(toolHover({ description: '**短い**題' }, '短い題')).toEqual({ text: '**短い**題', more: false })
+    expect(toolHover({ description: '**Short** title' }, 'Short title')).toEqual({ text: '**Short** title', more: false })
   })
 })

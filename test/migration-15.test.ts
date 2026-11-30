@@ -53,7 +53,7 @@ describe('migration 15 (items 83 / 84)', () => {
                            setting_sources, backend, approval_strict, created_at, updated_at)
       VALUES (?, ?, '/w', '[]', 'forever', 0, 0, '["project"]', 'agent-cli', 0, 1, 1)`)
     insert.run('placeholder', '新しいスレッド')
-    insert.run('named', '仕様の相談')
+    insert.run('named', 'a spec discussion')
     db.prepare(
       `INSERT INTO documents (source, name, name_folded, kind, sensitivity) VALUES ('fs', 'a', 'a', 'file', 'high')`
     ).run()
@@ -178,7 +178,7 @@ describe('per-column UPDATE of threads and ordering (item 83)', () => {
     const before = store.getThread('b')!.updatedAt
     store.setUnread('b', true, before + 100)
     store.setStrict('b', true, before + 200)
-    store.setTitle('b', '改名', false, before + 300)
+    store.setTitle('b', 'renamed', false, before + 300)
     store.setRetention('b', 'days', 3, before + 400)
     expect(store.getThread('b')?.updatedAt).toBe(before + 400)
     expect(store.listThreads().map((t) => t.id)).toEqual(['a', 'c', 'b'])
@@ -209,16 +209,16 @@ describe('per-column UPDATE of threads and ordering (item 83)', () => {
     create(store, 'manual')
     store.setTitle('manual', '新しいスレッド')
 
-    expect(store.setAutoTitle('manual', '最初の行')).toBe(false)
+    expect(store.setAutoTitle('manual', 'first line')).toBe(false)
     expect(store.getThread('manual')?.title).toBe('新しいスレッド')
 
-    expect(store.setAutoTitle('auto', '最初の行')).toBe(true)
-    expect(store.getThread('auto')?.title).toBe('最初の行')
+    expect(store.setAutoTitle('auto', 'first line')).toBe(true)
+    expect(store.getThread('auto')?.title).toBe('first line')
     // Once named, it is not a provisional title.
-    expect(store.setAutoTitle('auto', '次の行')).toBe(false)
+    expect(store.setAutoTitle('auto', 'second line')).toBe(false)
     // Restoring the provisional title with an empty rename lets the next send name it again.
     store.setTitle('auto', '新しいスレッド', true)
-    expect(store.setAutoTitle('auto', '三つ目')).toBe(true)
+    expect(store.setAutoTitle('auto', 'third line')).toBe(true)
   })
 
   it('does not duplicate additions to the reference scope', () => {

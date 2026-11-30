@@ -20,7 +20,7 @@ import { answeredInput } from '../src/main/approval/questions.js'
 import type { ApprovalQuestion } from '../src/shared/thread.js'
 
 const single: ApprovalQuestion = {
-  question: 'どれ?',
+  question: 'Which?',
   header: '',
   multiSelect: false,
   options: [
@@ -28,28 +28,28 @@ const single: ApprovalQuestion = {
     { label: 'B', description: '' }
   ]
 }
-const multi: ApprovalQuestion = { ...single, question: 'どれとどれ?', multiSelect: true }
+const multi: ApprovalQuestion = { ...single, question: 'Which and which?', multiSelect: true }
 
 describe('toggleOption', () => {
   it('single select replaces', () => {
     let picked: Picked = {}
     picked = toggleOption(picked, single, 'A')
     picked = toggleOption(picked, single, 'B')
-    expect(picked['どれ?']).toEqual(['B'])
+    expect(picked['Which?']).toEqual(['B'])
   })
 
   it('single select deselects when the same one is pressed again', () => {
     const picked = toggleOption(toggleOption({}, single, 'A'), single, 'A')
-    expect(picked['どれ?']).toEqual([])
+    expect(picked['Which?']).toEqual([])
   })
 
   it('multi select toggles', () => {
     let picked: Picked = {}
     picked = toggleOption(picked, multi, 'A')
     picked = toggleOption(picked, multi, 'B')
-    expect(picked['どれとどれ?']).toEqual(['A', 'B'])
+    expect(picked['Which and which?']).toEqual(['A', 'B'])
     picked = toggleOption(picked, multi, 'A')
-    expect(picked['どれとどれ?']).toEqual(['B'])
+    expect(picked['Which and which?']).toEqual(['B'])
   })
 
   it('isPicked is true only for chosen ones', () => {
@@ -71,11 +71,11 @@ describe('canSubmitAnswers', () => {
 
   it('a question filled with free text counts as answered', () => {
     const picked = toggleOption({}, single, 'A')
-    expect(canSubmitAnswers([single, multi], picked, { 'どれとどれ?': 'ほかの案' })).toBe(true)
+    expect(canSubmitAnswers([single, multi], picked, { 'Which and which?': 'another plan' })).toBe(true)
   })
 
   it('cannot submit with neither a choice nor free text (it would be the same as not answering)', () => {
-    expect(canSubmitAnswers([single], {}, { 'どれ?': '   ' })).toBe(false)
+    expect(canSubmitAnswers([single], {}, { 'Which?': '   ' })).toBe(false)
     expect(canSubmitAnswers([single], {}, {})).toBe(false)
     expect(canSubmitAnswers([], {}, {})).toBe(false)
   })
@@ -91,62 +91,62 @@ describe('answer state (item 166)', () => {
   it('single select replaces, and choosing the same one again does not clear it (to re-choose while moving between questions)', () => {
     let state = chooseOption(EMPTY_ANSWER_STATE, single, 'A')
     state = chooseOption(state, single, 'A')
-    expect(state.picked['どれ?']).toEqual(['A'])
+    expect(state.picked['Which?']).toEqual(['A'])
     state = chooseOption(state, single, 'B')
-    expect(state.picked['どれ?']).toEqual(['B'])
+    expect(state.picked['Which?']).toEqual(['B'])
   })
 
   it('in single select, "Other" and the options are exclusive', () => {
     let state = chooseOption(EMPTY_ANSWER_STATE, single, 'A')
-    state = writeOther(state, single, 'どれでもない')
-    expect(state.picked['どれ?']).toEqual([])
-    expect(state.others['どれ?']).toBe(true)
+    state = writeOther(state, single, 'None of them')
+    expect(state.picked['Which?']).toEqual([])
+    expect(state.others['Which?']).toBe(true)
     // Choosing a different option removes "Other", and what was written is not sent (it stays in the field).
     state = chooseOption(state, single, 'B')
-    expect(state.others['どれ?']).toBe(false)
-    expect(state.texts['どれ?']).toBe('どれでもない')
+    expect(state.others['Which?']).toBe(false)
+    expect(state.texts['Which?']).toBe('None of them')
     expect(sentTexts([single], state)).toEqual({})
   })
 
   it('in multi select, "Other" toggles with its mark and can be combined with options', () => {
     let state = chooseOption(EMPTY_ANSWER_STATE, multi, 'A')
     state = chooseOther(state, multi)
-    expect(state.others['どれとどれ?']).toBe(true)
-    expect(state.picked['どれとどれ?']).toEqual(['A'])
+    expect(state.others['Which and which?']).toBe(true)
+    expect(state.picked['Which and which?']).toEqual(['A'])
     state = chooseOther(state, multi)
-    expect(state.others['どれとどれ?']).toBe(false)
+    expect(state.others['Which and which?']).toBe(false)
   })
 
   it('once typing starts, "Other" counts as chosen, and stays chosen even when emptied', () => {
     let state = writeOther(EMPTY_ANSWER_STATE, multi, 'x')
-    expect(state.others['どれとどれ?']).toBe(true)
+    expect(state.others['Which and which?']).toBe(true)
     state = writeOther(state, multi, '')
-    expect(state.others['どれとどれ?']).toBe(true)
+    expect(state.others['Which and which?']).toBe(true)
     // Free text that is only whitespace is not sent and does not count as an answer.
     expect(sentTexts([multi], writeOther(state, multi, '   '))).toEqual({})
   })
 
   it('whether it can be sent is decided by the sent form (`sentTexts`) — text in a field whose "Other" was cleared cannot be sent', () => {
-    const written = writeOther(EMPTY_ANSWER_STATE, single, '自由記述')
+    const written = writeOther(EMPTY_ANSWER_STATE, single, 'free text')
     expect(canSubmitState([single], written)).toBe(true)
     const unchecked = chooseOther(written, single, false)
     expect(canSubmitState([single], unchecked)).toBe(false)
   })
 
   it('through main it takes the T31 form: "Other" in single select is the answer itself', () => {
-    const state = writeOther(chooseOption(EMPTY_ANSWER_STATE, single, 'A'), single, 'どれでもない')
+    const state = writeOther(chooseOption(EMPTY_ANSWER_STATE, single, 'A'), single, 'None of them')
     const { updatedInput } = answeredInput({ questions: [] }, [single], state.picked, sentTexts([single], state))
-    expect(updatedInput).toEqual({ questions: [], answers: { 'どれ?': 'どれでもない' } })
+    expect(updatedInput).toEqual({ questions: [], answers: { 'Which?': 'None of them' } })
   })
 
   it('through main it takes the T31 form: choices + "Other" in multi select go to the notes of annotations (response is not used)', () => {
     let state = chooseOption(EMPTY_ANSWER_STATE, multi, 'A')
     state = chooseOption(state, multi, 'B')
-    state = writeOther(state, multi, '両方ほしい')
+    state = writeOther(state, multi, 'I want both')
     const { updatedInput } = answeredInput({}, [multi], state.picked, sentTexts([multi], state))
     expect(updatedInput).toEqual({
-      answers: { 'どれとどれ?': 'A, B' },
-      annotations: { 'どれとどれ?': { notes: '両方ほしい' } }
+      answers: { 'Which and which?': 'A, B' },
+      annotations: { 'Which and which?': { notes: 'I want both' } }
     })
     expect(updatedInput).not.toHaveProperty('response')
   })

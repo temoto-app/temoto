@@ -44,7 +44,7 @@ const childTool = (n: number): AiosEvent =>
 const running: RunningSubtask = {
   taskId: 'task-1',
   toolUseId: 'agent-1',
-  description: 'ファイルを読む',
+  description: 'Read the file',
   subagentType: 'general-purpose',
   status: 'running',
   startedAt: Date.now() - 5_000,
@@ -139,7 +139,7 @@ describe('SubtaskList (item 257 -> TODO 403: a vertical list of 1 child = 1 row)
     expect(header.closest('.subtask-rows')).toBeNull()
     const chips = list.querySelectorAll<HTMLButtonElement>('.subtask-rows > .subtask-row')
     expect(chips).toHaveLength(1)
-    expect(chips[0]!.textContent).toContain('ファイルを読む')
+    expect(chips[0]!.textContent).toContain('Read the file')
 
     const block = host.querySelector<HTMLElement>('#subagent-agent-1')!
     const scroll = vi.fn()
@@ -182,7 +182,7 @@ describe("item 321: color and marker for a child block's state", () => {
       input: { command: 'rm -rf /tmp/x' },
       requestedAt: Date.now(),
       questions: null,
-      subtask: { taskId, description: 'ファイルを読む' }
+      subtask: { taskId, description: 'Read the file' }
     }) as ApprovalItem
 
   const block = (): HTMLElement => host.querySelector<HTMLElement>('#subagent-agent-1')!
@@ -196,7 +196,7 @@ describe("item 321: color and marker for a child block's state", () => {
     expect(mark().textContent).not.toMatch(/[⏸✓✕■]/)
   })
 
-  it("awaiting approval: if the approval of that child's tool call is in the inbox, the pause mark and 「承認待ち」", async () => {
+  it("awaiting approval: if the approval of that child's tool call is in the inbox, the pause mark and Waiting for permission", async () => {
     await setup([childTool(1)], [running], { approvals: [approval('task-1')] })
     await renderBlock()
     expect(block().classList.contains('subagent-state-waiting')).toBe(true)
@@ -236,7 +236,7 @@ describe("item 321: color and marker for a child block's state", () => {
   })
 
   it('the list button has the same marker: running = spinner, awaiting approval = pause mark', async () => {
-    const second: RunningSubtask = { ...running, taskId: 'task-2', toolUseId: 'agent-2', description: '別の子' }
+    const second: RunningSubtask = { ...running, taskId: 'task-2', toolUseId: 'agent-2', description: 'Another child' }
     await setup([childTool(1)], [running, second], { approvals: [approval('task-2')] })
     const { SubtaskList } = await import('../src/renderer/src/components/SubtaskList.js')
     act(() => root.render(createElement(SubtaskList, { threadId: 't1' })))
@@ -253,7 +253,7 @@ describe("item 321: color and marker for a child block's state", () => {
 /**
  * Observation for item 333 (wave 18, owner decision 2026-10-03): once a child becomes Stopped / Failed, the rows of tool calls inside its block that have no result yet are not left as 'running'. They are aligned with the same 'interrupted' (`tool.interrupted`) as the parent's tool calls (280-5). Rows of a child whose parent process died while still awaiting approval (with no end notice at all) are treated the same way. `renderItem` is not the real `ToolBlock` but a light substitute that only shows `item.interrupted` as text (checking the block's wiring, the `ended` judgment and passing `live` to `foldSubagentBlock`, is enough; the wording and appearance are checked in `test/timeline-interrupted.test.ts`).
  */
-describe('item 333: the unfinished rows of a stopped child are 「中断」 (wave 18)', () => {
+describe('item 333: the unfinished rows of a stopped child are "Interrupted" (wave 18)', () => {
   const interruptionRenderItem = (item: TimelineItem) =>
     createElement(
       'span',
@@ -346,7 +346,7 @@ describe('item 333: the unfinished rows of a stopped child are 「中断」 (wav
 /**
  * TODO 351 (351-3, wave 18 bundle D): if the CLI process dies while awaiting approval, main (`ApprovalBroker`) withdraws the dangling approval as `allowed: false, by: 'system'` (nobody rejected it). `ToolBlock` in `ThreadPane.tsx` checks `denied` before `interrupted` when the approval is `denied`, so that row showed 'rejected' instead of 'interrupted'. The 'interrupted' derived from `runtime.live` in bundle C does not apply to this path (the row that has an approval event). `statusRenderItem` is a substitute that copies `ToolBlock`'s display priority as is (pending -> denied(user) -> [interrupted or denied(system)] -> running/done).
  */
-describe("item 351-3: a withdrawn approval (by: system) is 「中断」, and the user's refusal stays 「拒否」", () => {
+describe("item 351-3: a withdrawn approval (by: system) is Interrupted, and the user's refusal stays Rejected", () => {
   const statusRenderItem = (item: TimelineItem) => {
     if (item.kind !== 'tool') return createElement('span', { className: 'step' }, item.kind)
     const deniedBySystem =
@@ -394,7 +394,7 @@ describe("item 351-3: a withdrawn approval (by: system) is 「中断」, and the
 
   it('the parent process died while awaiting approval and system withdrew it (by: system) -> INTERRUPTED (not a refusal)', async () => {
     await setup(
-      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'system', message: 'セッションが終了しました' })],
+      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'system', message: 'The session ended' })],
       [],
       { live: false }
     )
@@ -404,7 +404,7 @@ describe("item 351-3: a withdrawn approval (by: system) is 「中断」, and the
 
   it('when the user refused it themselves (by: user), it stays DENIED as before', async () => {
     await setup(
-      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'user', message: '却下' })],
+      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'user', message: 'Rejected' })],
       [],
       { live: true }
     )
@@ -414,7 +414,7 @@ describe("item 351-3: a withdrawn approval (by: system) is 「中断」, and the
 
   it('drawing from saved events after a restart (live: false) gives the same result (system withdrawal)', async () => {
     await setup(
-      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'system', message: 'セッションが終了しました' })],
+      [childTool(1), permissionEvent({ kind: 'pending' }), permissionEvent({ kind: 'denied', by: 'system', message: 'The session ended' })],
       [],
       { live: false }
     )
@@ -447,7 +447,7 @@ describe('TODO 403: columns of the child list rows and model', () => {
       'subtask-tokens',
       'subtask-activity'
     ])
-    expect(row.querySelector('.subtask-desc')?.textContent).toBe('ファイルを読む')
+    expect(row.querySelector('.subtask-desc')?.textContent).toBe('Read the file')
     expect(row.querySelector('.subtask-model')?.textContent).toBe('Sonnet 5')
     expect(row.querySelector('.subtask-time')?.textContent).toMatch(/^\d+:\d{2}$/)
     expect(row.querySelector('.subtask-tokens')?.textContent).toBe('12.3k')
@@ -473,8 +473,8 @@ describe('TODO 403: columns of the child list rows and model', () => {
   })
 
   it('up/down move between rows (stops at the ends)', async () => {
-    const second: RunningSubtask = { ...running, taskId: 'task-2', toolUseId: 'agent-2', description: '別の子' }
-    const third: RunningSubtask = { ...running, taskId: 'task-3', toolUseId: 'agent-3', description: '三つ目' }
+    const second: RunningSubtask = { ...running, taskId: 'task-2', toolUseId: 'agent-2', description: 'Another child' }
+    const third: RunningSubtask = { ...running, taskId: 'task-3', toolUseId: 'agent-3', description: 'Third' }
     await setup([], [running, second, third])
     await renderList()
     const rows = [...host.querySelectorAll<HTMLButtonElement>('.subtask-row')]
@@ -541,7 +541,7 @@ describe('TODO 403: columns of the child list rows and model', () => {
       ts: 100,
       taskId: 'task-1',
       toolUseId: 'agent-1',
-      description: 'ファイルを読む',
+      description: 'Read the file',
       subagentType: null,
       status: 'completed',
       summary: null,

@@ -129,7 +129,7 @@ function buildService(
   const parent = store.ensureDirectory(join(root, 'n'), 1)
   for (let i = 0; i < files; i += 1) {
     const name = `f${i}.md`
-    writeFileSync(join(root, 'n', name), `# 見出し ${i}\n\n本文の検索テストです。index ${i}\n`)
+    writeFileSync(join(root, 'n', name), `# Heading ${i}\n\nA search test body. index ${i}\n`)
     store.upsertFsEntry({
       parentId: parent,
       name,
@@ -418,7 +418,7 @@ describe('P4 to TODO 434: speed levels (full speed / slow / waiting)', () => {
     await index.stop()
   }, 60_000)
 
-  it('a 「再開」(manual) pressed by the user goes through the same decision as 434: it waits for thermal / Low Power Mode (TODO 448)', async () => {
+  it('a "Resume" (manual) pressed by the user goes through the same decision as 434: it waits for thermal / Low Power Mode (TODO 448)', async () => {
     const timer = manualTimer()
     const { index } = buildService(12, {
       // Heat is critical and Low Power. Previously only manual did not pass the judgment and ran to the end at full speed, but at 448 it was aligned with the full scan at startup: it enters waiting, and advances not even one item.
@@ -433,7 +433,7 @@ describe('P4 to TODO 434: speed levels (full speed / slow / waiting)', () => {
     await index.stop()
   }, 60_000)
 
-  it('a 「再開」(manual) pressed by the user proceeds slowly while active and goes to the end (TODO 448)', async () => {
+  it('a "Resume" (manual) pressed by the user proceeds slowly while active and goes to the end (TODO 448)', async () => {
     const timer = manualTimer()
     const { pacer, sleeps } = fakePacer()
     const { index } = buildService(12, {
@@ -450,7 +450,7 @@ describe('P4 to TODO 434: speed levels (full speed / slow / waiting)', () => {
     await index.stop()
   }, 60_000)
 
-  it('「停止」 is not released automatically (watcher diffs and timers do not resume it); it is released only by 「再開」', async () => {
+  it('"Stop" is not released automatically (watcher diffs and timers do not resume it); it is released only by "Resume"', async () => {
     const timer = manualTimer()
     let index: IndexService | null = null
     let idle = 1
@@ -475,7 +475,7 @@ describe('P4 to TODO 434: speed levels (full speed / slow / waiting)', () => {
     await index.stop()
   }, 60_000)
 
-  it('while 「停止」, subtree builds do not run either (TODO 1136 part 2)', async () => {
+  it('while "Stop", subtree builds do not run either (TODO 1136 part 2)', async () => {
     const timer = manualTimer()
     let index: IndexService | null = null
     // Press "stop" just once at the first rest (so that it is not pressed again during a rest of the subtree run and the result is not clouded).

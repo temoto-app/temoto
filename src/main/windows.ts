@@ -534,6 +534,8 @@ export class WindowLayouts {
    * folds it without the user hiding it). Kept apart from `layouts`: it is never recorded or restored.
    */
   private readonly viewerOnScreen = new Map<number, boolean>()
+  /** TODO 1359: the windows whose viewer fills the window now (a temporary state, never recorded or restored like `viewerOnScreen`). */
+  private readonly viewerMaximized = new Set<number>()
 
   set(viewId: number, layout: WindowLayout): void {
     if (sameWindowLayout(layout, DEFAULT_WINDOW_LAYOUT)) this.layouts.delete(viewId)
@@ -573,14 +575,28 @@ export class WindowLayouts {
     return this.viewerOnScreen.get(viewId) ?? !this.get(viewId).viewerHidden
   }
 
-  /** What the View menu checks for that window. */
+  setViewerMaximized(viewId: number, maximized: boolean): void {
+    if (maximized) this.viewerMaximized.add(viewId)
+    else this.viewerMaximized.delete(viewId)
+  }
+
+  /**
+   * What the View menu checks for that window. While its viewer fills the window (TODO 1359) the sidebar is off the screen, so
+   * View > Sidebar is unchecked whatever the remembered layout says (the layout itself is untouched and comes back with it).
+   */
   checks(viewId: number): LayoutChecks {
-    return { sidebar: !this.get(viewId).sidebarHidden, viewer: this.viewerShown(viewId) }
+    const viewerMaximized = this.viewerMaximized.has(viewId)
+    return {
+      sidebar: !viewerMaximized && !this.get(viewId).sidebarHidden,
+      viewer: viewerMaximized || this.viewerShown(viewId),
+      viewerMaximized
+    }
   }
 
   forget(viewId: number): void {
     this.layouts.delete(viewId)
     this.viewerOnScreen.delete(viewId)
+    this.viewerMaximized.delete(viewId)
   }
 }
 

@@ -20,7 +20,7 @@ import type { AiosEvent } from '../src/shared/agent.js'
 import { isReasonCode } from '../src/shared/reason.js'
 
 const table = loadCompatTable().approvalReplies
-if (table === undefined) throw new Error('compat の approvalReplies が無い')
+if (table === undefined) throw new Error('compat approvalReplies is missing')
 
 describe('compat deny sentences (a copy of CLI 2.1.280)', () => {
   it('there are two: "stop and wait" and "do this instead"', () => {
@@ -63,15 +63,15 @@ describe('aios withdrawal sentences (TODO 567)', () => {
 describe('formatApprovalReply', () => {
   it("stop is as is and feedback appends the user's sentence at the end", () => {
     expect(formatApprovalReply(table, { kind: 'stop' })).toBe(table.stop)
-    const text = formatApprovalReply(table, { kind: 'feedback', text: '{feedback} は置き換えない' })
-    expect(text.endsWith('the user said:\n{feedback} は置き換えない')).toBe(true)
+    const text = formatApprovalReply(table, { kind: 'feedback', text: '{feedback} is not replaced' })
+    expect(text.endsWith('the user said:\n{feedback} is not replaced')).toBe(true)
   })
 
 })
 
 describe('asDecision', () => {
   it('a removed clarify decision falls to a refusal (does not turn into an answer)', () => {
-    expect(asDecision({ kind: 'clarify', answers: { どれ: ['A'] } })).toEqual({ kind: 'deny' })
+    expect(asDecision({ kind: 'clarify', answers: { which: ['A'] } })).toEqual({ kind: 'deny' })
   })
   it('a refusal without a sentence has no message (main chooses the default sentence)', () => {
     expect(asDecision({ kind: 'deny' })).toEqual({ kind: 'deny' })

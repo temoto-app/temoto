@@ -162,6 +162,95 @@ describe('createDomFind', () => {
     expect(document.activeElement).toBe(input)
   })
 
+  // TODO 1356 item 1. Chromium fires blur / focusout on a focused element that is being removed, while it is still connected (measured
+  // in Electron 44 on the aios.html Preview: `blur` on `.doc-find-input` with `isConnected: true` when the file changed on disk). jsdom
+  // fires nothing on removal, so the redraw here does what Chromium does.
+  function renderLikeChromium(): void {
+    const active = document.activeElement
+    if (active instanceof HTMLElement && root.contains(active)) {
+      active.dispatchEvent(new FocusEvent('blur'))
+      active.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    }
+    renderDoc()
+  }
+
+  it('keeps the focus in the input across a redraw that removed it, so Esc still closes the box (TODO 1356)', async () => {
+    renderDoc()
+    const find = make()
+    find.open()
+    typeQuery('alpha')
+    const input = root.querySelector<HTMLInputElement>('.doc-find-input')!
+    expect(document.activeElement).toBe(input)
+    renderLikeChromium()
+    find.refresh()
+    await Promise.resolve()
+    expect(document.activeElement).toBe(input)
+    input.dispatchEvent(key({ key: 'Escape' }))
+    expect(find.isOpen()).toBe(false)
+    expect(root.querySelector('.doc-find')).toBeNull()
+  })
+
+  it('also keeps it when the redraw calls refresh later (the blur is seen before the box is back)', async () => {
+    renderDoc()
+    const find = make()
+    find.open()
+    const input = root.querySelector<HTMLInputElement>('.doc-find-input')!
+    renderLikeChromium()
+    await Promise.resolve()
+    find.refresh()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not take the focus back after the person moved it elsewhere', async () => {
+    renderDoc()
+    const find = make()
+    find.open()
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    await Promise.resolve()
+    renderLikeChromium()
+    find.refresh()
+    await Promise.resolve()
+    expect(document.activeElement).toBe(other)
+    other.remove()
+  })
+
+  // Review of TODO 1356 item 1: a redraw can detach the box in one task and call `refresh` in a later one (aios.markdown empties the root
+  // for an unreadable revision and redraws when a readable one arrives). Whatever the person focused in between must stay focused.
+  it('does not take the focus back from what the person focused between the detach and a later refresh', async () => {
+    renderDoc()
+    const find = make()
+    find.open()
+    renderLikeChromium()
+    await Promise.resolve()
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    find.refresh()
+    await Promise.resolve()
+    expect(document.activeElement).toBe(other)
+    other.remove()
+  })
+
+  it('forgets the focus on close, so a later redraw does not pull the focus into the box', async () => {
+    renderDoc()
+    const find = make()
+    find.open()
+    const input = root.querySelector<HTMLInputElement>('.doc-find-input')!
+    // Esc the way Chromium does it: the box is removed while the input has the focus.
+    input.dispatchEvent(new FocusEvent('blur'))
+    find.close()
+    await Promise.resolve()
+    // Reopened while the focus cannot move into the input (the frame has no system focus): nothing says the person is in the box.
+    const focus = vi.spyOn(input, 'focus').mockImplementation(() => undefined)
+    find.open()
+    focus.mockClear()
+    renderDoc()
+    find.refresh()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
   it('debounces typing: one scan per pause', () => {
     renderDoc()
     const find = make()

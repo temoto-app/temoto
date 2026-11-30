@@ -319,7 +319,7 @@ describe('BundleService', () => {
     expect(sent.length).toBe(1)
   })
 
-  it('the question puts the full instruction text of every bundle in the description of 「始める」', () => {
+  it('the question puts the full instruction text of every bundle in the description of "Start"', () => {
     const long = `first line\n${'x'.repeat(5000)}`
     const asked = bundleQuestionInput([{ name: 'a', title: 'A', prompt: long }])
     const options = (asked.input as { questions: { options: { label: string; description: string }[] }[] }).questions[0]?.options
@@ -495,7 +495,7 @@ describe('SessionManager gateway startBundles', () => {
 
   async function parentTurn(on: FakeAdapter = adapter): Promise<{ threadId: string; session: FakeSession }> {
     const thread = await manager.createThread({ cwdUri: `file://${dir}`, approvalStrict: true, backend: on.id })
-    await manager.send(thread.id, { text: '分けて' })
+    await manager.send(thread.id, { text: 'split it' })
     const session = on.sessions.at(-1) as FakeSession
     session.emit({ kind: 'result', payload: RESULT })
     return { threadId: thread.id, session }

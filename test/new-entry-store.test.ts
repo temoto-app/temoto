@@ -69,7 +69,7 @@ describe('store.noteCreated (TODO 370)', () => {
     expect(useStore.getState().children[`${ROOT}/a`]?.map((e) => e.name)).toEqual(['b'])
   })
 
-  it("a folder also opens itself; one starting with 「.」 is pinned and appears in the parent's list", async () => {
+  it(`a folder also opens itself; one starting with "." is pinned and appears in the parent's list`, async () => {
     disk[ROOT] = [...(disk[ROOT] as FileEntry[]), entry(`${ROOT}/.cache`, true)]
     disk[`${ROOT}/.cache`] = []
     await useStore.getState().noteCreated(ROOT, `${ROOT}/.cache`, true)

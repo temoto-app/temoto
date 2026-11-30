@@ -88,7 +88,7 @@ afterEach(() => {
   container.remove()
 })
 
-describe('the 「トリガー」 section (ScheduleList)', () => {
+describe('the "Triggers" section (ScheduleList)', () => {
   it("declaration row: name, extension, today's count, the count skipped by the limit, and the waiting count, and does not show cost", async () => {
     await act(async () => root.render(createElement(ScheduleList)))
     const section = container.querySelector('.trigger-section')

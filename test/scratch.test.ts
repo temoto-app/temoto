@@ -57,7 +57,7 @@ describe('scratch - only a direct child, one level down, named like the thread i
     expect(isScratchCwd(HOME, `${HOME}/aios/scratch${ID}`, ID)).toBe(false)
   })
 
-  it("another thread's scratch area is false (does not catch a cwd chosen via 「他のフォルダを選ぶ…」)", () => {
+  it("another thread's scratch area is false (does not catch a cwd chosen via Choose another folder…)", () => {
     const other = 'ffffffff-0000-1111-2222-333333333333'
     expect(isScratchCwd(HOME, scratchCwd(HOME, other), ID)).toBe(false)
   })

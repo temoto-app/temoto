@@ -80,11 +80,11 @@ describe('resolveLocalImages', () => {
 
   it('a refused image becomes its alt text (no broken image is shown)', async () => {
     timelineImage.mockResolvedValue(null)
-    const host = mount('<img src="/etc/x.png" alt="図1">')
+    const host = mount('<img src="/etc/x.png" alt="Fig 1">')
     resolveLocalImages(host, 't1', () => true)
     await flush()
     expect(host.querySelector('img')).toBeNull()
-    expect(host.querySelector('.markdown-image-missing')?.textContent).toContain('図1')
+    expect(host.querySelector('.markdown-image-missing')?.textContent).toContain('Fig 1')
     host.remove()
   })
 

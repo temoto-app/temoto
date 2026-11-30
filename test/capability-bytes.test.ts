@@ -285,10 +285,10 @@ describe('A-3: shape validation of requests from the plugin-host', () => {
     {
       capability: 'index',
       op: 'put',
-      document: { source: 'gmail', sourceId: 'm1', title: '件名', uri: 'gmail://m1', body: '本文', updatedAt: 1 }
+      document: { source: 'gmail', sourceId: 'm1', title: 'subject', uri: 'gmail://m1', body: 'body text', updatedAt: 1 }
     },
     { capability: 'index', op: 'remove', source: 'gmail', sourceId: 'm1' },
-    { capability: 'ui', op: 'notify', title: '同期しました' }
+    { capability: 'ui', op: 'notify', title: 'Synced' }
   ]
   for (const request of valid) {
     it(`passes: ${request.capability}.${request.op}`, () => {
@@ -297,26 +297,26 @@ describe('A-3: shape validation of requests from the plugin-host', () => {
   }
 
   const invalid: readonly [string, unknown][] = [
-    ['uri が文字列でない', { capability: 'fs', op: 'read', uri: 42 }],
-    ['知らない鍵', { capability: 'fs', op: 'read', uri: 'file:///a', extra: true }],
-    ['知らない encoding', { capability: 'fs', op: 'read', uri: 'file:///a', encoding: 'latin1' }],
-    ['負の offset', { capability: 'fs', op: 'read', uri: 'file:///a', offset: -1 }],
-    ['headers が配列', { capability: 'network', op: 'fetch', url: 'https://x/', headers: ['a'] }],
-    ['ヘッダ値に改行 (差し込み)', { capability: 'network', op: 'fetch', url: 'https://x/', headers: { a: 'b\r\nx: y' } }],
-    ['ヘッダ名に空白', { capability: 'network', op: 'fetch', url: 'https://x/', headers: { 'a b': 'c' } }],
-    ['知らないメソッド', { capability: 'network', op: 'fetch', url: 'https://x/', method: 'CONNECT' }],
+    ['uri is not a string', { capability: 'fs', op: 'read', uri: 42 }],
+    ['unknown key', { capability: 'fs', op: 'read', uri: 'file:///a', extra: true }],
+    ['unknown encoding', { capability: 'fs', op: 'read', uri: 'file:///a', encoding: 'latin1' }],
+    ['negative offset', { capability: 'fs', op: 'read', uri: 'file:///a', offset: -1 }],
+    ['headers is an array', { capability: 'network', op: 'fetch', url: 'https://x/', headers: ['a'] }],
+    ['newline in a header value (injection)', { capability: 'network', op: 'fetch', url: 'https://x/', headers: { a: 'b\r\nx: y' } }],
+    ['space in a header name', { capability: 'network', op: 'fetch', url: 'https://x/', headers: { 'a b': 'c' } }],
+    ['unknown method', { capability: 'network', op: 'fetch', url: 'https://x/', method: 'CONNECT' }],
     [
-      'document に知らない鍵',
+      'unknown key in document',
       {
         capability: 'index',
         op: 'put',
         document: { source: 's', sourceId: 'i', title: 't', uri: 'u', body: 'b', sql: 'x' }
       }
     ],
-    ['知らない能力', { capability: 'shell', op: 'run', command: 'ls' }],
-    ['題名が長すぎる', { capability: 'ui', op: 'notify', title: 'x'.repeat(300) }],
+    ['unknown capability', { capability: 'shell', op: 'run', command: 'ls' }],
+    ['title too long', { capability: 'ui', op: 'notify', title: 'x'.repeat(300) }],
     ['null', null],
-    ['文字列', 'fs.read']
+    ['a string', 'fs.read']
   ]
   for (const [label, raw] of invalid) {
     it(`rejects: ${label}`, () => {

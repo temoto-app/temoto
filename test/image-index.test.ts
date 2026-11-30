@@ -131,9 +131,9 @@ describe('TODO 998: shared vocabulary and mapping table', () => {
   })
 })
 
-describe('TODO 998: the search term 「〜の写真」', () => {
+describe('TODO 998: Japanese search terms of the form "X no shashin" (photo of X)', () => {
   const images = { images: true }
-  it('drops the trailing 「(の)写真 / (の)画像」 to narrow to images, and splits the rest at 「の」', () => {
+  it('drops the trailing Japanese word for photo or image (with optional no) to narrow to images, and splits the rest at no', () => {
     expect(parseQueryFilter('犬の写真', images)).toMatchObject({ text: '犬', images: true })
     expect(parseQueryFilter('猫画像', images)).toMatchObject({ text: '猫', images: true })
     expect(parseQueryFilter('手書きのメモの写真', images)).toMatchObject({ text: '手書き メモ', images: true })
@@ -143,7 +143,7 @@ describe('TODO 998: the search term 「〜の写真」', () => {
     expect(parseQueryFilter('ｄｏｇ　ＰＨＯＴＯ', images).images).toBe(true)
   })
 
-  it('only 「写真」, no image word, and no options (conversation, file name) behave as before', () => {
+  it('only the Japanese word for photo, no image word, and no options (conversation, file name) behave as before', () => {
     expect(parseQueryFilter('写真', images)).toMatchObject({ text: '写真', images: false })
     expect(parseQueryFilter('犬', images)).toMatchObject({ text: '犬', images: false })
     expect(parseQueryFilter('犬の写真')).toMatchObject({ text: '犬の写真', images: false })
@@ -323,7 +323,7 @@ describe('TODO 998: indexing and search (real IndexService)', () => {
     expect(rowOf('bomb.png').index_state).toBe('skipped')
   })
 
-  it('「犬の写真」 returns dog images and not text files; the excerpt is the matched term, and the analyzer is not called', async () => {
+  it('the Japanese query "photo of a dog" returns dog images and not text files; the excerpt is the matched term, and the analyzer is not called', async () => {
     setImageAnalyzer(fake)
     clearDerivedTextCache()
     calls.length = 0
@@ -346,7 +346,7 @@ describe('TODO 998: indexing and search (real IndexService)', () => {
     expect(dump).not.toContain('ビーグル')
   })
 
-  it('in an environment without an analyzer, 「犬の写真」 is looked up as terms (matching text bodies)', async () => {
+  it('in an environment without an analyzer, the Japanese query "photo of a dog" is looked up as terms (matching text bodies)', async () => {
     setImageAnalyzer(null)
     try {
       const titles = (await index.search('犬の写真', 'files', {})).hits.map((h) => h.title)

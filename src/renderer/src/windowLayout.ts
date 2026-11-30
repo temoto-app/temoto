@@ -18,6 +18,10 @@
  *   state, so it stays smooth and sends nothing). A window with no value yet in main takes the old shared `localStorage` value, then
  *   the default (`applyWindowLayout`); the old keys are still written as a mirror, see `commitPaneRatio`.
  *
+ * - **Maximizing the viewer** (TODO 1359, `viewerMaximized`) is a temporary state over all of this: it changes none of the values
+ *   above and is never reported as part of the layout (only next to it, for the View menu's checks). What puts it back is
+ *   `viewerMaximize.ts`.
+ *
  * The viewer coming back by itself when something is opened in it is `viewerUnfold.ts`.
  */
 import { create } from 'zustand'
@@ -35,11 +39,18 @@ interface ViewerLayoutState {
    * layout (never remembered): it follows the window's width. True until `App.tsx` measures.
    */
   readonly viewerFits: boolean
+  /**
+   * TODO 1359: ViewerPane alone fills the window (VS Code's Toggle Maximized Editor Group). **A temporary state over the layout**:
+   * the sidebar, ThreadPane and the dividers are hidden with CSS (kept mounted, so their state and scroll positions stay), nothing of
+   * `WindowLayout` changes, and it is never remembered (not across a reload, a relaunch or the restore). See `viewerMaximize.ts`.
+   */
+  readonly viewerMaximized: boolean
 }
 
 export const useViewerLayout = create<ViewerLayoutState>(() => ({
   viewerHidden: DEFAULT_WINDOW_LAYOUT.viewerHidden,
-  viewerFits: true
+  viewerFits: true,
+  viewerMaximized: false
 }))
 
 interface WindowSizesState {
@@ -86,9 +97,109 @@ export function setViewerFits(fits: boolean): void {
   if (useViewerLayout.getState().viewerFits !== fits) useViewerLayout.setState({ viewerFits: fits })
 }
 
-/** Whether ViewerPane is on screen now: neither hidden by the user nor folded to the strip (`viewerFolded`). */
+/**
+ * Whether ViewerPane is on screen now: maximized (TODO 1359, whatever the layout says), or neither hidden by the user nor folded to
+ * the strip (`viewerFolded`).
+ */
 export function viewerShownOf(state: ViewerLayoutState): boolean {
-  return !viewerFolded(state.viewerHidden, state.viewerFits)
+  return state.viewerMaximized || !viewerFolded(state.viewerHidden, state.viewerFits)
+}
+
+export function isViewerMaximized(): boolean {
+  return useViewerLayout.getState().viewerMaximized
+}
+
+/**
+ * The element that had the focus when the viewer was maximized, inside a part that maximizing hides (the prompt box, a sidebar
+ * field). It gets the focus back when the layout comes back, unless the focus went somewhere meanwhile.
+ */
+let focusBeforeMaximize: HTMLElement | null = null
+
+/** The parts that stay on screen while the viewer is maximized: the viewer itself and the title bar (its restore button). */
+const MAXIMIZE_KEEPS_SELECTOR = '.viewer-pane, .titlebar'
+
+/**
+ * TODO 1359: lets ViewerPane alone fill the window. A focus in a part that goes away (the prompt box, the sidebar) is taken out of it
+ * and remembered, so the keys (Esc) reach this document and the restore can give it back. Nothing of the layout changes; a hidden or
+ * folded viewer is shown for as long as it is maximized and goes back to hidden / folded on the restore.
+ */
+export function maximizeViewer(doc: Document = document): void {
+  if (isViewerMaximized()) return
+  const active = doc.activeElement
+  focusBeforeMaximize = null
+  if (active instanceof HTMLElement && active !== doc.body && active.closest(MAXIMIZE_KEEPS_SELECTOR) === null) {
+    focusBeforeMaximize = active
+    active.blur()
+  } else if (active instanceof Element && active.closest(TITLEBAR_SELECTOR) !== null) {
+    // The title bar's button took the focus as it was clicked (the layout buttons are ordinary buttons): the focus it took is the one
+    // to give back, if it came straight from a part that maximizing hides (`installMaximizeFocusMemory`).
+    const before = focusBeforeTitlebar
+    if (before !== null && before.isConnected && before.closest(MAXIMIZE_KEEPS_SELECTOR) === null) focusBeforeMaximize = before
+  }
+  useViewerLayout.setState({ viewerMaximized: true })
+}
+
+const TITLEBAR_SELECTOR = '.titlebar'
+
+/**
+ * Review fix (wave 112): the element that had the focus right before the title bar took it, or null. Cleared when the focus goes
+ * nowhere (a click on a blank part) or to anything else outside the title bar, so a stale element is never given back.
+ */
+let focusBeforeTitlebar: HTMLElement | null = null
+
+/**
+ * Follows the focus for `maximizeViewer`: when it moves into the title bar, remembers where it came from. A move to nowhere
+ * (`relatedTarget` null) forgets. Returns the uninstall (`installViewerMaximizeExits` installs it with the other exits).
+ */
+export function installMaximizeFocusMemory(doc: Document): () => void {
+  const onFocusOut = (event: FocusEvent): void => {
+    const from = event.target
+    const to = event.relatedTarget
+    if (!(to instanceof Element) || to.closest(TITLEBAR_SELECTOR) === null) {
+      if (to === null) focusBeforeTitlebar = null
+      return
+    }
+    // Into the title bar: from outside it, remember that element; from another title bar button, keep what was remembered.
+    if (from instanceof HTMLElement && from.closest(TITLEBAR_SELECTOR) === null) focusBeforeTitlebar = from
+  }
+  const onFocusIn = (event: FocusEvent): void => {
+    const into = event.target
+    if (into instanceof Element && into.closest(TITLEBAR_SELECTOR) === null) focusBeforeTitlebar = null
+  }
+  doc.addEventListener('focusout', onFocusOut)
+  doc.addEventListener('focusin', onFocusIn)
+  return () => {
+    doc.removeEventListener('focusout', onFocusOut)
+    doc.removeEventListener('focusin', onFocusIn)
+    focusBeforeTitlebar = null
+  }
+}
+
+/**
+ * Puts the layout back (the same toggle, Esc, an approval or a question for the conversation shown, or anything that asks for a hidden
+ * pane — `viewerMaximize.ts`). The focus remembered by `maximizeViewer` comes back once the panes are drawn again, only if the focus is
+ * nowhere now or on the title bar (its restore button just pressed); a focus the user moved, or that the trigger asked for, is left alone.
+ */
+export function restoreViewerLayout(doc: Document = document): void {
+  if (!isViewerMaximized()) return
+  const back = focusBeforeMaximize
+  focusBeforeMaximize = null
+  useViewerLayout.setState({ viewerMaximized: false })
+  if (back === null) return
+  const view = doc.defaultView
+  const giveBack = (): void => {
+    const active = doc.activeElement
+    const idle = active === null || active === doc.body || active.closest(TITLEBAR_SELECTOR) !== null
+    if (back.isConnected && idle) back.focus()
+  }
+  if (view !== null && typeof view.requestAnimationFrame === 'function') view.requestAnimationFrame(giveBack)
+  else giveBack()
+}
+
+/** Cmd+Shift+M, View > Maximize Viewer and the title bar's maximize button. */
+export function toggleViewerMaximized(): void {
+  if (isViewerMaximized()) restoreViewerLayout()
+  else maximizeViewer()
 }
 
 export function isViewerShown(): boolean {
@@ -118,17 +229,22 @@ export function applyWindowLayout(layout: WindowLayout): void {
  * for was filled from `localStorage` by `applyWindowLayout`, and only this report makes it main's. It is never skipped: main may
  * still hold whether the viewer was on screen before a reload of this renderer (and mute the window's pages by it). Returns the unsubscribe.
  */
-export function installWindowLayoutReport(send: (layout: WindowLayout, viewerShown: boolean) => void): () => void {
+export function installWindowLayoutReport(
+  send: (layout: WindowLayout, viewerShown: boolean, viewerMaximized: boolean) => void
+): () => void {
   let last = currentWindowLayout()
   let lastShown = isViewerShown()
-  send(last, lastShown)
+  let lastMaximized = isViewerMaximized()
+  send(last, lastShown, lastMaximized)
   const report = (): void => {
     const next = currentWindowLayout()
     const shown = isViewerShown()
-    if (sameWindowLayout(next, last) && shown === lastShown) return
+    const maximized = isViewerMaximized()
+    if (sameWindowLayout(next, last) && shown === lastShown && maximized === lastMaximized) return
     last = next
     lastShown = shown
-    send(next, shown)
+    lastMaximized = maximized
+    send(next, shown, maximized)
   }
   const stopThreads = useThreads.subscribe(report)
   const stopViewer = useViewerLayout.subscribe(report)
@@ -176,6 +292,13 @@ export function moveFocusOutOf(selector: string, doc: Document = document): void
  * viewer (or in a Web page) to the prompt box.
  */
 export function toggleViewerLayout(fits: boolean, expand: () => void): void {
+  // Maximized (TODO 1359), the viewer is on screen: the layout comes back with the viewer hidden.
+  if (isViewerMaximized()) {
+    restoreViewerLayout()
+    moveFocusOutOf(LAYOUT_PANE_SELECTOR.viewer)
+    setViewerHidden(true)
+    return
+  }
   if (viewerFolded(isViewerHidden(), fits)) {
     expand()
     return
@@ -186,6 +309,12 @@ export function toggleViewerLayout(fits: boolean, expand: () => void): void {
 
 /** Cmd+B and the title bar's sidebar button. The collapse itself is `toggleSidebar` (T27); this adds the focus rule. */
 export function toggleSidebarLayout(): void {
+  // Maximized (TODO 1359), the sidebar is off the screen: the layout comes back with the sidebar shown.
+  if (isViewerMaximized()) {
+    restoreViewerLayout()
+    if (useThreads.getState().sidebarCollapsed) useThreads.getState().toggleSidebar()
+    return
+  }
   const threads = useThreads.getState()
   if (!threads.sidebarCollapsed) moveFocusOutOf(LAYOUT_PANE_SELECTOR.sidebar)
   useThreads.getState().toggleSidebar()

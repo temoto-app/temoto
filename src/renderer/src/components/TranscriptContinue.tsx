@@ -23,6 +23,7 @@ import { useThreads } from '../threadStore.js'
 import { describeReason, useT, type Translate } from '../i18n/index.js'
 import { formatWhen } from '../thread/timeline.js'
 import { sessionsInFolder, visibleSessions } from '../transcript-folder.js'
+import { claimEscape } from '../escape-claim.js'
 
 /** If the transcript's last update is within this, show "it may be open elsewhere". */
 export const RECENT_MS = 5 * 60_000
@@ -293,7 +294,10 @@ export function TranscriptContinueDialog({
     const onKey = (event: KeyboardEvent): void => {
       // TODO 1141: Esc during composition cancels the composition. It does not close.
       if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape') return
+      // The dialog used this Esc (TODO 1359 review, `escape-claim.ts`).
+      claimEscape(event)
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

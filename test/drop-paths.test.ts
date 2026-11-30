@@ -110,9 +110,9 @@ describe('insertPathsAtCursor', () => {
   })
 
   it('in the middle of the body: adds a space before if the preceding character is not whitespace, and after if the following one is not', () => {
-    const r = insertPathsAtCursor('見てabc', 2, 2, '/a/b.png')
-    expect(r.text).toBe('見て /a/b.png abc')
-    expect(r.caret).toBe('見て /a/b.png '.length)
+    const r = insertPathsAtCursor('okabc', 2, 2, '/a/b.png')
+    expect(r.text).toBe('ok /a/b.png abc')
+    expect(r.caret).toBe('ok /a/b.png '.length)
   })
 
   it('does not add when the preceding / following is whitespace', () => {

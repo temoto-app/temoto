@@ -31,12 +31,12 @@ afterEach(() => {
 describe('SegmentedControl options with icons use a Tooltip, not title (item 354)', () => {
   it('an option with an icon has no title and only an aria-label', async () => {
     const options: SegmentedOption<'recent' | 'unread'>[] = [
-      { value: 'recent', label: '最近の順', icon: createElement('span', null, '🕐') },
-      { value: 'unread', label: '未読を先に', icon: createElement('span', null, '●') }
+      { value: 'recent', label: 'Most recent', icon: createElement('span', null, '🕐') },
+      { value: 'unread', label: 'Unread first', icon: createElement('span', null, '●') }
     ]
     await act(async () => {
       root.render(
-        createElement(SegmentedControl, { label: '並べ替え', options, value: 'recent', onChange: () => {} })
+        createElement(SegmentedControl, { label: 'Sort', options, value: 'recent', onChange: () => {} })
       )
     })
     const buttons = Array.from(host.querySelectorAll('button'))
@@ -44,20 +44,20 @@ describe('SegmentedControl options with icons use a Tooltip, not title (item 354
     for (const button of buttons) {
       expect(button.hasAttribute('title')).toBe(false)
     }
-    expect(buttons[0]!.getAttribute('aria-label')).toBe('最近の順')
-    expect(buttons[1]!.getAttribute('aria-label')).toBe('未読を先に')
+    expect(buttons[0]!.getAttribute('aria-label')).toBe('Most recent')
+    expect(buttons[1]!.getAttribute('aria-label')).toBe('Unread first')
   })
 
   it('a text-only option (no icon) can still have a title as before', async () => {
     const options: SegmentedOption<'a' | 'b'>[] = [
-      { value: 'a', label: 'A', title: 'モデル: A' },
+      { value: 'a', label: 'A', title: 'Model: A' },
       { value: 'b', label: 'B' }
     ]
     await act(async () => {
-      root.render(createElement(SegmentedControl, { label: 'モデル', options, value: 'a', onChange: () => {} }))
+      root.render(createElement(SegmentedControl, { label: 'Model', options, value: 'a', onChange: () => {} }))
     })
     const buttons = Array.from(host.querySelectorAll('button'))
-    expect(buttons[0]!.getAttribute('title')).toBe('モデル: A')
+    expect(buttons[0]!.getAttribute('title')).toBe('Model: A')
     expect(buttons[1]!.hasAttribute('title')).toBe(false)
   })
 })

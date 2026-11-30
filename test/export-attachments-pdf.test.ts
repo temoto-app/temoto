@@ -35,7 +35,7 @@ beforeAll(() => {
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const userEvent = (attachments: SentAttachment[]): AiosEvent =>
-  ({ id: 'e1', ts: 1, kind: 'user_text', payload: { text: '(添付: x)\n見て', attachments } }) as unknown as AiosEvent
+  ({ id: 'e1', ts: 1, kind: 'user_text', payload: { text: '(Attachment: x)\nlook', attachments } }) as unknown as AiosEvent
 
 async function pdfHtmlFor(attachments: SentAttachment[]): Promise<{ html: string; embedded: number; omitted: number }> {
   const turns = buildExportTurns([userEvent(attachments)])
@@ -45,7 +45,7 @@ async function pdfHtmlFor(attachments: SentAttachment[]): Promise<{ html: string
       if (uri.endsWith('/secret.png')) throw new Error('excluded')
     },
     baseDir: null,
-    omittedLabel: '画像を省略しました'
+    omittedLabel: 'Image omitted'
   })
 }
 
@@ -72,7 +72,7 @@ describe('images the user attached go into the PDF (TODO 1273)', () => {
   it('when the canonical copy is missing, becomes an omission row (with the file name) and the export does not stop', async () => {
     const out = await pdfHtmlFor([{ name: 'gone.png', uri: pathToFileURL(join(dir, 'gone.png')).href }])
     expect(out.omitted).toBe(1)
-    expect(out.html).toContain('[画像を省略しました: gone.png]')
+    expect(out.html).toContain('[Image omitted: gone.png]')
   })
 
   it('does not read a path that is not allowed (exclusion rules) and makes it an omission row', async () => {
@@ -88,7 +88,7 @@ describe('images the user attached go into the PDF (TODO 1273)', () => {
       { name: 'nothing.png' }
     ])
     expect(out.embedded).toBe(0)
-    expect(out.html).toContain('[画像を省略しました: big.png]')
+    expect(out.html).toContain('[Image omitted: big.png]')
     expect(out.html).toContain('<span class="export-image-omitted">[nothing.png]</span>')
   })
 

@@ -90,7 +90,7 @@ describe('convertDocx (mammoth → DOMPurify)', () => {
     expect(hrefs.some((h) => h !== null && h.toLowerCase().startsWith('javascript:'))).toBe(false)
   })
 
-  it('rejects a byte string that is not a zip (the viewer shows 「開けません」)', async () => {
+  it('rejects a byte string that is not a zip (the viewer shows the ja "cannot open" text)', async () => {
     await expect(convertDocxInput({ buffer: Buffer.from('not a zip') })).rejects.toThrow()
   })
 })

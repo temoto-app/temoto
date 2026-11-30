@@ -252,7 +252,7 @@ describe('keys for Web tabs (TODO 531)', () => {
     }
   })
 
-  it('menu: 「閉じる」 is its own item (does not use role close), and ⌘W is registered and follows the assignment', () => {
+  it('menu: "Close" is its own item (does not use role close), and ⌘W is registered and follows the assignment', () => {
     const menu = readFileSync(join(process.cwd(), 'src/main/menu.ts'), 'utf8')
     expect(menu).not.toMatch(/role: 'close'/)
     expect(CLOSE_ITEM.command).toBe('closeTabOrWindow')

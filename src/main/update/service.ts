@@ -19,8 +19,10 @@ import {
   isNewerVersion,
   normalizeVersion,
   type UpdatePhase,
+  UPDATE_VIEWER_DRAFTS_SHOWN,
   type UpdateStatus,
-  type UpdateUnsupportedReason
+  type UpdateUnsupportedReason,
+  type UpdateViewerDrafts
 } from '@shared/update.js'
 import type { InstallDetection } from './layout.js'
 
@@ -90,6 +92,11 @@ export interface UpdateServiceDeps {
   readonly carryDrafts?: () => Promise<boolean>
   /** TODO 1333: whether any window still holds a draft (so a stale "cannot carry" is not shown after the drafts are gone). If omitted, assumed true. */
   readonly hasDrafts?: () => boolean
+  /**
+   * TODO 1361: the files with unsaved viewer drafts over all windows (`SessionManager.viewerDraftUris`), named on the settings screen while a version
+   * waits. Display only: whether they hold the restart is `restartBlocker`'s `viewer-draft`. If omitted, none are named.
+   */
+  readonly viewerDrafts?: () => readonly string[]
   /**
    * TODO 1337: write the stopped send reservations right before the idle restart (`CarriedReservationsService.carry`). Called synchronously right after the last
    * `restartBlocker` check (after the drafts were carried). false = the restart must not happen (`discardCarried` then removes the drafts too). **Required**
@@ -188,6 +195,17 @@ export class UpdateService {
   private carrying = false
   /** TODO 1333: the last attempt to carry the drafts said "cannot" (shown as the waiting reason; cleared when there is nothing to carry). */
   private carryFailed = false
+  /**
+   * TODO 1361: the viewer drafts last sent to the windows (only to tell whether they changed). `status()` reads them afresh, so a value cached while
+   * auto-update was off or before a version was installed is never shown (review 1).
+   */
+  private viewerDrafts: UpdateViewerDrafts | null = null
+  /**
+   * TODO 1361 (review 2): the last idle restart could not write the stopped reservations (`carryReservations` said no). Part of the waiting reason, so the
+   * reason stays `update-wait-queue-uncarriable` instead of "nothing" and back every minute. Dropped when the reservations change, when the writing
+   * succeeds (the next idle tick tries again), or when another version is installed.
+   */
+  private reservationsCarryFailed = false
 
   constructor(private readonly deps: UpdateServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -221,6 +239,8 @@ export class UpdateService {
       this.phase = 'staged'
       this.stagedAt = this.stagedAtFor(linked)
       void this.evaluateKeychain(linked)
+      // TODO 1361 (review 1): a version found installed at launch says why it waits at once, not at the first tick.
+      this.refreshWaiting()
     }
     this.cancelTick = this.schedule(() => this.tick(), TICK_MS)
   }
@@ -251,7 +271,8 @@ export class UpdateService {
       justUpdated: this.justUpdated,
       keychainPromptExpected: this.staged !== null && this.keychainPrompt,
       stagedAt: this.staged === null ? null : this.stagedAt,
-      waiting: this.staged === null || !this.auto ? null : this.waiting
+      waiting: this.staged === null || !this.auto ? null : this.waiting,
+      viewerDrafts: this.staged === null || !this.auto ? null : this.viewerDraftsNow()
     }
   }
 
@@ -262,6 +283,13 @@ export class UpdateService {
       this.deps.settings.writeTyped(UPDATE_AUTO, next)
       log.info('update.auto', { on: next })
       if (next && this.supported && this.checkedAt === null && !this.stopped) void this.check()
+      // TODO 1361 (review 1): nothing is worked out while it is off, so forget the reason then and work it out again when it is turned on (not at the next tick).
+      if (!next) {
+        this.waiting = null
+        this.viewerDrafts = null
+      } else {
+        this.refreshWaiting()
+      }
     }
     this.emit()
     return this.status()
@@ -458,6 +486,8 @@ export class UpdateService {
     this.phase = 'staged'
     this.keychainPrompt = false
     this.stagedAt = this.stagedAtFor(version)
+    // TODO 1361 (review 2): the reservations of an earlier attempt say nothing about this version's restart.
+    this.reservationsCarryFailed = false
     log.info('update.staged', { version, reused, ms: this.now() - started })
     try {
       const linked = this.deps.linkedVersion()
@@ -468,6 +498,8 @@ export class UpdateService {
       // A cleanup failure does not stop the update itself.
       log.warn('update.prune.failed', { code: failureOf(err, 'update-install-failed') })
     }
+    // TODO 1361 (review 1): say why it waits (and which viewer drafts hold it) at once, not at the next tick. Emits itself when that changed.
+    this.refreshWaiting()
     this.emit()
     // Publish staged first without waiting for codesign (up to 15 seconds). If the result changes, evaluateKeychain notifies by itself.
     void this.evaluateKeychain(version)
@@ -524,40 +556,120 @@ export class UpdateService {
   /** TODO 1333: record the waiting reason and tell the windows when it changed (this runs every tick, so the settings screen follows). */
   private setWaiting(next: ReasonCode | null): void {
     if (next === this.waiting) return
+    this.logWaiting(next, this.deps.systemIdleSeconds())
     this.waiting = next
     this.emit()
+  }
+
+  /** TODO 1361: one line per change of the reason (not per tick), so the log shows how long each reason held the installed version. Codes and counts only. */
+  private logWaiting(next: ReasonCode | null, idle: number): void {
+    log.info('update.waiting', {
+      version: this.staged,
+      reason: next,
+      idleSeconds: Math.floor(idle),
+      ...(next === 'update-wait-viewer-draft' ? { files: this.viewerDraftsNow()?.total ?? 0 } : {})
+    })
+  }
+
+  /** TODO 1361: the named viewer drafts now (null if none, or no source). */
+  private viewerDraftsNow(): UpdateViewerDrafts | null {
+    let uris: readonly string[]
+    try {
+      uris = this.deps.viewerDrafts?.() ?? []
+    } catch {
+      uris = []
+    }
+    if (uris.length === 0) return null
+    return { total: uris.length, uris: uris.slice(0, UPDATE_VIEWER_DRAFTS_SHOWN) }
+  }
+
+  /** TODO 1361: record the named viewer drafts; true if they changed (the caller emits). */
+  private updateViewerDrafts(): boolean {
+    const next = this.viewerDraftsNow()
+    const same =
+      next === null
+        ? this.viewerDrafts === null
+        : this.viewerDrafts !== null &&
+          next.total === this.viewerDrafts.total &&
+          next.uris.length === this.viewerDrafts.uris.length &&
+          next.uris.every((uri, i) => this.viewerDrafts?.uris[i] === uri)
+    if (same) return false
+    this.viewerDrafts = next
+    return true
+  }
+
+  /**
+   * TODO 1333 / 1361: work out why the installed version is waiting (`waiting`) and which viewer drafts to name, and tell the windows once if either changed.
+   * Runs before any early return of `maybeRestart` (wave 105 review), so it never goes stale while a check or the carrying is in progress.
+   * A version whose re-point failed is not restarted automatically during this launch (TODO 1133): `update-wait-apply-failed` says so.
+   */
+  private evaluateWaiting(): { readonly blocker: string | null; readonly failedHere: boolean; readonly idle: number; readonly ignoreBackgroundShells: boolean } {
+    const now = this.now()
+    const ignoreBackgroundShells = this.stagedAt !== null && now - this.stagedAt >= BACKGROUND_SHELL_GRACE_MS
+    const idle = this.deps.systemIdleSeconds()
+    const failedHere = this.idleRestartFailed === this.staged
+    const blocker = failedHere ? null : this.deps.restartBlocker({ ignoreBackgroundShells })
+    let next: ReasonCode | null
+    if (failedHere) next = 'update-wait-apply-failed'
+    else if (blocker !== null) next = this.waitCodeOf(blocker)
+    else if (this.carryFailed && (this.deps.hasDrafts?.() ?? true)) next = 'update-wait-draft'
+    else if (this.reservationsCarryFailed) next = 'update-wait-queue-uncarriable'
+    else if (idle < IDLE_RESTART_SECONDS) next = 'update-wait-input'
+    else next = null
+    const draftsChanged = this.updateViewerDrafts()
+    if (next !== this.waiting) this.logWaiting(next, idle)
+    if (next !== this.waiting || draftsChanged) {
+      this.waiting = next
+      this.emit()
+    }
+    return { blocker, failedHere, idle, ignoreBackgroundShells }
+  }
+
+  /**
+   * TODO 1361: a window reported its viewer drafts (or closed): refresh the waiting reason and the named files now instead of at the next tick, so the
+   * settings screen follows a save or a discard at once. It never restarts by itself: the user just touched the machine, so the next idle tick decides.
+   */
+  refreshWaiting(): void {
+    if (this.stopped || !this.supported || this.deps.closing()) return
+    if (!this.auto || this.staged === null || this.restarting) return
+    this.evaluateWaiting()
+  }
+
+  /**
+   * TODO 1361 (review 2): the send reservations changed (`SessionManager.onReservationsChanged`). Whether the last ones could be written says nothing about
+   * these, so drop that reason and work the waiting reason out again (the next idle tick tries to write them again anyway).
+   */
+  reservationsChanged(): void {
+    if (!this.reservationsCarryFailed) return
+    this.reservationsCarryFailed = false
+    this.refreshWaiting()
   }
 
   /** If idle, re-point and restart. */
   private maybeRestart(): void {
     if (!this.auto || this.staged === null || this.restarting) return
-    const now = this.now()
-    const ignoreBackgroundShells = this.stagedAt !== null && now - this.stagedAt >= BACKGROUND_SHELL_GRACE_MS
-    const idle = this.deps.systemIdleSeconds()
-    // The waiting reason is worked out before any early return (wave 105 review), so it never goes stale while a check or the carrying is in progress.
-    // A version whose re-point failed is not restarted automatically during this launch (TODO 1133): `update-wait-apply-failed` says so.
-    const failedHere = this.idleRestartFailed === this.staged
-    const blocker = failedHere ? null : this.deps.restartBlocker({ ignoreBackgroundShells })
-    if (failedHere) {
-      this.setWaiting('update-wait-apply-failed')
-    } else if (blocker !== null) {
-      this.setWaiting(this.waitCodeOf(blocker))
-    } else if (this.carryFailed && (this.deps.hasDrafts?.() ?? true)) {
-      this.setWaiting('update-wait-draft')
-    } else if (idle < IDLE_RESTART_SECONDS) {
-      this.setWaiting('update-wait-input')
-    } else {
-      this.setWaiting(null)
-    }
+    const { blocker, failedHere, idle, ignoreBackgroundShells } = this.evaluateWaiting()
     // TODO 1133: for a version whose re-point failed, do not try an idle restart during this launch (do not repeat the failure and the notice every 60 seconds). It is still left to `applyAtQuit` at quit.
     if (failedHere || this.busy !== null || this.carrying) return
-    if (idle < IDLE_RESTART_SECONDS) return
+    if (idle < IDLE_RESTART_SECONDS) {
+      // TODO 1361: the user is back, so the next idle stretch logs its own reason again (before, one reason was logged once per launch, and the log
+      // could not tell how many idle stretches a reason had held).
+      this.lastBlocker = null
+      return
+    }
     if (blocker !== null) {
-      if (blocker !== this.lastBlocker) log.info('update.restart.held', { reason: blocker })
+      if (blocker !== this.lastBlocker) {
+        log.info('update.restart.held', {
+          reason: blocker,
+          idleSeconds: Math.floor(idle),
+          ...(blocker === 'viewer-draft' ? { files: this.viewerDrafts?.total ?? 0 } : {})
+        })
+      }
       this.lastBlocker = blocker
       return
     }
-    this.lastBlocker = null
+    // TODO 1361 (review 2): `lastBlocker` is not reset here: a carry that keeps failing ('drafts' / 'reservations') would log its held line every tick.
+    // It is reset when the user comes back (above) and when the restart goes ahead.
     const version = this.staged
     const carry = this.deps.carryDrafts
     if (carry === undefined) {
@@ -600,9 +712,11 @@ export class UpdateService {
       this.deps.discardCarried?.()
       if (this.lastBlocker !== 'reservations') log.info('update.restart.held', { reason: 'reservations' })
       this.lastBlocker = 'reservations'
+      this.reservationsCarryFailed = true
       this.setWaiting('update-wait-queue-uncarriable')
       return
     }
+    this.reservationsCarryFailed = false
     this.lastBlocker = null
     this.idleRestart(version, idle, ignoredShells)
   }

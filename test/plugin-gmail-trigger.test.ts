@@ -39,7 +39,7 @@ interface Spec {
 
 function mail(spec: Spec = {}): GmailMessage {
   const base: Record<string, string | string[] | null> = {
-    Subject: '見積の件',
+    Subject: 'Quote request',
     From: 'Bob <bob@acme.com>',
     To: ME,
     Date: 'Tue, 28 Oct 2026 09:00:00 +0900',
@@ -69,7 +69,7 @@ describe('rule evaluateMail', () => {
     const verdict = evaluateMail(mail(), ME, DEFAULT_TRIGGER_SETTINGS, NOW, 0)
     expect(verdict).toEqual({
       pass: true,
-      facts: { subject: '見積の件', from: 'Bob <bob@acme.com>', fromAddress: 'bob@acme.com', date: 'Tue, 28 Oct 2026 09:00:00 +0900', threadId: 't-m1', messageId: 'm1' },
+      facts: { subject: 'Quote request', from: 'Bob <bob@acme.com>', fromAddress: 'bob@acme.com', date: 'Tue, 28 Oct 2026 09:00:00 +0900', threadId: 't-m1', messageId: 'm1' },
       gate: { internalDate: NOW - 60_000, ccOnly: false, authOk: true }
     })
     expect(JSON.stringify(verdict)).not.toContain('SECRET BODY')
@@ -451,7 +451,7 @@ describe('notices from sync', () => {
     const state = await runAll(fake, settled())
     expect(fake.emitted).toHaveLength(1)
     const event = fake.emitted[0]!
-    expect(event).toMatchObject({ trigger: 'new-mail', key: 't-n1', title: '見積の件' })
+    expect(event).toMatchObject({ trigger: 'new-mail', key: 't-n1', title: 'Quote request' })
     expect(event.url).toBe('https://mail.google.com/mail/?authuser=me%40example.com#all/t-n1')
     expect(event.prompt).toContain('Ref: gmail://t-n1/n1')
     expect(event.prompt).not.toContain('SECRET BODY')
@@ -479,7 +479,7 @@ describe('notices from sync', () => {
     expect(fake.emitted).toEqual([])
   })
 
-  it('TODO 1225: with includeCc in the settings (extension details 「設定」), Cc-only also passes; the setting is not kept in the state and is read every time', async () => {
+  it('TODO 1225: with includeCc in the settings (extension details "Settings"), Cc-only also passes; the setting is not kept in the state and is read every time', async () => {
     const fake = new Fake()
     fake.messages.set('c', mail({ id: 'c', headers: { To: 'o@example.com', Cc: ME } }))
     fake.history = [{ id: '1001', messagesAdded: [added('c')] }]
@@ -635,7 +635,7 @@ describe('notices from sync', () => {
     expect(state['notifyCarry']).toEqual([])
     const dropped = logs.filter((line) => line.includes('gmail.trigger.carry.dropped'))
     expect(dropped).toHaveLength(1)
-    expect(dropped[0]).not.toContain('見積')
+    expect(dropped[0]).not.toContain('Quote request')
     expect(dropped[0]).not.toContain('t-u')
 
     // It disappears once delivered.
@@ -699,7 +699,7 @@ describe('notices from sync', () => {
       const dropped = result.logs.filter((line) => line.includes('gmail.trigger.carry.dropped'))
       expect(dropped, name).toHaveLength(1)
       expect(dropped[0], name).toContain(reason)
-      expect(dropped[0], name).not.toContain('見積')
+      expect(dropped[0], name).not.toContain('Quote request')
       expect(dropped[0], name).not.toContain('bob@')
     }
     // includeCc was turned off: what had passed only through Cc is discarded.

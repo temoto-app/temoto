@@ -170,7 +170,7 @@ describe('TODO 289: PathActions buttons', () => {
 })
 
 describe('TODO 902: path copy icon', () => {
-  it('uses CopyPathIcon instead of CopyIcon and the wording is 「パスをコピー」', () => {
+  it('uses CopyPathIcon instead of CopyIcon and the ja wording is "Copy path"', () => {
     const src = readFileSync('src/renderer/src/components/PathActions.tsx', 'utf8')
     expect(src).toContain('<CopyPathIcon />')
     expect(src).not.toContain('<CopyIcon />')

@@ -59,7 +59,7 @@ afterEach(() => {
 })
 
 describe('IndexStatusBar text (TODO 434)', () => {
-  it('slow indexing while the user is active shows 「索引中 (ゆっくり)」 and a stop button', async () => {
+  it('slow indexing while the user is active shows the ja "indexing (slowly)" text and a stop button', async () => {
     const el = await render(status({ message: 'slow' }))
     expect(el.textContent).toContain(
       '索引中 (ゆっくり): 操作が止まると速くなります (残り 6,169)'
@@ -72,13 +72,13 @@ describe('IndexStatusBar text (TODO 434)', () => {
     expect(el.textContent).toContain('索引中 3,831 / 残り 6,169')
   })
 
-  it('「待機中」 (the heat text) only when stopped by heat', async () => {
+  it('the ja "waiting" text (the heat text) only when stopped by heat', async () => {
     const el = await render(status({ state: 'waiting', message: 'thermal' }))
     expect(el.textContent).toContain('待機中: 本体が熱いため索引を止めています (残り 6,169)')
     expect(el.querySelector('button')?.textContent).toBe('停止')
   })
 
-  it('「待機中」 when stopped by Low Power Mode', async () => {
+  it('the ja "waiting" text when stopped by Low Power Mode', async () => {
     const el = await render(status({ state: 'waiting', message: 'low-power' }))
     expect(el.textContent).toContain('待機中: 低電力モードのため索引を止めています (残り 6,169)')
   })

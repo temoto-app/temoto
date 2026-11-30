@@ -107,9 +107,9 @@ describe('approvalReasonMessage (renderer)', () => {
     ])
     expect(approvalReasonMessage(item())).toBeNull()
     // TODO 1015: strict mode for a thread woken by a scheduled job guides the user to the job's settings (the name is inserted).
-    expect(approvalReasonMessage(item({ reason: { kind: 'strict' } }), { id: 'j1', name: '朝の巡回', approvalStrict: true })).toEqual({
+    expect(approvalReasonMessage(item({ reason: { kind: 'strict' } }), { id: 'j1', name: 'Morning round', approvalStrict: true })).toEqual({
       key: 'approval.reason.strictScheduled',
-      params: { job: '朝の巡回' }
+      params: { job: 'Morning round' }
     })
     expect(approvalReasonMessage(item({ reason: { kind: 'strict' } }), null)?.key).toBe('approval.reason.strict')
     // If the job is now OFF (an old thread from before migration 32), the job wording is not used.

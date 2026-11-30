@@ -194,7 +194,7 @@ describe('CHANGELOG.md of the repository', () => {
 
   it('has the section of the current version (the convention is to add it at the close of a wave)', () => {
     const section = extractVersionSection(changelog, pkg.version)
-    expect(section, `CHANGELOG.md に ${pkg.version} の節が無い`).not.toBeNull()
+    expect(section, `CHANGELOG.md has no section for ${pkg.version}`).not.toBeNull()
     expect(section).toMatch(/^## \[[\d.]+\] - \d{4}-\d{2}-\d{2}/)
     expect(section).toMatch(/### (Added|Changed|Fixed)/)
   })
@@ -208,7 +208,7 @@ describe('CHANGELOG.md of the repository', () => {
 })
 
 describe('entry point and bundled wiring', () => {
-  it('the menu 「ヘルプ > リリースノート」 has no key and sends openReleaseNotes, and has EN / JA words; menu.ts puts it inside role help', () => {
+  it('the menu "Help > Release Notes" has no key and sends openReleaseNotes, and has EN / JA words; menu.ts puts it inside role help', () => {
     expect(RELEASE_NOTES_ITEM).toEqual({ command: 'openReleaseNotes', label: 'menu.releaseNotes' })
     expect(NATIVE_DICTIONARIES.en['menu.releaseNotes']).toBe('Release Notes')
     expect(NATIVE_DICTIONARIES.ja['menu.releaseNotes']).toBe('リリースノート')

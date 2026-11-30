@@ -20,17 +20,17 @@ const ev = (
 describe("exportMarkdown (TODO 1014)", () => {
   it("messages are quoted, answers stay as is, and a horizontal rule goes between turns; tool_result, thinking and subagents do not appear", () => {
     const turns = buildExportTurns([
-      ev("1", "user_text", { text: "質問\n\n二行目" }),
-      ev("2", "thinking", { text: "内緒の思考" }),
+      ev("1", "user_text", { text: "Question\n\nsecond line" }),
+      ev("2", "thinking", { text: "secret thought" }),
       ev("3", "tool_result", { toolUseId: "x", text: "SECRET_RESULT" }),
-      ev("4", "assistant_text", { text: "回答 **太字**" }),
+      ev("4", "assistant_text", { text: "Answer **bold**" }),
       ev("5", "assistant_text", { text: "sub" }, { actor: "subagent" }),
     ]);
-    const md = exportMarkdown({ title: "題\n名", meta: "aios · now", turns });
+    const md = exportMarkdown({ title: "Ti\ntle", meta: "aios · now", turns });
     expect(md).toBe(
-      "# 題 名\n\naios · now\n\n---\n\n> 質問\n>\n> 二行目\n\n回答 **太字**\n",
+      "# Ti tle\n\naios · now\n\n---\n\n> Question\n>\n> second line\n\nAnswer **bold**\n",
     );
-    expect(md).not.toContain("内緒");
+    expect(md).not.toContain("secret");
     expect(md).not.toContain("SECRET_RESULT");
   });
 
@@ -43,12 +43,12 @@ describe("exportMarkdown (TODO 1014)", () => {
           number: 1,
           question: null,
           answers: [
-            '見て ![図](file:///Users/me/a.png) と ![x][r] と <img src="/b.png" alt="">',
+            'look ![figure](file:///Users/me/a.png) and ![x][r] and <img src="/b.png" alt="">',
           ],
         },
       ],
     });
-    expect(md).toContain("見て [image] と [image] と [image]");
+    expect(md).toContain("look [image] and [image] and [image]");
     expect(md).not.toContain("a.png");
     expect(md).not.toContain("b.png");
   });
@@ -63,21 +63,21 @@ describe("exportMarkdown (TODO 1014)", () => {
       turns: [
         {
           number: 1,
-          question: { id: "1", ts: 1, text: "(添付: a.png)" },
+          question: { id: "1", ts: 1, text: "(Attachment: a.png)" },
           answers: [],
         },
       ],
-      relabel: (text) => text.replace("添付", "attached"),
+      relabel: (text) => text.replace("Attachment", "attached"),
     });
     expect(md).toContain("> (attached: a.png)");
   });
 
   it("reference definition lines, and URLs with parentheses, <…> or a title, are removed too", () => {
     const out = replaceImages(
-      "![a][1] と ![b](/Users/alice/a (1).png) と ![c](<my pic.png> \"t\") と ![d](u.png 't') と ![e]\n\n[1]: /Users/alice/Desktop/secret.png\n[e]: x.png\n[ref]: file:///Users/alice/x\n[ok]: https://example.com",
+      "![a][1] and ![b](/Users/alice/a (1).png) and ![c](<my pic.png> \"t\") and ![d](u.png 't') and ![e]\n\n[1]: /Users/alice/Desktop/secret.png\n[e]: x.png\n[ref]: file:///Users/alice/x\n[ok]: https://example.com",
     );
     expect(out).toBe(
-      "[image] と [image] と [image] と [image] と [image]\n\n[ok]: https://example.com",
+      "[image] and [image] and [image] and [image] and [image]\n\n[ok]: https://example.com",
     );
     expect(replaceImages("`![a](b.png)` ![a](b.png)")).toBe(
       "`![a](b.png)` [image]",

@@ -4033,6 +4033,10 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
 /* TODO 1318: "Backup failed" (the last backup failed and none succeeded since), the same shape in the error color. */
 .bottom-bar-right > .build-badge.backup-notice-badge.failed .build-badge-updated { color: var(--error-fg); }
 .update-info p { margin: 0 0 4px; }
+/* TODO 1361: the files whose unsaved viewer edits hold the update (one per line; a path may be long). */
+.update-viewer-drafts ul { margin: 0 0 4px; padding-left: 18px; }
+.update-viewer-drafts li { overflow-wrap: anywhere; }
+.update-viewer-drafts-elsewhere { color: var(--fg-dim); }
 .build-info-rows { margin: 8px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
 .build-info-row { display: contents; }
 .db-breakdown { margin-top: 8px; }
@@ -5020,6 +5024,14 @@ label.schedule-field { align-items: stretch; }
   -webkit-app-region: no-drag; }
 .titlebar-layout .layout-toggle { width: 24px; height: 24px; }
 .titlebar-layout .layout-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+
+/* TODO 1359: the viewer alone fills the window. A temporary state over the layout: the other parts are hidden, not removed, so the
+   sidebar's state and the conversation's scroll position are there when it ends (the same hide as `.settings-editor ~ .thread-pane`).
+   The title bar (its restore button) and BottomBar stay, as VS Code keeps its title and status bars for a maximized editor group.
+   `App.tsx` sets no `--viewer-grow` meanwhile, so the viewer takes the whole width. */
+.workspace.viewer-maximized > .sidebar,
+.workspace.viewer-maximized > .pane-divider,
+.workspace.viewer-maximized > .thread-pane { display: none; }
 
 /* ---- TODO 989: "Send later" (the Composer's clock button and its frame) ---- */
 /* The frame opens above the send button (the Composer is at the bottom edge of the screen). */

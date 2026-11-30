@@ -157,7 +157,7 @@ describe('filtering and ↑↓ (TODO 462)', () => {
     expect(firstUsableUri([])).toBeNull()
   })
 
-  it('↑↓ cycle through 「所属なし」 and the visible rows, skipping unusable rows', () => {
+  it('↑↓ cycle through the ja "no owner" row and the visible rows, skipping unusable rows', () => {
     expect(cwdKeyStep('ArrowDown', SCRATCH_CHOICE, rows)).toBe(`${HOME}/src/MyBox`)
     expect(cwdKeyStep('ArrowDown', `${HOME}/src/MyBox`, rows)).toBe(`${HOME}/src/other`)
     expect(cwdKeyStep('ArrowUp', `${HOME}/src/other`, rows)).toBe(`${HOME}/src/MyBox`)
@@ -173,7 +173,7 @@ describe('filtering and ↑↓ (TODO 462)', () => {
     expect(cwdKeyStep('a', SCRATCH_CHOICE, visible)).toBeNull()
   })
 
-  it('with 0 matches 「所属なし」 remains, so ↑↓ stay there', () => {
+  it('with 0 matches the ja "no owner" row remains, so ↑↓ stay there', () => {
     expect(cwdKeyStep('ArrowDown', SCRATCH_CHOICE, [])).toBe(SCRATCH_CHOICE)
   })
 })
@@ -181,7 +181,7 @@ describe('filtering and ↑↓ (TODO 462)', () => {
 describe('dictionary (TODO 462)', () => {
   const dicts = [en, ja] as Record<string, string>[]
 
-  it("the keys for counts, 「+ New conversation」 and the folder's conversation description are gone from both EN and JA", () => {
+  it(`the keys for counts, "+ New conversation" and the folder's conversation description are gone from both EN and JA`, () => {
     for (const dict of dicts) {
       for (const key of [
         'cwd.useCount',
@@ -193,7 +193,7 @@ describe('dictionary (TODO 462)', () => {
     }
   })
 
-  it('the filter field and 「一致なし」 exist in both EN and JA', () => {
+  it('the filter field and the "no match" text exist in both EN and JA', () => {
     for (const dict of dicts) {
       expect(dict['newThread.cwd.filter']).toBeTruthy()
       expect(dict['newThread.cwd.noMatch']).toBeTruthy()

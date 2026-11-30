@@ -52,7 +52,7 @@ beforeAll(() => {
   root = makeTestDir('quit-test')
   dbDir = makeTestDir('quitdb-test')
   mkdirSync(join(root, 'notes'), { recursive: true })
-  writeFileSync(join(root, 'notes/a.md'), '# 記録\n\n本文。\n')
+  writeFileSync(join(root, 'notes/a.md'), '# Record\n\nBody text.\n')
 
   db = new Database(join(dbDir, 'aios.db'))
   db.pragma(`key='${KEY}'`)
@@ -127,7 +127,7 @@ describe('shutdown', () => {
     db.close()
 
     // If the watch is still attached, this change flows 16 ms later into the closed DB and fails.
-    writeFileSync(join(root, 'notes/b.md'), '# 追加\n')
+    writeFileSync(join(root, 'notes/b.md'), '# Addition\n')
     await sleep(500)
 
     expect(db.open).toBe(false)
@@ -287,7 +287,7 @@ describe('SessionManager shutdown (item 79)', () => {
         denials: [],
         text: null
       })
-      session.emit('assistant_text', { text: '遅れて届いた' })
+      session.emit('assistant_text', { text: 'Arrived late' })
       session.handlers.onExit({ code: 0, signal: null, sawResult: true, requested: false })
     }).not.toThrow()
     // (3) A new approval request after shutdown is refused without querying the DB, and is not queued in the inbox.

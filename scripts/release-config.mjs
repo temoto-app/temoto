@@ -31,6 +31,7 @@
  *   downloads in a browser and drags into Applications; release.mjs applies signing, notarization and stapling to the DMG too).
  */
 import { execFileSync } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
@@ -273,23 +274,23 @@ export const NOTARY_CREDENTIALS_DEFAULT = '.config/aios/notary.json'
  * @returns {{ ok: true, auth: NotaryAuth } | { ok: false, reason: string }}
  */
 export function parseNotaryCredentials(text, mode) {
-  if ((mode & 0o077) !== 0) return { ok: false, reason: `他の利用者から読める (mode ${(mode & 0o777).toString(8)})。chmod 600 にする` }
+  if ((mode & 0o077) !== 0) return { ok: false, reason: `readable by other users (mode ${(mode & 0o777).toString(8)}). Make it chmod 600` }
   /** @type {unknown} */
   let data
   try {
     data = JSON.parse(text)
   } catch {
-    return { ok: false, reason: 'JSON として読めない' }
+    return { ok: false, reason: 'not readable as JSON' }
   }
-  if (data === null || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: 'JSON のオブジェクトでない' }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: 'not a JSON object' }
   const o = /** @type {Record<string, unknown>} */ (data)
   const str = (/** @type {string} */ k) => (typeof o[k] === 'string' ? /** @type {string} */ (o[k]).trim() : '')
   if (str('key') !== '' || str('keyId') !== '') {
-    if (str('key') === '' || str('keyId') === '') return { ok: false, reason: 'API キーの形には key と keyId の両方が要る' }
+    if (str('key') === '' || str('keyId') === '') return { ok: false, reason: 'the API key form needs both key and keyId' }
     return { ok: true, auth: { kind: 'apiKey', key: str('key'), keyId: str('keyId'), issuer: str('issuer') || null } }
   }
   if (str('appleId') === '' || str('teamId') === '' || str('password') === '') {
-    return { ok: false, reason: 'appleId・teamId・password (または key・keyId) が揃っていない' }
+    return { ok: false, reason: 'appleId, teamId and password (or key and keyId) are not all present' }
   }
   return { ok: true, auth: { kind: 'password', appleId: str('appleId'), teamId: str('teamId'), password: str('password') } }
 }
@@ -310,9 +311,9 @@ export function notaryAuthArgs(auth) {
  * @param {NotaryAuth} auth
  */
 export function describeNotaryAuth(auth) {
-  if (auth.kind === 'profile') return `notarytool のプロファイル "${auth.profile}" (キーチェーン。画面ロック中は読めない)`
-  if (auth.kind === 'password') return `認証情報のファイル (Apple ID + App 用パスワード、Team ID ${auth.teamId})`
-  return `認証情報のファイル (App Store Connect API キー ${auth.keyId})`
+  if (auth.kind === 'profile') return `notarytool profile "${auth.profile}" (keychain; unreadable while the screen is locked)`
+  if (auth.kind === 'password') return `credentials file (Apple ID + app-specific password, Team ID ${auth.teamId})`
+  return `credentials file (App Store Connect API key ${auth.keyId})`
 }
 
 /**
@@ -322,7 +323,123 @@ export function describeNotaryAuth(auth) {
  */
 export function teamIdProblem(sign) {
   if (!sign.developerId || sign.teamId !== null) return null
-  return `Developer ID の名前から Team ID が取れない: ${sign.label}`
+  return `Cannot get the Team ID from the Developer ID name: ${sign.label}`
+}
+
+// ---- Expiry of the signing certificate (TODO 1201) -------------------------------------------------------------------
+
+/** A Developer ID certificate that expires within this many days gets a warning. */
+export const CERT_WARN_DAYS = 90
+const DAY_MS = 86_400_000
+const CERT_RENEW_HINT = 'To recreate it, see "What the owner does by hand" in docs/notes/app-shell.md (step 1).'
+
+/**
+ * Judges a certificate's expiry (pure; `today` is passed in so tests do not depend on the clock).
+ * Whole days are counted down (`daysLeft` = floor of the remaining time), and `daysLeft <= warnDays` warns: exactly 90 days left warns, 91 does not.
+ * @param {{ notAfter: Date | null, today: Date, warnDays?: number }} input
+ * @returns {{ level: 'ok' | 'warn' | 'expired' | 'unknown', daysLeft: number | null, notAfter: string | null, message: string }}
+ */
+export function certificateExpiryStatus({ notAfter, today, warnDays = CERT_WARN_DAYS }) {
+  if (!(notAfter instanceof Date) || Number.isNaN(notAfter.getTime())) {
+    return { level: 'unknown', daysLeft: null, notAfter: null, message: 'The expiry date of the signing certificate could not be read.' }
+  }
+  const day = notAfter.toISOString().slice(0, 10)
+  const remaining = notAfter.getTime() - today.getTime()
+  if (remaining <= 0) {
+    const ago = Math.floor(-remaining / DAY_MS)
+    return {
+      level: 'expired',
+      daysLeft: -ago,
+      notAfter: day,
+      message: `The signing certificate expired on ${day} (${ago} day(s) ago), so new builds cannot be signed or notarized with it. ${CERT_RENEW_HINT}`,
+    }
+  }
+  const daysLeft = Math.floor(remaining / DAY_MS)
+  if (daysLeft <= warnDays) {
+    return {
+      level: 'warn',
+      daysLeft,
+      notAfter: day,
+      message: `The signing certificate expires on ${day} (${daysLeft} day(s) left; this warns within ${warnDays} days). ${CERT_RENEW_HINT}`,
+    }
+  }
+  return { level: 'ok', daysLeft, notAfter: day, message: `The signing certificate is valid until ${day} (${daysLeft} day(s) left).` }
+}
+
+/**
+ * Parses the output of `security find-certificate -a -Z -p`: `SHA-1 hash: <40 hex>` lines, each followed by its PEM block (pure).
+ * @param {string} output
+ * @returns {Array<{ hash: string, pem: string }>}
+ */
+export function parseCertificateList(output) {
+  /** @type {Array<{ hash: string, pem: string }>} */
+  const out = []
+  const re = /SHA-1 hash:\s*([0-9A-Fa-f]{40})[\s\S]*?(-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----)/g
+  for (const m of output.matchAll(re)) out.push({ hash: m[1].toUpperCase(), pem: m[2] })
+  return out
+}
+
+/** Reads the notAfter of a PEM certificate (`node:crypto`, so no openssl is needed). Returns null when it cannot be parsed. @param {string} pem */
+export function pemNotAfter(pem) {
+  try {
+    const date = new Date(new X509Certificate(pem).validTo)
+    return Number.isNaN(date.getTime()) ? null : date
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Picks the certificate the signing actually uses (pure). `identity` is what codesign is given: a SHA-1 (what `resolveSignIdentity` returns when it
+ * picks from the keychain) selects exactly that certificate, so two same-named entries on the keychain are told apart. A name selects by the
+ * subject's CN; if several share it, the one that lasts longest is taken (codesign only considers valid ones).
+ * @param {Array<{ hash: string, pem: string, notAfter: Date | null, subject: string }>} certs
+ * @param {string} identity
+ */
+export function pickSigningCertificate(certs, identity) {
+  const wanted = identity.trim()
+  if (/^[0-9A-Fa-f]{40}$/.test(wanted)) return certs.find((c) => c.hash === wanted.toUpperCase()) ?? null
+  const named = certs.filter((c) => c.subject.split('\n').some((line) => line.trim() === `CN=${wanted}`))
+  if (named.length === 0) return null
+  const time = (/** @type {{ notAfter: Date | null }} */ c) => c.notAfter?.getTime() ?? -Infinity
+  return [...named].sort((a, b) => time(b) - time(a))[0]
+}
+
+/**
+ * Checks the expiry of the certificate that signs the release build. A certificate that is not a Developer ID (ad-hoc, `aios dev`), one that
+ * cannot be found and a failed read all give `unknown` with a one-line note (release is not stopped). The reader is injected so tests never
+ * touch the keychain.
+ * @param {{
+ *   sign: { identity: string, developerId: boolean, adhoc: boolean },
+ *   today: Date,
+ *   readCertificates: () => string | null,
+ * }} input `readCertificates` returns the output of `security find-certificate -a -Z -p -c "Developer ID Application"` (null on failure).
+ * @returns {{ level: 'ok' | 'warn' | 'expired' | 'unknown', daysLeft: number | null, notAfter: string | null, message: string }}
+ */
+export function checkSigningCertificate({ sign, today, readCertificates }) {
+  const unknown = (/** @type {string} */ message) => ({ level: /** @type {const} */ ('unknown'), daysLeft: null, notAfter: null, message })
+  if (sign.adhoc) return unknown('Signing certificate expiry: not checked (ad-hoc signing has no certificate).')
+  if (!sign.developerId) return unknown('Signing certificate expiry: not checked (the signing identity is not a Developer ID certificate).')
+  let output
+  try {
+    output = readCertificates()
+  } catch {
+    output = null
+  }
+  if (output === null) return unknown('Signing certificate expiry: not checked (the keychain could not be read).')
+  const certs = parseCertificateList(output).map((c) => {
+    let subject = ''
+    try {
+      subject = new X509Certificate(c.pem).subject
+    } catch {
+      /* An unparsable PEM is left with an empty subject and no expiry */
+    }
+    return { ...c, notAfter: pemNotAfter(c.pem), subject }
+  })
+  const chosen = pickSigningCertificate(certs, sign.identity)
+  if (chosen === null) return unknown('Signing certificate expiry: not checked (the certificate was not found in the keychain output).')
+  const status = certificateExpiryStatus({ notAfter: chosen.notAfter, today })
+  return status.level === 'unknown' ? unknown(`Signing certificate expiry: ${status.message}`) : status
 }
 
 /**
@@ -341,10 +458,10 @@ export function releaseSigningMode({ sign, env }) {
   const skipped = []
   let notarize = false
   if (!sign.developerId) {
-    skipped.push(`公証: 飛ばす (署名が Developer ID でない: ${sign.label})`)
-    if (!hardened) skipped.push('Hardened Runtime: 付けない (Developer ID でない。試すなら AIOS_HARDENED_RUNTIME=1)')
+    skipped.push(`Notarization: skipped (the signature is not Developer ID: ${sign.label})`)
+    if (!hardened) skipped.push('Hardened Runtime: off (not Developer ID; to try it, set AIOS_HARDENED_RUNTIME=1)')
   } else if (env.AIOS_NOTARIZE === '0') {
-    skipped.push('公証: 飛ばす (AIOS_NOTARIZE=0)')
+    skipped.push('Notarization: skipped (AIOS_NOTARIZE=0)')
   } else {
     notarize = true
   }
@@ -518,15 +635,15 @@ export function collectPluginFiles(dir) {
     for (const name of readdirSync(join(dir, rel))) {
       const path = rel === '' ? name : `${rel}/${name}`
       const stat = lstatSync(join(dir, path))
-      if (stat.isSymbolicLink()) throw new Error(`${path}: 拡張機能の中に symlink がある`)
+      if (stat.isSymbolicLink()) throw new Error(`${path}: there is a symlink inside the extension`)
       if (stat.isDirectory()) walk(path)
       else if (stat.isFile()) out.push({ path, data: readFileSync(join(dir, path)) })
-      else throw new Error(`${path}: 普通のファイルでない`)
+      else throw new Error(`${path}: not a regular file`)
     }
   }
   walk('')
   out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  if (!out.some((file) => file.path === 'manifest.json')) throw new Error(`${dir}: manifest.json が無い`)
+  if (!out.some((file) => file.path === 'manifest.json')) throw new Error(`${dir}: manifest.json is missing`)
   return out
 }
 
@@ -553,17 +670,17 @@ export function pluginVersionTable({ version, manifests, assets }) {
   const entries = []
   for (const manifest of manifests) {
     const { id, version: pluginVersion } = manifest
-    if (typeof id !== 'string' || id === '') throw new Error('manifest.id が無い')
-    if (typeof pluginVersion !== 'string' || pluginVersion === '') throw new Error(`${id}: manifest.version が無い`)
-    if (entries.some(([seen]) => seen === id)) throw new Error(`${id}: 同じ id の拡張機能が 2 つある`)
+    if (typeof id !== 'string' || id === '') throw new Error('manifest.id is missing')
+    if (typeof pluginVersion !== 'string' || pluginVersion === '') throw new Error(`${id}: manifest.version is missing`)
+    if (entries.some(([seen]) => seen === id)) throw new Error(`${id}: two extensions have the same id`)
     if (assets === undefined) {
       entries.push([id, { version: pluginVersion }])
       continue
     }
     const asset = assets[id]
-    if (asset === undefined) throw new Error(`${id}: 資産が無い`)
-    if (asset.asset !== pluginAssetName(id, pluginVersion)) throw new Error(`${id}: 資産の名前が ${pluginAssetName(id, pluginVersion)} でない`)
-    if (!/^[0-9a-f]{64}$/.test(asset.sha256)) throw new Error(`${id}: SHA-256 の形が違う`)
+    if (asset === undefined) throw new Error(`${id}: the asset is missing`)
+    if (asset.asset !== pluginAssetName(id, pluginVersion)) throw new Error(`${id}: the asset name is not ${pluginAssetName(id, pluginVersion)}`)
+    if (!/^[0-9a-f]{64}$/.test(asset.sha256)) throw new Error(`${id}: the SHA-256 format is wrong`)
     entries.push([id, { version: pluginVersion, asset: asset.asset, sha256: asset.sha256 }])
   }
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -665,6 +782,6 @@ export function ghReleaseCommand({ version, commit, repo = RELEASE_REPO, pluginA
     notesFile !== null
       ? `--notes-file ${notesFile}`
       : `--notes "Install and update: see the README (curl -fsSLO https://github.com/${repo}/releases/latest/download/${INSTALL_SCRIPT} && bash ${INSTALL_SCRIPT})"`,
-    ...(names === null ? ['dist/<npm run release の資産>'] : names.map((name) => `dist/${name}`)),
+    ...(names === null ? ['dist/<assets of npm run release>'] : names.map((name) => `dist/${name}`)),
   ].join(' \\\n  ')
 }

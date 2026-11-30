@@ -188,19 +188,19 @@ async function firstRun(): Promise<{ threadId: string; userEventId: string }> {
   const manager = build(adapter)
   await manager.start()
   const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
-  await manager.send(thread.id, { text: 'push まで進めて' })
+  await manager.send(thread.id, { text: 'go on until the push' })
   const session = adapter.sessions.at(-1)!
   session.emit({ kind: 'session_started', payload: { backendSessionId: 'backend-1', model: 'model-a' } })
-  session.emit({ kind: 'user_replay', payload: { messageId: 'msg-1', text: 'push まで進めて' } })
+  session.emit({ kind: 'user_replay', payload: { messageId: 'msg-1', text: 'go on until the push' } })
   session.emit({ kind: 'result', payload: RESULT })
   await settle()
   // Queues a reservation during a response, and then ends as it is.
-  await manager.send(thread.id, { text: '次の発言' })
-  const queued = await manager.send(thread.id, { text: '予約した発言' })
+  await manager.send(thread.id, { text: 'Next remark' })
+  const queued = await manager.send(thread.id, { text: 'Reserved remark' })
   expect(queued.kind).toBe('queued')
   await manager.stop()
   const events = (await build(new FakeAdapter()).timeline(thread.id)).events
-  const user = events.find((e) => e.kind === 'user_text' && e.payload.text === 'push まで進めて')
+  const user = events.find((e) => e.kind === 'user_text' && e.payload.text === 'go on until the push')
   if (user === undefined) throw new Error('user_text not recorded')
   return { threadId: thread.id, userEventId: user.id }
 }
@@ -246,10 +246,10 @@ describe('agentDisabled (AIOS_DISABLE_AGENT=1, item 186)', () => {
     const manager = build(adapter, { agentDisabled: true })
     await manager.start()
     const before = (await manager.timeline(threadId)).events.length
-    await expect(manager.send(threadId, { text: 'push まで進めて' })).rejects.toThrow(
+    await expect(manager.send(threadId, { text: 'go on until the push' })).rejects.toThrow(
       'aios-reason:agent-disabled'
     )
-    await expect(manager.sendInterrupt(threadId, { text: 'push まで進めて' })).rejects.toThrow(
+    await expect(manager.sendInterrupt(threadId, { text: 'go on until the push' })).rejects.toThrow(
       'aios-reason:agent-disabled'
     )
     await settle()

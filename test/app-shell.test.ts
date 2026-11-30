@@ -242,7 +242,7 @@ describe('Developer ID identity (TODO 951)', () => {
     const noTeam = '  1) DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD "Developer ID Application: Someone"\n'
     const sign = resolveSignIdentity({ env: undefined, findIdentityOutput: noTeam, preferDeveloperId: true })
     expect(sign).toMatchObject({ developerId: true, teamId: null })
-    expect(teamIdProblem(sign)).toContain('Team ID が取れない')
+    expect(teamIdProblem(sign)).toContain('Cannot get the Team ID')
     expect(teamIdProblem(sign)).toContain('Developer ID Application: Someone')
     const ok = resolveSignIdentity({ env: undefined, findIdentityOutput: both, preferDeveloperId: true })
     expect(teamIdProblem(ok)).toBeNull()

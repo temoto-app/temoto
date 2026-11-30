@@ -149,7 +149,7 @@ function build(extra: Partial<SessionManagerDeps> = {}): SessionManager {
     defaultReferenceDirs: () => [],
     isReferenceable: () => true,
     assertAllowed: (uri: string) => {
-      if (uri.includes('excluded')) throw new Error('除外対象です')
+      if (uri.includes('excluded')) throw new Error('Excluded target')
       return decodeURIComponent(uri.replace('file://', ''))
     }
   } as unknown as FsAccess
@@ -242,29 +242,29 @@ describe('Plan mode toggle (item 112)', () => {
     const thread = await manager.createThread({})
     manager.setPlanMode(thread.id, true)
     expect(planOf(thread.id)).toBe(true)
-    await manager.send(thread.id, { text: '計画して' })
+    await manager.send(thread.id, { text: 'Plan it' })
     expect(adapter.spawn.mock.calls[0]?.[0].planMode).toBe(true)
   })
 
   it('a running process is aligned by a control request just before the next send, without waking again', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, '一つ目')
+    const session = await turn(thread.id, 'First')
     expect(adapter.spawn.mock.calls[0]?.[0].planMode).toBeUndefined()
     manager.setPlanMode(thread.id, true)
     // The toggle alone sends nothing to the process (so as not to switch during a response).
     expect(session.planSwitches).toEqual([])
-    await manager.send(thread.id, { text: '二つ目' })
+    await manager.send(thread.id, { text: 'Second' })
     expect(session.planSwitches).toEqual([true])
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
-    expect(session.sent.map((i) => i.text)).toEqual(['一つ目', '二つ目'])
+    expect(session.sent.map((i) => i.text)).toEqual(['First', 'Second'])
   })
 
   it('if it cannot be aligned by a control request it stops and wakes again (passes it again as a startup flag)', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, '一つ目')
+    const session = await turn(thread.id, 'First')
     session.planResult = false
     manager.setPlanMode(thread.id, true)
-    await manager.send(thread.id, { text: '二つ目' })
+    await manager.send(thread.id, { text: 'Second' })
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
     expect(adapter.spawn.mock.calls[1]?.[0].planMode).toBe(true)
     expect(session.alive).toBe(false)
@@ -279,10 +279,10 @@ describe('Plan mode toggle (item 112)', () => {
     expect(backends[0]?.planMode).toBeUndefined()
   })
 
-  it('a plan is queued even with the default allow-all, and 「この計画で進める」 turns both the toggle and the process record back OFF', async () => {
+  it('a plan is queued even with the default allow-all, and "Proceed with this plan" turns both the toggle and the process record back OFF', async () => {
     const thread = await manager.createThread({})
     manager.setPlanMode(thread.id, true)
-    await manager.send(thread.id, { text: '計画して' })
+    await manager.send(thread.id, { text: 'Plan it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = exitPlan(session.sessionId, '# Plan\n\n1. a')
@@ -294,24 +294,24 @@ describe('Plan mode toggle (item 112)', () => {
     expect(planOf(thread.id)).toBe(false)
     // The CLI exits Plan by itself (spike 22), so the next send does not send an OFF control request.
     session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
-    await manager.send(thread.id, { text: '次' })
+    await manager.send(thread.id, { text: 'Next' })
     expect(session.planSwitches).toEqual([])
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
   })
 
-  it('「直して」 returns the message as is, and the toggle stays ON', async () => {
+  it('"Revise" returns the message as is, and the toggle stays ON', async () => {
     const thread = await manager.createThread({})
     manager.setPlanMode(thread.id, true)
-    await manager.send(thread.id, { text: '計画して' })
+    await manager.send(thread.id, { text: 'Plan it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = exitPlan(session.sessionId, '# Plan')
     await vi.waitFor(() => expect(manager.listApprovals()).toHaveLength(1))
     manager.decideApproval(manager.listApprovals()[0]?.id ?? '', {
       kind: 'deny',
-      message: '先にバックアップを取る手順を足して'
+      message: 'Add a backup step first'
     })
-    await expect(approval).resolves.toMatchObject({ allowed: false, message: '先にバックアップを取る手順を足して' })
+    await expect(approval).resolves.toMatchObject({ allowed: false, message: 'Add a backup step first' })
     expect(planOf(thread.id)).toBe(true)
   })
 
@@ -322,7 +322,7 @@ describe('Plan mode toggle (item 112)', () => {
     async function pendingPlan(): Promise<{ threadId: string; sessionId: string; approval: ReturnType<typeof exitPlan> }> {
       const thread = await manager.createThread({})
       manager.setPlanMode(thread.id, true)
-      await manager.send(thread.id, { text: '計画して' })
+      await manager.send(thread.id, { text: 'Plan it' })
       const session = adapter.sessions.at(-1)
       if (session === undefined) throw new Error('no session')
       const approval = exitPlan(session.sessionId, '# Plan\n\n1. a')
@@ -373,7 +373,7 @@ describe('Plan mode toggle (item 112)', () => {
       // Takes "let everything through" off the default, so that ordinary requests are held.
       manager.setApprovalPolicy({ autoAllowAll: false, autoAllowTools: [] })
       const thread = await manager.createThread({})
-      await manager.send(thread.id, { text: 'ls して' })
+      await manager.send(thread.id, { text: 'run ls' })
       const session = adapter.sessions.at(-1)
       if (session === undefined) throw new Error('no session')
       const approval = manager.handleGatewayRequest({
@@ -396,8 +396,8 @@ describe('Plan mode toggle (item 112)', () => {
 
   it('a plan the AI issued on its own with the toggle OFF is not queued and passes by default, and touches neither toggle nor process (item 167)', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, '一つ目')
-    await manager.send(thread.id, { text: '二つ目' })
+    const session = await turn(thread.id, 'First')
+    await manager.send(thread.id, { text: 'Second' })
     await expect(exitPlan(session.sessionId, '# Plan\n\n1. a')).resolves.toMatchObject({ allowed: true })
     expect(manager.listApprovals()).toHaveLength(0)
     expect(planOf(thread.id)).toBe(false)
@@ -407,7 +407,7 @@ describe('Plan mode toggle (item 112)', () => {
 
   it('even a plan with the toggle OFF is queued on a strict-mode thread (item 167)', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '計画して' })
+    await manager.send(thread.id, { text: 'Plan it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = exitPlan(session.sessionId, '# Plan')
@@ -421,9 +421,9 @@ describe('Plan mode toggle (item 112)', () => {
   it('returning to OFF sends a control request on the next send', async () => {
     const thread = await manager.createThread({})
     manager.setPlanMode(thread.id, true)
-    const session = await turn(thread.id, '一つ目')
+    const session = await turn(thread.id, 'First')
     manager.setPlanMode(thread.id, false)
-    await manager.send(thread.id, { text: '二つ目' })
+    await manager.send(thread.id, { text: 'Second' })
     expect(session.planSwitches).toEqual([false])
   })
 })
@@ -434,7 +434,7 @@ describe('approval frame diff (item 97)', () => {
     input: Record<string, unknown>
   ): Promise<{ id: string; diffable: boolean | undefined }> {
     const thread = await manager.createThread({ approvalStrict: true, cwdUri: `file://${dir}` })
-    await manager.send(thread.id, { text: '書いて' })
+    await manager.send(thread.id, { text: 'Write it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     void manager.handleGatewayRequest({ sessionId: session.sessionId, kind: 'approve', payload: { toolName, toolUseId: 'w', input } })
@@ -492,7 +492,7 @@ describe('refusal text and timeline summary (items 182 / 183 / 196, wave 14 bund
 
   async function pendingBash(): Promise<{ threadId: string; approval: Promise<unknown>; id: string; sessionId: string }> {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '走らせて' })
+    await manager.send(thread.id, { text: 'Run it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = manager.handleGatewayRequest({
@@ -504,7 +504,7 @@ describe('refusal text and timeline summary (items 182 / 183 / 196, wave 14 bund
     return { threadId: thread.id, approval, id: manager.listApprovals()[0]?.id ?? '', sessionId: session.sessionId }
   }
 
-  it("refusing without writing anything returns compat's 「止まって待て」 text and marks the timeline not to keep the text", async () => {
+  it("refusing without writing anything returns compat's 'stop and wait' text and marks the timeline not to keep the text", async () => {
     adapter.replies = true
     const { threadId, approval, id } = await pendingBash()
     manager.decideApproval(id, { kind: 'deny' })
@@ -517,15 +517,15 @@ describe('refusal text and timeline summary (items 182 / 183 / 196, wave 14 bund
     })
   })
 
-  it('refusing with a written reason wraps it in a 「代わりにこうして」 text. The timeline has only the text that was written', async () => {
+  it('refusing with a written reason wraps it in a "do this instead" text. The timeline has only the text that was written', async () => {
     adapter.replies = true
     const { threadId, approval, id } = await pendingBash()
-    manager.decideApproval(id, { kind: 'deny', message: 'ls -la にして' })
+    manager.decideApproval(id, { kind: 'deny', message: 'make it ls -la' })
     const result = (await approval) as { message: string }
     expect(result.message).toMatch(/^The user doesn't want to proceed with this tool use\./)
-    expect(result.message.endsWith('the user said:\nls -la にして')).toBe(true)
+    expect(result.message.endsWith('the user said:\nmake it ls -la')).toBe(true)
     expect((await lastDecided(threadId))['outcome']).toMatchObject({
-      message: 'ls -la にして',
+      message: 'make it ls -la',
       reply: 'feedback'
     })
   })
@@ -611,7 +611,7 @@ describe('refusal text and timeline summary (items 182 / 183 / 196, wave 14 bund
   it('the row of a plan-presentation approval empties the summary and keeps only the line count (observation of item 196)', async () => {
     const thread = await manager.createThread({})
     manager.setPlanMode(thread.id, true)
-    await manager.send(thread.id, { text: '計画して' })
+    await manager.send(thread.id, { text: 'Plan it' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = exitPlan(session.sessionId, '# Plan\n\n1. a\n2. b')
@@ -625,7 +625,7 @@ describe('refusal text and timeline summary (items 182 / 183 / 196, wave 14 bund
 describe('hosts not asked about (TODO 1029): manager allow-host', () => {
   async function strictSession(): Promise<string> {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '箱を見て' })
+    await manager.send(thread.id, { text: 'Look at the box' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     return session.sessionId
@@ -637,7 +637,7 @@ describe('hosts not asked about (TODO 1029): manager allow-host', () => {
       payload: { toolName: 'Bash', toolUseId: `tu-${Math.random()}`, input: { command } }
     })
 
-  it('「このホストは今後聞かない」 adds the host, also resolves pending requests for the same host, and from then on does not ask even in strict mode', async () => {
+  it('"Never ask again for this host" adds the host, also resolves pending requests for the same host, and from then on does not ask even in strict mode', async () => {
     const sessionId = await strictSession()
     const first = bashRequest(sessionId, 'ssh kzm@winbox hostname')
     const second = bashRequest(sessionId, 'scp a.txt kzm@winbox:/tmp/')

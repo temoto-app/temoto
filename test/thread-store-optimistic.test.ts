@@ -89,10 +89,10 @@ async function load(threads: readonly ThreadSummary[], send: (...args: unknown[]
 describe('optimisticText (TODO 943)', () => {
   it('shows it only for a text-only send to a conversation that is not responding, and not otherwise', async () => {
     const { optimisticText } = await import('../src/renderer/src/threadStore.js')
-    const base = { text: 'こんにちは', shell: false, attachments: 0, selection: false, state: 'idle', reservations: 0 }
-    expect(optimisticText(base)).toBe('こんにちは')
-    expect(optimisticText({ ...base, state: 'starting' })).toBe('こんにちは')
-    expect(optimisticText({ ...base, state: undefined })).toBe('こんにちは')
+    const base = { text: 'Hello', shell: false, attachments: 0, selection: false, state: 'idle', reservations: 0 }
+    expect(optimisticText(base)).toBe('Hello')
+    expect(optimisticText({ ...base, state: 'starting' })).toBe('Hello')
+    expect(optimisticText({ ...base, state: undefined })).toBe('Hello')
     expect(optimisticText({ ...base, state: 'running' })).toBeNull()
     expect(optimisticText({ ...base, state: 'awaiting-approval' })).toBeNull()
     expect(optimisticText({ ...base, reservations: 1 })).toBeNull()
@@ -111,16 +111,16 @@ describe('threadStore.send — provisional message (TODO 943)', () => {
   it('the provisional row appears in the same update as the press, and is removed in the update when user_text arrives', async () => {
     const pending = deferred<{ kind: 'sent' }>()
     const { useThreads } = await load([summary('t1')], () => pending.promise)
-    useThreads.setState({ drafts: { t1: '最初の質問' } })
+    useThreads.setState({ drafts: { t1: 'First question' } })
 
     const sending = useThreads.getState().send('t1', undefined)
     const state = useThreads.getState()
     expect(state.drafts['t1']).toBe('')
-    expect(state.pendingSends['t1']?.text).toBe('最初の質問')
+    expect(state.pendingSends['t1']?.text).toBe('First question')
 
     // Even if the real one arrives before the send round trip finishes, it is still removed.
     useThreads.setState({ loaded: new Set(['t1']), events: { t1: [] } })
-    emit({ events: [userText('t1', '最初の質問')], at: 0 })
+    emit({ events: [userText('t1', 'First question')], at: 0 })
     expect(useThreads.getState().pendingSends['t1']).toBeUndefined()
     expect(useThreads.getState().events['t1']?.some((e) => e.kind === 'user_text')).toBe(true)
 
@@ -131,19 +131,19 @@ describe('threadStore.send — provisional message (TODO 943)', () => {
 
   it('even if sent returns first, keeps it until user_text arrives', async () => {
     const { useThreads } = await load([summary('t1')], async () => ({ kind: 'sent' }))
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'Question' } })
     await useThreads.getState().send('t1', undefined)
-    expect(useThreads.getState().pendingSends['t1']?.text).toBe('質問')
+    expect(useThreads.getState().pendingSends['t1']?.text).toBe('Question')
     // A `user_text` of another thread does not remove it.
-    emit({ events: [userText('t2', '別')], at: 0 })
-    expect(useThreads.getState().pendingSends['t1']?.text).toBe('質問')
-    emit({ events: [userText('t1', '質問')], at: 0 })
+    emit({ events: [userText('t2', 'Other')], at: 0 })
+    expect(useThreads.getState().pendingSends['t1']?.text).toBe('Question')
+    emit({ events: [userText('t1', 'Question')], at: 0 })
     expect(useThreads.getState().pendingSends['t1']).toBeUndefined()
   })
 
   it('removes it once queued as a reservation (shown by a chip)', async () => {
     const { useThreads } = await load([summary('t1')], async () => ({ kind: 'queued', reservationId: 'r1' }))
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'Question' } })
     await useThreads.getState().send('t1', undefined)
     expect(useThreads.getState().pendingSends['t1']).toBeUndefined()
   })
@@ -152,16 +152,16 @@ describe('threadStore.send — provisional message (TODO 943)', () => {
     const { useThreads } = await load([summary('t1')], async () => {
       throw new Error('agent-not-logged-in')
     })
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'Question' } })
     await useThreads.getState().send('t1', undefined)
     expect(useThreads.getState().pendingSends['t1']).toBeUndefined()
-    expect(useThreads.getState().drafts['t1']).toBe('質問')
+    expect(useThreads.getState().drafts['t1']).toBe('Question')
   })
 
   it('not shown for a send to a conversation that is responding (it becomes a reservation)', async () => {
     const pending = deferred<unknown>()
     const { useThreads } = await load([summary('t1', 'running')], () => pending.promise)
-    useThreads.setState({ drafts: { t1: '次の質問' } })
+    useThreads.setState({ drafts: { t1: 'Next question' } })
     const sending = useThreads.getState().send('t1', undefined)
     expect(useThreads.getState().pendingSends['t1']).toBeUndefined()
     pending.resolve({ kind: 'queued', reservationId: 'r1' })
@@ -172,7 +172,7 @@ describe('threadStore.send — provisional message (TODO 943)', () => {
     vi.useFakeTimers()
     try {
       const { useThreads } = await load([summary('t1')], async () => ({ kind: 'sent' }))
-      useThreads.setState({ drafts: { t1: '質問' } })
+      useThreads.setState({ drafts: { t1: 'Question' } })
       await useThreads.getState().send('t1', undefined)
       expect(useThreads.getState().pendingSends['t1']).toBeDefined()
       vi.advanceTimersByTime(15_000)

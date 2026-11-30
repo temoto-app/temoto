@@ -299,7 +299,7 @@ describe('useNavHistory + NavButtons', () => {
     vi.restoreAllMocks()
   })
 
-  it('both are disabled at first; changing the thread enables 「戻る」, pressing it returns to the original thread and enables 「進む」', async () => {
+  it('both are disabled at first; changing the thread enables Back, pressing it returns to the original thread and enables Forward', async () => {
     expect(backButton()?.disabled).toBe(true)
     expect(forwardButton()?.disabled).toBe(true)
     now += 5000

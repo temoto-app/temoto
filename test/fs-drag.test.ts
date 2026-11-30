@@ -98,7 +98,7 @@ describe('startFilesDrag', () => {
         kindOf: () => false,
         icon: () => ({ isEmpty: () => false }) as never,
         startDrag: () => {
-          throw new Error('窓が閉じた')
+          throw new Error('window closed')
         }
       })
     ).not.toThrow()
@@ -112,10 +112,10 @@ describe('startFilesDrag', () => {
         kindOf: () => false,
         icon: () => ({ isEmpty: () => false }) as never,
         startDrag: () => {
-          throw new Error('窓が閉じた')
+          throw new Error('window closed')
         }
       })
-    ).toThrow('窓が閉じた')
+    ).toThrow('window closed')
   })
 
   it('the default icon is a correctly formed non-empty PNG (16x16; Electron throws on an empty one)', async () => {

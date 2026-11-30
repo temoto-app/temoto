@@ -67,9 +67,9 @@ afterEach(() => {
 
 describe('VoiceTranscriber (item 226)', () => {
   it('passes the language and a temp file to the helper, returns the transcript, and deletes the temp file', async () => {
-    const transcriber = build(fakeRun(() => ({ stdout: '{"text":" 明日の会議は午後3時からです。 ","ms":300}\n' })))
+    const transcriber = build(fakeRun(() => ({ stdout: '{"text":" The meeting is at 3 pm tomorrow. ","ms":300}\n' })))
     const result = await transcriber.transcribe(tone(1))
-    expect(result).toEqual({ ok: true, text: '明日の会議は午後3時からです。', silent: false })
+    expect(result).toEqual({ ok: true, text: 'The meeting is at 3 pm tomorrow.', silent: false })
     expect(calls).toHaveLength(1)
     expect(calls[0]?.file).toBe('/fake/speech-helper')
     expect(calls[0]?.args[0]).toBe('ja-JP')
@@ -127,7 +127,7 @@ describe('VoiceTranscriber (item 226)', () => {
   })
 
   it('silence does not call the helper; gives an empty transcript and silent', async () => {
-    const transcriber = build(fakeRun(() => ({ stdout: '{"text":"ん"}' })))
+    const transcriber = build(fakeRun(() => ({ stdout: '{"text":"uh"}' })))
     expect(await transcriber.transcribe(tone(2, 0))).toEqual({ ok: true, text: '', silent: true })
     expect(calls).toHaveLength(0)
   })
@@ -160,12 +160,12 @@ describe('VoiceTranscriber (item 226)', () => {
       lines.push(String(chunk))
       return true
     })
-    const transcriber = build(fakeRun(() => ({ stdout: '{"text":"秘密の合言葉は青いりんご"}' })))
+    const transcriber = build(fakeRun(() => ({ stdout: '{"text":"blue apples!"}' })))
     await transcriber.transcribe(tone(1))
     const joined = lines.join('')
     expect(joined).toContain('voice.transcribed')
     expect(joined).toContain('"chars":12')
-    expect(joined).not.toContain('秘密の合言葉')
+    expect(joined).not.toContain('blue apples')
   })
 
   it('asVoiceBytes', () => {

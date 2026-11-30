@@ -142,4 +142,34 @@ describe('aios.html Preview find box in the viewer entry (TODO 1354 review Y)', 
     expect(doc.querySelector('mark[data-aios-find-current]')?.textContent).toBe('apple')
     expect(doc.querySelector('mark[data-aios-find-current]')?.id).toBe('aios-find-2')
   })
+
+  it('keeps the focus in the find input when the file changes on disk with the box open, so Esc closes it (TODO 1356 item 1)', async () => {
+    // Chromium fires blur on the focused input while `render()` empties the root and the input is still connected (measured in Electron 44);
+    // jsdom fires nothing on removal, so the root's `textContent` setter does what Chromium does.
+    const setter = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!
+    Object.defineProperty(root, 'textContent', {
+      configurable: true,
+      get: () => setter.get!.call(root),
+      set: (value: string) => {
+        const active = document.activeElement
+        if (active instanceof HTMLElement && root.contains(active)) {
+          active.dispatchEvent(new FocusEvent('blur'))
+          active.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+        }
+        setter.set!.call(root, value)
+      }
+    })
+    text('file:///w/a.html', '<p>apple 1</p><p>apple 2</p>')
+    fire({ key: 'f', metaKey: true })
+    typeQuery('apple')
+    frame()!.dispatchEvent(new Event('load'))
+    const input = root.querySelector<HTMLInputElement>('.doc-find-input')!
+    expect(document.activeElement).toBe(input)
+    text('file:///w/a.html', '<p>apple 1</p><p>apple 2</p><p>apple 3</p>', 2)
+    await Promise.resolve()
+    expect(root.querySelector('.doc-find-input')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(root.querySelector('.doc-find')).toBeNull()
+  })
 })

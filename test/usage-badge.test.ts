@@ -89,7 +89,7 @@ describe('rendering: the BottomBar badge and popover, and the settings section (
     expect(container.querySelectorAll<HTMLElement>('.usage-badge-bar-fill')[0]?.style.width).toBe('92%')
   })
 
-  it('a window past resetsAt shows the badge as `5h —` and the popover as 「—」/「Reset」, and does not show the stale percentage (small observation of TODO 333-1)', async () => {
+  it('a window past resetsAt shows the badge as `5h —` and the popover as "—"/"Reset", and does not show the stale percentage (small observation of TODO 333-1)', async () => {
     ;(window as unknown as { aios: { usage: { get: () => Promise<UsageSnapshot> } } }).aios.usage.get = async () => ({
       ...snapshot,
       fiveHour: { utilization: 0.3, resetsAt: nowSec - 20 * 3600 }

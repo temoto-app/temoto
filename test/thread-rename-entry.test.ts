@@ -13,7 +13,7 @@ import type { ThreadSummary } from '../src/shared/thread.js'
 const summary = {
   thread: {
     id: 't1',
-    title: 'タイトル',
+    title: 'Title',
     cwdName: 'aios',
     cwdUri: 'file:///Users/me/git/aios',
     forkedFrom: null,
@@ -71,7 +71,7 @@ describe('entrance for renaming a thread (TODO 821)', () => {
     })
     const input = host.querySelector<HTMLInputElement>('input.thread-rename')
     expect(input).not.toBeNull()
-    expect(input?.value).toBe('タイトル')
+    expect(input?.value).toBe('Title')
   })
 
   it('F2 renames the selected row when the list has focus, and does not steal it inside the input', async () => {
@@ -99,7 +99,7 @@ describe('entrance for renaming a thread (TODO 821)', () => {
     // Older rows are folded under 'show more', so both are set to the current time.
     const now = Date.now()
     const fresh = { ...summary, thread: { ...summary.thread, updatedAt: now, lastEventAt: now } } as ThreadSummary
-    const other = { ...fresh, thread: { ...fresh.thread, id: 't2', title: '別' } } as ThreadSummary
+    const other = { ...fresh, thread: { ...fresh.thread, id: 't2', title: 'Other' } } as ThreadSummary
     useThreads.setState({ threadOrder: ['t1', 't2'], threadsById: { t1: fresh, t2: other } } as never)
     const { ThreadList } = await import('../src/renderer/src/components/ThreadList.js')
     act(() => root.render(createElement(ThreadList)))
@@ -111,7 +111,7 @@ describe('entrance for renaming a thread (TODO 821)', () => {
     act(() => useThreads.setState({ activeThreadId: 't2' } as never))
     expect(host.querySelectorAll('.thread-row')).toHaveLength(2)
     // B (t2) must not open on its own (whether A's field remains is not a concern).
-    expect([...host.querySelectorAll<HTMLInputElement>('input.thread-rename')].map((el) => el.value)).not.toContain('別')
+    expect([...host.querySelectorAll<HTMLInputElement>('input.thread-rename')].map((el) => el.value)).not.toContain('Other')
   })
 
   it('F2 outside the list is not picked up', async () => {

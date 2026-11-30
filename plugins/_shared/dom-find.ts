@@ -74,8 +74,12 @@ export function createDomFind(options: DomFindOptions): DomFind {
   let query = ''
   let hits: FindEngine | null = null
   let hitsBody: HTMLElement | null = null
-  // Whether the input field had focus. So refresh can restore focus lost when the box was detached by a redraw (a blur after detaching is not counted).
+  // Whether the input field had focus. So refresh can restore focus lost when the box was detached by a redraw (a blur caused by the
+  // detaching is not counted; see the blur listener).
   let focused = false
+  // The input lost the focus while the box was detached, so it cannot yet be told whether that was the redraw or the person: `refresh`
+  // decides from where the focus is by then (TODO 1356 review).
+  let undecided = false
   let timer: ReturnType<typeof setTimeout> | null = null
 
   const bar = doc.createElement('div')
@@ -166,10 +170,31 @@ export function createDomFind(options: DomFindOptions): DomFind {
 
   input.addEventListener('focus', () => {
     focused = true
+    undecided = false
   })
+  // Decided after the current task, not in the blur itself (TODO 1356 item 1): Chromium fires blur while a focused element is being
+  // removed and it is still connected, so a redraw (`root.textContent = ''`) looked like the person leaving the input, `refresh` did
+  // not restore the focus, and the next Esc went nowhere. By the time this runs, a redraw that calls `refresh` in the same task has put
+  // the box back and refocused the input (the flag stays). If the box is still detached, `refresh` comes in a later task and the person
+  // may have moved the focus meanwhile, so it is left `undecided` for `refresh` (review). Any other blur is the person going elsewhere.
   input.addEventListener('blur', () => {
-    if (bar.isConnected) focused = false
+    queueMicrotask(() => {
+      // Closed (Esc, `close()`): the box is gone on purpose and nothing is to be restored.
+      if (!opened) return
+      if (!bar.isConnected) {
+        focused = false
+        undecided = true
+        return
+      }
+      focused = doc.hasFocus() && doc.activeElement === input
+      undecided = false
+    })
   })
+  /** No element holds the focus in this frame (a removed input leaves it on the body), so giving it back takes it from no one. */
+  const focusIsNowhere = (): boolean => {
+    const active = doc.activeElement
+    return doc.hasFocus() && (active === null || active === doc.body || active === doc.documentElement)
+  }
   input.addEventListener('input', () => {
     query = input.value
     if (timer !== null) clearTimeout(timer)
@@ -199,6 +224,8 @@ export function createDomFind(options: DomFindOptions): DomFind {
     close() {
       if (!opened) return
       opened = false
+      focused = false
+      undecided = false
       if (timer !== null) clearTimeout(timer)
       timer = null
       hits?.apply(null) // remove the highlight
@@ -215,7 +242,9 @@ export function createDomFind(options: DomFindOptions): DomFind {
       labels()
       host.prepend(bar)
       run(true)
-      if (focused && doc.activeElement !== input) input.focus({ preventScroll: true })
+      const restore = focused || (undecided && focusIsNowhere())
+      undecided = false
+      if (restore && doc.activeElement !== input) input.focus({ preventScroll: true })
     },
     handleKey(event) {
       if (!isFindKey(event)) return false

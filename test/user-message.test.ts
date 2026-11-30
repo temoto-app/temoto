@@ -33,27 +33,27 @@ function render(text: string): HTMLElement {
 
 describe('UserMessage (TODO 352)', () => {
   it('a single newline stays as is (does not collapse into a space as a soft break)', () => {
-    const el = render('1 行目\n2 行目')
-    expect(el.textContent).toBe('1 行目\n2 行目')
+    const el = render('line 1\nline 2')
+    expect(el.textContent).toBe('line 1\nline 2')
     // Neither a Markdown paragraph (<p>) nor <br>: the string itself
     expect(el.querySelector('p, br')).toBeNull()
   })
 
   it('`*` and `#` do not become emphasis or headings and stay visible as is', () => {
-    const el = render('# 見出しではない\n*強調でもない* と **太字でもない**\n- 箇条書きでもない')
-    expect(el.textContent).toBe('# 見出しではない\n*強調でもない* と **太字でもない**\n- 箇条書きでもない')
+    const el = render('# Not a heading\n*Not emphasis* and **not bold**\n- Not a list')
+    expect(el.textContent).toBe('# Not a heading\n*Not emphasis* and **not bold**\n- Not a list')
     expect(el.querySelector('h1, em, strong, ul, li')).toBeNull()
   })
 
   it('a URL is not made a link and HTML is not interpreted', () => {
-    const el = render('https://example.com を見て <b>x</b>')
+    const el = render('https://example.com see <b>x</b>')
     expect(el.querySelector('a, b')).toBeNull()
-    expect(el.textContent).toBe('https://example.com を見て <b>x</b>')
+    expect(el.textContent).toBe('https://example.com see <b>x</b>')
   })
 
   it('the attachment mark and the @path line stay one per line like other lines', () => {
-    const el = render('(添付: shot.png) @src/a.ts\nこれを見て')
-    expect(el.textContent).toBe('(添付: shot.png) @src/a.ts\nこれを見て')
+    const el = render('(Attached: shot.png) @src/a.ts\nLook at this')
+    expect(el.textContent).toBe('(Attached: shot.png) @src/a.ts\nLook at this')
   })
 
   it('consecutive whitespace and blank lines are as typed', () => {
@@ -101,7 +101,7 @@ describe('thumbnails of sent images (TODO 550)', () => {
     await act(async () =>
       root.render(
         createElement(UserMessage, {
-          text: '(添付: x)\n見て',
+          text: '(Attached: x)\nLook',
           attachments: [
             { name: 'Pasted image 1.png', thumbnail },
             { name: 'a.png', uri: 'file:///Users/tester/a.png' },
@@ -133,7 +133,7 @@ describe('thumbnails of sent images (TODO 550)', () => {
       await act(async () =>
         root.render(
           createElement(UserMessage, {
-            text: '見て',
+            text: 'Look',
             attachments: [
               { name: 'Pasted.png', thumbnail },
               { name: 'a.png', uri: 'file:///Users/tester/a.png' },
@@ -156,7 +156,7 @@ describe('thumbnails of sent images (TODO 550)', () => {
   })
 
   it('does not show the row of the lineup when there is no attachment', () => {
-    render('ただの発言')
+    render('Just a message')
     expect(host.querySelector('.user-attachments')).toBeNull()
   })
 })

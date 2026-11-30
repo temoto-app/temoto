@@ -109,7 +109,7 @@ describe('TODO 921: a file that could not be read becomes failed and is retried 
     const dir = join(root, 'locked')
     mkdirSync(dir, { recursive: true })
     const path = join(dir, 'secret.md')
-    writeFileSync(path, '# 見出し\n\n一時的に読めない本文 transientword\n')
+    writeFileSync(path, '# Heading\n\nbody that cannot be read yet transientword\n')
     const stats = statSync(path)
     const parent = store.ensureDirectory(dir, 1)
     const input: FsEntryInput = {

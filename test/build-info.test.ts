@@ -38,7 +38,7 @@ describe('format', () => {
     expect(shortCommit('unknown')).toBe('unknown')
   })
 
-  it("BottomBar's short form is 「版 · commit · Mon D, h:mm AM/PM」 (TODO 457, fixed to the English-language format), and * on the commit when dirty", () => {
+  it("BottomBar's short form is version · commit · Mon D, h:mm AM/PM (TODO 457, fixed to the English-language format), and * on the commit when dirty", () => {
     expect(formatShortDate(BUILD.date)).toBe('Oct 2, 3:34 PM')
     expect(formatBuildBadge(BUILD)).toBe('0.17.0 · 179996e · Oct 2, 3:34 PM')
     expect(formatBuildBadge({ ...BUILD, dirty: true })).toBe('0.17.0 · 179996e* · Oct 2, 3:34 PM')
@@ -181,7 +181,7 @@ describe('readBuildStamp (once at build time)', () => {
   it("TODO 1190: the distributed version does not embed the build source's commit and the date is the build time", () => {
     const now = new Date('2026-11-08T01:02:03.000Z')
     const runner: GitRunner = () => {
-      throw new Error('release では git を呼ばない')
+      throw new Error('git is not called in release')
     }
     const stamp = readBuildStamp('/nowhere', { version: '1', release: true, now, git: runner })
     expect(stamp).toEqual({ version: '1', commit: 'unknown', dirty: false, date: now.toISOString() })

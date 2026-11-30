@@ -33,6 +33,7 @@ import {
   INSTALL_SCRIPT,
   developerIdRequirement,
   describeNotaryAuth,
+  checkSigningCertificate,
   NOTARY_CREDENTIALS_DEFAULT,
   parseNotaryCredentials,
   ghReleaseCommand,
@@ -67,7 +68,7 @@ const version = pkg.version
 const args = new Set(process.argv.slice(2))
 for (const arg of args) {
   if (!['--skip-build', '--allow-dirty', '--dry-run'].includes(arg)) {
-    console.error(`release: 知らないオプション: ${arg}`)
+    console.error(`release: unknown option: ${arg}`)
     process.exit(2)
   }
 }
@@ -79,8 +80,8 @@ const die = (line) => {
 }
 const run = (cmd, argv, options = {}) => execFileSync(cmd, argv, { cwd: root, encoding: 'utf8', ...options })
 
-if (process.platform !== 'darwin') die('macOS 専用。')
-if (process.arch !== 'arm64') die('Apple Silicon (arm64) の Mac で作る (配るのは arm64 だけ)。')
+if (process.platform !== 'darwin') die('macOS only.')
+if (process.arch !== 'arm64') die('Build on an Apple Silicon (arm64) Mac (only arm64 is distributed).')
 
 // --- 0. Signing name and stage (TODO 951) ----------------------------------------------------------
 // The keychain is only read, with `security find-identity` (nothing is written and no dialog is shown). Even when AIOS_SIGN_IDENTITY is given,
@@ -94,9 +95,28 @@ const sign = resolveSignIdentity({
 const teamProblem = teamIdProblem(sign)
 if (teamProblem !== null) die(teamProblem)
 const mode = releaseSigningMode({ sign, env: process.env })
-if (sign.warning) console.warn(`release: 警告: ${sign.warning}`)
-say(`署名: ${sign.label}${sign.developerId ? ` (Developer ID、Team ID ${sign.teamId ?? '?'})` : ''}`)
-say(`Hardened Runtime: ${mode.hardened ? `付ける (${ENTITLEMENTS.app} / ${ENTITLEMENTS.helper})` : '付けない'}`)
+if (sign.warning) console.warn(`release: warning: ${sign.warning}`)
+say(`Signing identity: ${sign.label}${sign.developerId ? ` (Developer ID, Team ID ${sign.teamId ?? '?'})` : ''}`)
+// TODO 1201: expiry of the Developer ID certificate that will sign (a read of the certificates only; the warning also shows with --dry-run).
+// A certificate that cannot be read or is not a Developer ID is a one-line note and does not stop the release; an expired one stops it.
+const certCheck = checkSigningCertificate({
+  sign,
+  today: new Date(),
+  readCertificates: () => {
+    try {
+      return execFileSync('security', ['find-certificate', '-a', '-Z', '-p', '-c', 'Developer ID Application'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch {
+      return null
+    }
+  },
+})
+if (certCheck.level === 'expired') die(certCheck.message)
+else if (certCheck.level === 'warn') console.warn(`release: warning: ${certCheck.message}`)
+else say(certCheck.message)
+say(`Hardened Runtime: ${mode.hardened ? `on (${ENTITLEMENTS.app} / ${ENTITLEMENTS.helper})` : 'off'}`)
 // The credentials file wins over the keychain profile (the profile cannot be read while the screen is locked, so an unattended run fails with 69).
 const credentialsEnv = (process.env.AIOS_NOTARY_CREDENTIALS ?? '').trim()
 const credentialsPath = credentialsEnv || join(homedir(), NOTARY_CREDENTIALS_DEFAULT)
@@ -105,21 +125,21 @@ let notaryAuth = { kind: 'profile', profile: mode.profile }
 if (mode.notarize) {
   if (existsSync(credentialsPath)) {
     const parsed = parseNotaryCredentials(readFileSync(credentialsPath, 'utf8'), statSync(credentialsPath).mode)
-    if (!parsed.ok) die(`公証の認証情報のファイルが使えない: ${credentialsPath}: ${parsed.reason}`)
+    if (!parsed.ok) die(`the notarization credentials file is unusable: ${credentialsPath}: ${parsed.reason}`)
     notaryAuth = parsed.auth
   } else if (credentialsEnv !== '') {
-    die(`AIOS_NOTARY_CREDENTIALS のファイルが無い: ${credentialsPath}`)
+    die(`the AIOS_NOTARY_CREDENTIALS file does not exist: ${credentialsPath}`)
   }
 }
-say(`公証: ${mode.notarize ? `する (${describeNotaryAuth(notaryAuth)})` : 'しない'}`)
+say(`Notarization: ${mode.notarize ? `yes (${describeNotaryAuth(notaryAuth)})` : 'no'}`)
 for (const line of mode.skipped) say(line)
-if (sign.adhoc) console.warn('release: 警告: ad-hoc の版は自動更新 (src/main/update/stage.ts) が受けない (受けるのは Developer ID と aios dev)')
+if (sign.adhoc) console.warn('release: warning: auto-update (src/main/update/stage.ts) rejects an ad-hoc build (it accepts Developer ID and aios dev)')
 const hardened = mode.hardened
   ? { app: join(root, ENTITLEMENTS.app), helper: join(root, ENTITLEMENTS.helper), timestamp: mode.timestamp }
   : null
-for (const file of hardened ? [hardened.app, hardened.helper] : []) if (!existsSync(file)) die(`entitlements が無い: ${file}`)
+for (const file of hardened ? [hardened.app, hardened.helper] : []) if (!existsSync(file)) die(`entitlements file not found: ${file}`)
 if (args.has('--dry-run')) {
-  say('--dry-run: ここで止める (ビルド・署名・公証はしない)')
+  say('--dry-run: stopping here (no build, signing or notarization)')
   process.exit(0)
 }
 if (mode.notarize) {
@@ -129,30 +149,30 @@ if (mode.notarize) {
   if (probe.status !== 0) {
     die(
       notaryAuth.kind === 'profile'
-        ? `notarytool のプロファイル "${mode.profile}" が使えない (終了コード ${probe.status})。画面ロック中・スリープ中はキーチェーンが読めない。` +
-            `無人で回すなら ${credentialsPath} に認証情報を置く (chmod 600)。プロファイルを作るなら xcrun notarytool store-credentials ${mode.profile} ` +
-            '(docs/notes/app-shell.md の「オーナーが手でやること」)。公証せずに作るなら AIOS_NOTARIZE=0'
-        : `公証の認証情報で Apple に届かない (終了コード ${probe.status})。${credentialsPath} の中身 (App 用パスワード / API キー) を見直す`,
+        ? `notarytool profile "${mode.profile}" is unusable (exit code ${probe.status}). The keychain cannot be read while the screen is locked or the Mac is asleep.` +
+            `To run unattended, put the credentials in ${credentialsPath} (chmod 600). To create the profile, run xcrun notarytool store-credentials ${mode.profile} ` +
+            '(see "What the owner does by hand" in docs/notes/app-shell.md). To build without notarizing, set AIOS_NOTARIZE=0'
+        : `cannot reach Apple with the notarization credentials (exit code ${probe.status}). Check the contents of ${credentialsPath} (app-specific password / API key)`,
     )
   }
-  say(`公証の認証は使える: ${describeNotaryAuth(notaryAuth)}`)
+  say(`Notarization credentials are usable: ${describeNotaryAuth(notaryAuth)}`)
 }
 
 // --- 1. Working tree ---------------------------------------------------------------------------
 const commit = run('git', ['rev-parse', 'HEAD']).trim()
 const dirty = run('git', ['status', '--porcelain', '--untracked-files=no']).trim() !== ''
 if (dirty && !args.has('--allow-dirty')) {
-  die('未 commit の変更がある。commit してから作る (版の札 __AIOS_BUILD__ が dirty になるため。試すだけなら --allow-dirty)')
+  die('There are uncommitted changes. Commit before building (the __AIOS_BUILD__ version stamp would be dirty; use --allow-dirty just to try it)')
 }
-say(`版 ${version} / commit ${commit.slice(0, 12)}${dirty ? ' (dirty)' : ''}`)
+say(`version ${version} / commit ${commit.slice(0, 12)}${dirty ? ' (dirty)' : ''}`)
 
 // --- 2. Build ---------------------------------------------------------------------------
 if (args.has('--skip-build')) {
-  say('npm run build は飛ばす (--skip-build)')
+  say('skipping npm run build (--skip-build)')
 } else {
   // TODO 1203: build from an empty state (no old plugins or helpers from out/ remain. out/check/ remains).
   const removed = clean(root)
-  say(`out/ と dist/ を空にした (${removed.length} 件、out/check/ は残す)`)
+  say(`emptied out/ and dist/ (${removed.length} item(s); out/check/ is kept)`)
   say('npm run build')
   // TODO 1190: the mark of the distributed version does not embed the commit of the build source (with AIOS_RELEASE=1 the commit is unknown, and the date is the build time)
   execFileSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit', env: { ...process.env, AIOS_RELEASE: '1' } })
@@ -160,7 +180,7 @@ if (args.has('--skip-build')) {
   writeFileSync(join(root, 'out', '.release-head'), `${commit}\n`)
 }
 const mainBundle = join(root, 'out', 'main', 'index.js')
-if (!existsSync(mainBundle)) die(`ビルド成果物が無い: ${mainBundle}`)
+if (!existsSync(mainBundle)) die(`build output not found: ${mainBundle}`)
 for (const helper of [
   'speech-helper/speech-helper',
   'pdf-helper/pdf-helper',
@@ -168,16 +188,16 @@ for (const helper of [
   'input-source-helper/input-source-helper'
 ]) {
   // If swiftc is missing, the helpers are not made, with a warning (build:speech / build:input-source). The distributed version must not lack them.
-  if (!existsSync(join(root, 'out', helper))) die(`ヘルパーが無い: out/${helper} (Command Line Tools の swiftc が要る)`)
+  if (!existsSync(join(root, 'out', helper))) die(`helper not found: out/${helper} (swiftc from the Command Line Tools is required)`)
 }
-if (!existsSync(join(root, 'out', 'plugins'))) die('out/plugins が無い (npm run build:plugins)')
+if (!existsSync(join(root, 'out', 'plugins'))) die('out/plugins not found (npm run build:plugins)')
 
 // --skip-build accepts only a previous release build made from the current HEAD (so that the out/ of an old commit is not packed; review Y-4).
 if (args.has('--skip-build')) {
   const headFile = join(root, 'out', '.release-head')
   const built = existsSync(headFile) ? readFileSync(headFile, 'utf8').trim() : ''
   if (built !== commit) {
-    die(`out/ は今の HEAD から作った release ビルドでない (out/.release-head: ${built.slice(0, 12) || '無し'} / HEAD: ${commit.slice(0, 12)})。--skip-build を外して作り直す`)
+    die(`out/ is not a release build made from the current HEAD (out/.release-head: ${built.slice(0, 12) || 'none'} / HEAD: ${commit.slice(0, 12)}). Rebuild without --skip-build`)
   }
 }
 
@@ -189,7 +209,7 @@ for (const name of ['index.js', ...readdirSync(join(root, 'out', 'main', 'chunks
   for (const m of text.matchAll(/"?commit"?:\s*"([0-9a-f]{40,64}|unknown)"/g)) stampedCommits.add(m[1])
 }
 if (stampedCommits.size !== 1 || !stampedCommits.has('unknown')) {
-  die(`out/main の版の札が配る版の形でない (commit: ${[...stampedCommits].map((c) => c.slice(0, 12)).join(', ') || '無し'})。AIOS_RELEASE=1 npm run build し直す (ビルド元 の commit を札に入れない)`)
+  die(`the version stamp in out/main is not in the distributed form (commit: ${[...stampedCommits].map((c) => c.slice(0, 12)).join(', ') || 'none'}). Rebuild with AIOS_RELEASE=1 npm run build (so the source commit is not put in the stamp)`)
 }
 
 // --- 3. electron-builder -----------------------------------------------------------------
@@ -205,11 +225,11 @@ async function afterPack(context) {
   // TODO 499: restores the Helpers to `Electron Helper*.app` (before signing). If they are left renamed, Electron treats the app as packaged and drops
   // NODE_OPTIONS, and plugin-host's Node permission model is silently lost.
   const restored = restoreElectronHelpers(app, context.packager.appInfo.productFilename)
-  say(`Helper を既定の名前に戻した: ${restored.length} 件 (${restored.map((s) => s.toApp).join(', ')})`)
-  say(`署名する: ${app}`)
+  say(`restored Helper apps to their default names: ${restored.length} (${restored.map((s) => s.toApp).join(', ')})`)
+  say(`Signing: ${app}`)
   // TODO 1254: the main binary of the distributed version has the productName's name (`Contents/MacOS/Temoto`), not the shell's default (`aios`).
   const plan = signApp(app, sign.identity, { hardened, bundleId: RELEASE_BUNDLE_ID, mainExecutable: `Contents/MacOS/${context.packager.appInfo.productFilename}` })
-  say(`署名した: ${plan.length} 件${hardened ? ' (Hardened Runtime + entitlements)' : ''}`)
+  say(`Signed: ${plan.length} item(s)${hardened ? ' (Hardened Runtime + entitlements)' : ''}`)
   if (mode.notarize) notarize(app)
 }
 
@@ -222,20 +242,20 @@ function notarize(app) {
   try {
     const commands = notarizeCommands({ app, zip: join(work, 'aios-notarize.zip'), profile: mode.profile, auth: notaryAuth })
     run(...commands.zip)
-    say('公証に出す (notarytool submit --wait。数分かかる)')
+    say('submitting for notarization (notarytool submit --wait; takes a few minutes)')
     const submit = spawnSync(...commands.submit, { encoding: 'utf8' })
     const result = parseNotarySubmit(submit.stdout ?? '')
-    say(`公証: id ${result.id ?? '?'} / status ${result.status ?? '?'}`)
+    say(`Notarization: id ${result.id ?? '?'} / status ${result.status ?? '?'}`)
     if (submit.status !== 0 || result.status !== 'Accepted') {
       if (result.id !== null) {
         const log = spawnSync(...commands.log(result.id), { encoding: 'utf8' })
         console.error(log.stdout)
       }
-      die(`公証が通らなかった (status ${result.status ?? '?'}、終了コード ${submit.status})。上の notarytool log を見る`)
+      die(`notarization was not accepted (status ${result.status ?? '?'}, exit code ${submit.status}). See the notarytool log above`)
     }
     run(...commands.staple, { stdio: ['ignore', 'pipe', 'pipe'] })
     run(...commands.validate, { stdio: ['ignore', 'pipe', 'pipe'] })
-    say('公証: Accepted → stapler staple / validate が通った')
+    say('Notarization: Accepted; stapler staple / validate passed')
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -250,9 +270,9 @@ await build({
 })
 
 const zipPath = join(dist, zipName(version))
-if (!existsSync(zipPath)) die(`zip ができていない: ${zipPath}`)
+if (!existsSync(zipPath)) die(`zip was not created: ${zipPath}`)
 const dmgPath = join(dist, dmgName(version))
-if (!existsSync(dmgPath)) die(`DMG ができていない: ${dmgPath}`)
+if (!existsSync(dmgPath)) die(`DMG was not created: ${dmgPath}`)
 
 // --- 3.5 Signing, notarization and stapling of the DMG (TODO 1243 stage 1) ---------------------------------------------
 // The .app is already notarized in afterPack. The DMG itself also gets Developer ID signing, notarization and stapling (so it passes even offline, right after download).
@@ -262,22 +282,22 @@ if (sign.developerId) {
   const dmgCheck = dmgInspectCommands({ dmg: dmgPath })
   run(...dmg.sign, { stdio: ['ignore', 'pipe', 'pipe'] })
   run(...dmgCheck.verifySign, { stdio: ['ignore', 'pipe', 'pipe'] })
-  say(`DMG に署名した: ${dmgName(version)}`)
+  say(`Signed the DMG: ${dmgName(version)}`)
   if (mode.notarize) {
-    say('DMG を公証に出す (notarytool submit --wait。数分かかる)')
+    say('submitting the DMG for notarization (notarytool submit --wait; takes a few minutes)')
     const submit = spawnSync(...dmg.submit, { encoding: 'utf8' })
     const result = parseNotarySubmit(submit.stdout ?? '')
-    say(`DMG の公証: id ${result.id ?? '?'} / status ${result.status ?? '?'}`)
+    say(`DMG notarization: id ${result.id ?? '?'} / status ${result.status ?? '?'}`)
     if (submit.status !== 0 || result.status !== 'Accepted') {
       if (result.id !== null) console.error(spawnSync(...dmg.log(result.id), { encoding: 'utf8' }).stdout)
-      die(`DMG の公証が通らなかった (status ${result.status ?? '?'}、終了コード ${submit.status})。上の notarytool log を見る`)
+      die(`DMG notarization was not accepted (status ${result.status ?? '?'}, exit code ${submit.status}). See the notarytool log above`)
     }
     run(...dmg.staple, { stdio: ['ignore', 'pipe', 'pipe'] })
     run(...dmgCheck.validate, { stdio: ['ignore', 'pipe', 'pipe'] })
-    say('DMG の公証: Accepted → stapler staple / validate が通った')
+    say('DMG notarization: Accepted; stapler staple / validate passed')
   }
 } else {
-  say('DMG: 署名しない・公証しない (Developer ID でない)')
+  say('DMG: not signed or notarized (not a Developer ID build)')
 }
 
 // --- 4. Checks: expand with ditto as the users do, and look at the signature and the contents ----------------------------
@@ -289,47 +309,47 @@ let pluginAssets = []
 try {
   run('ditto', ['-x', '-k', zipPath, check])
   const app = join(check, APP_BUNDLE)
-  if (!existsSync(app)) die(`zip の中に ${APP_BUNDLE} が無い (${readdirSync(check).join(', ')})`)
+  if (!existsSync(app)) die(`${APP_BUNDLE} is not in the zip (${readdirSync(check).join(', ')})`)
   // --strict drops a "symlink that points outside the bundle". It did not pass for the shell (Resources/app → the repo), but the distributed version passes.
   run('codesign', ['--verify', '--deep', '--strict', app], { stdio: ['ignore', 'pipe', 'pipe'] })
   // codesign -d writes its result to stderr.
   const detail = parseCodesignDetail(spawnSync('codesign', ['-dv', '--verbose=2', app], { encoding: 'utf8' }).stderr)
   const identifier = detail.identifier
   const authority = detail.authorities[0] ?? (detail.adhoc ? 'ad-hoc' : '?')
-  if (identifier !== RELEASE_BUNDLE_ID) die(`署名の identifier が ${RELEASE_BUNDLE_ID} でない: ${identifier}`)
-  say(`署名: Identifier=${identifier} / Authority=${authority} / TeamIdentifier=${detail.teamId ?? 'not set'}`)
+  if (identifier !== RELEASE_BUNDLE_ID) die(`the signature identifier is not ${RELEASE_BUNDLE_ID}: ${identifier}`)
+  say(`Signature: Identifier=${identifier} / Authority=${authority} / TeamIdentifier=${detail.teamId ?? 'not set'}`)
   if (hardened) {
     // TODO 951: whether Hardened Runtime is on the main binary and on the Helpers (the condition of notarization).
     for (const rel of ['', 'Contents/Frameworks/Electron Helper.app', 'Contents/Frameworks/Electron Helper (Renderer).app']) {
       const d = parseCodesignDetail(spawnSync('codesign', ['-dv', '--verbose=2', join(app, rel)], { encoding: 'utf8' }).stderr)
-      if (!d.runtime) die(`Hardened Runtime が付いていない: ${rel || APP_BUNDLE}`)
+      if (!d.runtime) die(`Hardened Runtime is not set: ${rel || APP_BUNDLE}`)
     }
-    say('検証: 本体と Helper に Hardened Runtime (flags=runtime)')
+    say('Verified: Hardened Runtime on the app and Helpers (flags=runtime)')
   }
   if (sign.developerId) {
-    if (detail.teamId !== sign.teamId) die(`署名の Team ID が ${sign.teamId} でない: ${detail.teamId}`)
+    if (detail.teamId !== sign.teamId) die(`the signature Team ID is not ${sign.teamId}: ${detail.teamId}`)
     const req = spawnSync('codesign', ['--verify', '--strict', '-R', developerIdRequirement(sign.teamId ?? ''), app], { encoding: 'utf8' })
-    if (req.status !== 0) die(`Developer ID (Team ID ${sign.teamId}) の要件を満たさない: ${req.stderr.trim()}`)
-    say(`検証: Developer ID の要件 (Apple の CA の鎖 + Team ID ${sign.teamId}) を満たす`)
+    if (req.status !== 0) die(`does not satisfy the Developer ID requirement (Team ID ${sign.teamId}): ${req.stderr.trim()}`)
+    say(`Verified: satisfies the Developer ID requirement (Apple CA chain + Team ID ${sign.teamId})`)
   }
   if (mode.notarize) {
     // The same judgment as on the user's Mac (Gatekeeper). It also checks, on the copy expanded from the zip, that the staple is inside the zip.
-    if (!detail.stapled) die('展開した .app に公証の ticket が staple されていない')
+    if (!detail.stapled) die('the notarization ticket is not stapled to the extracted .app')
     run('xcrun', ['stapler', 'validate', app], { stdio: ['ignore', 'pipe', 'pipe'] })
     const assess = parseSpctl(spawnSync('spctl', ['-a', '-vv', '-t', 'exec', app], { encoding: 'utf8' }).stderr)
     if (!assess.accepted || assess.source !== 'Notarized Developer ID') {
-      die(`Gatekeeper が受けない (spctl: ${assess.accepted ? 'accepted' : 'rejected'} / source=${assess.source ?? '?'})`)
+      die(`Gatekeeper rejects it (spctl: ${assess.accepted ? 'accepted' : 'rejected'} / source=${assess.source ?? '?'})`)
     }
-    say('検証: stapler validate が通り、spctl -a は accepted / source=Notarized Developer ID')
+    say('Verified: stapler validate passed, spctl -a is accepted / source=Notarized Developer ID')
   }
   // TODO 499: whether the Helpers keep their default names (if they are renamed, plugin-host's permission model does not take effect).
   const frameworks = readdirSync(join(app, 'Contents', 'Frameworks'))
   const renamed = frameworks.filter((name) => / Helper.*\.app$/.test(name) && !name.startsWith(`${ELECTRON_HELPER_PREFIX} Helper`))
   if (renamed.length > 0 || !frameworks.includes(`${ELECTRON_HELPER_PREFIX} Helper.app`)) {
-    die(`Helper が既定の名前でない (${renamed.join(', ') || 'Electron Helper.app が無い'})。plugin-host の permission model が外れる (TODO 499)`)
+    die(`a Helper does not have its default name (${renamed.join(', ') || 'Electron Helper.app is missing'}). The plugin-host permission model would break (TODO 499)`)
   }
   const appDir = join(app, 'Contents', 'Resources', 'app')
-  if (!existsSync(appDir) || lstatSync(appDir).isSymbolicLink()) die('Contents/Resources/app が実ディレクトリでない')
+  if (!existsSync(appDir) || lstatSync(appDir).isSymbolicLink()) die('Contents/Resources/app is not a real directory')
   for (const rel of [
     'out/main/index.js',
     'out/main/gateway.js',
@@ -355,18 +375,18 @@ try {
     'node_modules/@parcel/watcher-darwin-arm64/watcher.node',
     'node_modules/kuromoji/dict/base.dat.gz',
   ]) {
-    if (!existsSync(join(appDir, rel))) die(`展開した .app に無い: Resources/app/${rel}`)
+    if (!existsSync(join(appDir, rel))) die(`missing from the extracted .app: Resources/app/${rel}`)
   }
-  say('検証: ditto -x -k で展開 → codesign --verify --deep --strict が通った / 中身が揃っている / Helper は既定の名前')
+  say('Verified: extracted with ditto -x -k; codesign --verify --deep --strict passed; contents are complete; Helpers have their default names')
   const pluginsDir = join(appDir, 'out', 'plugins')
   const pluginDirs = readdirSync(pluginsDir).filter((name) => existsSync(join(pluginsDir, name, 'manifest.json')))
   const manifests = pluginDirs.map((name) => JSON.parse(readFileSync(join(pluginsDir, name, 'manifest.json'), 'utf8')))
-  if (manifests.length === 0) die('展開した .app に拡張機能の manifest が無い: Resources/app/out/plugins/*/manifest.json')
+  if (manifests.length === 0) die('no extension manifest in the extracted .app: Resources/app/out/plugins/*/manifest.json')
   // TODO 1144 stage 2: the bundle zip of each extension (the contents of the .app that is distributed). The aios "update" checks the SHA-256 and expands it.
   const assets = {}
   pluginDirs.forEach((name, index) => {
     const { id, version: pluginVersion } = manifests[index]
-    if (typeof id !== 'string' || typeof pluginVersion !== 'string') die(`${name}: manifest の id / version が無い`)
+    if (typeof id !== 'string' || typeof pluginVersion !== 'string') die(`${name}: the manifest has no id / version`)
     const asset = pluginAssetName(id, pluginVersion)
     const bytes = pluginBundleZip(collectPluginFiles(join(pluginsDir, name)))
     writeFileSync(join(dist, asset), bytes)
@@ -374,8 +394,8 @@ try {
   })
   pluginTable = pluginVersionTable({ version, manifests, assets })
   pluginAssets = Object.values(pluginTable.plugins).map((entry) => entry.asset)
-  say(`拡張機能の版表: ${Object.entries(pluginTable.plugins).map(([id, e]) => `${id} ${e.version}`).join(', ')}`)
-  say(`拡張機能ごとの資産: ${pluginAssets.length} 個 (${pluginAssets.join(', ')})`)
+  say(`Extension version table: ${Object.entries(pluginTable.plugins).map(([id, e]) => `${id} ${e.version}`).join(', ')}`)
+  say(`Per-extension assets: ${pluginAssets.length} (${pluginAssets.join(', ')})`)
 } finally {
   rmSync(check, { recursive: true, force: true })
 }
@@ -396,15 +416,15 @@ try {
     run(...dmg.attach(mountpoint), { stdio: ['ignore', 'pipe', 'pipe'] })
     attached = true
     const entries = readdirSync(mountpoint).filter((name) => !name.startsWith('.'))
-    if (!entries.includes(APP_BUNDLE)) fail(`DMG の中に ${APP_BUNDLE} が無い (${entries.join(', ')})`)
+    if (!entries.includes(APP_BUNDLE)) fail(`${APP_BUNDLE} is not in the DMG (${entries.join(', ')})`)
     const link = join(mountpoint, 'Applications')
-    if (!existsSync(link) || !lstatSync(link).isSymbolicLink()) fail('DMG の中に Applications へのリンクが無い')
+    if (!existsSync(link) || !lstatSync(link).isSymbolicLink()) fail('the DMG has no link to Applications')
     const mounted = join(mountpoint, APP_BUNDLE)
     run('codesign', ['--verify', '--deep', '--strict', mounted], { stdio: ['ignore', 'pipe', 'pipe'] })
     const inside = parseCodesignDetail(spawnSync('codesign', ['-dv', '--verbose=2', mounted], { encoding: 'utf8' }).stderr)
-    if (inside.identifier !== RELEASE_BUNDLE_ID) fail(`DMG の中の署名の identifier が ${RELEASE_BUNDLE_ID} でない: ${inside.identifier}`)
-    if (mode.notarize && !inside.stapled) fail('DMG の中の .app に公証の ticket が staple されていない')
-    say(`検証: DMG の中は ${entries.join(', ')} / .app の署名が通った`)
+    if (inside.identifier !== RELEASE_BUNDLE_ID) fail(`the signature identifier inside the DMG is not ${RELEASE_BUNDLE_ID}: ${inside.identifier}`)
+    if (mode.notarize && !inside.stapled) fail('the notarization ticket is not stapled to the .app inside the DMG')
+    say(`Verified: the DMG contains ${entries.join(', ')}; the .app signature passed`)
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error)
   } finally {
@@ -416,9 +436,9 @@ try {
     run(...dmg.validate, { stdio: ['ignore', 'pipe', 'pipe'] })
     const assess = parseSpctl(spawnSync(...dmg.assess, { encoding: 'utf8' }).stderr)
     if (!assess.accepted || assess.source !== 'Notarized Developer ID') {
-      die(`Gatekeeper が DMG を受けない (spctl: ${assess.accepted ? 'accepted' : 'rejected'} / source=${assess.source ?? '?'})`)
+      die(`Gatekeeper rejects the DMG (spctl: ${assess.accepted ? 'accepted' : 'rejected'} / source=${assess.source ?? '?'})`)
     }
-    say('検証: DMG の stapler validate が通り、spctl -a -t open は accepted / source=Notarized Developer ID')
+    say('Verified: DMG stapler validate passed, spctl -a -t open is accepted / source=Notarized Developer ID')
   }
 }
 
@@ -441,20 +461,20 @@ let signed = false
 try {
   const result = signReleaseSums({ distDir: dist, writeFile: writeFileSync, root })
   signed = result.signed
-  if (result.warning !== null) say(`警告: ${result.warning}`)
+  if (result.warning !== null) say(`warning: ${result.warning}`)
 } catch (err) {
   console.error(`release: ${err.message}`)
   process.exit(1)
 }
 
 console.log('')
-say(`できた (dist/):${signed ? ' + SHA256SUMS.sig (拡張機能の署名)' : ''}`)
+say(`Done (dist/):${signed ? ' + SHA256SUMS.sig (extension signature)' : ''}`)
 for (const { name, sha256 } of sums) console.log(`  ${sha256}  ${name}`)
 console.log('')
 // TODO 1185: the Release is made in the public repo. The tag v<version> is put on the public commit and pushed beforehand (if --verify-tag is missing, it stops).
-say(`公開はオーナーが手で (このスクリプトは上げない)。タグ v${version} を ${RELEASE_REPO} に push してから:`)
+say(`Publishing is done by hand by the owner (this script does not upload). After pushing tag v${version} to ${RELEASE_REPO}:`)
 console.log('')
 console.log(ghReleaseCommand({ version, commit: null, pluginAssets, signed, notesFile: writeReleaseNotes(root, version) }))
 console.log('')
-say(`identifier: ${RELEASE_BUNDLE_ID} / 署名: ${sign.label} / Hardened Runtime: ${mode.hardened ? 'あり' : 'なし'} / 公証: ${mode.notarize ? 'Accepted + staple' : 'なし'}`)
+say(`identifier: ${RELEASE_BUNDLE_ID} / signing identity: ${sign.label} / Hardened Runtime: ${mode.hardened ? 'yes' : 'no'} / notarization: ${mode.notarize ? 'Accepted + staple' : 'no'}`)
 for (const line of mode.skipped) say(line)

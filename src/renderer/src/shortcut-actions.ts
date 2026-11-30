@@ -176,15 +176,25 @@ function applyStep(mode: SidebarMode, step: SidebarStep): void {
 
 /**
  * TODO 1199: while the conversation search (⌘K) has a term, body search (⌘⇧F) and file-name search (⌘P) are gray and disabled.
- * Their shortcuts and routes do nothing (they neither change the mode nor steal focus, owner decision 2026-11-10).
+ * TODO 1363: the shortcuts and routes no longer do nothing; they clear the term first (`releaseConversationLock`).
  */
 function searchTargetLocked(target: SearchTarget): boolean {
   return isConversationLocked(useSearch.getState()) && (target === 'files' || target === 'names')
 }
 
+/**
+ * TODO 1363 (owner decisions 2026-11-30 / 2026-12-01, overriding the "do nothing" of 1199): the one place that releases the lock. If the
+ * target field is gray, clear the conversation search term (store and the mounted field's local draft) so it can be used. Every entrance
+ * to body / file-name search (keys, "search in this folder", "search by name", the right-click on a selection) calls this, so the routes
+ * cannot drift apart.
+ */
+function releaseConversationLock(target: SearchTarget): void {
+  if (searchTargetLocked(target)) useSearch.getState().clearConversationSearch()
+}
+
 /** Open the search window and focus it (⌘P / ⌘⇧F / ⌘F / ⌘K, items 48 / 189). */
 export function openSearch(target: SearchTarget): void {
-  if (searchTargetLocked(target)) return
+  releaseConversationLock(target)
   focusTopDocument()
   const { mode, sidebarCollapsed: collapsed } = useThreads.getState()
   applyStep('search', openModeStep({ mode, collapsed }, 'search'))
@@ -197,8 +207,8 @@ export function openSearch(target: SearchTarget): void {
  * with the scope and ask for the subtree build), switch the Activity Bar to Search and focus the body-search field.
  */
 export function openSearchInFolder(uri: string): void {
-  // While gray, do not change the scope either (to avoid the scope changing unseen and the `buildScope` IPC and a re-run firing).
-  if (searchTargetLocked('files')) return
+  // Release the lock first (TODO 1363) so that the scope change and its re-run happen with the field usable.
+  releaseConversationLock('files')
   useSearch.getState().setRange(uri)
   openSearch('files')
 }
@@ -212,15 +222,9 @@ export function openSearchInFolder(uri: string): void {
  * the whole is searched (narrowing by folder is only the route from the tree).
  */
 export function searchSelection(query: string, target: SearchTarget = 'files'): void {
-  // When body / file-name search is explicitly chosen from the right-click on a selection, clear the term left in the conversation search (⌘K)
-  // and release the lock (TODO 1199) before running (owner decision 2026-11-16, dialog). Silently doing nothing
-  // looks like "it does not work". The key-only ⌘⇧F / ⌘P do nothing, per the decision of 1199 (`openSearch`).
-  // The local draft of a mounted SearchMode is emptied by the effect that received a files / names request with a seed.
-  if (searchTargetLocked(target)) {
-    const search = useSearch.getState()
-    search.setConversationDraft('')
-    search.setConversationQuery('')
-  }
+  // Clear the term left in the conversation search (⌘K) and release the lock (TODO 1199, owner decision 2026-11-16; the keys follow since
+  // TODO 1363). The local draft of a mounted SearchMode is emptied by `conversationClearSeq` and by the seed effect.
+  releaseConversationLock(target)
   focusTopDocument()
   const { mode, sidebarCollapsed: collapsed } = useThreads.getState()
   applyStep('search', openModeStep({ mode, collapsed }, 'search'))
@@ -232,7 +236,7 @@ export function searchSelection(query: string, target: SearchTarget = 'files'): 
  * The route is the same as `searchSelection` (the field is rewritten via the `seed` of `requestFocus`).
  */
 export function searchFileName(name: string): void {
-  if (searchTargetLocked('names')) return
+  releaseConversationLock('names')
   focusTopDocument()
   const { mode, sidebarCollapsed: collapsed } = useThreads.getState()
   applyStep('search', openModeStep({ mode, collapsed }, 'search'))

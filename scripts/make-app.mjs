@@ -20,7 +20,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 
 if (process.platform !== 'darwin') {
-  console.error('このスクリプトは macOS 専用。')
+  console.error('This script is macOS only.')
   process.exit(1)
 }
 
@@ -29,23 +29,23 @@ const electronApp = join(root, 'node_modules', 'electron', 'dist', 'Electron.app
 // In a fresh clone (scripts/install.sh), dist/ does not exist even after npm ci, so it is downloaded here.
 const electronInstall = join(root, 'node_modules', 'electron', 'install.js')
 if (!existsSync(electronApp) && existsSync(electronInstall)) {
-  console.log('Electron の本体が無いので落とす (node_modules/electron/install.js)')
+  console.log('Electron is missing, so downloading it (node_modules/electron/install.js)')
   execFileSync(process.execPath, [electronInstall], { cwd: root, stdio: 'inherit' })
 }
 if (!existsSync(electronApp)) {
-  console.error(`Electron が見つからない: ${electronApp}\nnpm install を先に実行する。`)
+  console.error(`Electron not found: ${electronApp}\nRun npm install first.`)
   process.exit(1)
 }
 
 const entry = join(root, 'out', 'main', 'index.js')
 if (!existsSync(entry)) {
-  console.error(`ビルド成果物が無い: ${entry}\nnpm run build を先に実行する。`)
+  console.error(`Build output not found: ${entry}\nRun npm run build first.`)
   process.exit(1)
 }
 
 const icns = join(root, 'build', 'icon.icns')
 if (!existsSync(icns)) {
-  console.error(`アイコンが無い: ${icns}\nnpm run icon を先に実行する。`)
+  console.error(`Icon not found: ${icns}\nRun npm run icon first.`)
   process.exit(1)
 }
 
@@ -62,7 +62,7 @@ if (existsSync(app)) {
     running = true
   } catch { /* pgrep returned 1: not running */ }
   if (running) {
-    console.error(`${app} が動いている。終了してからもう一度走らせる。`)
+    console.error(`${app} is running. Quit it and run this again.`)
     process.exit(1)
   }
   rmSync(app, { recursive: true, force: true })
@@ -118,13 +118,13 @@ const sign = resolveSignIdentity({
   env: process.env.AIOS_SIGN_IDENTITY,
   findIdentityOutput: process.env.AIOS_SIGN_IDENTITY ? null : readCodesigningIdentities(),
 })
-if (sign.warning) console.warn(`警告: ${sign.warning}`)
-console.log(`署名: ${sign.label}`)
+if (sign.warning) console.warn(`warning: ${sign.warning}`)
+console.log(`Signing identity: ${sign.label}`)
 try {
   signApp(app, sign.identity)
 } catch (error) {
   const detail = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr).trim() : String(error)
-  console.warn(`codesign に失敗した。起動できないか、通知が出ないかもしれない。\n${detail}`)
+  console.warn(`codesign failed. The app may not launch, or notifications may not appear.\n${detail}`)
 }
 
 // Have LaunchServices learn it again (so that the icon does not stay stale). Only for the default location.
@@ -139,10 +139,10 @@ if (outDir === defaultOutDir) {
     )
   } catch { /* It is not fatal if it is missing */ }
 } else {
-  console.log(`LaunchServices には登録しない (出力先が既定の ${defaultOutDir} でない)`)
+  console.log(`Not registering with LaunchServices (the output is not the default ${defaultOutDir})`)
 }
 
-console.log(`できた: ${app}`)
+console.log(`Done: ${app}`)
 // When launching from a terminal (a terminal made with VS Code / Electron), drop ELECTRON_RUN_AS_NODE.
 // `open` passes the caller's environment variables to the app (docs/notes/app-shell.md).
-console.log(`起動:   env -u ELECTRON_RUN_AS_NODE open -a ${app}`)
+console.log(`Launch: env -u ELECTRON_RUN_AS_NODE open -a ${app}`)

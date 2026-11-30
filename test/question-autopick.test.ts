@@ -14,7 +14,7 @@ import type { ApprovalDecision, ApprovalItem } from '../src/shared/thread.js'
 
 const decide = vi.fn<(id: string, decision: ApprovalDecision) => Promise<void>>(async () => {})
 
-const QUESTION = 'どれにする?'
+const QUESTION = 'Which one?'
 const item = (autoPick: boolean): ApprovalItem =>
   ({
     id: 'req-1',
@@ -100,7 +100,7 @@ describe('auto-pick of the recommendation in QuestionPrompt (TODO 1194)', () => 
     expect(decide).not.toHaveBeenCalled()
   })
 
-  it('stops with 「止める」', async () => {
+  it('stops with "Stop"', async () => {
     await render(true)
     act(() => host.querySelector<HTMLButtonElement>('.question-autopick button')!.click())
     tick(10)

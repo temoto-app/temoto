@@ -130,7 +130,7 @@ afterEach(() => {
 })
 
 describe('ScheduleList (reminder rows)', () => {
-  it('the bell mark (not ⏰) and the snoozed display; 「通知を試す」 is runNow of main', async () => {
+  it('the bell mark (not ⏰) and the snoozed display; "Try notification" is runNow of main', async () => {
     useSchedule.setState({
       overview: { ...overview, jobs: [reminder({ snoozedUntil: NOW + 5 * 60_000 })] }
     })

@@ -14,7 +14,7 @@ function rulesFor(selector: string): string {
   return [...css.matchAll(re)].map((m) => m[1] ?? '').join('\n')
 }
 
-describe("observation: the sidebar's 「再走査」 button does not wrap vertically", () => {
+describe("observation: the sidebar's Rescan button does not wrap vertically", () => {
   it('.status-bar button does not wrap and does not shrink', () => {
     const rules = rulesFor('.status-bar button')
     expect(rules).toContain('white-space: nowrap')

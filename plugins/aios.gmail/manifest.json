@@ -11,11 +11,6 @@
     "network": { "hosts": ["gmail.googleapis.com"] },
     "index": { "write": ["aios.gmail"] }
   },
-  "activityBar": {
-    "title": "Gmail",
-    "openUrl": "https://mail.google.com/",
-    "openWith": "external"
-  },
   "host": { "entry": "host/index.js" },
   "scheduledTasks": [{ "id": "sync", "name": "Gmail を取り込む", "defaultInterval": 15, "idle": true }],
   "triggers": [

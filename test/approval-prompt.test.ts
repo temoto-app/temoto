@@ -107,11 +107,11 @@ describe('ApprovalPrompt: permission requests (item 182)', () => {
     press(frame, '3')
     const textarea = host.querySelector('textarea')!
     expect(document.activeElement).toBe(textarea)
-    type(textarea, 'ls にして')
+    type(textarea, 'use ls')
     press(textarea, 'Enter', { isComposing: true })
     expect(decide).not.toHaveBeenCalled()
     press(textarea, 'Enter')
-    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny', message: 'ls にして' })
+    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny', message: 'use ls' })
   })
 
   it('pressing Enter with the deny field empty refuses without a message (main returns "stop and wait")', async () => {
@@ -150,11 +150,11 @@ describe('ApprovalPrompt: permission requests (item 182)', () => {
 })
 
 describe('ApprovalPrompt: plan approval (items 112 / 182 / 256)', () => {
-  const plan = { toolName: 'ExitPlanMode', plan: '# 計画\n\n1. a', summary: '' }
+  const plan = { toolName: 'ExitPlanMode', plan: '# Plan\n\n1. a', summary: '' }
 
   it('renders the plan as Markdown and 1 proceeds', async () => {
     const frame = await render(plan)
-    expect(host.querySelector('.approval-plan h1')!.textContent).toBe('計画')
+    expect(host.querySelector('.approval-plan h1')!.textContent).toBe('Plan')
     expect(host.querySelector('.approval-command')).toBeNull()
     press(frame, '1')
     expect(decide.mock.calls[0]![1]).toEqual({ kind: 'allow' })
@@ -198,9 +198,9 @@ describe('ApprovalPrompt: plan approval (items 112 / 182 / 256)', () => {
     expect(document.activeElement).toBe(textarea)
     press(textarea, 'Enter')
     expect(decide).not.toHaveBeenCalled()
-    type(textarea, 'テストを先に')
+    type(textarea, 'tests first')
     press(textarea, 'Enter')
-    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny', message: 'テストを先に' })
+    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny', message: 'tests first' })
   })
 
   it('a permission request does not become 3 choices (the allow-manual row is for plans only)', async () => {
@@ -217,7 +217,7 @@ describe('ApprovalOrComposer (one at a time, hides the Composer)', () => {
     const question = item({
       id: 'q',
       toolName: 'AskUserQuestion',
-      questions: [{ question: 'どれ?', header: '', multiSelect: false, options: [{ label: 'A', description: '' }] }]
+      questions: [{ question: 'Which?', header: '', multiSelect: false, options: [{ label: 'A', description: '' }] }]
     })
     act(() => useThreads.setState({ approvals: [question, item({ id: 'p' })] }))
     act(() => root.render(createElement(ApprovalOrComposer, { threadId: 't1' })))

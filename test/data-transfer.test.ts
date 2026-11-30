@@ -275,7 +275,7 @@ afterEach(() => {
 function seedThread(h: Harness, id = 'thread-a'): void {
   const thread = h.store.createThread({
     id,
-    title: '移行のテスト',
+    title: 'Migration test',
     cwd: '/Users/alice/git/project',
     allowedDirs: ['/Users/alice/git/project', '/opt/shared'],
     retention: 'forever',
@@ -284,7 +284,7 @@ function seedThread(h: Harness, id = 'thread-a'): void {
     thinking: 'high'
   })
   h.store.appendEvents(thread, 's-1', [
-    event(id, { kind: 'user_text', payload: { text: 'こんにちは' } }),
+    event(id, { kind: 'user_text', payload: { text: 'hello' } }),
     event(id, {
       kind: 'tool_use',
       payload: { toolUseId: 'tu-1', name: 'Read', summary: 'README.md', input: { file_path: '/x' }, truncated: false }
@@ -294,7 +294,7 @@ function seedThread(h: Harness, id = 'thread-a'): void {
       kind: 'tool_result',
       payload: { toolUseId: 'tu-1', ok: true, bytes: 12, content: 'SECRET FILE BODY' }
     } as never),
-    event(id, { kind: 'assistant_text', payload: { text: '読みました' } })
+    event(id, { kind: 'assistant_text', payload: { text: 'Read it' } })
   ])
 }
 
@@ -305,7 +305,7 @@ describe('round trip (DataTransfer)', () => {
     expect(exported).toMatchObject({ kind: 'done', fileName: 'out.aiosdata', threads: 1, events: 4 })
     const file = a.files.get('/tmp/out.aiosdata')!
     // Without the passphrase the contents cannot be read (no plaintext word appears).
-    expect(Buffer.from(file).includes(Buffer.from('移行のテスト'))).toBe(false)
+    expect(Buffer.from(file).includes(Buffer.from('Migration test'))).toBe(false)
 
     const result = await b.transfer.importFrom('/tmp/out.aiosdata', PASS)
     expect(result).toMatchObject({ kind: 'done', threads: 1, events: 4, skippedEvents: 0 })
@@ -313,7 +313,7 @@ describe('round trip (DataTransfer)', () => {
     expect(threads).toHaveLength(1)
     const thread = threads[0]!
     expect(thread.id).not.toBe('thread-a')
-    expect(thread.title).toBe('移行のテスト')
+    expect(thread.title).toBe('Migration test')
     // Paths under home are rebased to B's home. Paths outside are kept as they are.
     expect(thread.cwdUri).toBe('file:///Users/bob/git/project')
     expect(thread.allowedDirUris).toEqual(['file:///Users/bob/git/project', 'file:///opt/shared'])
@@ -325,7 +325,7 @@ describe('round trip (DataTransfer)', () => {
     const raw = b.db.prepare(`SELECT payload FROM thread_events WHERE thread_id = ?`).all(thread.id) as { payload: string }[]
     expect(raw.some((row) => row.payload.includes('SECRET FILE BODY'))).toBe(false)
     // The list preview is also rebuilt.
-    expect(b.store.listThreadRecords()[0]!.preview).toBe('読みました')
+    expect(b.store.listThreadRecords()[0]!.preview).toBe('Read it')
     // The settings are the values at the time of export.
     expect(result).toMatchObject({ settings: 2 })
     expect(b.settings.values.theme).toBe('dark')
@@ -599,7 +599,7 @@ describe('export validation', () => {
     const dirs = Array.from({ length: LIMITS.allowedDirs + 100 }, (_, i) => `/Users/alice/d${i}`)
     a.db
       .prepare(`UPDATE threads SET title = ?, model_id = '', allowed_dirs = ? WHERE id = 'thread-a'`)
-      .run('題'.repeat(LIMITS.title + 500), JSON.stringify([...dirs, 'relative/x']))
+      .run('t'.repeat(LIMITS.title + 500), JSON.stringify([...dirs, 'relative/x']))
     expect(await a.transfer.exportTo('/tmp/fix.aiosdata', PASS)).toMatchObject({
       kind: 'done',
       threads: 1,

@@ -683,7 +683,7 @@ describe('CliPluginManager', () => {
     writeManifest()
   })
 
-  it('passes the official marketplace name to the CLI and, after installing, becomes 「入っている」 by that name (TODO 1177)', async () => {
+  it('passes the official marketplace name to the CLI and, after installing, becomes "installed" (ja locale) by that name (TODO 1177)', async () => {
     const { m, calls } = manager()
     expect((await m.catalog('code review')).entries.find((entry) => entry.name === 'code-review-official')).toMatchObject({
       installName: 'code-review',
@@ -753,7 +753,7 @@ describe('CliPluginManager', () => {
     expect(calls).toEqual([])
   })
 
-  it('only the reason in dev and the fake backend; 「終わってから」 when a conversation is running', async () => {
+  it('only the reason in dev and the fake backend; the ja "after it finishes" when a conversation is running', async () => {
     const disabled = manager({ disabled: 'dev' })
     expect(await disabled.m.install('frontend-design')).toEqual({ ok: false, reason: 'disabled' })
     const result = await disabled.m.catalog('')

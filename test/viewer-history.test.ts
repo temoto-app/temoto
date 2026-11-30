@@ -339,7 +339,7 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
     vi.restoreAllMocks()
   })
 
-  it('both are disabled at first; after opening, 「戻る」 is enabled, and pressing it goes back and enables 「進む」', async () => {
+  it('both are disabled at first; after opening, "Back" is enabled, and pressing it goes back and enables "Forward"', async () => {
     expect(backButton()?.disabled).toBe(true)
     expect(forwardButton()?.disabled).toBe(true)
     await open(B)
@@ -436,7 +436,7 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
     expect(useStore.getState().viewerHistories['t1']?.entries.map((e) => e.uri)).toEqual([A, B, C, D])
   })
 
-  it('a temporary aios.diff display is not pushed; 「戻る」 while it is in front closes the diff and returns to the file behind', async () => {
+  it('a temporary aios.diff display is not pushed; "Back" while it is in front closes the diff and returns to the file behind', async () => {
     await open(B)
     await act(async () => {
       useStore.getState().openDiff({ before: { name: 'x', text: 'a' }, after: { name: 'x', text: 'b' } })

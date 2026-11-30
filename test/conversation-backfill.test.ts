@@ -74,7 +74,7 @@ function table(count: number): BackfillEvent[] {
     id: `e${i + 1}`,
     threadId: 't1',
     ts: i,
-    label: 'あなた'
+    label: 'You'
   }))
 }
 

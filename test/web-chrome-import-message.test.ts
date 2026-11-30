@@ -24,7 +24,7 @@ describe('chromeImportResultMessage', () => {
   })
 
   // The main point: the count skipped by the cap appears in the message.
-  it('what was skipped by the limit gets 「上限 N 件のため M 件は取り込めませんでした」 appended', () => {
+  it('what was skipped by the limit gets "M not imported because of the limit of N" appended', () => {
     const message = chromeImportResultMessage(t, { imported: 5, alreadyPresent: 0, skippedOverLimit: 2 })
     expect(message).toContain(
       t('web.favorites.chromeImport.skipped.other', { skipped: 2, limit: MAX_WEB_FAVORITES })

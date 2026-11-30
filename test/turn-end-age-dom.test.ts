@@ -44,7 +44,7 @@ function age(): HTMLElement {
 }
 
 describe('TurnEndAge (TODO 466)', () => {
-  it('advances from 「たった今」 to 「n 分前」 by the clock tick', () => {
+  it('advances from "Just now" to "n minutes ago" by the clock tick (ja locale)', () => {
     act(() => root.render(createElement(TurnEndAge, { endedAt: NOW - 30_000 })))
     expect(age().textContent).toBe('たった今')
     act(() => {

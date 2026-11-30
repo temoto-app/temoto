@@ -68,7 +68,8 @@ const api: AiosApi = {
     openSystemSettings: (kind) => ipcRenderer.invoke(IpcChannel.appOpenSystemSettings, kind),
     relaunch: () => ipcRenderer.invoke(IpcChannel.appRelaunch),
     windowLayout: () => ipcRenderer.invoke(IpcChannel.appWindowLayout),
-    setWindowLayout: (layout, viewerShown) => ipcRenderer.send(IpcChannel.appSetWindowLayout, layout, viewerShown),
+    setWindowLayout: (layout, viewerShown, viewerMaximized) =>
+      ipcRenderer.send(IpcChannel.appSetWindowLayout, layout, viewerShown, viewerMaximized),
     onMenuCommand: (listener) => subscribe<MenuCommand>(IpcEvent.menuCommand, listener)
   },
   fs: {
@@ -238,7 +239,7 @@ const api: AiosApi = {
     // The gateway's openFile / closeFile and the notice of a draft conflict (item 97). Delivered only when this window is the destination.
     onCommand: (listener) => subscribe<ViewerCommand>(IpcEvent.viewerRemote, listener),
     reportDraft: (uri) => ipcRenderer.invoke(IpcChannel.viewerReportDraft, uri),
-    reportStoredDrafts: (count) => ipcRenderer.invoke(IpcChannel.viewerReportStoredDrafts, count),
+    reportStoredDrafts: (uris) => ipcRenderer.invoke(IpcChannel.viewerReportStoredDrafts, [...uris]),
     // TODO 832 (1): how this window actually handled the gateway's openFile "open" command.
     replyCommand: (replyId, outcome) => ipcRenderer.invoke(IpcChannel.viewerCommandReply, replyId, outcome),
     // TODO 1061 (3): what this window's ViewerPane is currently showing in front (the "shown" state in the gateway's listOpenFiles).

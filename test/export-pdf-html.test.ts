@@ -8,22 +8,22 @@ import { collectHasMath, collectMermaidSources, exportDocumentHtml } from '../sr
 
 describe('exportDocumentHtml (TODO 818)', () => {
   const html = exportDocumentHtml({
-    title: '<題名>',
+    title: '<Title>',
     meta: 'aios · 2026/10/17',
     lang: 'ja',
     appCss: ':root { --line: x; }',
-    relabel: (text) => text.replace('(添付: a.png)', '(Attached: a.png)'),
+    relabel: (text) => text.replace('(Attachment: a.png)', '(Attached: a.png)'),
     turns: [
-      { number: 1, question: { id: 'e1', ts: 1, text: '(添付: a.png)\n<script>alert(1)</script> *強調しない*' }, answers: ['**太字**\n\n```ts\nconst a = 1\n```', '<img src=x onerror=alert(1)>'] },
-      { number: 0, question: null, answers: ['頭'] }
+      { number: 1, question: { id: 'e1', ts: 1, text: '(Attachment: a.png)\n<script>alert(1)</script> *not emphasized*' }, answers: ['**bold**\n\n```ts\nconst a = 1\n```', '<img src=x onerror=alert(1)>'] },
+      { number: 0, question: null, answers: ['head'] }
     ]
   })
 
   it("the user's own message is escaped plain text, and the answer goes through Markdown", () => {
-    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; *強調しない*')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; *not emphasized*')
     expect(html).toContain('(Attached: a.png)')
     expect(html).not.toContain('<script>')
-    expect(html).toContain('<strong>太字</strong>')
+    expect(html).toContain('<strong>bold</strong>')
     expect(html).toContain('class="code-block"')
     // Raw HTML in an answer is not drawn (markdown-it's html: false + DOMPurify).
     expect(html).not.toMatch(/<img[^>]*onerror/)
@@ -31,8 +31,8 @@ describe('exportDocumentHtml (TODO 818)', () => {
   })
 
   it("escapes the title, applies the app's CSS, stops outside loading with the CSP, and adds no theme marker (light)", () => {
-    expect(html).toContain('<h1>&lt;題名&gt;</h1>')
-    expect(html).toContain('<title>&lt;題名&gt;</title>')
+    expect(html).toContain('<h1>&lt;Title&gt;</h1>')
+    expect(html).toContain('<title>&lt;Title&gt;</title>')
     expect(html).toContain(':root { --line: x; }')
     expect(html).toContain(`content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`)
     expect(html).toContain('<html lang="ja">')
@@ -49,8 +49,8 @@ describe('HTML export of exportDocumentHtml (TODO 866)', () => {
   const turns = [
     {
       number: 1,
-      question: { id: 'e1', ts: 1, text: '図を出して' },
-      answers: ['![図](/tmp/aios-866-none.png) と ![外](https://example.com/x.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |']
+      question: { id: 'e1', ts: 1, text: 'show the figure' },
+      answers: ['![figure](/tmp/aios-866-none.png) and ![outside](https://example.com/x.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |']
     }
   ]
 
@@ -71,10 +71,10 @@ describe('HTML export of exportDocumentHtml (TODO 866)', () => {
     const { embedImages } = await import('../src/main/export/embed-images.js')
     const html = exportDocumentHtml({ title: 't', meta: '', lang: 'ja', appCss: '', turns, format: 'html' })
     expect(html).toMatch(/<img[^>]*src="https:\/\/example\.com/)
-    const out = await embedImages(html, { assertAllowed: () => undefined, baseDir: null, omittedLabel: '画像を省略しました' })
+    const out = await embedImages(html, { assertAllowed: () => undefined, baseDir: null, omittedLabel: 'Image omitted' })
     expect(out.omitted).toBe(2)
     expect(out.html).not.toMatch(/\ssrc="(?!data:)/)
-    expect(out.html).toContain('[画像を省略しました: 外]')
+    expect(out.html).toContain('[Image omitted: outside]')
   })
 })
 

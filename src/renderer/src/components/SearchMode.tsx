@@ -183,6 +183,15 @@ export function SearchMode(): React.JSX.Element {
     () => () => useSearch.getState().setConversationDraft(useSearch.getState().conversationQuery),
     []
   )
+  // TODO 1363: a key / route cleared the conversation search from outside (`clearConversationSearch`); empty the local draft too.
+  // Only a change after mount counts: a later mount starts from the committed term and must not be wiped by an earlier clear.
+  const conversationClearSeq = useSearch((state) => state.conversationClearSeq)
+  const seenClearSeq = useRef(conversationClearSeq)
+  useEffect(() => {
+    if (seenClearSeq.current === conversationClearSeq) return
+    seenClearSeq.current = conversationClearSeq
+    setConversationDraft('')
+  }, [conversationClearSeq])
   // "Continue this conversation" on a transcript hit (item 111). Shows a small window for the `uri` of the pressed row.
   const [continuing, setContinuing] = useState<string | null>(null)
   const parentRef = useRef<HTMLDivElement | null>(null)

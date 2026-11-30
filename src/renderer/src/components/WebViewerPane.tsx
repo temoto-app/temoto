@@ -35,6 +35,7 @@ import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress } from '@shared/web-tabs.js'
 import { activeTabTitle, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
+import { useViewerLayout } from '../windowLayout.js'
 import { UNTRUSTABLE_CERTIFICATE, isCertificateError, type WebCertificateStatus } from '@shared/web-certs.js'
 
 const PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
@@ -173,6 +174,13 @@ export function WebViewerPane({
   useEffect(() => {
     sync()
   }, [deferred, transient, blank, sync])
+
+  // TODO 1359: maximizing the viewer (and putting the layout back) moves the pane's left edge as well as its size. The ResizeObserver
+  // sees the size; this effect runs after the commit that changed the layout, so the page's frame follows even if only the position moved.
+  const viewerMaximized = useViewerLayout((state) => state.viewerMaximized)
+  useEffect(() => {
+    sync()
+  }, [viewerMaximized, sync])
 
   // When the URL changes, discard the half-typed URL field (TODO 522). But keep it while typing (the field has focus) -
   // so a redirect during loading or navigation inside the page does not wipe what was typed (TODO 554, same as a browser).

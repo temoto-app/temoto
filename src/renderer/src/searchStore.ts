@@ -135,6 +135,12 @@ interface SearchState {
    */
   conversationDraft: string
   setConversationDraft(draft: string): void
+  /**
+   * TODO 1363: empty the conversation search (draft and committed term) so the lock (TODO 1199) is released. `conversationClearSeq` goes up
+   * so that a mounted `SearchMode` also empties its local React draft (otherwise the field would keep showing the old term while unlocked).
+   */
+  conversationClearSeq: number
+  clearConversationSearch(): void
   /** File-name search (6.6, TODO 46). Searched by a different route (`fs.searchFiles`) from body search. */
   nameQuery: string
   fileHits: readonly SearchHit[]
@@ -466,6 +472,12 @@ export const useSearch = create<SearchState>((set, get) => ({
   },
 
   conversationDraft: '',
+  conversationClearSeq: 0,
+
+  clearConversationSearch(): void {
+    set({ conversationDraft: '', conversationClearSeq: get().conversationClearSeq + 1 })
+    get().setConversationQuery('')
+  },
 
   setConversationDraft(draft: string): void {
     if (get().conversationDraft !== draft) set({ conversationDraft: draft })

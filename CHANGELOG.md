@@ -3,6 +3,31 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.112.1] - 2026-12-01
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.112.0 as a build; there are no other user-visible changes.
+
+## [0.112.0] - 2026-12-01
+
+### Added
+
+- You can now maximize the viewer so that it fills the window, hiding the sidebar and the conversation. Use the new third button at the right end of the title bar, View > Maximize Viewer, or Shift+Cmd+M. The same button or key puts the layout back, and so does Esc while the focus is outside the viewer. The layout also comes back by itself when the AI asks a question or needs your approval.
+- When an installed update is waiting because a file in the viewer has unsaved edits, Settings > Updates now lists those files. Click a file to open it and save or discard the edit.
+
+### Changed
+
+- Cmd+P and Shift+Cmd+F now work while the conversation search (Cmd+K) holds a term. They clear that term and move to the field you asked for. Before, the keys did nothing until you emptied the conversation search yourself. "Search in this folder" and "Search by name" behave the same way.
+- In the viewer's address bar, when what you typed (words separated by a space) narrows the suggestions to a single file, that file is selected, so Enter opens it.
+- The Gmail item at the bottom of the sidebar is gone. Mail syncing and the Gmail account settings are unchanged.
+
+### Fixed
+
+- A formula inside a table that contains a vertical bar, such as `$\sum_{d|n}\mu(d)$`, was shown as raw text. It is now drawn as a formula.
+- Opening a .patch or .diff file could show every line cut off at the left edge after a slightly sideways scroll. Long lines now wrap and the view no longer scrolls sideways.
+- In the Preview of an HTML or Markdown file, the search box lost the keyboard focus when the file changed on disk, so Esc no longer closed it. The focus now stays in the search box.
+
 ## [0.111.1] - 2026-11-30
 
 ### Changed

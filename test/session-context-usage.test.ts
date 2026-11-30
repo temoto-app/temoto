@@ -137,7 +137,7 @@ function build(): SessionManager {
     defaultReferenceDirs: () => [],
     isReferenceable: () => true,
     assertAllowed: (uri: string) => {
-      if (uri.includes('excluded')) throw new Error('除外対象です')
+      if (uri.includes('excluded')) throw new Error('path is excluded')
       return decodeURIComponent(uri.replace('file://', ''))
     }
   } as unknown as FsAccess
@@ -223,7 +223,7 @@ describe('context usage breakdown (item 155)', () => {
 
   it('when running it fetches on the spot, turns memory files into URIs, and marks those that hit the choke point as not openable', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, 'こんにちは')
+    const session = await turn(thread.id, 'hello')
     const result = await manager.contextBreakdown(thread.id)
     expect(session.contextCalls).toBe(1)
     expect(result.fresh).toBe(true)
@@ -236,7 +236,7 @@ describe('context usage breakdown (item 155)', () => {
 
   it('after the process stops it returns the last record with fresh: false (the fetch time unchanged, does not wake)', async () => {
     const thread = await manager.createThread({})
-    await turn(thread.id, 'こんにちは')
+    await turn(thread.id, 'hello')
     const first = await manager.contextBreakdown(thread.id)
     await manager.stopThread(thread.id)
     const later = await manager.contextBreakdown(thread.id)
@@ -246,7 +246,7 @@ describe('context usage breakdown (item 155)', () => {
 
   it('when running but unable to fetch, returns the last record', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, 'こんにちは')
+    const session = await turn(thread.id, 'hello')
     const first = await manager.contextBreakdown(thread.id)
     session.usage = null
     await expect(manager.contextBreakdown(thread.id)).resolves.toEqual({ breakdown: first.breakdown, fresh: false })
@@ -254,7 +254,7 @@ describe('context usage breakdown (item 155)', () => {
 
   it('discards the record at a conversation boundary (/clear, compaction)', async () => {
     const thread = await manager.createThread({})
-    const session = await turn(thread.id, 'こんにちは')
+    const session = await turn(thread.id, 'hello')
     await manager.contextBreakdown(thread.id)
     session.usage = null
     session.emit({ threadId: thread.id, kind: 'conversation_reset', payload: {} })

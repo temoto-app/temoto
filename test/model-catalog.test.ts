@@ -73,7 +73,7 @@ describe('CLI 2.1.296 response (TODO 769)', () => {
     expect(learned.get('fable')?.resolved).toBe('claude-fable-5-1')
   })
 
-  it('the lower row is the 8 non-alias rows in response order; 「default」 is not shown (owner decision 2026-10-12)', () => {
+  it('the lower row is the 8 non-alias rows in response order; "default" is not shown (owner decision 2026-10-12)', () => {
     expect(catalog.pinned.map((row) => row.value)).toEqual([
       'claude-haiku-4-5-20251001',
       'claude-sonnet-5',
@@ -134,7 +134,7 @@ describe('CLI 2.1.207 response (spike 16)', () => {
     expect(catalog.pinned).toEqual([])
   })
 
-  it('unavailable_models are gray rows; the 「 (disabled)」 in the display name is dropped', () => {
+  it('unavailable_models are gray rows; the " (disabled)" in the display name is dropped', () => {
     expect(catalog.unavailable).toEqual([
       { value: 'cc-update-required-1', label: 'Fable 5.1' },
       { value: 'cc-update-required-2', label: 'Opus 5.5' }
@@ -330,7 +330,7 @@ describe('TODO 1204: update the stage label to a newer version of the same famil
       expect(split.more.some((m) => m.label === 'Fable 5.2')).toBe(false)
     })
 
-    it('a thread pinned to 5.2 via ▾ under 2.1.319 does not become 「一覧に無い」 either', () => {
+    it('a thread pinned to 5.2 via ▾ under 2.1.319 does not become the ja "not in the list" state either', () => {
       const split = splitModelChoices(models, 'claude-fable-5-2')
       expect(split.notListed).toBe(false)
       expect(split.segment.at(-1)?.sameAs).toBe('fable')

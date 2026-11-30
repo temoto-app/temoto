@@ -121,7 +121,7 @@ const shellStarted = (taskId: string): Parameters<FakeSession['emit']>[0] => ({
   payload: {
     taskId,
     toolUseId: `tu-${taskId}`,
-    description: `シェル ${taskId}`,
+    description: `shell ${taskId}`,
     subagentType: null,
     isSubagent: false,
     isBackgroundShell: true
@@ -220,7 +220,7 @@ afterEach(async () => {
 /** A thread that has been sent once (no `result` has arrived yet). */
 async function sentThread(): Promise<{ threadId: string; session: FakeSession }> {
   const thread = await manager.createThread({})
-  await manager.send(thread.id, { text: 'バックグラウンドで走らせて' })
+  await manager.send(thread.id, { text: 'run in the background' })
   const session = adapter.sessions.at(-1)
   if (session === undefined) throw new Error('no session')
   return { threadId: thread.id, session }

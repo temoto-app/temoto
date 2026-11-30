@@ -25,7 +25,7 @@ describe('compat/install-backend.sh (TODO 493 A/A\')', () => {
 })
 
 describe('scripts/install.sh (TODO 493 B/C/D)', () => {
-  it('die points to 「もう一度 scripts/install.sh」 and --check (one shared die function)', () => {
+  it('die points to the "run scripts/install.sh again" hint (Japanese text) and --check (one shared die function)', () => {
     expect(installSh).toMatch(/die\(\) \{\n\s*echo "install: \$\(pick "\$@"\)" >&2\n\s*echo "install: .*もう一度 scripts\/install\.sh.*--check.*" >&2\n\s*exit 1\n\}/)
     expect(installSh).toMatch(/die\(\) \{[^}]*run scripts\/install\.sh again[^}]*--check/)
   })
@@ -36,7 +36,7 @@ describe('scripts/install.sh (TODO 493 B/C/D)', () => {
     expect(installSh).toContain('手元の commit が分岐している?')
   })
 
-  it('the header note no longer points to a 「秘密の gist」 as the place to get it (in 492 the entry point is install-temoto.sh from Releases)', () => {
+  it('the header note no longer points to a "secret gist" (Japanese text) as the place to get it (in 492 the entry point is install-temoto.sh from Releases)', () => {
     expect(installSh).not.toContain('秘密の gist')
     expect(installSh).toContain('install-temoto.sh')
   })

@@ -159,7 +159,7 @@ describe('JobScheduler and plugin periodic tasks', () => {
     expect(store.get(job!.id)?.lastOutcome).toBeNull()
   })
 
-  it('when enabled and the time comes, it records it as "未対応" and skips (starts neither the CLI nor plugin-host; does not depend on the limit either)', async () => {
+  it('when enabled and the time comes, it records it as "unsupported" and skips (starts neither the CLI nor plugin-host; does not depend on the limit either)', async () => {
     const scheduler = make()
     scheduler.syncPluginTasks(declared([{ id: 'fetch', name: 'Fetch', defaultInterval: 30 }]))
     const id = scheduler.overview().jobs[0]!.id

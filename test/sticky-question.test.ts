@@ -52,7 +52,7 @@ function fakeHandle(stickyId: string | null, jumpToQuestion = vi.fn()): JumpNavH
 }
 
 describe('StickyQuestion (TODO 355)', () => {
-  const items = [user('q1', '1 行目\n2 行目\n\n  3 行目'), answer('a1', '長い回答'), user('q2', '次の質問')]
+  const items = [user('q1', 'Line 1\nLine 2\n\n  Line 3'), answer('a1', 'Long answer'), user('q2', 'Next question')]
 
   it('draws nothing if stickyId is null', () => {
     act(() => root.render(createElement(StickyQuestion, { handle: fakeHandle(null), items })))
@@ -63,7 +63,7 @@ describe('StickyQuestion (TODO 355)', () => {
     act(() => root.render(createElement(StickyQuestion, { handle: fakeHandle('q1'), items })))
     const buttons = host.querySelectorAll('.sticky-question')
     expect(buttons).toHaveLength(1)
-    expect(host.querySelector('.sticky-question-text')?.textContent).toBe('1 行目 2 行目 3 行目')
+    expect(host.querySelector('.sticky-question-text')?.textContent).toBe('Line 1 Line 2 Line 3')
   })
 
   it('pressing it jumps to that question', () => {
@@ -96,7 +96,7 @@ function installFakeLayout(box: () => HTMLElement | null): void {
 }
 
 describe("stickyId of useJumpNav (TODO 355, riding on JumpNav's sync)", () => {
-  const items = [user('q1', '最初の質問'), answer('a1', '回答 1'), user('q2', '二つ目の質問'), answer('a2', '回答 2')]
+  const items = [user('q1', 'First question'), answer('a1', 'Answer 1'), user('q2', 'Second question'), answer('a2', 'Answer 2')]
   // Question q1 spans 12-72, q2 spans 1400-1460. The body is 3000px.
   const layout: Record<string, [number, number]> = { q1: [12, 60], a1: [80, 1300], q2: [1400, 60], a2: [1470, 1500] }
 

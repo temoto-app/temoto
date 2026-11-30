@@ -18,12 +18,12 @@ const hrefsOf = (html: string): string[] => {
 
 describe('item 254: href produced by markdown-it', () => {
   it('`[…](memory/x.md)` becomes an <a> with a relative href', () => {
-    const html = renderMarkdown('資料: [診断](memory/project_gsc_index_diagnosis.md)').html
+    const html = renderMarkdown('Docs: [diagnosis](memory/project_gsc_index_diagnosis.md)').html
     expect(hrefsOf(html)).toEqual(['memory/project_gsc_index_diagnosis.md'])
   })
 
   it('linkify: a bare `memory/x.md` does not become a link (.md is a TLD but has no host part)', () => {
-    const html = renderMarkdown('資料: memory/project_gsc_index_diagnosis.md').html
+    const html = renderMarkdown('Docs: memory/project_gsc_index_diagnosis.md').html
     expect(hrefsOf(html)).toEqual([])
   })
 
@@ -69,7 +69,7 @@ describe('item 254: click routing (linkAction)', () => {
     expect(linkAction('mailto:a@example.com')).toBe('external')
   })
 
-  it('in-page 「#見出し」, thread:, empty and null do nothing', () => {
+  it('in-page "#heading" (Japanese anchor), thread:, empty and null do nothing', () => {
     for (const href of ['#top', 'thread://abc', 'javascript:alert(1)', '', '   ', null]) {
       expect(linkAction(href), String(href)).toBe('none')
     }
@@ -88,7 +88,7 @@ describe('TODO 1253 (d): even when the link text is a URL, a thread:// link is a
 
   it('[https://…](thread://…) does not turn the URL in the text into a separate link (the href is only the single thread://)', () => {
     const text = 'https://www.google.com/search?sca_esv=ba24c2d2484ecd3d&gl=us'
-    const html = renderMarkdown(`その会話は [${text}](thread://${ID}) です。`).html
+    const html = renderMarkdown(`That conversation is [${text}](thread://${ID}) here.`).html
     expect(hrefsOf(html)).toEqual([`thread://${ID}`])
   })
 

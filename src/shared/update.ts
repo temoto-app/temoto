@@ -83,6 +83,23 @@ export interface UpdateStatus {
    * nothing is blocking (or auto-update is OFF, or nothing is installed). Refreshed every tick of the decision loop (once a minute).
    */
   readonly waiting: ReasonCode | null
+  /**
+   * TODO 1361: the files whose unsaved viewer edits hold the idle restart (every window, including files switched away from, closed viewers and other
+   * conversations), so the user can find a draft they no longer remember. null when there is none (or auto-update is OFF, or nothing is installed).
+   * Shown even while another reason comes first: those edits hold the restart as soon as that reason is gone.
+   */
+  readonly viewerDrafts: UpdateViewerDrafts | null
+}
+
+/** TODO 1361: how many files the settings screen names in `UpdateStatus.viewerDrafts` (the rest is "and N more"). */
+export const UPDATE_VIEWER_DRAFTS_SHOWN = 3
+
+/** TODO 1361: the files with unsaved viewer edits (`file://` URIs, for display and for opening them in the viewer; never the bodies). */
+export interface UpdateViewerDrafts {
+  /** How many files, over all windows. */
+  readonly total: number
+  /** The first `UPDATE_VIEWER_DRAFTS_SHOWN` of them. */
+  readonly uris: readonly string[]
 }
 
 /**

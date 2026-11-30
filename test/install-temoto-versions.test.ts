@@ -145,7 +145,7 @@ describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')('insta
     expect(readdirSync(join(root, 'versions')).filter((n) => n.startsWith('.'))).toEqual([])
   })
 
-  it('TODO 1050: the 103 symlink form is replaced with a real copy without taking it (done in one go); the second time is 「既に入っている」', () => {
+  it('TODO 1050: the 103 symlink form is replaced with a real copy without taking it (done in one go); the second time is the ja "already installed" message', () => {
     const linkApp = join(dir, 'linked', 'Applications', 'Temoto.app')
     const linkRoot = join(dir, 'linked', 'root')
     mkdirSync(join(dir, 'linked', 'Applications'), { recursive: true })
@@ -180,7 +180,7 @@ describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')('insta
     expect(readdirSync(join(linkRoot, 'versions')).sort()).toEqual(['0.27.0'])
   })
 
-  it('review 57-9: even when writing the record in the 「既に入っている」 case, it is JSON with " and \\ in the path escaped', () => {
+  it('review 57-9: even when writing the record in the ja "already installed" case, it is JSON with " and \\ in the path escaped', () => {
     const tag = readFileSync(join(releases, 'latest'), 'utf8').trim().replace(/^v/, '')
     const oddRoot = join(dir, 'odd-root')
     const oddApps = join(dir, 'odd "q" \\b')

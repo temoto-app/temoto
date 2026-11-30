@@ -23,13 +23,13 @@ const MANIFEST = {
   version: '1.0.0',
   host: { entry: 'host.js' },
   scheduledTasks: [{ id: 'sync', name: 'Sync', defaultInterval: 15, idle: true }],
-  triggers: [{ id: 'new-mail', name: '新着メール', description: '自分宛ての新着', defaultPrompt: '要点と返信案' }]
+  triggers: [{ id: 'new-mail', name: 'New mail', description: 'New mail addressed to me', defaultPrompt: 'Key points and a draft reply' }]
 }
 
 describe('manifest triggers', () => {
   it('the declaration itself becomes the request for the capability triggers', () => {
     const manifest = parseManifest(MANIFEST)
-    expect(manifest.triggers?.[0]).toMatchObject({ id: 'new-mail', name: '新着メール' })
+    expect(manifest.triggers?.[0]).toMatchObject({ id: 'new-mail', name: 'New mail' })
     expect(declaredCapabilities(manifest)).toContain('triggers')
     expect(needsHost(manifest)).toBe(true)
     expect(declaredCapabilities(parseManifest({ ...MANIFEST, triggers: undefined }))).not.toContain('triggers')
@@ -107,7 +107,7 @@ function policyWith(consented: CapabilityName[], triggers: string[] = ['new-mail
 const emit = (key = 'k', trigger = 'new-mail'): BrokerRequest => ({
   capability: 'triggers',
   op: 'emit',
-  event: { trigger, key, title: '件名 secret-title', prompt: 'ref secret-ref' }
+  event: { trigger, key, title: 'Subject secret-title', prompt: 'ref secret-ref' }
 })
 
 beforeEach(() => {

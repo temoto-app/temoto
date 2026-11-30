@@ -167,7 +167,7 @@ beforeAll(async () => {
     store,
     conversation: {
       readEventText: async (id) => events.get(id) ?? null,
-      threadTitle: async (threadId) => `題 ${threadId}`,
+      threadTitle: async (threadId) => `Title ${threadId}`,
       liveEventIds: async (ids) => ids.filter((id) => events.has(id))
     },
     transcripts: { readMessageText: async () => '承認インボックス 承認インボックス (転写)' },
@@ -181,7 +181,7 @@ beforeAll(async () => {
     say(`o${i}`, `out${i}`, '承認インボックス 承認インボックス 承認インボックス 承認インボックス', 2000 + i)
   }
   await index.indexConversationEvents(
-    [...events.entries()].map(([id, event]) => ({ id, threadId: event.threadId, title: 'あなた', ts: event.ts }))
+    [...events.entries()].map(([id, event]) => ({ id, threadId: event.threadId, title: 'You', ts: event.ts }))
   )
   await index.indexTranscriptMessages({ id: 'tf1', uri: 'transcript://tf1' }, [
     {
@@ -236,7 +236,7 @@ describe('conversation section of IndexService.search (TODO 1096)', () => {
 
   it('thread ids are compared by exact match (another thread like in10 that is a prefix match does not enter the in1 section)', async () => {
     say('p1', 'in10', '承認インボックスを別件で', 1500)
-    await index.indexConversationEvents([{ id: 'p1', threadId: 'in10', title: 'あなた', ts: 1500 }])
+    await index.indexConversationEvents([{ id: 'p1', threadId: 'in10', title: 'You', ts: 1500 }])
     await index.idle()
     const result = await index.search('承認インボックス', 'conversation', { cwdUri: CWD_URI, threadIds: ['in1'] })
     expect(eventIds(result.cwd?.hits ?? [])).toEqual(['a1'])
@@ -293,7 +293,7 @@ describe('kernel index.search (TODO 1096)', () => {
           if (method === 'conversation.readEventText') {
             return texts.get((params as { eventId: string }).eventId) ?? null
           }
-          if (method === 'conversation.threadTitle') return 'テスト'
+          if (method === 'conversation.threadTitle') return 'Test'
           return null
         }
       })
@@ -301,8 +301,8 @@ describe('kernel index.search (TODO 1096)', () => {
       try {
         await kernel.methods['index.conversationEvents']?.({
           events: [
-            { id: 'k1', threadId: 'kin', title: 'あなた', ts: 1 },
-            { id: 'k2', threadId: 'kout', title: 'あなた', ts: 2 }
+            { id: 'k1', threadId: 'kin', title: 'You', ts: 1 },
+            { id: 'k2', threadId: 'kout', title: 'You', ts: 2 }
           ]
         })
         const search = async (options: Record<string, unknown>): Promise<SearchResponse> =>

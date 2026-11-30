@@ -157,7 +157,7 @@ describe('Plan mode in ⋯ (thread settings) (TODO 465)', () => {
   })
 })
 
-describe('「ビューアを開く」 in the heading (TODO 771, moved from ⋯ to a heading icon in TODO 865)', () => {
+describe('ja "Open viewer" in the heading (TODO 771, moved from ⋯ to a heading icon in TODO 865)', () => {
   it('does not appear inside ⋯', async () => {
     await openMenu({ planMode: false, planAvailable: false })
     expect(host.querySelector('button.thread-settings-open-viewer')).toBeNull()

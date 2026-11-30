@@ -108,13 +108,13 @@ describe('presenting a plan (item 112, Broker)', () => {
       broker.decide(item.id, { kind: 'deny', message })
     }
     const first = ask()
-    decideLast('  先にバックアップを取って  ')
-    await expect(first).resolves.toMatchObject({ allowed: false, by: 'user', message: '先にバックアップを取って' })
+    decideLast('  Back up first  ')
+    await expect(first).resolves.toMatchObject({ allowed: false, by: 'user', message: 'Back up first' })
     const second = ask()
     decideLast('   ')
     await expect(second).resolves.toMatchObject({ allowed: false, message: 'approval-denied-user' })
     const third = ask()
-    decideLast('あ'.repeat(9000))
+    decideLast('a'.repeat(9000))
     expect((await third).message).toHaveLength(8000)
   })
 

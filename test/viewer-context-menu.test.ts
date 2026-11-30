@@ -124,7 +124,7 @@ describe('host: selectionSearchMenuItems (TODO 630 / 1030)', () => {
 })
 
 describe('host: threadSelectionMenuItems (TODO 1030)', () => {
-  it('puts 「コピー」 first and copies the selection itself (not shortened), followed by 3 searches', () => {
+  it('puts "Copy" first and copies the selection itself (not shortened), followed by 3 searches', () => {
     const copy = vi.fn()
     const text = `first\nsecond`
     const items = threadSelectionMenuItems(text, t, copy, vi.fn())

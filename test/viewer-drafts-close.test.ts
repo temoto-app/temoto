@@ -78,7 +78,7 @@ describe('settleViewerDrafts (TODO 606)', () => {
     expect(await settleViewerDrafts(1, discard)).toBe('proceed')
   })
 
-  it('autosave OFF: lists the drafts and asks 「保存しますか」; save writes everything out, do not save closes, cancel does not close', async () => {
+  it('autosave OFF: lists the drafts and asks "Save?"; save writes everything out, do not save closes, cancel does not close', async () => {
     const listed: ViewerDraftsReply = { unsaved: [{ uri: A, conflict: false }, { uri: B, conflict: false }] }
     const ask = (): ReturnType<typeof vi.fn> =>
       vi.fn(async (_id: number, action: string) => (action === 'list' ? listed : { unsaved: [] }))
@@ -97,7 +97,7 @@ describe('settleViewerDrafts (TODO 606)', () => {
     expect(cancel.ask.mock.calls.map((call) => call[1])).toEqual(['list'])
   })
 
-  it('autosave OFF still asks when something is left unwritten even after choosing 「保存」', async () => {
+  it('autosave OFF still asks when something is left unwritten even after choosing "Save"', async () => {
     const d = deps({
       ask: vi.fn(async (_id: number, action: string) => ({ unsaved: [{ uri: A, conflict: action === 'save' }] }))
     })
@@ -210,7 +210,7 @@ describe('ViewerDraftsRequests (requests and replies, main → renderer)', () =>
     expect(await late).toBeNull()
   })
 
-  it('code-review: drafts that did not finish writing fall to 「保存できませんでした」 (the window does not close silently)', async () => {
+  it('code-review: drafts that did not finish writing fall to "could not save" (the window does not close silently)', async () => {
     const d = deps({
       mode: 'afterDelay',
       ask: vi.fn(async (): Promise<ViewerDraftsReply | null> => ({ unsaved: [{ uri: A, conflict: false }] }))
@@ -455,7 +455,7 @@ describe('reloadWithDrafts (TODO 636: drafts before a window reload)', () => {
     expect(pending.pendingFor(winA)).toEqual({ quit: true, close: false })
   })
 
-  it('decides the same as closing (settleViewerDrafts); only the 「保存できませんでした」 wording is specific to reload', () => {
+  it('decides the same as closing (settleViewerDrafts); only the "could not save" wording is specific to reload', () => {
     expect(unsavedDialogKeys('close')).toEqual({
       detail: 'dialog.unsavedDrafts.detail',
       discard: 'dialog.unsavedDrafts.discard'

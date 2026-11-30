@@ -700,6 +700,11 @@ export type MenuCommand =
   /** Hide / show ViewerPane (Alt+Cmd+B / Ctrl+Alt+B, TODO 1327; VS Code's Toggle Secondary Side Bar). */
   | 'toggleViewer'
   /**
+   * Let ViewerPane fill the window, or put the layout back (Cmd+Shift+M / Ctrl+Shift+M, TODO 1359; VS Code's Toggle Maximized Editor
+   * Group). A temporary state over the window layout: nothing remembered changes.
+   */
+  | 'toggleViewerMaximized'
+  /**
    * Open a mode of the leftmost icon bar and focus inside it (item 195, wave 14 bundle D). Ctrl+Cmd+I / Cmd+Shift+E are
    * accelerators, so they work even if the viewer (OOPIF) has focus. "Search" is only a menu item, and
    * the Cmd+Shift+F key is caught by the renderer's keydown (`shortcuts.ts`).
@@ -906,8 +911,10 @@ export interface AiosApi {
      * TODO 1327: report this window's layout after a change (fire and forget; main re-validates and checks the View menu items).
      * `viewerShown`: whether ViewerPane is on screen now — false when hidden by the user **or** folded to the strip of a narrow window.
      * It is not remembered with the layout; main mutes the window's Web pages while it is false and checks View > Viewer with it.
+     * `viewerMaximized` (TODO 1359): the viewer fills the window now (a temporary state over the layout, never remembered either);
+     * main checks View > Maximize Viewer with it and unchecks View > Sidebar while it is on.
      */
-    setWindowLayout(layout: WindowLayout, viewerShown: boolean): void
+    setWindowLayout(layout: WindowLayout, viewerShown: boolean, viewerMaximized: boolean): void
     /**
      * A menu item (such as Cmd+B) was pressed (T27). Delivered **only when this window is the destination**.
      * A substitute for accelerators whose `keydown` does not reach the renderer.
@@ -1383,10 +1390,11 @@ export interface AiosApi {
      */
     reportDraft(uri: string | null): Promise<void>
     /**
-     * The count of this window's table of drafts (TODO 312, including unsaved drafts of files navigated away from) changed
-     * (code-review of TODO 103). Only the count: neither body nor URI is sent. main uses it only as material to stop the idle restart.
+     * The URIs of this window's table of drafts (TODO 312, including unsaved drafts of files navigated away from) changed
+     * (code-review of TODO 103). Only the URIs, never the bodies (a count until TODO 1361, which names the files on the settings screen).
+     * main uses them to stop the idle restart and to say which files stop it.
      */
-    reportStoredDrafts(count: number): Promise<void>
+    reportStoredDrafts(uris: readonly string[]): Promise<void>
     /**
      * TODO 832 (1): returns how an "open" with `replyId` (`open` of `ViewerCommand`) was handled. main puts in the return value of the gateway's
      * `openFile` that the draft was protected and not replaced (`kept`).

@@ -105,7 +105,7 @@ describe('ThreadStore: saving hook rows and list replacements (wave 13 bundle E)
   }
 
   it('the 3 hook rows are saved as a single row, and no output (stdout / stderr / output) remains anywhere in the DB', () => {
-    store.appendEvents(thread(), 'session-1', [userText('こんにちは'), ...parse(hookLines())])
+    store.appendEvents(thread(), 'session-1', [userText('hello'), ...parse(hookLines())])
     const rows = db.prepare('SELECT kind, payload FROM thread_events ORDER BY rowid').all() as {
       kind: string
       payload: string
@@ -144,7 +144,7 @@ describe('ThreadStore: saving hook rows and list replacements (wave 13 bundle E)
       JSON.stringify({ type: 'system', subtype: 'commands_changed', commands: [{ name: 'compact' }] }),
       ctx
     )
-    store.appendEvents(thread(), 'session-1', [userText('索引に載る'), ...parse(hookLines()), ...changed])
+    store.appendEvents(thread(), 'session-1', [userText('gets indexed'), ...parse(hookLines()), ...changed])
     const indexable = store.indexableEvents()
     expect(indexable).toHaveLength(1)
     const ids = store.readTimeline('thread-1').filter((e) => e.kind !== 'user_text').map((e) => e.id)
@@ -194,9 +194,9 @@ describe('ThreadStore: saving hook rows and list replacements (wave 13 bundle E)
 })
 
 describe('hook rows in progress (5.1.3, wave 13 bundle E)', () => {
-  it("shows one row 「hook <名前> (<結果>)」 in the turn's progress; it is not counted as a source", () => {
+  it("shows one row 'hook <name> (<outcome>)' in the turn's progress; it is not counted as a source", () => {
     counter = 0
-    const events = [userText('やって'), ...parse(hookLines())]
+    const events = [userText('go ahead'), ...parse(hookLines())]
     const [turn] = buildProgressTurns(events, ja)
     expect(turn?.lines).toHaveLength(1)
     const line = turn!.lines[0]!
@@ -211,7 +211,7 @@ describe('hook rows in progress (5.1.3, wave 13 bundle E)', () => {
   it('hooks with the same name and same result (SessionStart in both settings and personal settings) are collapsed and counted; a different result is a separate row', () => {
     counter = 0
     const events = [
-      userText('やって'),
+      userText('go ahead'),
       ...parse(hookLines()),
       ...parse(hookLines()),
       ...parse(hookLines('error', 2))
@@ -247,12 +247,12 @@ describe('hook rows in progress (5.1.3, wave 13 bundle E)', () => {
       ts: 1_700_000_000_500,
       actor: 'main',
       kind: 'assistant_delta',
-      payload: { text: '途中' }
+      payload: { text: 'partial' }
     }
-    const events = [userText('やって'), delta, ...parse(hookLines())]
+    const events = [userText('go ahead'), delta, ...parse(hookLines())]
     const folded = foldTimeline(events)
     expect(folded.items.map((item) => item.kind)).toEqual(['user'])
-    expect(folded.streaming).toBe('途中')
+    expect(folded.streaming).toBe('partial')
     // A hook line is not a "final version", so the earlier delta is not discarded (the same handling as fold).
     expect(dropSupersededDeltas(events)).toBe(events)
   })

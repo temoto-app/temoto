@@ -73,7 +73,7 @@ function sampleDocx(): Buffer {
       '<w:p><w:r><w:ruby><w:rt><w:r><w:t>かんじ</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>' +
       // Deleted revisions (`w:delText`) are not picked up. Entity references are decoded.
       '<w:p><w:r><w:delText>deletedword</w:delText></w:r><w:r><w:t>A &amp; B &lt;C&gt; &#x65E5;</w:t></w:r></w:p>' +
-      para('二行目<w:br/>の続き'.replace('<w:br/>', '</w:t><w:br/><w:t>')),
+      para('second line<w:br/>continued'.replace('<w:br/>', '</w:t><w:br/><w:t>')),
     {
       'word/footnotes.xml': XML + `<w:footnotes xmlns:w="${W}">${para('footnoteword')}</w:footnotes>`
     },
@@ -88,7 +88,7 @@ function sampleXlsx(extra: Record<string, string | Uint8Array> = {}): Buffer {
     'xl/workbook.xml':
       XML +
       `<workbook xmlns="${S}" xmlns:r="${REL}"><sheets>` +
-      '<sheet name="売上" sheetId="1" r:id="rId1"/>' +
+      '<sheet name="Sales" sheetId="1" r:id="rId1"/>' +
       '<sheet name="Hidden" sheetId="2" state="hidden" r:id="rId2"/>' +
       '<sheet name="Second" sheetId="3" r:id="rId3"/>' +
       '</sheets></workbook>',
@@ -156,12 +156,12 @@ describe('TODO 997: OOXML extraction (ooxml.ts)', () => {
   it('docx: paragraphs, tabs and breaks in runs, entity references, footnotes; ruby readings, deletion history and tab stop definitions are not picked up', async () => {
     const { text, truncated } = await extractOoxml(sampleDocx(), 'docx', LIMIT)
     expect(truncated).toBe(false)
-    expect(text).toBe('見出し\tdocxuniqueword\n漢字\nA & B <C> 日\n二行目\nの続き\n\nfootnoteword\n')
+    expect(text).toBe('見出し\tdocxuniqueword\n漢字\nA & B <C> 日\nsecond line\ncontinued\n\nfootnoteword\n')
   })
 
   it('xlsx: in the order of visible sheets, rows are tab-separated; shared strings (excluding phonetics), inline and numbers; hidden sheets are not output', async () => {
     const { text } = await extractOoxml(sampleXlsx(), 'xlsx', LIMIT)
-    expect(text).toBe('売上\nxlsxuniqueword\t12345\n東京都\tinlineword\t7\n\nSecond\nsecondsheetword\n')
+    expect(text).toBe('Sales\nxlsxuniqueword\t12345\n東京都\tinlineword\t7\n\nSecond\nsecondsheetword\n')
     expect(text).not.toContain('hiddenword')
     expect(text).not.toContain('トウキョウ')
   })

@@ -49,23 +49,23 @@ describe('imagePathOf (TODO 866)', () => {
 describe('embedImages (TODO 866)', () => {
   it('a readable image becomes data:, and an outside URL, one refused at the choke point and a non-image go to a note (not a failure)', async () => {
     const html = [
-      `<p><img src="${join(dir, 'a.png')}" alt="図 1"></p>`,
+      `<p><img src="${join(dir, 'a.png')}" alt="Figure 1"></p>`,
       `<img src="${pathToFileURL(join(dir, 'a.png')).href}" alt="">`,
       '<img src="docs/rel.svg" alt="rel">',
-      '<img src="https://example.com/x.png" alt="外">',
-      `<img src="${join(dir, 'secret.png')}" alt="秘">`,
+      '<img src="https://example.com/x.png" alt="outside">',
+      `<img src="${join(dir, 'secret.png')}" alt="hidden">`,
       `<img src="${join(dir, 'note.txt')}" alt="txt">`,
-      `<img src="${join(dir, 'missing.png')}" alt="&lt;無い&gt;">`
+      `<img src="${join(dir, 'missing.png')}" alt="&lt;missing&gt;">`
     ].join('\n')
-    const out = await embedImages(html, { assertAllowed: deny, baseDir: dir, omittedLabel: '画像を省略しました' })
+    const out = await embedImages(html, { assertAllowed: deny, baseDir: dir, omittedLabel: 'Image omitted' })
     expect(out.embedded).toBe(3)
     expect(out.omitted).toBe(4)
     const b64 = Buffer.from(PNG).toString('base64')
-    expect(out.html).toContain(`<img src="data:image/png;base64,${b64}" alt="図 1">`)
+    expect(out.html).toContain(`<img src="data:image/png;base64,${b64}" alt="Figure 1">`)
     expect(out.html).toContain('<img src="data:image/svg+xml;base64,')
-    expect(out.html).toContain('[画像を省略しました: 外]')
-    expect(out.html).toContain('[画像を省略しました: 秘]')
-    expect(out.html).toContain('[画像を省略しました: &lt;無い&gt;]')
+    expect(out.html).toContain('[Image omitted: outside]')
+    expect(out.html).toContain('[Image omitted: hidden]')
+    expect(out.html).toContain('[Image omitted: &lt;missing&gt;]')
     // Neither external references nor file-path srcs remain.
     expect(out.html).not.toMatch(/<img[^>]*src="(?!data:)/)
     expect(out.html).not.toContain('https://example.com')

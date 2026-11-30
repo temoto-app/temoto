@@ -38,11 +38,11 @@ function gateway(resolved: Resolved): { requests: GatewayRequests; resolves: unk
           },
           {
             id: '7', uri: 'thread://t8/e2', title: '', source: 'conversation', kind: 'message',
-            updatedAt: 1, score: 1, snippet: 's', threadId: 't8', eventId: 'e2', context: 'あなた', contextCode: 'user'
+            updatedAt: 1, score: 1, snippet: 's', threadId: 't8', eventId: 'e2', context: 'You', contextCode: 'user'
           },
           {
-            id: '8', uri: 'thread://t7/e3', title: 'あなた', source: 'conversation', kind: 'message',
-            updatedAt: 1, score: 1, snippet: 's', threadId: 't7', eventId: 'e3', context: 'あなた', contextCode: 'user'
+            id: '8', uri: 'thread://t7/e3', title: 'You', source: 'conversation', kind: 'message',
+            updatedAt: 1, score: 1, snippet: 's', threadId: 't7', eventId: 'e3', context: 'You', contextCode: 'user'
           },
           {
             id: '6', uri: 'file:///a.md', title: 'a.md', source: 'fs', kind: 'file',

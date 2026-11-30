@@ -115,7 +115,7 @@ describe('plugin-host contract', () => {
   it('every plugin API call goes through the Broker', async () => {
     const { broker, root, cleanup } = setup()
     try {
-      writeFileSync(join(root, 'a.md'), '# 見出し\n本文\n')
+      writeFileSync(join(root, 'a.md'), '# Heading\nBody\n')
       const seen: BrokerRequest[] = []
       const send = vi.fn(async (request: BrokerRequest) => {
         seen.push(request)
@@ -124,7 +124,7 @@ describe('plugin-host contract', () => {
       const api = makeApi(send)
 
       const result = (await api.fs.read(pathToUri(join(root, 'a.md')))) as { text: string }
-      expect(result.text).toContain('見出し')
+      expect(result.text).toContain('Heading')
       expect(seen).toHaveLength(1)
       expect(seen[0]?.capability).toBe('fs')
     } finally {
@@ -149,8 +149,8 @@ describe('plugin-host contract', () => {
     const { broker, notifications, cleanup } = setup()
     try {
       const api = makeApi((request) => broker.handle('test.host', request))
-      await api.ui.notify('同期しました')
-      expect(notifications).toEqual([{ pluginId: 'test.host', title: '同期しました' }])
+      await api.ui.notify('Synced')
+      expect(notifications).toEqual([{ pluginId: 'test.host', title: 'Synced' }])
     } finally {
       cleanup()
     }
@@ -160,7 +160,7 @@ describe('plugin-host contract', () => {
     const plugin: PluginModule = {
       commands: {
         boom: () => {
-          throw new Error('プラグインの中で失敗')
+          throw new Error('failed inside the plugin')
         }
       }
     }
@@ -173,7 +173,7 @@ describe('plugin-host contract', () => {
     } catch (err) {
       message = err instanceof Error ? err.message : ''
     }
-    expect(message).toBe('プラグインの中で失敗')
+    expect(message).toBe('failed inside the plugin')
   })
 })
 
@@ -183,16 +183,16 @@ describe('bundled plugin commands', () => {
     try {
       writeFileSync(
         join(root, 'doc.md'),
-        '# 一\n\n本文\n\n## 二\n\n```\n# これは見出しではない\n```\n\n### 三\n'
+        '# One\n\nBody\n\n## Two\n\n```\n# This is not a heading\n```\n\n### Three\n'
       )
       // The real thing (out/plugins/...) is a build output, so the pure source function is used here.
       const { extractHeadings } = await import('../plugins/aios.markdown/host/commands.js')
       const api = makeApi((request) => broker.handle('test.host', request))
       const file = (await api.fs.read(pathToUri(join(root, 'doc.md')))) as { text: string }
       const headings = extractHeadings(file.text)
-      expect(headings.map((h) => h.text)).toEqual(['一', '二', '三'])
+      expect(headings.map((h) => h.text)).toEqual(['One', 'Two', 'Three'])
       // Inside a code fence is not made a heading.
-      expect(headings.map((h) => h.text)).not.toContain('これは見出しではない')
+      expect(headings.map((h) => h.text)).not.toContain('This is not a heading')
     } finally {
       cleanup()
     }

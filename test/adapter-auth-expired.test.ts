@@ -155,7 +155,7 @@ describe('Adapter: detecting expired authentication (TODO 893)', () => {
   it('does not set it for other failures or for mentions inside a successful reply, and does not carry it to the next turn', async () => {
     const { child, events } = await start(new ClaudeCodeAdapter())
     child.stdout.write(line(failedResult('API Error: 500 Internal server error')))
-    child.stdout.write(line(failedResult('Failed to authenticate は CLI の文言です', false)))
+    child.stdout.write(line(failedResult('Failed to authenticate is the CLI wording', false)))
     await flush()
     const results = events.filter((e) => e.kind === 'result')
     expect(results).toHaveLength(2)
@@ -166,7 +166,7 @@ describe('Adapter: detecting expired authentication (TODO 893)', () => {
 
   it('does not set it when the model\'s reply mentions "Invalid API key" but the failure is something else (looks only at the head of a one-line short sentence — code-review)', async () => {
     const { child, events } = await start(new ClaudeCodeAdapter())
-    child.stdout.write(line(failedResult('Invalid API key のエラーは、環境変数を見直すと直ります。\n\n手順は次のとおり…')))
+    child.stdout.write(line(failedResult('Invalid API key  errors go away once you review the environment variables.\n\nThe steps follow…')))
     child.stdout.write(line(failedResult('The script printed "Not logged in" and "Login expired" before it crashed.')))
     child.stdout.write(line(failedResult(`Invalid API key ${'x'.repeat(400)}`)))
     await flush()

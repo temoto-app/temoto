@@ -238,38 +238,38 @@ describe("SessionManager - the prompt field's ! (item 116)", () => {
     await manager.send(thread.id, { text: '!git status', shell: true })
     expect(runtimeOf(thread.id).pendingShell).toBe(2)
 
-    await manager.send(thread.id, { text: 'この結果を見て' })
+    await manager.send(thread.id, { text: 'Look at this result' })
     const session = adapter.sessions.at(-1)!
     expect(session.sent.map((i) => i.text)).toEqual([
-      '[shell ls => out of ls]\n[shell git status => out of git status]\n\nこの結果を見て'
+      '[shell ls => out of ls]\n[shell git status => out of git status]\n\nLook at this result'
     ])
     expect(runtimeOf(thread.id).pendingShell).toBe(0)
     await settle()
     const users = (await manager.timeline(thread.id)).events.flatMap((e) =>
       e.kind === 'user_text' ? [e.payload.text] : []
     )
-    expect(users).toEqual(['この結果を見て'])
+    expect(users).toEqual(['Look at this result'])
     // The title comes from the user's message (not named from the shell wrapper).
-    expect(threadOf(thread.id).title).toBe('この結果を見て')
+    expect(threadOf(thread.id).title).toBe('Look at this result')
 
     // Not mixed into the second message.
     session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
-    await manager.send(thread.id, { text: '次' })
-    expect(session.sent.at(-1)?.text).toBe('次')
+    await manager.send(thread.id, { text: 'Next' })
+    expect(session.sent.at(-1)?.text).toBe('Next')
   })
 
   it('while responding it becomes a reservation and runs after earlier reservations. The result is mixed into the later message', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'First' })
     const session = adapter.sessions.at(-1)!
-    expect((await manager.send(thread.id, { text: '二つ目' })).kind).toBe('queued')
+    expect((await manager.send(thread.id, { text: 'Second' })).kind).toBe('queued')
     expect((await manager.send(thread.id, { text: '!pwd', shell: true })).kind).toBe('queued')
-    expect((await manager.send(thread.id, { text: '三つ目' })).kind).toBe('queued')
-    expect(runtimeOf(thread.id).reservations.map((r) => r.preview)).toEqual(['二つ目', '!pwd', '三つ目'])
+    expect((await manager.send(thread.id, { text: 'Third' })).kind).toBe('queued')
+    expect(runtimeOf(thread.id).reservations.map((r) => r.preview)).toEqual(['Second', '!pwd', 'Third'])
     expect(requests).toHaveLength(0)
 
     session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
-    await vi.waitFor(() => expect(session.sent.map((i) => i.text)).toEqual(['一つ目', '二つ目']))
+    await vi.waitFor(() => expect(session.sent.map((i) => i.text)).toEqual(['First', 'Second']))
     // The second message does not run while the first response is in progress (keeps the reservation order).
     expect(requests).toHaveLength(0)
 
@@ -277,7 +277,7 @@ describe("SessionManager - the prompt field's ! (item 116)", () => {
     // `!pwd` runs, and the next reservation (the third) is sent without waiting for `result`.
     await vi.waitFor(() => expect(session.sent).toHaveLength(3))
     expect(requests.map((r) => r.command)).toEqual(['pwd'])
-    expect(session.sent[2]?.text).toBe('[shell pwd => out of pwd]\n\n三つ目')
+    expect(session.sent[2]?.text).toBe('[shell pwd => out of pwd]\n\nThird')
     expect(runtimeOf(thread.id).reservations).toEqual([])
   })
 
@@ -290,11 +290,11 @@ describe("SessionManager - the prompt field's ! (item 116)", () => {
       })
     const running = manager.send(thread.id, { text: '!sleep 1', shell: true })
     await vi.waitFor(() => expect(requests).toHaveLength(1))
-    expect((await manager.send(thread.id, { text: 'その後で' })).kind).toBe('queued')
+    expect((await manager.send(thread.id, { text: 'After that' })).kind).toBe('queued')
     release?.()
     await running
     await vi.waitFor(() => expect(adapter.sessions.at(-1)?.sent).toHaveLength(1))
-    expect(adapter.sessions.at(-1)?.sent[0]?.text).toBe('[shell sleep 1 => slow sleep 1]\n\nその後で')
+    expect(adapter.sessions.at(-1)?.sent[0]?.text).toBe('[shell sleep 1 => slow sleep 1]\n\nAfter that')
   })
 
   it('saving goes through redaction (both the command and the output)', async () => {
@@ -380,14 +380,14 @@ describe("SessionManager - the prompt field's ! (item 116)", () => {
   it('the echo of a message with the result mixed in matches by the sent text and maps the identifier (the key for rewind - item 113)', async () => {
     const thread = await manager.createThread({})
     await manager.send(thread.id, { text: '!ls', shell: true })
-    await manager.send(thread.id, { text: '見て' })
+    await manager.send(thread.id, { text: 'Look' })
     const session = adapter.sessions.at(-1)!
     const sent = session.sent[0]!.text
-    expect(sent).toBe('[shell ls => out of ls]\n\n見て')
+    expect(sent).toBe('[shell ls => out of ls]\n\nLook')
     session.emit({ threadId: thread.id, kind: 'user_replay', payload: { messageId: 'u-1', text: sent } })
     await settle()
     const users = (await manager.timeline(thread.id)).events.flatMap((e) => (e.kind === 'user_text' ? [e.payload] : []))
-    expect(users.map((p) => p.text)).toEqual(['見て'])
+    expect(users.map((p) => p.text)).toEqual(['Look'])
     expect((users[0] as { messageId?: string }).messageId).toBe('u-1')
   })
 
@@ -399,8 +399,8 @@ describe("SessionManager - the prompt field's ! (item 116)", () => {
     expect(session.sent[0]?.text).toBe('/review')
     expect(runtimeOf(thread.id).pendingShell).toBe(1)
     session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
-    await manager.send(thread.id, { text: 'どう?' })
-    expect(session.sent.at(-1)?.text).toBe('[shell pwd => out of pwd]\n\nどう?')
+    await manager.send(thread.id, { text: 'How about it?' })
+    expect(session.sent.at(-1)?.text).toBe('[shell pwd => out of pwd]\n\nHow about it?')
     expect(runtimeOf(thread.id).pendingShell).toBe(0)
   })
 })

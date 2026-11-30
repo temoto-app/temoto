@@ -15,22 +15,22 @@ import {
 
 describe('redactText: known patterns', () => {
   const cases: [string, string, string][] = [
-    ['Authorization ヘッダ', 'curl -H "Authorization: Bearer sk-abc123DEF456ghi789"', 'sk-abc123DEF456ghi789'],
-    ['裸の Bearer', 'token is Bearer abcdefghij0123456789', 'abcdefghij0123456789'],
-    ['AWS アクセスキー ID', 'key AKIAIOSFODNN7EXAMPLE here', 'AKIAIOSFODNN7EXAMPLE'],
-    ['AWS シークレット', 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG', 'wJalrXUtnFEMI/K7MDENG'],
+    ['Authorization header', 'curl -H "Authorization: Bearer sk-abc123DEF456ghi789"', 'sk-abc123DEF456ghi789'],
+    ['bare Bearer', 'token is Bearer abcdefghij0123456789', 'abcdefghij0123456789'],
+    ['AWS access key ID', 'key AKIAIOSFODNN7EXAMPLE here', 'AKIAIOSFODNN7EXAMPLE'],
+    ['AWS secret', 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG', 'wJalrXUtnFEMI/K7MDENG'],
     ['password=', 'psql "password=hunter2secret"', 'hunter2secret'],
     ['api_key=', 'api_key=abcd1234efgh5678', 'abcd1234efgh5678'],
     ['token=', 'token=abcdef0123456789xyz', 'abcdef0123456789xyz'],
-    ['GitHub トークン', 'ghp_0123456789abcdefghijABCDEFGHIJ', 'ghp_0123456789abcdefghijABCDEFGHIJ'],
-    ['Slack トークン', 'xoxb-1234567890-abcdefg', 'xoxb-1234567890-abcdefg'],
-    ['Google API キー', 'AIzaSyA0123456789abcdefghijklmnopqrstuv', 'AIzaSyA0123456789abcdefghijklmnopqrstuv'],
+    ['GitHub token', 'ghp_0123456789abcdefghijABCDEFGHIJ', 'ghp_0123456789abcdefghijABCDEFGHIJ'],
+    ['Slack token', 'xoxb-1234567890-abcdefg', 'xoxb-1234567890-abcdefg'],
+    ['Google API key', 'AIzaSyA0123456789abcdefghijklmnopqrstuv', 'AIzaSyA0123456789abcdefghijklmnopqrstuv'],
     ['JWT', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N', 'eyJhbGciOiJIUzI1NiJ9'],
-    ['mysql の -p', 'mysql -u root -phunter2 mydb', 'hunter2'],
+    ['mysql -p', 'mysql -u root -phunter2 mydb', 'hunter2'],
     // TODO 761 (fix of 752, 2026-10-12): a single `.` after an identifier was taken as a code shape, so real dot-separated tokens passed through unmasked.
-    ['Google OAuth のアクセストークン', 'access_token=ya29.a0AfH6SMBxFAKEFAKEFAKE', 'ya29.a0AfH6SMBxFAKEFAKEFAKE'],
-    ['Discord のトークン', 'token=MTk4NjIyMzQ1Njc4OTAxMjM0.Cl2FMQ.ZnCjm1XVfakefakefake', 'ZnCjm1XVfakefakefake'],
-    ['password= (ドット付きの本物の値)', 'password=hunter2.prod', 'hunter2.prod']
+    ['Google OAuth access token', 'access_token=ya29.a0AfH6SMBxFAKEFAKEFAKE', 'ya29.a0AfH6SMBxFAKEFAKEFAKE'],
+    ['Discord token', 'token=MTk4NjIyMzQ1Njc4OTAxMjM0.Cl2FMQ.ZnCjm1XVfakefakefake', 'ZnCjm1XVfakefakefake'],
+    ['password= (a real value with a dot)', 'password=hunter2.prod', 'hunter2.prod']
   ]
 
   for (const [name, input, secret] of cases) {
@@ -48,10 +48,10 @@ describe('redactText: known patterns', () => {
       'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF0qN',
       '-----END RSA PRIVATE KEY-----'
     ].join('\n')
-    const result = redactText(`鍵です\n${pem}\n以上`)
+    const result = redactText(`the key:\n${pem}\nend`)
     expect(result.text).not.toContain('MIIEowIBAAKCAQEA')
-    expect(result.text).toContain('鍵です')
-    expect(result.text).toContain('以上')
+    expect(result.text).toContain('the key:')
+    expect(result.text).toContain('end')
   })
 
   it('keeps the context (the conversation stays readable)', () => {

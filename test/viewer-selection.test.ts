@@ -66,7 +66,7 @@ describe('viewer: selection → shape to report (item 97)', () => {
   })
 
   it('a preview selection has no lines; the check that does not resend the same selection', () => {
-    expect(plainSelection('見出し')).toEqual({ text: '見出し', fromLine: null, toLine: null, truncated: false })
+    expect(plainSelection('Heading')).toEqual({ text: 'Heading', fromLine: null, toLine: null, truncated: false })
     expect(plainSelection(' \n ')).toBeNull()
     expect(sameSelection(selectionOf(doc, 4, 7), selectionOf(doc, 4, 7))).toBe(true)
     expect(sameSelection(selectionOf(doc, 4, 7), null)).toBe(false)
@@ -152,7 +152,7 @@ describe("host: validating the viewer's report (item 97)", () => {
 describe('main: re-validating the selection and embedding it in the prompt (item 97)', () => {
   const gate = {
     assertAllowed: (uri: string): string => {
-      if (uri.includes('secret')) throw new Error('除外対象です')
+      if (uri.includes('secret')) throw new Error('excluded')
       return decodeURIComponent(uri.replace('file://', ''))
     }
   }

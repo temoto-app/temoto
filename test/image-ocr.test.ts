@@ -303,7 +303,7 @@ describe('TODO 998 stage 2: indexing and search (real IndexService, OCR later an
     expect(hit?.snippet).toContain('横断幕')
   })
 
-  it('a label match ranks above a character match (a dog label > 「犬」 in the characters); images with higher confidence come first', async () => {
+  it('a label match ranks above a character match (a dog label beats the Japanese word for dog in the recognized text); images with higher confidence come first', async () => {
     expect((await titles('犬'))[0]).toBe('mid.png')
     expect(await titles('犬')).toContain('new.png')
   })

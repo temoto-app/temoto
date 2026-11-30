@@ -84,7 +84,7 @@ describe('item 280-5: tool call with no result arriving', () => {
 
   it('it is interrupted even when a session_started (resume, restart) comes after it, or an ending error (origin: exit)', () => {
     expect(tools([toolUse('a'), sessionStarted()])[0]?.interrupted).toBe(true)
-    const exit = ev({ kind: 'error', payload: { message: '落ちた', code: null, origin: 'exit' } })
+    const exit = ev({ kind: 'error', payload: { message: 'Crashed', code: null, origin: 'exit' } })
     expect(tools([toolUse('a'), exit])[0]?.interrupted).toBe(true)
     const stream = ev({ kind: 'error', payload: { message: 'x', code: null, origin: 'stream' } })
     expect(tools([toolUse('a'), stream])[0]?.interrupted).toBeUndefined()
@@ -117,7 +117,7 @@ describe('item 280-5: tool call with no result arriving', () => {
     expect(tools(events).map((i) => i.interrupted)).toEqual([undefined, true])
   })
 
-  it('the dictionary has the 「中断」 key (EN / JA)', () => {
+  it('the dictionary has the "Interrupted" key (ja locale) (EN / JA)', () => {
     expect(translate('ja', 'tool.interrupted')).toBe('中断')
     expect(translate('en', 'tool.interrupted')).toBe('Interrupted')
   })

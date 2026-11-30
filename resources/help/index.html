@@ -223,7 +223,7 @@ conversations at once without missing an approval. Threads that have been inacti
 <h2><span data-lang="ja">画面の配置</span><span data-lang="en">Window Layout</span></h2>
 
 <div data-lang="ja">
-<p>タイトルバーの右端の 2 つのボタンで、<strong>サイドバー</strong>と<strong>右のビューア</strong>を隠したり出したりできます (VS Code のサイドバーの表示切り替えと同じです)。
+<p>タイトルバーの右端の最初の 2 つのボタンで、<strong>サイドバー</strong>と<strong>右のビューア</strong>を隠したり出したりできます (VS Code のサイドバーの表示切り替えと同じです)。
 出しているときはアイコンの片側が塗られ、隠しているときは枠だけになります。</p>
 <ul>
   <li>サイドバー: <kbd>⌘B</kbd>、またはメニューの「表示 &gt; サイドバー」。左端のアイコンバーは残ります。</li>
@@ -231,11 +231,12 @@ conversations at once without missing an approval. Threads that have been inacti
   <li>ビューアを隠している間も、表示中のファイルや編集中の内容はそのまま残ります。ファイルやリンクを開く・AI がファイルや差分を開く・検索の結果を選ぶと、ビューアは自動で出てきます。スレッドを切り替えただけでは出てきません。</li>
   <li>隠している間は、裏に残っている Web ページの音も止まります (窓が狭くてビューアが細い帯に畳まれているときも同じです)。出すと、隠す前に鳴っていたものはまた鳴ります。<kbd>⌘W</kbd> はビューアの中のものを閉じず、窓を閉じます。</li>
   <li>隠したかどうかは<strong>窓ごと</strong>に覚え、{{app.name}} を起動し直しても戻ります。新しい窓は両方出た状態で開きます。</li>
+  <li>ビューアの最大化: 3 つ目のボタン、<kbd>⌘⇧M</kbd>、またはメニューの「表示 &gt; ビューアを最大化」で、ビューアだけが窓いっぱいに広がります (VS Code のエディター グループの最大化と同じです)。もう一度押すか <kbd>Esc</kbd> で元の配置に戻ります (ビューアや Web ページの中にフォーカスがあるときの <kbd>Esc</kbd> はそちらが使うので、ボタンか <kbd>⌘⇧M</kbd> で戻します)。サイドバーの開閉や幅・会話のスクロール位置はそのままで、最大化は覚えません。表示中の会話に承認や AI の質問が来ると、自動で元に戻ります。</li>
 </ul>
 </div>
 
 <div data-lang="en">
-<p>The two buttons at the right end of the title bar hide and show the <strong>sidebar</strong> and the <strong>viewer</strong> on the right (the same as the side bar toggles in VS Code).
+<p>The first two buttons at the right end of the title bar hide and show the <strong>sidebar</strong> and the <strong>viewer</strong> on the right (the same as the side bar toggles in VS Code).
 When a pane is shown, one side of its icon is filled; when it is hidden, only the outline is drawn.</p>
 <ul>
   <li>Sidebar: <kbd>⌘B</kbd>, or View &gt; Sidebar in the menu. The Activity Bar at the left edge stays.</li>
@@ -243,6 +244,7 @@ When a pane is shown, one side of its icon is filled; when it is hidden, only th
   <li>A hidden viewer keeps what it was showing, unsaved edits included. Opening a file or a link, the AI opening a file or a diff, or picking a search result shows it again. Just switching threads does not.</li>
   <li>While the viewer is hidden, web pages kept in it are muted (also while a narrow window folds it to a thin strip); showing it again lets them play as before. <kbd>⌘W</kbd> closes the window rather than something in the hidden viewer.</li>
   <li>Whether a pane is hidden is remembered <strong>per window</strong> and comes back after {{app.name}} restarts. A new window opens with both shown.</li>
+  <li>Maximize the viewer: the third button, <kbd>⌘⇧M</kbd>, or View &gt; Maximize Viewer lets the viewer alone fill the window (like maximizing an editor group in VS Code). Press it again or <kbd>Esc</kbd> to restore the layout (while the focus is inside the viewer or a web page, <kbd>Esc</kbd> belongs to them, so use the button or <kbd>⌘⇧M</kbd>). The sidebar, its width and the conversation's scroll position stay as they were, and the maximized state is not remembered. An approval or a question from the AI in the conversation shown restores the layout by itself.</li>
 </ul>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
@@ -578,6 +580,7 @@ The bottom bar turns red while the network or the model cannot be reached.</p>
   <tr><td class="key"><kbd>⌃⌘I</kbd> / <kbd>⌘⇧E</kbd> / <kbd>⌘⇧X</kbd></td><td>スレッド / ファイル / 拡張機能 を表示</td></tr>
   <tr><td class="key"><kbd>⌘B</kbd></td><td>サイドバーを畳む・開く</td></tr>
   <tr><td class="key"><kbd>⌥⌘B</kbd></td><td>ビューアを隠す・出す</td></tr>
+  <tr><td class="key"><kbd>⌘⇧M</kbd></td><td>ビューアを最大化・元の配置に戻す</td></tr>
   <tr><td class="key"><kbd>⌘⇧.</kbd></td><td>隠しファイルを表示</td></tr>
   <tr><td class="key"><kbd>⌘P</kbd></td><td>ファイル名で検索 (フォルダも)</td></tr>
   <tr><td class="key"><kbd>⌘⇧F</kbd></td><td>本文で検索 (Mac 全体)</td></tr>
@@ -610,6 +613,7 @@ The bottom bar turns red while the network or the model cannot be reached.</p>
   <tr><td class="key"><kbd>⌃⌘I</kbd> / <kbd>⌘⇧E</kbd> / <kbd>⌘⇧X</kbd></td><td>Show Threads / Files / Extensions</td></tr>
   <tr><td class="key"><kbd>⌘B</kbd></td><td>Collapse or expand the sidebar</td></tr>
   <tr><td class="key"><kbd>⌥⌘B</kbd></td><td>Hide or show the viewer</td></tr>
+  <tr><td class="key"><kbd>⌘⇧M</kbd></td><td>Maximize the viewer, or restore the layout</td></tr>
   <tr><td class="key"><kbd>⌘⇧.</kbd></td><td>Show hidden files</td></tr>
   <tr><td class="key"><kbd>⌘P</kbd></td><td>Search file names (folders too)</td></tr>
   <tr><td class="key"><kbd>⌘⇧F</kbd></td><td>Full-text search (the whole Mac)</td></tr>

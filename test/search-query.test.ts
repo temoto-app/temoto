@@ -53,14 +53,14 @@ beforeAll(async () => {
     conversation: {
       // Since P1, reading the canonical copy became a reverse RPC to main, so this entry point is async.
       readEventText: async (id) => events.get(id) ?? null,
-      threadTitle: async () => 'テストスレッド'
+      threadTitle: async () => 'Test thread'
     },
     transcripts: null,
     onStatus: () => {}
   })
 
   events.set('e1', { text: '承認インボックスの設計を見直す', threadId: 't1', ts: 1000 })
-  index.indexConversationEvents([{ id: 'e1', threadId: 't1', title: 'あなた', ts: 1000 }])
+  index.indexConversationEvents([{ id: 'e1', threadId: 't1', title: 'You', ts: 1000 }])
   await index.idle()
 }, 60_000)
 

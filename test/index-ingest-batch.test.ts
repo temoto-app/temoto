@@ -98,7 +98,7 @@ beforeEach(() => {
         if (id.startsWith('boom')) throw new Error('rpc failed')
         return events.get(id) ?? null
       },
-      threadTitle: async () => 'スレッド'
+      threadTitle: async () => 'Thread'
     },
     transcripts: null,
     plugins: { read: async () => null },
@@ -116,7 +116,7 @@ function conversation(count: number, prefix = 'e') {
   for (let i = 0; i < count; i += 1) {
     const id = `${prefix}${i}`
     events.set(id, { text: `承認インボックスの話題 その${i}`, threadId: 't1', ts: i })
-    list.push({ id, threadId: 't1', title: 'あなた', ts: i })
+    list.push({ id, threadId: 't1', title: 'user', ts: i })
   }
   return list
 }
@@ -155,11 +155,11 @@ describe('ingesting conversation events', () => {
   })
 
   it('an event with no body is skipped, and a read failure is marked failed and processing continues', async () => {
-    events.set('ok', { text: '残る発言', threadId: 't1', ts: 1 })
+    events.set('ok', { text: 'remaining message', threadId: 't1', ts: 1 })
     const handled = await index.indexConversationEvents([
-      { id: 'gone', threadId: 't1', title: 'あなた', ts: 0 },
-      { id: 'boom1', threadId: 't1', title: 'あなた', ts: 0 },
-      { id: 'ok', threadId: 't1', title: 'あなた', ts: 1 }
+      { id: 'gone', threadId: 't1', title: 'user', ts: 0 },
+      { id: 'boom1', threadId: 't1', title: 'user', ts: 0 },
+      { id: 'ok', threadId: 't1', title: 'user', ts: 1 }
     ])
     expect(handled).toBe(3)
     expect(states('conversation')).toEqual({ skipped: 1, failed: 1, indexed: 1 })
@@ -197,7 +197,7 @@ describe('ingesting transcripts', () => {
   const messages = Array.from({ length: 90 }, (_, i) => ({
     id: `m${i}`,
     role: i % 2 === 0 ? 'user' : 'assistant',
-    text: `デプロイ手順の確認 ${i}`,
+    text: `Checking the deployment steps ${i}`,
     ts: i,
     sessionId: 's1'
   }))
@@ -220,8 +220,8 @@ describe('ingesting plugin documents', () => {
       source: 'test-mail',
       sourceId: 'm1',
       uri: 'test-mail://m1',
-      title: '請求書',
-      body: '請求書の送付について'
+      title: 'Invoice',
+      body: 'About sending the invoice'
     })
     expect(writes() - before).toBe(1)
     expect(commits.autocommits).toBe(0)

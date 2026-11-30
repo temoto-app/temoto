@@ -43,7 +43,7 @@ describe('widenPathForGuiLaunch', () => {
 
   it('ignores lines echoed by rc and reads only the last non-empty line as PATH', async () => {
     const env: NodeJS.ProcessEnv = { PATH: LAUNCHD }
-    const noisy = 'nvm を読み込みました\n\n/opt/homebrew/bin:/usr/bin\n'
+    const noisy = 'nvm loaded\n\n/opt/homebrew/bin:/usr/bin\n'
     const path = await widenPathForGuiLaunch(env, async () => noisy)
 
     expect(path.split(':')[0]).toBe('/opt/homebrew/bin')

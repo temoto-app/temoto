@@ -463,7 +463,7 @@ describe('temporary display of a file inside a zip (TODO 905)', () => {
     expect(acceptOpenEntry({ uri: '', name: 'b.txt', data }, '')).toEqual({ name: 'b.txt', data })
   })
 
-  it('a viewer that takes a URL gets bytes (typed), and a text viewer gets a string or 「バイナリ」', () => {
+  it('a viewer that takes a URL gets bytes (typed), and a text viewer gets a string or "binary"', () => {
     const svg = enc.encode('<svg xmlns="http://www.w3.org/2000/svg"/>')
     expect(transientFilePayload(view('img/logo.svg', svg), { delivery: 'url' })).toEqual({
       kind: 'bytes',

@@ -135,7 +135,7 @@ describe('interruption kinds are reason codes', () => {
 })
 
 describe('resumePrompt: fixed text for resuming (owner decision 2026-10-08)', () => {
-  it('JA is 「{reason}により途中で中断した。中断状況を確認して、再開して」', () => {
+  it('ja locale: the resume prompt is "{reason}, interrupted midway; check the state and resume"', () => {
     expect(resumePrompt('interrupt-network', ja)).toBe(
       'ネットワークの切断により途中で中断した。中断状況を確認して、再開して'
     )
@@ -158,7 +158,7 @@ function summary(thread: Record<string, unknown>, runtime: Record<string, unknow
 }
 
 describe('rowBadgeOf / showsResume: list marker and resume button', () => {
-  it('awaiting approval > interruption 「!」 > unread dot', () => {
+  it('awaiting approval > interruption "!" > unread dot', () => {
     expect(rowBadgeOf(summary({ unread: true, interrupted: 'interrupt-network' }))).toBe('interrupted')
     expect(rowBadgeOf(summary({ interrupted: 'interrupt-network' }, { pendingApprovals: 1 }))).toBe('approval')
     expect(rowBadgeOf(summary({ unread: true }))).toBe('unread')

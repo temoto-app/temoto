@@ -166,7 +166,7 @@ describe('Release assets and the publish command', () => {
     expect(withFile).toContain('--notes-file dist/release-notes-0.78.0.md')
     expect(withFile).not.toContain('--notes "')
     expect(ghReleaseCommand({ version: '0.78.0', commit: null }) as string).toContain('--notes "Install and update')
-    expect(ghReleaseCommand({ version: '0.78.0', commit: null, assets: null }) as string).toContain('dist/<npm run release')
+    expect(ghReleaseCommand({ version: '0.78.0', commit: null, assets: null }) as string).toContain('dist/<assets of npm run release')
   })
   it('the Release notes start with a download button and a direct link to the DMG, then the section of the version', () => {
     const section = '## [0.97.2] - 2026-11-22\n\n### Changed\n\n- x\n'
@@ -249,8 +249,8 @@ describe('Developer ID, Hardened Runtime, and notarization (TODO 951)', () => {
   it('without Developer ID it is as before (no Hardened Runtime, no notarization) and prints the reason', () => {
     const mode = releaseSigningMode({ sign: selfSigned, env: {} })
     expect(mode).toMatchObject({ hardened: false, timestamp: false, notarize: false })
-    expect(mode.skipped.join('\n')).toMatch(/公証: 飛ばす \(署名が Developer ID でない: aios dev/)
-    expect(mode.skipped.join('\n')).toMatch(/Hardened Runtime: 付けない/)
+    expect(mode.skipped.join('\n')).toMatch(/Notarization: skipped \(the signature is not Developer ID: aios dev/)
+    expect(mode.skipped.join('\n')).toMatch(/Hardened Runtime: off/)
   })
 
   it('AIOS_HARDENED_RUNTIME=1 adds the runtime even with a self-signature (no timestamp or notarization); AIOS_NOTARIZE=0 removes only notarization', () => {
@@ -261,7 +261,7 @@ describe('Developer ID, Hardened Runtime, and notarization (TODO 951)', () => {
     })
     const noNotary = releaseSigningMode({ sign: devId, env: { AIOS_NOTARIZE: '0' } })
     expect(noNotary).toMatchObject({ hardened: true, notarize: false })
-    expect(noNotary.skipped).toEqual(['公証: 飛ばす (AIOS_NOTARIZE=0)'])
+    expect(noNotary.skipped).toEqual(['Notarization: skipped (AIOS_NOTARIZE=0)'])
   })
 
   it('the notarization command passes only the profile name, the zip uses ditto --keepParent, and staple goes on the .app', () => {

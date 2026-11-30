@@ -217,7 +217,7 @@ describe('two conversation sections on the Search screen (TODO 1096)', () => {
     expect(text.indexOf('snippet c1')).toBeLessThan(text.indexOf('snippet g1'))
   })
 
-  it('when the cwd section has 0 hits, a sub-heading and one line "会話には見つかりませんでした" (item 292)', async () => {
+  it('when the cwd section has 0 hits, a sub-heading and one line "Nothing found in conversations" (item 292)', async () => {
     const { useSearch } = await stores()
     act(() =>
       useSearch.setState({

@@ -168,7 +168,7 @@ describe('tree entry point (TODO 437)', () => {
     expect(useSearch.getState().focusRequest?.target).toBe('files')
   })
 
-  it("the context menu's 「Find in Folder…」 takes the same path (not shown on file rows)", async () => {
+  it("the context menu's Find in Folder… takes the same path (not shown on file rows)", async () => {
     await renderFileMode()
     await act(async () => {
       treeRow('b.ts').dispatchEvent(
@@ -261,7 +261,7 @@ describe('Search screen badge and one section (TODO 437)', () => {
     act(() => reactRoot.render(createElement(SearchMode)))
   }
 
-  it('with a scope it shows the badge 「Scope: パス ✕」 and the unindexed count, and the results form one section (subheading is Scope + path)', async () => {
+  it('with a scope it shows the badge "Scope: path ✕" and the unindexed count, and the results form one section (subheading is Scope + path)', async () => {
     const { useSearch } = await stores()
     act(() =>
       useSearch.setState({

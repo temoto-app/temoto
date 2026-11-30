@@ -17,7 +17,7 @@ function item(id: string, threadId = 't1'): ApprovalItem {
   return {
     id,
     threadId,
-    threadTitle: 'スレッド',
+    threadTitle: 'Thread',
     toolName: 'Bash',
     summary: 'echo hi',
     input: {},
@@ -59,7 +59,7 @@ describe('resolveNotifyTitle / notifyBody', () => {
   })
 
   it('keeps the title as is when there is one', () => {
-    expect(resolveNotifyTitle('わたしのスレッド', 'ja')).toBe('わたしのスレッド')
+    expect(resolveNotifyTitle('My thread', 'ja')).toBe('My thread')
   })
 
   it('has only 2 kinds of body', () => {
@@ -70,11 +70,11 @@ describe('resolveNotifyTitle / notifyBody', () => {
   })
 
   it('scheduled run (TODO 323): the heading is ⏰ + title, the end is the start of the response, and a fixed word when empty', () => {
-    expect(scheduledNotifyText('done', '朝の確認', '要返信は 2 件', 'ja')).toEqual({
-      title: '⏰ 朝の確認',
-      body: '要返信は 2 件'
+    expect(scheduledNotifyText('done', 'Morning check', '2 need a reply', 'ja')).toEqual({
+      title: '⏰ Morning check',
+      body: '2 need a reply'
     })
-    expect(scheduledNotifyText('done', '朝の確認', '', 'ja').body).toBe('定期実行が終わりました')
+    expect(scheduledNotifyText('done', 'Morning check', '', 'ja').body).toBe('定期実行が終わりました')
     expect(scheduledNotifyText('approval', '', 'x', 'en')).toEqual({
       title: '⏰ New thread',
       body: 'Scheduled run is waiting for approval'
@@ -103,7 +103,7 @@ describe('DesktopNotifier', () => {
       },
       onClick: () => undefined
     })
-    notifier.notify('t1', 'タイトル', '承認待ち')
+    notifier.notify('t1', 'Title', 'Awaiting approval')
     expect(n).toBe(0)
     expect(log).toEqual([])
   })
@@ -119,8 +119,8 @@ describe('DesktopNotifier', () => {
       },
       onClick: () => undefined
     })
-    notifier.notify('t1', 'タイトル', '承認待ち')
-    notifier.notify('t1', 'タイトル', '回答しました')
+    notifier.notify('t1', 'Title', 'Awaiting approval')
+    notifier.notify('t1', 'Title', 'Replied')
     expect(log).toEqual(['show:1', 'close:1', 'show:2'])
   })
 
@@ -135,8 +135,8 @@ describe('DesktopNotifier', () => {
       },
       onClick: () => undefined
     })
-    notifier.notify('t1', 'A', '承認待ち')
-    notifier.notify('t2', 'B', '承認待ち')
+    notifier.notify('t1', 'A', 'Awaiting approval')
+    notifier.notify('t2', 'B', 'Awaiting approval')
     expect(log).toEqual(['show:1', 'show:2'])
   })
 

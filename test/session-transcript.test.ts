@@ -185,8 +185,8 @@ function info(overrides: Partial<TranscriptSessionInfo> = {}): TranscriptSession
     uri: `transcript://-proj/${SID}.jsonl`,
     sessionId: SID,
     cwd,
-    title: 'テストの修正',
-    firstPrompt: 'テストを直して',
+    title: 'Fix the tests',
+    firstPrompt: 'Fix the tests please',
     model: 'model-b-full-name',
     mtimeMs: Date.now() - 3_600_000,
     size: 4321,
@@ -213,7 +213,7 @@ beforeEach(() => {
     defaultReferenceDirs: () => [`${home}/work`],
     isReferenceable: () => true,
     assertAllowed: (uri: string) => {
-      if (uri.includes('excluded')) throw new Error('除外対象です')
+      if (uri.includes('excluded')) throw new Error('Excluded target')
       return uri.replace('file://', '')
     }
   } as unknown as FsAccess
@@ -351,7 +351,7 @@ describe('SessionManager - create from a transcript (item 111)', () => {
     const thread = await manager.createThread({ transcript: { sessionId: SID, fork: false }, approvalStrict: true })
     expect(thread.cwdUri).toBe(`file://${cwd}`)
     expect(thread.modelId).toBe('model-b')
-    expect(thread.title).toBe('テストの修正')
+    expect(thread.title).toBe('Fix the tests')
     expect(thread.approvalStrict).toBe(true)
     expect(thread.transcriptOrigin).toEqual({ fork: false })
     expect(store.transcriptOriginOf(thread.id)).toEqual({ sessionId: SID, fileId: `-proj/${SID}.jsonl`, limit: 4321, fork: false })
@@ -361,9 +361,9 @@ describe('SessionManager - create from a transcript (item 111)', () => {
   })
 
   it('without a title it is the first message, and if the model is not in the list the settings default', async () => {
-    adapter.transcripts.sessions = [info({ title: null, firstPrompt: '最初の発言', model: 'unknown-model' })]
+    adapter.transcripts.sessions = [info({ title: null, firstPrompt: 'First remark', model: 'unknown-model' })]
     const thread = await manager.createThread({ transcript: { sessionId: SID, fork: true } })
-    expect(thread.title).toBe('最初の発言')
+    expect(thread.title).toBe('First remark')
     expect(thread.modelId).toBe(manager.getSettings().defaultModelId ?? thread.modelId)
     // Marks that it fell back to the default, shown in the band (item 140).
     expect(thread.transcriptOrigin).toEqual({ fork: true, modelFallback: true })
@@ -378,7 +378,7 @@ describe('SessionManager - create from a transcript (item 111)', () => {
     // When it hits, no mark is set.
     expect(thread.transcriptOrigin).toEqual({ fork: false })
     // Sending (waking it) resumes with the transcript's id, and the model is the converted alias.
-    await manager.send(thread.id, { text: 'つづき' })
+    await manager.send(thread.id, { text: 'Go on' })
     await vi.waitFor(() => expect(adapter.spawnOptions).toHaveLength(1))
     expect(adapter.spawnOptions[0]?.modelId).toBe('model-b')
   })
@@ -431,9 +431,9 @@ describe('SessionManager - create from a transcript (item 111)', () => {
     adapter.transcripts.sessions = [info(), other]
     const before = await manager.listTranscriptSessions()
     expect(before.map((s) => s.sessionId)).toEqual([SID, 'sid-other'])
-    expect(before[0]).toMatchObject({ usable: true, reason: null, threadId: null, cwdUri: `file://${cwd}`, title: 'テストの修正' })
+    expect(before[0]).toMatchObject({ usable: true, reason: null, threadId: null, cwdUri: `file://${cwd}`, title: 'Fix the tests' })
     expect(before[1]).toMatchObject({ usable: false, threadId: null })
-    expect(before[1]!.reason).toContain('除外対象')
+    expect(before[1]!.reason).toContain('Excluded target')
 
     const thread = await manager.createThread({ transcript: { sessionId: SID, fork: false } })
     const after = await manager.listTranscriptSessions()
@@ -451,20 +451,20 @@ describe('SessionManager - create from a transcript (item 111)', () => {
 describe('SessionManager - startup and timeline of a continued thread (item 111)', () => {
   it("the first startup is --resume with the transcript's id. session_started adds a sessions row, and afterwards it is an ordinary resume", async () => {
     const thread = await manager.createThread({ transcript: { sessionId: SID, fork: false } })
-    await manager.send(thread.id, { text: '続き' })
+    await manager.send(thread.id, { text: 'Continue' })
     expect(adapter.spawnOptions[0]).toMatchObject({ resumeBackendSessionId: SID, forkSession: false, cwd })
     startSession(thread.id, SID)
     await settle()
     expect(store.latestBackendSessionId(thread.id)).toBe(SID)
     expect(store.ownedBackendSessions().get(SID)).toEqual({ threadId: thread.id, alive: true, limit: 4321 })
     await manager.stopThread(thread.id)
-    await manager.send(thread.id, { text: 'もう一度' })
+    await manager.send(thread.id, { text: 'Once more' })
     expect(adapter.spawnOptions[1]).toMatchObject({ resumeBackendSessionId: SID, forkSession: false })
   })
 
   it('a branch wakes with --fork-session, and a row with a new id is added with forked_from', async () => {
     const thread = await manager.createThread({ transcript: { sessionId: SID, fork: true } })
-    await manager.send(thread.id, { text: '続き' })
+    await manager.send(thread.id, { text: 'Continue' })
     expect(adapter.spawnOptions[0]).toMatchObject({ resumeBackendSessionId: SID, forkSession: true })
     startSession(thread.id, 'sid-new')
     await settle()
@@ -492,16 +492,16 @@ describe('SessionManager - startup and timeline of a continued thread (item 111)
     expect(adapter.transcripts.historyReads.at(-1)).toEqual({ fileId: `-proj/${SID}.jsonl`, limit: 4321 })
 
     // What aios sends becomes a DB row, and lines up after the past parts.
-    await manager.send(thread.id, { text: '続き' })
+    await manager.send(thread.id, { text: 'Continue' })
     await settle()
     const merged = await manager.timeline(thread.id)
     expect(merged.events.map((e) => e.kind)).toEqual(['user_text', 'assistant_text', 'user_text', 'assistant_text', 'user_text'])
     const last = merged.events.at(-1)
-    expect(last?.kind === 'user_text' ? last.payload.text : null).toBe('続き')
+    expect(last?.kind === 'user_text' ? last.payload.text : null).toBe('Continue')
 
     // Go back 2 items per page: 1 from the DB + the last 1 of the past parts -> 3 left -> the next page starts from a negative position.
     const page1 = await manager.timelineBefore(thread.id, 1 << 30, 2)
-    expect(page1.events.map((e) => (e.kind === 'user_text' || e.kind === 'assistant_text' ? e.payload.text : e.kind))).toEqual(['a2', '続き'])
+    expect(page1.events.map((e) => (e.kind === 'user_text' || e.kind === 'assistant_text' ? e.payload.text : e.kind))).toEqual(['a2', 'Continue'])
     expect(page1.oldestSeq).toBe(-1)
     expect(page1.remaining).toBe(3)
     const page2 = await manager.timelineBefore(thread.id, page1.oldestSeq!, 2)

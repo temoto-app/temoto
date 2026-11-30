@@ -412,7 +412,7 @@ describe('new file / folder in FileMode (jsdom)', () => {
     expect(noteCreated).not.toHaveBeenCalled()
   })
 
-  it("has 「New File… / New Folder…」 at the top of the row's right-click menu; for a file row it opens in the parent", async () => {
+  it(`has "New File… / New Folder…" at the top of the row's right-click menu; for a file row it opens in the parent`, async () => {
     const rowB = [...tree().querySelectorAll('[role="treeitem"]')].find(
       (el) => el.querySelector('.row-name')?.textContent === 'b.ts'
     ) as HTMLElement
@@ -431,7 +431,7 @@ describe('new file / folder in FileMode (jsdom)', () => {
     expect(document.activeElement).toBe(host.querySelector('.inline-name-input'))
   })
 
-  it('「New Folder…」 in the right-click of a folder row opens inside that folder', async () => {
+  it('"New Folder…" in the right-click of a folder row opens inside that folder', async () => {
     const rowA = [...tree().querySelectorAll('[role="treeitem"]')].find(
       (el) => el.querySelector('.row-name')?.textContent === 'a'
     ) as HTMLElement
@@ -450,7 +450,7 @@ describe('new file / folder in FileMode (jsdom)', () => {
       (el) => el.querySelector('.row-name')?.textContent === name
     ) as HTMLElement
 
-  it('TODO 1145: 「Rename…」 in the right-click turns the row into an input with the old name; Enter calls main and the open file switches to the new URI', async () => {
+  it('TODO 1145: "Rename…" in the right-click turns the row into an input with the old name; Enter calls main and the open file switches to the new URI', async () => {
     useStore.setState({ selectedUri: fileB.uri })
     await act(async () => {
       rowOf('b.ts').dispatchEvent(

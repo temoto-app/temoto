@@ -15,7 +15,7 @@ function summary(id: string): ThreadSummary {
   return {
     thread: {
       id,
-      title: `スレッド ${id}`,
+      title: `Thread ${id}`,
       cwdUri: null,
       cwdName: '',
       allowedDirUris: [],
@@ -181,7 +181,7 @@ describe('threadStore.init — handoff from a Drop on the Dock (item 98 (c))', (
     threads['takeOpenRequest'] = vi.fn().mockResolvedValueOnce({
       threadId: 't9',
       created: true,
-      draft: 'こんにちは',
+      draft: 'Hello',
       attach: ['file:///tmp/a.txt', 'file:///tmp/gone.txt']
     })
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
@@ -194,7 +194,7 @@ describe('threadStore.init — handoff from a Drop on the Dock (item 98 (c))', (
     expect(open).toHaveBeenCalledWith('t9')
     const state = useThreads.getState()
     expect(state.activeThreadId).toBe('t9')
-    expect(state.drafts['t9']).toBe('こんにちは')
+    expect(state.drafts['t9']).toBe('Hello')
     expect(state.attachments['t9']?.map((a) => a.uri)).toEqual(['file:///tmp/a.txt'])
     // A failed attachment appears in the band as with Drop (it is not silent).
     expect(useDropNotices.getState().failed['t9']).toEqual([{ uri: 'file:///tmp/gone.txt', reason: 'attach-unreadable' }])

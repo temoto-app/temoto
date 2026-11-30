@@ -207,7 +207,7 @@ describe('restoring deleted threads (item 191)', () => {
     const manager = build(adapter)
     await manager.start()
     const thread = await manager.createThread({ cwdUri: 'file:///Users/tester/proj' })
-    await manager.send(thread.id, { text: '消される前の発言' })
+    await manager.send(thread.id, { text: 'Remark before deletion' })
     const session = adapter.sessions.at(-1)!
     session.emit({ kind: 'session_started', payload: { backendSessionId: 'backend-1', model: 'model-a' } })
     session.emit({ kind: 'result', payload: RESULT })
@@ -237,7 +237,7 @@ describe('restoring deleted threads (item 191)', () => {
         ts: i,
         actor: 'main',
         kind: i % 2 === 0 ? 'user_text' : 'assistant_text',
-        payload: { text: `発言 ${i}` }
+        payload: { text: `Remark ${i}` }
       } as AiosEvent)
     }
     events.push({

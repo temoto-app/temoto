@@ -84,7 +84,7 @@ describe('LinkNotice', () => {
     expect(host.querySelector('.link-notice')).toBeNull()
   })
 
-  it('when not found, shows the tried path and 「名前で検索」 (puts the name into the file name search field)', async () => {
+  it('when not found, shows the tried path and the ja "search by name" button (puts the name into the file name search field)', async () => {
     const requestFocus = vi.fn()
     useSearch.setState({ requestFocus } as never)
     resolveLink.mockResolvedValueOnce({
@@ -103,7 +103,7 @@ describe('LinkNotice', () => {
     expect(useLinkNotice.getState().notice).toBeNull()
   })
 
-  it("for an excluded location, 「外部エディタで開く」 and 「Finder で表示」 (just calls main's entry point); for a folder only Finder", async () => {
+  it(`for an excluded location, the ja "open in external editor" and "show in Finder" buttons (just calls main's entry point); for a folder only Finder`, async () => {
     act(() => useStore.setState({ appInfo: { homeUri: 'file:///Users/me', platform: 'darwin' } } as never))
     const uri = 'file:///Users/me/Library/Application%20Support/Code/User/settings.json'
     act(() => useLinkNotice.getState().show({ ok: false, reason: reason('link-excluded', { name: 'settings.json' }), handoffUri: uri }))
@@ -123,7 +123,7 @@ describe('LinkNotice', () => {
     expect(editorReveal).toHaveBeenLastCalledWith('file:///p/node_modules', true)
   })
 
-  it("TODO 1214 code-review: the table's extensions in excluded locations (.pdf / .xlsx) also get 「外部エディタで開く」 (the default-app text and entry point are not shown)", () => {
+  it(`TODO 1214 code-review: the table's extensions in excluded locations (.pdf / .xlsx) also get the ja "open in external editor" button (the default-app text and entry point are not shown)`, () => {
     act(() => useStore.setState({ appInfo: { homeUri: 'file:///Users/me', platform: 'darwin' } } as never))
     for (const uri of ['file:///Users/me/Library/Caches/report.pdf', 'file:///Users/me/proj/node_modules/x/book.xlsx']) {
       act(() => useLinkNotice.getState().show({ ok: false, reason: reason('link-excluded', { name: 'x' }), handoffUri: uri }))

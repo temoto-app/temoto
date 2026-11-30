@@ -97,7 +97,7 @@ describe('scanFindSpots (counts with Range without rewriting the DOM)', () => {
     body.remove()
   })
 
-  it("does not count inside copy buttons, rewind buttons, 「さらに読む」, or svg, and separates a tool's name and summary", () => {
+  it("does not count inside copy buttons, rewind buttons, Load more, or svg, and separates a tool's name and summary", () => {
     const body = html(
       [
         '<div class="timeline-older"><button>Load older foo</button></div>',

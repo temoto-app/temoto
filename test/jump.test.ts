@@ -99,7 +99,7 @@ describe('jumpNavState: showing / hiding the box and the 4 enabled states', () =
     })
   })
 
-  it('「最初へ」 can be pressed only when below the position where the first question is placed at the top (not by the margin alone)', () => {
+  it('the "to first" button can be pressed only when below the position where the first question is placed at the top (not by the margin alone)', () => {
     expect(jumpNavState(TOPS, box(jumpScrollTop(12))).canFirst).toBe(false)
     expect(jumpNavState(TOPS, box(jumpScrollTop(12) + 1)).canFirst).toBe(true)
   })
@@ -192,14 +192,14 @@ describe('stickyQuestionIndex: top row to the question of its section (TODO 355)
 
 describe('stickyQuestionText: folded into one line in the sticky frame (TODO 355 / 352)', () => {
   it('runs of newlines and whitespace become one space, and the ends are trimmed', () => {
-    expect(stickyQuestionText('  1 行目\n\n2 行目\t\tおわり \n')).toBe('1 行目 2 行目 おわり')
+    expect(stickyQuestionText('  line 1\n\nline 2\t\tend \n')).toBe('line 1 line 2 end')
   })
 
-  it('past the limit, passes only the head followed by 「…」', () => {
-    const long = 'あ'.repeat(STICKY_TEXT_MAX + 50)
+  it('past the limit, passes only the head followed by an ellipsis', () => {
+    const long = 'a'.repeat(STICKY_TEXT_MAX + 50)
     const out = stickyQuestionText(long)
     expect(out.endsWith('…')).toBe(true)
     expect(out.length).toBe(STICKY_TEXT_MAX + 1)
-    expect(stickyQuestionText('短い')).toBe('短い')
+    expect(stickyQuestionText('short')).toBe('short')
   })
 })

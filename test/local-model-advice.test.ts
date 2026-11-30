@@ -224,7 +224,7 @@ describe('OpenCodeAdapter.localModels', () => {
     expect(o.calls.some((c) => c.url.endsWith('/api/pull') || c.url.endsWith('/api/create'))).toBe(false)
   })
 
-  it('pressed 「取得」: pulls only names in the recommendations', async () => {
+  it('pressed "pull" (ja locale): pulls only names in the recommendations', async () => {
     const o = fakeOllama([])
     const adapter = new OpenCodeAdapter({ link, env, fetch: o.fetch, hardware }, table)
     expect(await adapter.localModels!.act('pull', 'gpt-oss:20b')).toEqual({ ok: true })
@@ -237,7 +237,7 @@ describe('OpenCodeAdapter.localModels', () => {
     expect(o.calls.filter((c) => c.url.endsWith('/api/pull'))).toHaveLength(1)
   })
 
-  it('the retired 「文脈長を設定」 is not an action any more (TODO 1315)', () => {
+  it('the retired "set context length" is not an action any more (TODO 1315)', () => {
     expect(isLocalModelAction('pull')).toBe(true)
     expect(isLocalModelAction('tune')).toBe(false)
   })
@@ -287,7 +287,7 @@ describe('unloadable model = guidance for a broken download (TODO 1066)', () => 
     expect(brokenModelNoteOf(table, 'ollama/gpt-oss:20b', 'rate limit')).toBeNull()
     expect(brokenModelNoteOf({ ...table, ollamaAdvice: { ...advice, brokenModelPatterns: [] } }, 'ollama/gpt-oss:20b', real)).toBeNull()
   })
-  it('a pulled model with the broken marker becomes 「取り直し」 (pull)', () => {
+  it('a pulled model with the broken marker becomes "re-pull" (ja locale, pull)', () => {
     const runtime = runtimeOf(advice, m5, '0.40.16', true)
     const r = adviseOf(advice, m5, runtime, ['gpt-oss:20b', 'aios-gpt-oss:20b'], null, new Set(['gpt-oss:20b']))
     expect(r.picks[0]).toMatchObject({ model: 'gpt-oss:20b', installed: true, broken: true, action: 'pull' })

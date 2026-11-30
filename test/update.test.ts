@@ -68,6 +68,7 @@ import {
   type UpdateServiceDeps
 } from '../src/main/update/service.js'
 import { UPDATE_AUTO, UPDATE_LAST_RUN_VERSION, UPDATE_STAGED_AT, type SettingKey } from '../src/common/settings-keys.js'
+import { log } from '../src/common/logger.js'
 import type { UpdateStatus } from '../src/shared/update.js'
 
 async function reasonOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -741,7 +742,7 @@ describe('UpdateService', () => {
     expect(h.latestTag).not.toHaveBeenCalled()
   })
 
-  it('shows 「更新しました」 only on the first launch after an update, not on the very first launch, and it disappears when closed', () => {
+  it('shows "Updated" only on the first launch after an update, not on the very first launch, and it disappears when closed', () => {
     const first = harness()
     first.service.start()
     expect(first.service.status().justUpdated).toBeNull()
@@ -794,7 +795,7 @@ describe('UpdateService', () => {
     expect(older.stage).not.toHaveBeenCalled()
   })
 
-  it('auto-update OFF: does not check on the tick, 「更新を確認」 goes only to available, and 「入れる」 places it', async () => {
+  it('auto-update OFF: does not check on the tick, "Check for updates" goes only to available, and "Install" places it', async () => {
     const settings = new MemorySettings()
     settings.writeTyped(UPDATE_AUTO, false)
     const h = harness({}, settings)
@@ -836,7 +837,7 @@ describe('UpdateService', () => {
     expect(h.service.status().held).toBeNull()
   })
 
-  it('code-review: pressing 「入れる」 during a check waits for the check and then places (install does not silently fail)', async () => {
+  it('code-review: pressing "Install" during a check waits for the check and then places (install does not silently fail)', async () => {
     const settings = new MemorySettings()
     settings.writeTyped(UPDATE_AUTO, false)
     let release: (tag: string) => void = () => undefined
@@ -851,7 +852,7 @@ describe('UpdateService', () => {
     expect(h.service.status()).toMatchObject({ phase: 'staged', staged: '0.29.0' })
   })
 
-  it('code-review: 「入れる」 during a check places nothing unless the result is a newer version', async () => {
+  it('code-review: "Install" during a check places nothing unless the result is a newer version', async () => {
     const settings = new MemorySettings()
     settings.writeTyped(UPDATE_AUTO, false)
     let release: (tag: string) => void = () => undefined
@@ -897,7 +898,7 @@ describe('UpdateService', () => {
     expect(h.swap).toHaveBeenCalledWith('0.29.0')
   })
 
-  it('TODO 606: 「再起動して更新」 first checks drafts, and if canceled neither swaps nor restarts', async () => {
+  it('TODO 606: "Restart to update" first checks drafts, and if canceled neither swaps nor restarts', async () => {
     let answer = false
     const confirmRestart = vi.fn(async () => answer)
     const restartAborted = vi.fn()
@@ -1155,7 +1156,7 @@ describe('UpdateService', () => {
       expect(h.latestTag).toHaveBeenCalledTimes(1)
     })
 
-    it('the 「更新を確認」 button (calling check directly) runs right away without waiting for the interval', async () => {
+    it('the "Check for updates" button (calling check directly) runs right away without waiting for the interval', async () => {
       const h = harness()
       h.latestTag.mockRejectedValue(reasonError('update-check-failed'))
       h.service.start()
@@ -1277,6 +1278,155 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     expect(carryDrafts).not.toHaveBeenCalled()
     expect(h.relaunch).not.toHaveBeenCalled()
     expect(h.service.status().waiting).toBe('update-wait-viewer-draft')
+  })
+
+  it('TODO 1361: once the viewer draft is saved or discarded, the next idle tick switches; the 10 minutes are the machine idle time, not counted again', async () => {
+    const h = harness()
+    h.service.start()
+    await h.service.check()
+    h.setBlocker('viewer-draft')
+    h.setIdle(IDLE_RESTART_SECONDS + 3600)
+    h.tick()
+    h.tick()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(h.service.status().waiting).toBe('update-wait-viewer-draft')
+    // Saved by the user (who just touched the machine): waits for 10 idle minutes, then the next tick switches.
+    h.setBlocker(null)
+    h.setIdle(5)
+    h.tick()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(h.service.status().waiting).toBe('update-wait-input')
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+  })
+
+  it('TODO 1361: a draft that goes away while nobody touches the machine (a window closed by itself) switches at the very next tick', async () => {
+    const h = harness()
+    h.service.start()
+    await h.service.check()
+    h.setBlocker('viewer-draft')
+    h.setIdle(IDLE_RESTART_SECONDS * 3)
+    h.tick()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    h.setBlocker(null)
+    h.tick()
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+  })
+
+  it('TODO 1361: names the files with viewer drafts (the first 3 and the total), follows a report at once through refreshWaiting, and never restarts from it', async () => {
+    let drafts: readonly string[] = []
+    const h = harness({ viewerDrafts: () => drafts })
+    h.service.start()
+    // Nothing installed yet: nothing is named.
+    drafts = ['file:///a.md']
+    h.service.refreshWaiting()
+    expect(h.service.status().viewerDrafts).toBeNull()
+    await h.service.check()
+    h.setBlocker('viewer-draft')
+    drafts = ['file:///a.md', 'file:///b.md', 'file:///c.md', 'file:///d.md']
+    h.tick()
+    expect(h.service.status().viewerDrafts).toEqual({ total: 4, uris: ['file:///a.md', 'file:///b.md', 'file:///c.md'] })
+    expect(h.statuses.at(-1)?.viewerDrafts?.total).toBe(4)
+    // The same list again: no new status is sent.
+    const sent = h.statuses.length
+    h.service.refreshWaiting()
+    expect(h.statuses.length).toBe(sent)
+    // One saved: sent at once, without waiting for the tick.
+    drafts = ['file:///b.md', 'file:///c.md', 'file:///d.md']
+    h.service.refreshWaiting()
+    expect(h.statuses.length).toBe(sent + 1)
+    expect(h.statuses.at(-1)?.viewerDrafts).toEqual({ total: 3, uris: ['file:///b.md', 'file:///c.md', 'file:///d.md'] })
+    // All gone, nobody at the machine: the reason changes at once, but only the tick restarts.
+    drafts = []
+    h.setBlocker(null)
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.service.refreshWaiting()
+    expect(h.service.status()).toMatchObject({ waiting: null, viewerDrafts: null })
+    expect(h.relaunch).not.toHaveBeenCalled()
+    h.tick()
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+  })
+
+  it('TODO 1361: names viewer drafts even while another reason comes first, and not when auto-update is OFF', async () => {
+    const h = harness({ viewerDrafts: () => ['file:///a.md'] })
+    h.service.start()
+    await h.service.check()
+    h.setBlocker('session')
+    h.tick()
+    expect(h.service.status()).toMatchObject({ waiting: 'update-wait-session', viewerDrafts: { total: 1, uris: ['file:///a.md'] } })
+    h.service.setAuto(false)
+    expect(h.service.status().viewerDrafts).toBeNull()
+  })
+
+  it('TODO 1361 (review 1): turning auto-update back on shows the drafts and the reason of now, not those cached before it was turned off', async () => {
+    let drafts: readonly string[] = ['file:///a.md']
+    const h = harness({ viewerDrafts: () => drafts })
+    h.service.start()
+    await h.service.check()
+    h.setBlocker('viewer-draft')
+    h.tick()
+    expect(h.service.status().viewerDrafts?.uris).toEqual(['file:///a.md'])
+    h.service.setAuto(false)
+    // Saved while auto-update is off: the report arrives, but nothing is shown while it is off.
+    drafts = []
+    h.setBlocker(null)
+    h.service.refreshWaiting()
+    const turnedOn = h.service.setAuto(true)
+    expect(turnedOn).toMatchObject({ viewerDrafts: null, waiting: 'update-wait-input' })
+    expect(h.statuses.at(-1)).toMatchObject({ viewerDrafts: null, waiting: 'update-wait-input' })
+  })
+
+  it('TODO 1361 (review 1): a version found installed at launch says why it waits at once, without waiting for a tick', () => {
+    const h = harness({ viewerDrafts: () => ['file:///a.md'] })
+    h.setLinked('0.29.0')
+    h.setBlocker('viewer-draft')
+    h.service.start()
+    expect(h.service.status()).toMatchObject({ staged: '0.29.0', waiting: 'update-wait-viewer-draft', viewerDrafts: { total: 1 } })
+  })
+
+  it('TODO 1361 (review 1): a version just installed shows the drafts that hold it and the reason at once, without waiting for a tick', async () => {
+    const h = harness({ viewerDrafts: () => ['file:///a.md'] })
+    h.setBlocker('viewer-draft')
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status()).toMatchObject({
+      staged: '0.29.0',
+      waiting: 'update-wait-viewer-draft',
+      viewerDrafts: { total: 1, uris: ['file:///a.md'] }
+    })
+    expect(h.statuses.at(-1)).toMatchObject({ waiting: 'update-wait-viewer-draft', viewerDrafts: { total: 1 } })
+  })
+
+  it('TODO 1361: logs the held reason once per idle stretch (again after the user came back) and the waiting reason once per change, with the number of files for viewer drafts', async () => {
+    const info = vi.spyOn(log, 'info')
+    try {
+      const h = harness({ viewerDrafts: () => ['file:///a.md', 'file:///b.md'] })
+      h.service.start()
+      await h.service.check()
+      h.setBlocker('viewer-draft')
+      h.setIdle(IDLE_RESTART_SECONDS)
+      h.tick()
+      h.tick()
+      h.setIdle(30)
+      h.tick()
+      h.setIdle(IDLE_RESTART_SECONDS)
+      h.tick()
+      const held = info.mock.calls.filter(([event]) => event === 'update.restart.held')
+      expect(held).toHaveLength(2)
+      expect(held[0]?.[1]).toEqual({ reason: 'viewer-draft', idleSeconds: IDLE_RESTART_SECONDS, files: 2 })
+      // The reason is logged once when it changes, not every tick.
+      const waiting = info.mock.calls.filter(([event]) => event === 'update.waiting')
+      // Worked out once when the version is installed (the user was at the machine), then once when the draft held it.
+      expect(waiting.map(([, fields]) => fields)).toEqual([
+        { version: '0.29.0', reason: 'update-wait-input', idleSeconds: 0 },
+        { version: '0.29.0', reason: 'update-wait-viewer-draft', idleSeconds: IDLE_RESTART_SECONDS, files: 2 }
+      ])
+      // Only counts and reasons: no path goes into these lines.
+      expect(JSON.stringify([...held, ...waiting])).not.toContain('file://')
+    } finally {
+      info.mockRestore()
+    }
   })
 
   it('a viewer draft that appears after the Composer text was stored cancels the restart and discards the stored copy', async () => {
@@ -1525,6 +1675,85 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
     await h.settle()
     expect(carryReservations).toHaveBeenCalledTimes(2)
     expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+  })
+
+  it('TODO 1361 (review 2): reservations that keep failing to be written hold one stable reason, logged once, not "no reason" every minute', async () => {
+    const info = vi.spyOn(log, 'info')
+    try {
+      let reservationsOk = false
+      const carryReservations = vi.fn(() => reservationsOk)
+      const h = harness({ carryReservations })
+      h.service.start()
+      await h.service.check()
+      h.setIdle(IDLE_RESTART_SECONDS)
+      h.tick()
+      const after = h.statuses.length
+      h.tick()
+      h.tick()
+      expect(carryReservations).toHaveBeenCalledTimes(3)
+      expect(h.relaunch).not.toHaveBeenCalled()
+      // The windows are not told "no reason" and back every tick.
+      expect(h.statuses.slice(after).map((status) => status.waiting)).toEqual([])
+      expect(h.service.status().waiting).toBe('update-wait-queue-uncarriable')
+      // "Nothing holds it" is logged once, for the first attempt only (true at that moment: it was about to restart), then the reason stays.
+      const waiting = info.mock.calls.filter(([event]) => event === 'update.waiting').map(([, fields]) => (fields as { reason: unknown }).reason)
+      expect(waiting).toEqual(['update-wait-input', null, 'update-wait-queue-uncarriable'])
+      const held = info.mock.calls.filter(([event]) => event === 'update.restart.held')
+      expect(held).toHaveLength(1)
+      // Not stuck: once the reservations can be written, the next idle tick restarts.
+      reservationsOk = true
+      h.tick()
+      expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('TODO 1361 (review 2): the "cannot carry the reservations" reason goes when the reservations change, or when the user is back and a new version comes', async () => {
+    const carryReservations = vi.fn(() => false)
+    const h = harness({ carryReservations })
+    h.service.start()
+    await h.service.check()
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    expect(h.service.status().waiting).toBe('update-wait-queue-uncarriable')
+    // The user cancelled the reservation (and is at the machine): the reason is dropped at once.
+    h.setIdle(5)
+    h.service.reservationsChanged()
+    expect(h.service.status().waiting).toBe('update-wait-input')
+    // It fails again; a newer version is installed: not carried over to the new version.
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    expect(h.service.status().waiting).toBe('update-wait-queue-uncarriable')
+    h.setIdle(5)
+    h.latestTag.mockResolvedValue('v0.30.0')
+    h.advance(CHECK_INTERVAL_MS)
+    await h.service.check()
+    expect(h.service.status()).toMatchObject({ staged: '0.30.0', waiting: 'update-wait-input' })
+  })
+
+  it('TODO 1361 (review 2): a Composer draft that cannot be carried logs its held reason once, not every minute', async () => {
+    const info = vi.spyOn(log, 'info')
+    try {
+      const h = harness({ carryDrafts: async () => false, hasDrafts: () => true })
+      h.service.start()
+      await h.service.check()
+      h.setIdle(IDLE_RESTART_SECONDS)
+      for (let i = 0; i < 3; i += 1) {
+        h.tick()
+        await h.settle()
+      }
+      expect(h.service.status().waiting).toBe('update-wait-draft')
+      expect(info.mock.calls.filter(([event]) => event === 'update.restart.held')).toHaveLength(1)
+      // Only the first attempt logs "nothing holds it"; the draft reason then stays.
+      expect(info.mock.calls.filter(([event]) => event === 'update.waiting').map(([, fields]) => (fields as { reason: unknown }).reason)).toEqual([
+        'update-wait-input',
+        null,
+        'update-wait-draft'
+      ])
+    } finally {
+      info.mockRestore()
+    }
   })
 
   it('if the drafts cannot be carried, the reservations are not written at all', async () => {

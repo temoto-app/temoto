@@ -60,10 +60,10 @@ describe('deciding the data name (TODO 1263)', () => {
 
   // The four cases on disk, and the two shell copies (install-temoto.sh / dev-instance.sh) make the same decision for each
   const cases: Array<{ name: string; temoto: 'db' | 'empty' | 'none'; legacy: boolean; expected: string }> = [
-    { name: 'Temoto に DB あり + 前の名前あり → Temoto', temoto: 'db', legacy: true, expected: 'Temoto' },
-    { name: 'Temoto は空のディレクトリ + 前の名前あり → aios', temoto: 'empty', legacy: true, expected: 'aios' },
-    { name: '両方なし → Temoto', temoto: 'none', legacy: false, expected: 'Temoto' },
-    { name: '前の名前だけ → aios (開発機・dogfood・招待者の機械)', temoto: 'none', legacy: true, expected: 'aios' }
+    { name: 'Temoto has a DB + previous name exists → Temoto', temoto: 'db', legacy: true, expected: 'Temoto' },
+    { name: 'Temoto is an empty directory + previous name exists → aios', temoto: 'empty', legacy: true, expected: 'aios' },
+    { name: 'neither exists → Temoto', temoto: 'none', legacy: false, expected: 'Temoto' },
+    { name: 'only the previous name → aios (dev machine, dogfood, invitee machine)', temoto: 'none', legacy: true, expected: 'aios' }
   ]
   function makeHome(c: (typeof cases)[number]): { home: string; appData: string } {
     const home = tempDir('identity-case')

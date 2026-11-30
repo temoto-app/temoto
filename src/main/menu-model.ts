@@ -117,15 +117,23 @@ export function viewMenuEntries(platform: MenuPlatform): readonly ViewMenuEntry[
     'separator',
     { command: 'toggleSidebar', label: 'menu.sidebar', accelerator: 'CmdOrCtrl+B', binding: 'view.toggleSidebar' },
     // TODO 1327: ViewerPane, VS Code's "Secondary Side Bar" (Alt+Cmd+B / Ctrl+Alt+B). Both are check items of the focused window (`menu.ts`).
-    { command: 'toggleViewer', label: 'menu.viewer', accelerator: 'CmdOrCtrl+Alt+B', binding: 'view.toggleViewer' }
+    { command: 'toggleViewer', label: 'menu.viewer', accelerator: 'CmdOrCtrl+Alt+B', binding: 'view.toggleViewer' },
+    // TODO 1359: the viewer alone fills the window (VS Code's Toggle Maximized Editor Group, whose Cmd+K Cmd+M chord the table
+    // cannot hold). Cmd+Shift+M / Ctrl+Shift+M: no other row, reserved key or CodeMirror keymap in use here takes it.
+    {
+      command: 'toggleViewerMaximized',
+      label: 'menu.maximizeViewer',
+      accelerator: 'CmdOrCtrl+Shift+M',
+      binding: 'view.maximizeViewer'
+    }
   ]
 }
 
-/** TODO 1327: the two View items that are check items of the window in front. */
-export type LayoutCommand = 'toggleSidebar' | 'toggleViewer'
+/** TODO 1327 / 1359: the View items that are check items of the window in front. */
+export type LayoutCommand = 'toggleSidebar' | 'toggleViewer' | 'toggleViewerMaximized'
 
 export function isLayoutCommand(command: MenuCommand): command is LayoutCommand {
-  return command === 'toggleSidebar' || command === 'toggleViewer'
+  return command === 'toggleSidebar' || command === 'toggleViewer' || command === 'toggleViewerMaximized'
 }
 
 /**
@@ -137,7 +145,9 @@ export function layoutCheckState(
   checks: LayoutChecks | null
 ): { readonly enabled: boolean; readonly checked: boolean } {
   if (checks === null) return { enabled: false, checked: false }
-  return { enabled: true, checked: command === 'toggleSidebar' ? checks.sidebar : checks.viewer }
+  const checked =
+    command === 'toggleSidebar' ? checks.sidebar : command === 'toggleViewer' ? checks.viewer : checks.viewerMaximized
+  return { enabled: true, checked }
 }
 
 /**

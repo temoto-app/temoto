@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { loadCompatTable } from '../src/main/session/adapter/compat.js'
 import { writeToolTargetPath } from '../src/main/session/adapter/progress.js'
 import { DraftConflictTracker } from '../src/main/session/draft-conflicts.js'
+import { MAX_REPORTED_VIEWER_DRAFTS, reportedViewerDraftUris } from '../src/main/ipc/handlers.js'
 import { acceptDraftConflict } from '../src/renderer/src/draft-conflict.js'
 import type { ViewerCommand } from '../src/shared/thread.js'
 
@@ -70,16 +71,16 @@ describe('DraftConflictTracker (per-window draft memory and matching)', () => {
     expect(t.conflictsAmong([1], 'file:///a.txt')).toEqual([])
   })
 
-  it('TODO 103 (code-review): the count of the draft table (for distant files) also goes into hasAny; forgotten on 0 and close', () => {
+  it('TODO 103 (code-review): the URIs of the draft table (for distant files) also goes into hasAny; forgotten when empty and on close', () => {
     const t = new DraftConflictTracker()
     expect(t.hasAny()).toBe(false)
-    t.reportStored(1, 3)
+    t.reportStored(1, ['file:///x.txt', 'file:///y.txt', 'file:///z.txt'])
     expect(t.hasAny()).toBe(true)
     // Not involved in the check (the URI of the file currently being viewed)
     expect(t.conflictsAmong([1], 'file:///a.txt')).toEqual([])
-    t.reportStored(1, 0)
+    t.reportStored(1, [])
     expect(t.hasAny()).toBe(false)
-    t.reportStored(2, 1)
+    t.reportStored(2, ['file:///b.txt'])
     t.close(2)
     expect(t.hasAny()).toBe(false)
   })
@@ -88,7 +89,7 @@ describe('DraftConflictTracker (per-window draft memory and matching)', () => {
     const t = new DraftConflictTracker()
     expect(t.hasIn(1)).toBe(false)
     t.reportDraft(1, 'file:///a.txt')
-    t.reportStored(2, 1)
+    t.reportStored(2, ['file:///b.txt'])
     expect(t.hasIn(1)).toBe(true)
     expect(t.hasIn(2)).toBe(true)
     expect(t.hasIn(3)).toBe(false)
@@ -96,6 +97,27 @@ describe('DraftConflictTracker (per-window draft memory and matching)', () => {
     t.close(2)
     expect(t.hasIn(1)).toBe(false)
     expect(t.hasIn(2)).toBe(false)
+  })
+
+  it('TODO 1361: draftUris lists every file with a draft over all windows, once each, and nothing is left after save, discard or close', () => {
+    const t = new DraftConflictTracker()
+    expect(t.draftUris()).toEqual([])
+    // Window 1 views a.txt with a draft, and its table also holds a.txt (mirrored) and c.txt (switched away from).
+    t.reportDraft(1, 'file:///A.txt')
+    t.reportStored(1, ['file:///a.txt', 'file:///c.txt'])
+    // Window 2 has a draft of a file it is not viewing (another conversation, a closed viewer).
+    t.reportStored(2, ['file:///b.txt'])
+    // The reported spelling is kept for display; the fold only decides duplicates.
+    expect(t.draftUris()).toEqual(['file:///A.txt', 'file:///c.txt', 'file:///b.txt'])
+    // Saved in window 1: the current draft and its table entry go.
+    t.reportDraft(1, null)
+    t.reportStored(1, ['file:///c.txt'])
+    expect(t.draftUris()).toEqual(['file:///c.txt', 'file:///b.txt'])
+    // Discarded (closed without saving) in window 1, and window 2 closed.
+    t.reportStored(1, [])
+    t.close(2)
+    expect(t.draftUris()).toEqual([])
+    expect(t.hasAny()).toBe(false)
   })
 
   it('reporting twice to the same window overwrites with the later value', () => {
@@ -137,5 +159,15 @@ describe('acceptDraftConflict (renderer-side recheck, preventing crossed message
     expect(
       acceptDraftConflict(command, { activeThreadId: 't1', selectedUri: 'file:///b.txt', dirty: true })
     ).toBeNull()
+  })
+})
+
+describe('reportedViewerDraftUris (TODO 1361, the IPC narrowing of a window report)', () => {
+  it('keeps only non-empty strings, treats anything that is not an array as none, and caps the length', () => {
+    expect(reportedViewerDraftUris(['file:///a.md', '', 3, null, 'file:///b.md'])).toEqual(['file:///a.md', 'file:///b.md'])
+    expect(reportedViewerDraftUris(2)).toEqual([])
+    expect(reportedViewerDraftUris('file:///a.md')).toEqual([])
+    const many = Array.from({ length: MAX_REPORTED_VIEWER_DRAFTS + 5 }, (_, i) => `file:///f${i}.md`)
+    expect(reportedViewerDraftUris(many)).toHaveLength(MAX_REPORTED_VIEWER_DRAFTS)
   })
 })

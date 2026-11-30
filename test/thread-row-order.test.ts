@@ -37,7 +37,7 @@ const summaryOf = (patch: { cwdName: string; cwdUri: string; preview: string | n
   ({
     thread: {
       id: 't1',
-      title: 'タイトル',
+      title: 'Title',
       forkedFrom: null,
       rainbow: null,
       unread: false,
@@ -58,7 +58,7 @@ async function renderRow(summary: ThreadSummary, sortKey: ThreadSortKey = 'recen
 describe('ThreadRow: row layout cwd → question → answer (TODO 674)', () => {
   it('a row with a cwd has 3 lines in this order', async () => {
     await renderRow(
-      summaryOf({ cwdName: 'aios', cwdUri: 'file:///Users/me/git/aios', preview: '回答の本文' })
+      summaryOf({ cwdName: 'aios', cwdUri: 'file:///Users/me/git/aios', preview: 'Answer body' })
     )
     const row = host.querySelector('.thread-row')!
     const rows = Array.from(row.children).filter((el) =>
@@ -74,14 +74,14 @@ describe('ThreadRow: row layout cwd → question → answer (TODO 674)', () => {
     // Line 1 = cwd name
     expect(rows[0]?.querySelector('.thread-row-cwd')?.textContent).toBe('aios')
     // Line 2 = question (as the current title)
-    expect(rows[1]?.querySelector('.thread-row-title')?.textContent).toBe('タイトル')
+    expect(rows[1]?.querySelector('.thread-row-title')?.textContent).toBe('Title')
     // Line 3 = answer. The ↳ is only added by ::before, so it does not appear in the DOM text.
-    expect(rows[2]?.textContent).toBe('回答の本文')
+    expect(rows[2]?.textContent).toBe('Answer body')
   })
 
   it('a row inside a cwd group has no first line and has 2 lines (question → answer)', async () => {
     await renderRow(
-      summaryOf({ cwdName: 'aios', cwdUri: 'file:///Users/me/git/aios', preview: '回答の本文' }),
+      summaryOf({ cwdName: 'aios', cwdUri: 'file:///Users/me/git/aios', preview: 'Answer body' }),
       'cwd'
     )
     expect(host.querySelector('.thread-row-meta')).toBeNull()
@@ -93,7 +93,7 @@ describe('ThreadRow: row layout cwd → question → answer (TODO 674)', () => {
   })
 
   it('scratch and rows without a cwd have no first line and have 2 lines', async () => {
-    await renderRow(summaryOf({ cwdName: '', cwdUri: '', preview: '回答の本文' }))
+    await renderRow(summaryOf({ cwdName: '', cwdUri: '', preview: 'Answer body' }))
     expect(host.querySelector('.thread-row-meta')).toBeNull()
     expect(host.querySelector('.thread-row-top')).not.toBeNull()
     expect(host.querySelector('.thread-row-preview')).not.toBeNull()

@@ -167,7 +167,7 @@ describe('minimum character count (P8 / item 41)', () => {
     expect(missingQueryChars('kubernetes')).toBe(0)
   })
 
-  it('1 character is enough if it contains even one kanji or kana (the recall needles 「会議」「検索」「青」)', () => {
+  it('1 character is enough if it contains even one kanji or kana (the Japanese recall needles)', () => {
     expect(missingQueryChars('青')).toBe(0)
     expect(missingQueryChars('会議')).toBe(0)
     expect(missingQueryChars('の')).toBe(0)

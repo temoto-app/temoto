@@ -9,8 +9,8 @@
  *   - The table key is **the URI only** (the thread is not part of the key). There is one file on disk, so opening the same file in
  *     another thread shows the same draft (like two VS Code editor groups sharing the same dirty
  *     buffer). The table is per window (per renderer) and is not shared across windows.
- *   - **Renderer memory only.** It is passed neither to the DB nor to main (main gets only the count, to stop the auto-update idle
- *     restart, code review of TODO 103). It is gone after an app restart.
+ *   - **Renderer memory only.** It is passed neither to the DB nor to main (main gets only the URIs, to stop the auto-update idle
+ *     restart and to name the files that stop it - code review of TODO 103, TODO 1361). It is gone after an app restart.
  *   - Entries disappear when: saved / "reload from disk" / closed with the close button (including "close without saving" in the unsaved
  *     confirmation) / the edit was undone back to the original body. The viewer closing on a thread switch
  *     (the destination thread has no memory) is not "closing", so the draft stays.
@@ -32,19 +32,22 @@ interface Subscribable<S> {
 }
 
 /**
- * Tells main the number of entries in the drafts table (code review of TODO 103). Calls `report` only when the count changes. Neither bodies nor URIs
- * are sent. The first call is sent unless it is 0 (a reloaded window has been forgotten on the main side - `closeView`). The return value unsubscribes.
+ * Tells main the URIs in the drafts table (code review of TODO 103; the URIs instead of the count since TODO 1361, so the settings screen can name the files
+ * that hold the update). Calls `report` only when the set of URIs changes (not on every keystroke: the body is not sent). The first call is sent unless
+ * the table is empty (a reloaded window has been forgotten on the main side - `closeView`). The return value unsubscribes.
  */
-export function installViewerDraftCountReport<S extends DraftTableSource>(
+export function installViewerDraftReport<S extends DraftTableSource>(
   store: Subscribable<S>,
-  report: (count: number) => Promise<void> | void
+  report: (uris: readonly string[]) => Promise<void> | void
 ): () => void {
-  let last = 0
+  // Starts as "empty", so an empty table at install is not sent.
+  let last = JSON.stringify([])
   const send = (state: S): void => {
-    const count = Object.keys(state.viewerDrafts).length
-    if (count === last) return
-    last = count
-    void Promise.resolve(report(count)).catch(() => undefined)
+    const uris = Object.keys(state.viewerDrafts)
+    const key = JSON.stringify(uris)
+    if (key === last) return
+    last = key
+    void Promise.resolve(report(uris)).catch(() => undefined)
   }
   send(store.getState())
   return store.subscribe((state, previous) => {

@@ -33,7 +33,7 @@ describe('estimateTokens', () => {
 })
 
 describe('buildHandoffText', () => {
-  it('lists messages and answers in order, sandwiched by a preamble and 「# New message」; drops nothing if small', () => {
+  it('lists messages and answers in order, sandwiched by a preamble and "# New message"; drops nothing if small', () => {
     const result = buildHandoffText([turn(1, 'Q1', ['A1']), turn(2, 'Q2', ['A2a', 'A2b'])], 'Title')
     expect(result.omittedTurns).toBe(0)
     expect(result.text).toContain('"Title"')
@@ -57,12 +57,12 @@ describe('buildHandoffText', () => {
 
   it('if the whole exceeds the limit, keeps the first turn and the newer side, with a single line in between', () => {
     // One turn is about 3,000 tokens (3,000 Japanese characters) × 20 = 60,000.
-    const turns = Array.from({ length: 20 }, (_, i) => turn(i + 1, `質問${i + 1}`, ['あ'.repeat(3_000)]))
+    const turns = Array.from({ length: 20 }, (_, i) => turn(i + 1, `Question ${i + 1}`, ['あ'.repeat(3_000)]))
     const result = buildHandoffText(turns, 'T')
     expect(result.tokens).toBeLessThanOrEqual(HANDOFF_MAX_TOKENS)
     expect(result.omittedTurns).toBeGreaterThan(0)
-    expect(result.text).toContain('質問1\n')
-    expect(result.text).toContain('質問20')
+    expect(result.text).toContain('Question 1\n')
+    expect(result.text).toContain('Question 20')
     expect(result.text).toMatch(/Turns 2–\d+ \(\d+ turns\) were omitted here/)
     // What is kept is the first turn plus a continuous run at the end.
     const kept = turns.filter((t) => result.text.includes(`${t.question!.text}\n`)).map((t) => t.number)
@@ -72,12 +72,12 @@ describe('buildHandoffText', () => {
   })
 
   it('if the latest turn alone exceeds the limit, cuts only the latest at the limit', () => {
-    const huge = turn(3, '最後', Array.from({ length: 10 }, () => 'い'.repeat(5_000)))
-    const result = buildHandoffText([turn(1, '最初', ['a']), turn(2, '中', ['b']), huge], 'T')
+    const huge = turn(3, 'last', Array.from({ length: 10 }, () => 'い'.repeat(5_000)))
+    const result = buildHandoffText([turn(1, 'first', ['a']), turn(2, 'mid', ['b']), huge], 'T')
     expect(result.omittedTurns).toBe(2)
     expect(result.tokens).toBeLessThanOrEqual(HANDOFF_MAX_TOKENS + 100)
-    expect(result.text).toContain('最後')
-    expect(result.text).not.toContain('最初\n')
+    expect(result.text).toContain('last')
+    expect(result.text).not.toContain('first\n')
   })
 })
 

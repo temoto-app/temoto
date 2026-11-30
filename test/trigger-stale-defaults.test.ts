@@ -45,11 +45,11 @@ describe('stale default instructions (1260)', () => {
   })
 
   it('leaves edited, current-default and other-plugin instructions alone', () => {
-    store.setRule(P, 'edited', { ...DEFAULT_TRIGGER_RULE, instructions: stale[0]! + ' 追記' })
+    store.setRule(P, 'edited', { ...DEFAULT_TRIGGER_RULE, instructions: stale[0]! + ' appended' })
     store.setRule(P, 'current', { ...DEFAULT_TRIGGER_RULE, instructions: current })
     store.setRule('aios.other', 'other', { ...DEFAULT_TRIGGER_RULE, instructions: stale[1]! })
     for (const id of ['edited', 'current']) expect(store.resetStaleInstructions(P, id, stale)).toBe(0)
-    expect(instructionsOf('edited')).toBe(stale[0]! + ' 追記')
+    expect(instructionsOf('edited')).toBe(stale[0]! + ' appended')
     expect(instructionsOf('current')).toBe(current)
     expect(store.resetStaleInstructions(P, 'other', stale)).toBe(0)
   })

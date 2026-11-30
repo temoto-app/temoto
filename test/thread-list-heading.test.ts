@@ -79,7 +79,7 @@ describe('heading display (item 193)', () => {
   })
 })
 
-describe('heading 「新規作成」 (item 194)', () => {
+describe('heading "New thread" (item 194)', () => {
   it('the label includes the folder name, and scratch is disposable', () => {
     expect(folderHeadingView({ name: 'aios', uri: 'file:///a' }, en, pathOf).createLabel).toBe(
       'New thread in aios'
@@ -127,7 +127,7 @@ describe('subtasksTooltip: EN singular (small observation of TODO 322, wave 17 b
     expect(subtasksTooltip(4, en)).toBe('4 subagents running')
   })
 
-  it('JA has the same wording for both', () => {
+  it('JA has the same wording for both (ja locale)', () => {
     expect(subtasksTooltip(1, ja)).toBe('子エージェント 1 件が動作中')
     expect(subtasksTooltip(3, ja)).toBe('子エージェント 3 件が動作中')
   })

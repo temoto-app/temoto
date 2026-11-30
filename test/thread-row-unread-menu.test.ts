@@ -35,7 +35,7 @@ const summaryOf = (unread: boolean): ThreadSummary =>
   ({
     thread: {
       id: 't1',
-      title: 'タイトル',
+      title: 'Title',
       cwdName: '',
       cwdUri: '',
       forkedFrom: null,
@@ -62,7 +62,7 @@ function rightClick(target: Element): void {
 }
 
 describe('ThreadRow right-click (TODO 741)', () => {
-  it('a read row shows only 「未読にする」, and pressing it calls setUnread(id, true)', async () => {
+  it('a read row shows only "Mark as unread", and pressing it calls setUnread(id, true)', async () => {
     await renderRow(false)
     const row = host.querySelector('.thread-row')!
     rightClick(row)
@@ -75,7 +75,7 @@ describe('ThreadRow right-click (TODO 741)', () => {
     expect(setUnread).toHaveBeenCalledWith('t1', true)
   })
 
-  it('an unread row shows only 「既読にする」, and pressing it calls setUnread(id, false)', async () => {
+  it('an unread row shows only "Mark as read", and pressing it calls setUnread(id, false)', async () => {
     await renderRow(true)
     const row = host.querySelector('.thread-row')!
     rightClick(row)

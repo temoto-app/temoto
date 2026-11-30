@@ -48,7 +48,7 @@ const HISTORY = [
     ts: 1,
     actor: 'main',
     kind: 'user_text',
-    payload: { text: 'ターミナルで書いた質問' }
+    payload: { text: 'Question written in the terminal' }
   },
   {
     id: 'transcript:a1:0',
@@ -57,7 +57,7 @@ const HISTORY = [
     ts: 2,
     actor: 'main',
     kind: 'assistant_text',
-    payload: { text: '回答' }
+    payload: { text: 'Answer' }
   }
 ] as unknown as AiosEvent[]
 

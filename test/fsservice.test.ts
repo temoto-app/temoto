@@ -41,8 +41,8 @@ beforeAll(async () => {
   dbDir = makeTestDir('fsdb-test')
 
   mkdirSync(join(root, 'notes'))
-  writeFileSync(join(root, 'notes/report.md'), '# 報告\n\n本文です。\n')
-  writeFileSync(join(root, 'notes/memo.txt'), 'めも\n')
+  writeFileSync(join(root, 'notes/report.md'), '# Report\n\nBody text.\n')
+  writeFileSync(join(root, 'notes/memo.txt'), 'memo\n')
   mkdirSync(join(root, 'assets'))
   writeFileSync(join(root, 'assets/pixel.png'), PNG)
   mkdirSync(join(root, 'project/node_modules/pkg'), { recursive: true })

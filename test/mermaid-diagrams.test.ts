@@ -90,7 +90,7 @@ describe('renderDiagram (lazy; failure is null)', () => {
 })
 
 describe('inlining on export', () => {
-  const answer = `前\n\n${FENCE}\n後\n\n\`\`\`mermaid\nbroken\n\`\`\`\n`
+  const answer = `before\n\n${FENCE}\nafter\n\n\`\`\`mermaid\nbroken\n\`\`\`\n`
 
   it('collects the sources (does not pick up non-mermaid fences)', () => {
     const turns = [{ number: 1, question: null, answers: [answer, '```ts\nx\n```'] }]

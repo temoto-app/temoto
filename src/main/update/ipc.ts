@@ -64,6 +64,8 @@ export interface UpdateWiring {
   readonly disarmIdleRestart?: () => void
   /** TODO 1333: whether any window still holds a draft. */
   readonly hasDrafts: () => boolean
+  /** TODO 1361: the files with unsaved viewer drafts over all windows (named on the settings screen). */
+  readonly viewerDrafts?: () => readonly string[]
   readonly systemIdleSeconds: () => number
   readonly closing: () => boolean
   /** Confirmation before "restart and update" (TODO 606). */
@@ -128,6 +130,7 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     restartBlocker: wiring.restartBlocker,
     carryDrafts: () => wiring.carriedDrafts.carryBeforeRestart(),
     hasDrafts: wiring.hasDrafts,
+    ...(wiring.viewerDrafts === undefined ? {} : { viewerDrafts: wiring.viewerDrafts }),
     carryReservations: () => wiring.carriedReservations.carry(),
     ...(wiring.armIdleRestart === undefined ? {} : { armIdleRestart: wiring.armIdleRestart }),
     ...(wiring.disarmIdleRestart === undefined ? {} : { disarmIdleRestart: wiring.disarmIdleRestart }),

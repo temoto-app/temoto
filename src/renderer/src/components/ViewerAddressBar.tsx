@@ -11,7 +11,7 @@
  * - Right-click is the path menu as before (TODO 299). The symlink target (TODO 558) is attached next to it by the caller.
  * - TODO 1298: while typing, a drop-down offers file names inside the conversation's working folder (the ⌘P search scoped
  *   to the cwd) and one "Search Google for …" row. Rules in `viewer-address-suggest.ts`. ↑ / ↓ pick, Enter opens the
- *   picked row (nothing picked = what was typed, as before), Esc first closes the drop-down and keeps the input.
+ *   picked row (nothing picked = what was typed, as before; TODO 1362: exactly one file row is picked automatically, never opened by itself), Esc first closes the drop-down and keeps the input.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { viewerAddressTarget } from '@shared/viewer-address.js'
@@ -26,6 +26,7 @@ import {
   addressFileRows,
   addressSuggestQuery,
   addressSuggestions,
+  effectiveAddressCursor,
   moveAddressCursor,
   type AddressSuggestion
 } from '../viewer-address-suggest.js'
@@ -39,15 +40,20 @@ const SUGGEST_FETCH_LIMIT = 24
  * File rows for `query` inside `cwdUri` (TODO 1298). Empty when either is missing. Overtaken and cancelled answers are
  * dropped; while a lookup is in flight the previous rows stay (no flicker).
  */
-function useAddressFileRows(query: string | null, cwdUri: string | null): readonly AddressSuggestion[] {
-  const [rows, setRows] = useState<readonly AddressSuggestion[]>([])
+function useAddressFileRows(
+  query: string | null,
+  cwdUri: string | null
+): { readonly rows: readonly AddressSuggestion[]; readonly answered: string | null } {
+  // `answered` is the words the rows belong to (TODO 1362): while a newer lookup is in flight the old rows stay on screen, but
+  // they must not drive the automatic pick.
+  const [state, setState] = useState<{ rows: readonly AddressSuggestion[]; answered: string | null }>({ rows: [], answered: null })
   const request = useRef(0)
   useEffect(() => {
     request.current += 1
     const mine = request.current
     const search = typeof window === 'undefined' ? undefined : window.aios?.fs?.searchFiles
     if (query === null || cwdUri === null || search === undefined) {
-      setRows([])
+      setState({ rows: [], answered: null })
       return
     }
     const timer = setTimeout(() => {
@@ -56,16 +62,16 @@ function useAddressFileRows(query: string | null, cwdUri: string | null): readon
         .then((result: FileSearchResult) => {
           useSearch.getState().noteIndexAnswered()
           if (mine !== request.current) return
-          setRows(result.cancelled ? [] : addressFileRows(result.entries, cwdUri))
+          setState({ rows: result.cancelled ? [] : addressFileRows(result.entries, cwdUri), answered: query })
         })
         .catch((err: unknown) => {
-          if (mine === request.current) setRows([])
+          if (mine === request.current) setState({ rows: [], answered: query })
           useSearch.getState().noteIndexError(err)
         })
     }, SUGGEST_DEBOUNCE_MS)
     return () => clearTimeout(timer)
   }, [query, cwdUri])
-  return query === null || cwdUri === null ? [] : rows
+  return query === null || cwdUri === null ? { rows: [], answered: null } : state
 }
 
 export function ViewerAddressBar({
@@ -86,11 +92,17 @@ export function ViewerAddressBar({
   // TODO 1298: the completion drop-down. `menuClosed` is Esc's first press (the input stays); typing opens it again.
   const cwdUri = useThreads(selectActiveCwd)
   const [menuClosed, setMenuClosed] = useState(false)
-  const [cursor, setCursor] = useState(-1)
+  // TODO 1362: `cursor` is only what the user chose (↑ / ↓ / hover); `moved` says they did. Until then the highlighted row is derived
+  // (the only file row, if exactly one and its rows answer the current words).
+  const [userCursor, setUserCursor] = useState({ cursor: -1, moved: false })
   const query = menuClosed ? null : addressSuggestQuery(address)
-  const fileRows = useAddressFileRows(query, cwdUri)
+  const { rows: fileRows, answered } = useAddressFileRows(query, cwdUri)
   const suggestions = query === null ? [] : addressSuggestions(query, fileRows)
-  const picked = cursor >= 0 && cursor < suggestions.length ? suggestions[cursor] : undefined
+  const cursor = effectiveAddressCursor(userCursor, suggestions, query !== null && answered === query, {
+    typed: query ?? '',
+    baseUri: uri
+  })
+  const picked = cursor >= 0 ? suggestions[cursor] : undefined
   const listId = useId()
 
   // When we move to another file, discard what was being typed. Keep it while typing (the field has focus) (same as the Web URL field, TODO 554).
@@ -104,7 +116,7 @@ export function ViewerAddressBar({
     setAddress(null)
     setInvalid(false)
     setMenuClosed(false)
-    setCursor(-1)
+    setUserCursor({ cursor: -1, moved: false })
   }, [])
 
   /** A drop-down row was chosen (TODO 1298). A file opens like a path typed in (the band shows why if it cannot); Google opens a Web tab. */
@@ -164,14 +176,14 @@ export function ViewerAddressBar({
           setAddress(event.target.value)
           setInvalid(false)
           setMenuClosed(false)
-          setCursor(-1)
+          setUserCursor({ cursor: -1, moved: false })
         }}
         onBlur={reset}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return
           if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && menuOpen) {
             event.preventDefault()
-            setCursor((now) => moveAddressCursor(now, suggestions.length, event.key === 'ArrowDown' ? 1 : -1))
+            setUserCursor({ cursor: moveAddressCursor(cursor, suggestions.length, event.key === 'ArrowDown' ? 1 : -1), moved: true })
           } else if (event.key === 'Enter') {
             event.preventDefault()
             if (picked !== undefined) choose(picked)
@@ -181,7 +193,7 @@ export function ViewerAddressBar({
             // The first Esc closes the drop-down and keeps what was typed; the next one discards it (as before).
             if (menuOpen) {
               setMenuClosed(true)
-              setCursor(-1)
+              setUserCursor({ cursor: -1, moved: false })
               return
             }
             reset()
@@ -204,7 +216,7 @@ export function ViewerAddressBar({
                 event.preventDefault()
                 choose(suggestion)
               }}
-              onMouseEnter={() => setCursor(index)}
+              onMouseEnter={() => setUserCursor({ cursor: index, moved: true })}
             >
               {suggestion.kind === 'file' ? (
                 <>

@@ -34,6 +34,8 @@ const ja = {
   'menu.sidebar': 'サイドバー',
   /** Alt+Cmd+B (TODO 1327). Hides / shows ViewerPane. Same word as the renderer's title bar button. */
   'menu.viewer': 'ビューア',
+  /** Cmd+Shift+M (TODO 1359). The viewer alone fills the window; the same item again (or Esc) puts the layout back. */
+  'menu.maximizeViewer': 'ビューアを最大化',
   /** The mode items of the "View" menu, and settings (item 195, wave 14 bundle D). Same word as the renderer's icon name. */
   'menu.threads': 'スレッド',
   'menu.files': 'ファイル',
@@ -196,6 +198,7 @@ const en: Record<NativeKey, string> = {
   'recovery.reason': 'Reason code',
   'menu.sidebar': 'Sidebar',
   'menu.viewer': 'Viewer',
+  'menu.maximizeViewer': 'Maximize Viewer',
   'menu.threads': 'Threads',
   'menu.files': 'Files',
   'menu.search': 'Search',

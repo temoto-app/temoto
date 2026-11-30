@@ -81,7 +81,7 @@ Copyright (c) 2021 Beta
   })
 
   it('gives an empty list when there is no heading', () => {
-    expect(parseThirdPartyNotices('見出しの無い本文')).toEqual([])
+    expect(parseThirdPartyNotices('body without a heading')).toEqual([])
   })
 
   it('455-1: an indented continuation line joins the previous description line, the license name ends before 「。」, and bullets inside the full text are not picked up', () => {
@@ -276,14 +276,14 @@ describe('THIRD_PARTY_NOTICES.md itself', () => {
 
 describe('parseInlineMarkdown / metaBody (TODO 453, do not show heading and description markers raw)', () => {
   it('splits code / bold / link and leaves the rest as text', () => {
-    expect(parseInlineMarkdown('使う場所: `aios.office` の **bundle** と [pdf.js](https://example.test/x)。')).toEqual([
-      { kind: 'text', text: '使う場所: ' },
+    expect(parseInlineMarkdown('Used in: `aios.office` with **bundle** and [pdf.js](https://example.test/x).')).toEqual([
+      { kind: 'text', text: 'Used in: ' },
       { kind: 'code', text: 'aios.office' },
-      { kind: 'text', text: ' の ' },
+      { kind: 'text', text: ' with ' },
       { kind: 'strong', text: 'bundle' },
-      { kind: 'text', text: ' と ' },
+      { kind: 'text', text: ' and ' },
       { kind: 'link', text: 'pdf.js', href: 'https://example.test/x' },
-      { kind: 'text', text: '。' }
+      { kind: 'text', text: '.' }
     ])
   })
 
@@ -294,8 +294,8 @@ describe('parseInlineMarkdown / metaBody (TODO 453, do not show heading and desc
   })
 
   it('metaBody drops only the leading 「- 」', () => {
-    expect(metaBody('- 版: 1.0.0')).toBe('版: 1.0.0')
-    expect(metaBody('版 - 1')).toBe('版 - 1')
+    expect(metaBody('- Version: 1.0.0')).toBe('Version: 1.0.0')
+    expect(metaBody('Version - 1')).toBe('Version - 1')
   })
 
   it('rendering real description lines leaves no raw ` or **', () => {

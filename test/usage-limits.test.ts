@@ -195,7 +195,7 @@ describe('UsageTracker: the latest one for the whole app (item 317)', () => {
   })
 })
 
-describe('saving and timeline: the 「使用量: …」 row is only the limit and the switch to metered (item 317)', () => {
+describe('saving and timeline: the "Usage: …" row is only the limit and the switch to metered (item 317)', () => {
   let db: Db
   let store: ThreadStore
   beforeEach(() => {
@@ -275,7 +275,7 @@ describe('pure functions for display (item 317)', () => {
     expect(formatResetsIn(null, now, tEn)).toBeNull()
   })
 
-  it('a window past resetsAt is "already reset" (small observation of TODO 333-1): does not show the stale %, the bar is 0, and Resets is 「Reset」', () => {
+  it('a window past resetsAt is "already reset" (small observation of TODO 333-1): does not show the stale %, the bar is 0, and Resets is "Reset"', () => {
     const now = 1_000_000_000_000
     const s = now / 1000
     // A window that passed 1 second ago and one that passed 20 hours ago are both treated as passed (old percentages are not kept showing)

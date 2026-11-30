@@ -18,22 +18,22 @@ import type { ApprovalDecision, ApprovalItem, ApprovalQuestion } from '../src/sh
 const decide = vi.fn<(id: string, decision: ApprovalDecision) => Promise<void>>(async () => {})
 
 const fruit: ApprovalQuestion = {
-  question: '好きな果物を1つ選んでください。',
-  header: '好きな果物',
+  question: 'Pick one favorite fruit.',
+  header: 'Favorite fruit',
   multiSelect: false,
   options: [
-    { label: 'りんご', description: 'りんごを選びます' },
-    { label: 'みかん', description: 'みかんを選びます' },
-    { label: 'ぶどう', description: 'ぶどうを選びます' }
+    { label: 'apple', description: 'Choose apple' },
+    { label: 'orange', description: 'Choose orange' },
+    { label: 'grape', description: 'Choose grape' }
   ]
 }
 const color: ApprovalQuestion = {
-  question: '好きな色は? (いくつでも)',
+  question: 'Favorite colors? (any number)',
   header: '',
   multiSelect: true,
   options: [
-    { label: '赤', description: '' },
-    { label: '青', description: '' }
+    { label: 'red', description: '' },
+    { label: 'blue', description: '' }
   ]
 }
 
@@ -79,8 +79,8 @@ function press(target: Element, key: string, over: Partial<KeyboardEventInit> = 
   })
 }
 
-const FRUIT = '好きな果物を1つ選んでください。'
-const COLOR = '好きな色は? (いくつでも)'
+const FRUIT = 'Pick one favorite fruit.'
+const COLOR = 'Favorite colors? (any number)'
 
 function type(textarea: HTMLTextAreaElement, value: string): void {
   act(() => {
@@ -94,12 +94,12 @@ const submitButton = (): HTMLButtonElement => host.querySelector<HTMLButtonEleme
 describe('QuestionPrompt (item 166 / 895)', () => {
   it('the same shape even for one question: header badge, question text, numbered cards, the other field, and a note; no tabs, no confirmation, no talk row', async () => {
     await render([fruit])
-    expect(host.querySelector('.question-header')!.textContent).toBe('好きな果物')
+    expect(host.querySelector('.question-header')!.textContent).toBe('Favorite fruit')
     expect(host.querySelector('.question-text')!.textContent).toBe(FRUIT)
     const rows = [...host.querySelectorAll('.question-choice')]
     expect(rows).toHaveLength(4) // 3 options + other
-    expect(rows[0]!.querySelector('.question-label')!.textContent).toBe('1. りんご')
-    expect(rows[0]!.querySelector('.question-desc')!.textContent).toBe('りんごを選びます')
+    expect(rows[0]!.querySelector('.question-label')!.textContent).toBe('1. apple')
+    expect(rows[0]!.querySelector('.question-desc')!.textContent).toBe('Choose apple')
     expect(rows[3]!.classList.contains('other')).toBe(true)
     expect(rows[3]!.querySelector('textarea')).not.toBeNull()
     expect(host.querySelector('.question-tab')).toBeNull()
@@ -109,7 +109,7 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     expect(document.activeElement).toBe(host.querySelector('.question-frame'))
   })
 
-  it('a single choice is not sent on selecting; it is sent with 「回答する」', async () => {
+  it('a single choice is not sent on selecting; it is sent with "Answer"', async () => {
     const frame = await render([fruit])
     expect(submitButton().disabled).toBe(true)
     press(frame, '2')
@@ -118,10 +118,10 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     expect(submitButton().disabled).toBe(false)
     act(() => submitButton().click())
     expect(decide).toHaveBeenCalledTimes(1)
-    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'answer', answers: { [FRUIT]: ['みかん'] }, texts: {} })
+    expect(decide.mock.calls[0]![1]).toEqual({ kind: 'answer', answers: { [FRUIT]: ['orange'] }, texts: {} })
   })
 
-  it('all questions appear at once, and 「回答する」 cannot be pressed until all are answered; ⌘Enter can also send', async () => {
+  it('all questions appear at once, and "Answer" cannot be pressed until all are answered; ⌘Enter can also send', async () => {
     const frame = await render([fruit, color])
     expect(host.querySelectorAll('.question-block')).toHaveLength(2)
     press(frame, '1') // Question 1: apple
@@ -136,7 +136,7 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     press(frame, 'Enter', { metaKey: true })
     expect(decide.mock.calls[0]![1]).toEqual({
       kind: 'answer',
-      answers: { [FRUIT]: ['りんご'], [COLOR]: ['赤', '青'] },
+      answers: { [FRUIT]: ['apple'], [COLOR]: ['red', 'blue'] },
       texts: {}
     })
   })
@@ -147,15 +147,15 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     press(frame, 'ArrowDown')
     press(frame, 'Enter')
     act(() => submitButton().click())
-    expect(decide.mock.calls[0]![1]).toMatchObject({ answers: { [FRUIT]: ['ぶどう'] } })
+    expect(decide.mock.calls[0]![1]).toMatchObject({ answers: { [FRUIT]: ['grape'] } })
   })
 
-  it('「その他」 is a field per question; writing and pressing Enter decides it (Enter during composition does not); sending is done with 「回答する」', async () => {
+  it('"Other" is a field per question; writing and pressing Enter decides it (Enter during composition does not); sending is done with "Answer"', async () => {
     const frame = await render([fruit])
     press(frame, '4') // Goes into the "Other" field
     const textarea = host.querySelector('textarea')!
     expect(document.activeElement).toBe(textarea)
-    type(textarea, 'メロン\nです')
+    type(textarea, 'melon\nplease')
     press(textarea, 'Enter', { isComposing: true })
     expect(document.activeElement).toBe(textarea)
     press(textarea, 'Enter')
@@ -165,16 +165,16 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     expect(decide.mock.calls[0]![1]).toEqual({
       kind: 'answer',
       answers: { [FRUIT]: [] },
-      texts: { [FRUIT]: 'メロン\nです' }
+      texts: { [FRUIT]: 'melon\nplease' }
     })
   })
 
-  it('the 「その他」 of each of 2 questions are separate fields, and writing only one cannot send while the other is unanswered', async () => {
+  it('the "Other" of each of 2 questions are separate fields, and writing only one cannot send while the other is unanswered', async () => {
     const frame = await render([fruit, color])
     const areas = host.querySelectorAll('textarea')
     expect(areas).toHaveLength(2)
     act(() => areas[1]!.focus()) // Entering the field moves the cursor to that question
-    type(areas[1]!, '緑')
+    type(areas[1]!, 'green')
     expect(submitButton().disabled).toBe(true)
     press(areas[1]!, 'Escape') // From the field to the frame (does not close without answering)
     expect(document.activeElement).toBe(frame)
@@ -186,7 +186,7 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     act(() => submitButton().click())
     expect(decide.mock.calls[0]![1]).toMatchObject({
       kind: 'answer',
-      texts: { [COLOR]: '緑' }
+      texts: { [COLOR]: 'green' }
     })
   })
 
@@ -199,7 +199,7 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny' })
   })
 
-  it('the 「答えない」 button is also a refusal', async () => {
+  it('the "Don’t answer" button is also a refusal', async () => {
     await render([fruit, color])
     const buttons = host.querySelectorAll<HTMLButtonElement>('.question-actions button')
     act(() => buttons[1]!.click())

@@ -81,13 +81,13 @@ describe('WindowLayouts (per window in main)', () => {
     layouts.set(2, DEFAULT_WINDOW_LAYOUT)
     layouts.setViewerShown(2, false)
     expect(layouts.get(2)).toEqual(DEFAULT_WINDOW_LAYOUT)
-    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: false })
+    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: false, viewerMaximized: false })
     layouts.setViewerShown(2, true)
-    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: true })
+    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: true, viewerMaximized: false })
     layouts.setViewerShown(2, false)
     layouts.forget(2)
     expect(layouts.viewerShown(2)).toBe(true)
-    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: true })
+    expect(layouts.checks(2)).toEqual({ sidebar: true, viewer: true, viewerMaximized: false })
   })
 })
 
@@ -336,7 +336,14 @@ describe('LayoutToggles (the title bar buttons)', () => {
     const onToggleViewer = vi.fn()
     act(() =>
       root.render(
-        createElement(LayoutToggles, { sidebarShown: true, viewerShown: false, onToggleSidebar, onToggleViewer })
+        createElement(LayoutToggles, {
+          sidebarShown: true,
+          viewerShown: false,
+          viewerMaximized: false,
+          onToggleSidebar,
+          onToggleViewer,
+          onToggleMaximized: vi.fn()
+        })
       )
     )
     const sidebar = container.querySelector('.layout-toggle-sidebar') as HTMLButtonElement

@@ -3,8 +3,11 @@
  *
  * `.diff` / `.patch` are shown read-only (TODO 901, plugins/aios.diff/viewer/patch-view.ts).
  */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { mountPatchView, parsePatch, patchRenderKey } from '../plugins/aios.diff/viewer/patch-view.js'
+import { lineNumberWidth, mountPatchView, parsePatch, patchRenderKey } from '../plugins/aios.diff/viewer/patch-view.js'
 
 const git = [
   'diff --git a/src/a.ts b/src/a.ts',
@@ -166,6 +169,70 @@ describe('patch hunk navigation (TODO 1341)', () => {
     wrap.dispatchEvent(new Event('scroll'))
     press({ key: 'F7', shiftKey: true })
     expect(handle.hunk).toBe(0)
+    handle.destroy()
+  })
+})
+
+describe('patch view lines are read from their start (TODO 1358)', () => {
+  // The shape of the report: long lines, leading tabs, full-width names, and a hunk with 5-digit line numbers. In the real app (Electron,
+  // the built viewer) a slightly diagonal wheel over this patch moved `.patch-view` sideways by 60 px, so every line started mid-word and
+  // its numbers were out of view; the 5-digit hunk also started its code 7 / 15 px to the right of the others.
+  const long = 'x'.repeat(260)
+  const text = [
+    'diff --git a/src/sample.ts b/src/sample.ts',
+    '--- a/src/sample.ts',
+    '+++ b/src/sample.ts',
+    '@@ -10,3 +10,4 @@ function hunk0() {',
+    ' function contextLine() { return 1 }',
+    `-\tconst removedWithTab = computeSomething(argumentOne, argumentTwo) // ${long}`,
+    `+\tconst addedWithTab = computeSomething(argumentOne, argumentTwo, three) // ${long}`,
+    `+export function 全角の関数名を含む行(引数: string): string { return 引数 } // ${'あ'.repeat(120)}`,
+    ' end()',
+    '@@ -12340,3 +12340,3 @@ function hunk2() {',
+    ' function contextLine() { return 1 }',
+    `-\tconst removedWithTab = 1 // ${long}`,
+    `+\tconst addedWithTab = 2 // ${long}`,
+    ' end()',
+    ''
+  ].join('\n')
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../plugins/_shared/viewer.css'), 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    ''
+  )
+  /** The declarations of the rule whose selector is exactly `selector`. */
+  const rule = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const match = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css)
+    if (match === null) throw new Error(`no rule for ${selector}`)
+    return match[1] ?? ''
+  }
+
+  it('wraps the code and the headings instead of scrolling the view sideways', () => {
+    expect(rule('.patch-view')).toMatch(/overflow-x:\s*hidden/)
+    expect(rule('.patch-view')).not.toMatch(/(^|[;\s])overflow:\s*auto/)
+    expect(rule('.patch-text')).toMatch(/white-space:\s*pre-wrap/)
+    expect(rule('.patch-text')).toMatch(/overflow-wrap:\s*anywhere/)
+    // A flex item does not shrink below its content without this, and the wrapped text would overflow the row again.
+    expect(rule('.patch-text')).toMatch(/min-width:\s*0/)
+    expect(rule('.patch-line')).not.toMatch(/white-space:\s*pre[;\s]/)
+    expect(rule('.patch-note, .patch-hunk')).toMatch(/overflow-wrap:\s*anywhere/)
+    expect(rule('.patch-file-name')).toMatch(/overflow-wrap:\s*anywhere/)
+  })
+
+  it('gives the number columns one width from the widest number', () => {
+    expect(rule('.patch-no')).toMatch(/width:\s*var\(--patch-no-width/)
+    expect(rule('.patch-no')).toMatch(/flex:\s*0 0 auto/)
+    expect(lineNumberWidth(parsePatch(text))).toBe(5)
+    expect(lineNumberWidth(parsePatch(git))).toBe(4)
+    const root = document.createElement('div')
+    document.body.append(root)
+    const handle = mountPatchView(root, { text, truncated: false, emptyLabel: 'none', truncatedLabel: 't' })
+    const wrap = root.querySelector<HTMLElement>('.patch-view')!
+    expect(wrap.style.getPropertyValue('--patch-no-width')).toBe('5ch')
+    // Tabs and full-width characters are kept as they are (the text is not rewritten to make it fit).
+    const texts = [...root.querySelectorAll('.patch-text')].map((el) => el.textContent)
+    expect(texts).toContain(`\tconst addedWithTab = 2 // ${long}`)
+    expect(texts.some((t) => t?.startsWith('export function 全角の関数名を含む行('))).toBe(true)
     handle.destroy()
   })
 })

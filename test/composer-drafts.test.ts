@@ -27,7 +27,7 @@ import {
 
 describe('provisionalTitle', () => {
   it('returns the first non-empty line with whitespace collapsed', () => {
-    expect(provisionalTitle('\n  \n  README を  直して\n2 行目')).toBe('README を 直して')
+    expect(provisionalTitle('\n  \n  Fix  the README\n2nd line')).toBe('Fix the README')
     expect(provisionalTitle('a\r\nb')).toBe('a')
   })
   it('null for empty, whitespace-only and undefined', () => {
@@ -36,17 +36,17 @@ describe('provisionalTitle', () => {
     expect(provisionalTitle(' \n\t ')).toBeNull()
   })
   it('cuts at 40 characters and adds … (a surrogate pair counts as 1)', () => {
-    const long = 'あ'.repeat(PROVISIONAL_TITLE_MAX + 5)
-    expect(provisionalTitle(long)).toBe(`${'あ'.repeat(PROVISIONAL_TITLE_MAX)}…`)
+    const long = 'a'.repeat(PROVISIONAL_TITLE_MAX + 5)
+    expect(provisionalTitle(long)).toBe(`${'a'.repeat(PROVISIONAL_TITLE_MAX)}…`)
     expect(provisionalTitle('😀'.repeat(PROVISIONAL_TITLE_MAX))).toBe('😀'.repeat(PROVISIONAL_TITLE_MAX))
   })
 })
 
 describe('provisionalTitleOf', () => {
   it('only for a thread with a provisional title and nothing yet', () => {
-    expect(provisionalTitleOf({ title: '', lastEventAt: null }, '質問')).toBe('質問')
-    expect(provisionalTitleOf({ title: '名前', lastEventAt: null }, '質問')).toBeNull()
-    expect(provisionalTitleOf({ title: '', lastEventAt: 1 }, '質問')).toBeNull()
+    expect(provisionalTitleOf({ title: '', lastEventAt: null }, 'Question')).toBe('Question')
+    expect(provisionalTitleOf({ title: 'Name', lastEventAt: null }, 'Question')).toBeNull()
+    expect(provisionalTitleOf({ title: '', lastEventAt: 1 }, 'Question')).toBeNull()
     expect(provisionalTitleOf({ title: '', lastEventAt: null }, undefined)).toBeNull()
   })
 })
@@ -136,14 +136,14 @@ describe('ThreadRow: provisional title (TODO 526)', () => {
       await render(summary('', null))
       expect(host.querySelector('.thread-row-title')?.textContent).toBe('New thread')
       expect(host.querySelector('.thread-row-title.provisional')).toBeNull()
-      act(() => useThreads.setState({ drafts: { t1: 'ログを調べて\n詳細' } }))
+      act(() => useThreads.setState({ drafts: { t1: 'Check the logs\nDetails' } }))
       const title = host.querySelector('.thread-row-title.provisional')
-      expect(title?.textContent).toBe('ログを調べて')
+      expect(title?.textContent).toBe('Check the logs')
       expect(title?.getAttribute('title')).toBe('Draft in the prompt box (not sent yet)')
       // After sending (lastEventAt is set), the usual title applies even if a draft remains.
-      await render(summary('ログを調べて', 5))
+      await render(summary('Check the logs', 5))
       expect(host.querySelector('.thread-row-title.provisional')).toBeNull()
-      expect(host.querySelector('.thread-row-title')?.textContent).toBe('ログを調べて')
+      expect(host.querySelector('.thread-row-title')?.textContent).toBe('Check the logs')
     } finally {
       act(() => useThreads.setState(saved, true))
     }

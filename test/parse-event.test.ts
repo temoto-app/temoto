@@ -58,7 +58,7 @@ describe('parseEvent: a measured stream-json sequence', () => {
     expect(kinds['turn_usage']).toBe(3)
   })
 
-  it('turn_usage arrives per assistant and the last one becomes 「いまのコンテキスト」 (item 60)', () => {
+  it('turn_usage arrives per assistant and the last one becomes "the current context" (item 60)', () => {
     const events = parseAll()
     const usages = events.filter((e) => e.kind === 'turn_usage')
     expect(usages).toHaveLength(3)
@@ -390,7 +390,7 @@ describe('parseEvent: unknown events (4.6)', () => {
   it('a thinking delta with content becomes thinking_delta (not saved)', () => {
     const line = JSON.stringify({
       type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'なるほど' } }
+      event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'I see' } }
     })
     const [event] = parseEvent(line, ctx)
     expect(event?.kind).toBe('thinking_delta')
@@ -522,11 +522,11 @@ describe('parseEvent: argument truncation (4.3.1 / constraint 10)', () => {
   })
 
   it('item 321: description comes before prompt; tools with command / url / query are unchanged; ** drops only in prose', () => {
-    expect(summarizeToolInput({ description: '束 A: 版情報', prompt: 'あなたは **束 A** を担当する', subagent_type: 'general-purpose' })).toBe('束 A: 版情報')
+    expect(summarizeToolInput({ description: 'Bundle A: version info', prompt: 'You own **Bundle A**', subagent_type: 'general-purpose' })).toBe('Bundle A: version info')
     expect(summarizeToolInput({ command: 'npm test', description: 'Run tests' })).toBe('npm test')
     expect(summarizeToolInput({ url: 'https://example.test', prompt: 'summarize' })).toBe('https://example.test')
     expect(summarizeToolInput({ query: 'q', description: 'd' })).toBe('q')
-    expect(summarizeToolInput({ prompt: 'あなたは **束 A** を担当する' })).toBe('あなたは 束 A を担当する')
+    expect(summarizeToolInput({ prompt: 'You own **Bundle A**' })).toBe('You own Bundle A')
     expect(summarizeToolInput({ description: '**' , prompt: 'p' })).toBe('p')
     // The ** in paths, globs and commands is not dropped.
     expect(summarizeToolInput({ pattern: 'src/**/*.ts' })).toBe('src/**/*.ts')
@@ -542,7 +542,7 @@ describe('parseEvent: when one line becomes several events', () => {
         role: 'assistant',
         content: [
           { type: 'thinking', thinking: 'hmm', signature: 's' },
-          { type: 'text', text: '確認します' },
+          { type: 'text', text: 'Let me check' },
           { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo hi' } }
         ]
       }
@@ -781,7 +781,7 @@ describe('parseEvent: work running in the background (item 93)', () => {
   })
 
   it('drops a line without task_id because it cannot be linked (does not keep it as unknown either, since the prompt is not saved)', () => {
-    expect(one({ subtype: 'task_started', description: 'x', prompt: '指示' })).toEqual([])
+    expect(one({ subtype: 'task_started', description: 'x', prompt: 'instruction' })).toEqual([])
   })
 
   it('drops session-wide progress without a task id (task_summary)', () => {
@@ -842,14 +842,14 @@ describe('parseEvent: message identifiers and echoes (item 113)', () => {
         role: 'user',
         content: [
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
-          { type: 'text', text: 'これは何' }
+          { type: 'text', text: 'What is this' }
         ]
       },
       uuid: 'u-1'
     })
     const [event] = [...parseEvent(line, ctx)]
     if (event?.kind !== 'user_replay') throw new Error('kind')
-    expect(event.payload.text).toBe('これは何')
+    expect(event.payload.text).toBe('What is this')
   })
 
   it('a user line with tool_result stays tool_result as before and is not made an echo even with a uuid', () => {
@@ -861,7 +861,7 @@ describe('parseEvent: message identifiers and echoes (item 113)', () => {
   it('an instruction to a child agent (with parent_tool_use_id) and a user line without uuid are not made echoes', () => {
     const child = JSON.stringify({
       type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: '子への指示' }] },
+      message: { role: 'user', content: [{ type: 'text', text: 'instruction to the child' }] },
       parent_tool_use_id: 'toolu_parent',
       uuid: 'u-child'
     })
@@ -1005,7 +1005,7 @@ describe('parseEvent: tool progress (item 259)', () => {
     expect(loadCompatTable().streamEvents?.toolProgress).toBe('tool_progress')
   })
 
-  it('the 2 real heartbeat lines become tool_progress and not 「未知のイベント」', () => {
+  it('the 2 real heartbeat lines become tool_progress and not an unknown event', () => {
     counter = 0
     const events = progressLines.flatMap((line) => [...parseEvent(line, ctx)])
     expect(events.map((e) => e.kind)).toEqual(['tool_progress', 'tool_progress'])
@@ -1147,7 +1147,7 @@ describe('parseEvent: usage limit windows (item 317, wave 17 bundle B)', () => {
 
   it('with only one window or a broken value, keeps only the windows that could be read (omitted if neither can be read)', () => {
     const names = loadCompatTable().usageWindows
-    if (names === undefined) throw new Error('compat に usageWindows が無い')
+    if (names === undefined) throw new Error('compat has no usageWindows')
     const line = (group: unknown): string =>
       JSON.stringify({
         type: 'rate_limit_event',
@@ -1202,9 +1202,9 @@ describe('parseEvent: prompt cache lifetime (TODO 466, wave 23 bundle D)', () =>
 
   it('5 minutes when written only to the 5-minute tier, omitted when the field is missing', () => {
     const names = loadCompatTable().cacheLifetimes
-    if (names === undefined) throw new Error('compat に cacheLifetimes が無い')
+    if (names === undefined) throw new Error('compat has no cacheLifetimes')
     const short = names.tiers.find((tier) => tier.ms === 300_000)
-    if (short === undefined) throw new Error('5 分の段が無い')
+    if (short === undefined) throw new Error('no 5-minute tier')
     const zeros = Object.fromEntries(names.tiers.map((tier) => [tier.key, 0]))
     const make = (usage: Record<string, unknown>): string =>
       JSON.stringify({ type: 'result', subtype: 'success', is_error: false, duration_ms: 10, usage })

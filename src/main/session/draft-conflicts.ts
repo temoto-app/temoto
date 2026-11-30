@@ -23,22 +23,23 @@ import { foldPath } from '../../common/uri.js'
  * It holds no policy decision (whether to notify): that is the job of `handleGatewayRequest`.
  */
 export class DraftConflictTracker {
-  private readonly drafts = new Map<number, string>()
+  /** Per window: the current draft's URI as reported (`uri`, for display) and folded (`folded`, for matching). */
+  private readonly drafts = new Map<number, { readonly uri: string; readonly folded: string }>()
   /**
-   * The count of the per-window draft table (the renderer's `viewerDrafts`, TODO 312) (code-review of TODO 103).
+   * The URIs of the per-window draft table (the renderer's `viewerDrafts`, TODO 312) (code-review of TODO 103; URIs instead of a count since TODO 1361).
    * `drafts` covers only the file currently being viewed, so an unsaved draft of a file the user switched away from is known only here.
    */
-  private readonly stored = new Map<number, number>()
+  private readonly stored = new Map<number, readonly string[]>()
 
   /** The draft of window `viewId` changed. A null `uri` means "no draft". */
   reportDraft(viewId: number, uri: string | null): void {
     if (uri === null) this.drafts.delete(viewId)
-    else this.drafts.set(viewId, foldPath(uri))
+    else this.drafts.set(viewId, { uri, folded: foldPath(uri) })
   }
 
-  /** The count of the draft table for window `viewId` changed (0 means forget it). */
-  reportStored(viewId: number, count: number): void {
-    if (count > 0) this.stored.set(viewId, count)
+  /** The URIs of the draft table for window `viewId` changed (empty means forget it). */
+  reportStored(viewId: number, uris: readonly string[]): void {
+    if (uris.length > 0) this.stored.set(viewId, [...uris])
     else this.stored.delete(viewId)
   }
 
@@ -48,6 +49,28 @@ export class DraftConflictTracker {
    */
   hasAny(): boolean {
     return this.drafts.size > 0 || this.stored.size > 0
+  }
+
+  /**
+   * TODO 1361: every file with an unsaved viewer draft, over all windows (the file being viewed and the draft tables), each once (compared after
+   * `foldPath`). Window by window, the file being viewed first. Shown on the settings screen so the user can find a draft that holds the update.
+   */
+  draftUris(): string[] {
+    const seen = new Set<string>()
+    const out: string[] = []
+    const add = (uri: string): void => {
+      const folded = foldPath(uri)
+      if (seen.has(folded)) return
+      seen.add(folded)
+      out.push(uri)
+    }
+    const views = new Set<number>([...this.drafts.keys(), ...this.stored.keys()])
+    for (const viewId of views) {
+      const current = this.drafts.get(viewId)
+      if (current !== undefined) add(current.uri)
+      for (const uri of this.stored.get(viewId) ?? []) add(uri)
+    }
+    return out
   }
 
   /**
@@ -78,6 +101,6 @@ export class DraftConflictTracker {
    */
   conflictsAmong(viewIds: readonly number[], targetUri: string): number[] {
     const folded = foldPath(targetUri)
-    return viewIds.filter((id) => this.drafts.get(id) === folded)
+    return viewIds.filter((id) => this.drafts.get(id)?.folded === folded)
   }
 }

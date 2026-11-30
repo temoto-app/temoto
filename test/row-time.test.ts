@@ -34,13 +34,13 @@ const DAY = 24 * HOUR
 const now = new Date(2026, 9, 7, 12, 0, 0).getTime()
 
 describe('formatRowTime (TODO 490)', () => {
-  it('under 1 minute is just now; the future (clock skew) is also just now', () => {
+  it('under 1 minute is just now; the future (clock skew) is also just now (ja and en locales)', () => {
     expect(formatRowTime(now - 59_000, now, 'ja', ja)).toBe('たった今')
     expect(formatRowTime(now + 5_000, now, 'ja', ja)).toBe('たった今')
     expect(formatRowTime(now - 10_000, now, 'en', en)).toBe('just now')
   })
 
-  it('n minutes ago / n hours ago / n days ago', () => {
+  it('n minutes ago / n hours ago / n days ago (ja and en locales)', () => {
     expect(formatRowTime(now - MIN, now, 'ja', ja)).toBe('1 分前')
     expect(formatRowTime(now - 59 * MIN, now, 'ja', ja)).toBe('59 分前')
     expect(formatRowTime(now - HOUR, now, 'ja', ja)).toBe('1 時間前')
@@ -135,7 +135,7 @@ describe('ThreadRow: last updated time at the right edge of the row (TODO 490)',
     ({
       thread: {
         id: 't1',
-        title: 'タイトル',
+        title: 'Title',
         cwdName: 'aios',
         cwdUri: 'file:///Users/me/git/aios',
         forkedFrom: null,

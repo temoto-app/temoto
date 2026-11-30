@@ -6,6 +6,8 @@
  * one section per file and shown in one column. To see or edit the original text, pick aios.text under "open with another viewer" in the viewer heading
  * (TODO 907. The chosen viewer becomes the default for that extension and can be reverted under "viewer per extension" in settings).
  *
+ * Long lines wrap and the view does not scroll sideways (TODO 1358, viewer.css), so every line is read from its start next to its numbers.
+ *
  * Hunk headings (`@@`) can be jumped to with the same previous / next buttons, keys and base as the diff views (`nav.ts`, TODO 1341).
  *
  * Colors come only from `--diff-*` in viewer.css (7.4.1). DOM construction is kept here so it can be tested in jsdom without the bridge.
@@ -172,6 +174,23 @@ export interface PatchViewHandle {
   readonly destroy: () => void
 }
 
+/**
+ * Width of the line-number columns, in `ch`: enough for the widest number in `files`, at least 4 (the width before TODO 1358).
+ * One width for the whole view, so the code of every row starts at the same place (a flex cell sized by its own number put the code
+ * of a 5-digit hunk one or two characters to the right, differently for rows with one number and rows with two).
+ */
+export function lineNumberWidth(files: readonly PatchFile[]): number {
+  let widest = 0
+  for (const file of files) {
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) {
+        widest = Math.max(widest, line.oldNo ?? 0, line.newNo ?? 0)
+      }
+    }
+  }
+  return Math.max(4, String(widest).length)
+}
+
 /** Draw into `root`, split into one section per file. */
 export function mountPatchView(
   root: HTMLElement,
@@ -181,6 +200,7 @@ export function mountPatchView(
   const heads: HTMLElement[] = []
   const wrap = document.createElement('div')
   wrap.className = 'patch-view'
+  wrap.style.setProperty('--patch-no-width', `${lineNumberWidth(files)}ch`)
   if (options.truncated) {
     const banner = document.createElement('div')
     banner.className = 'banner'

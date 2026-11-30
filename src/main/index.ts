@@ -2035,12 +2035,17 @@ async function bootstrap(): Promise<void> {
     restore: (threadId, items) => sessions?.restoreCarriedReservations(threadId, items) ?? null
   })
   carriedReservations.start()
-  sessions.onReservationsChanged(() => carriedReservations?.follow())
+  // TODO 1361 (review 2): a change of the reservations also drops "the last ones could not be carried" from the update's waiting reason.
+  sessions.onReservationsChanged(() => {
+    carriedReservations?.follow()
+    updates?.reservationsChanged()
+  })
   const updateService = registerUpdateHandlers({
     settings,
     carriedDrafts,
     carriedReservations,
     hasDrafts: () => sessions?.hasDrafts() ?? false,
+    viewerDrafts: () => sessions?.viewerDraftUris() ?? [],
     defaultUserData: userDataLabel === null,
     getTargets: () => windows.list().map((window) => window.webContents),
     requestRelaunch: (spec, onCancel) => {
@@ -2064,6 +2069,8 @@ async function bootstrap(): Promise<void> {
   })
   updates = updateService
   updateService.start()
+  // TODO 1361: a save / discard of a viewer draft (or a closed window) shows on the settings screen at once, not at the next tick.
+  sessions.onViewerDraftsChanged(() => updateService.refreshWaiting())
   // TODO 1186: changelog (the bundled `CHANGELOG.md`). main holds the decision to show the current version's section once on the first launch after an update
   // (it looks at the `justUpdated` that `start()` decided, so it is placed after `updateService.start()`).
   const releaseNotes = new ReleaseNotesService({

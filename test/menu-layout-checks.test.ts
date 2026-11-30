@@ -27,7 +27,7 @@ function entryFor(command: MenuCommand): CommandMenuItem {
 
 describe('layoutCheckState', () => {
   it('checks what the window in front shows; with no window both are disabled and unchecked', () => {
-    const checks: LayoutChecks = { sidebar: true, viewer: false }
+    const checks: LayoutChecks = { sidebar: true, viewer: false, viewerMaximized: false }
     expect(layoutCheckState('toggleSidebar', checks)).toEqual({ enabled: true, checked: true })
     expect(layoutCheckState('toggleViewer', checks)).toEqual({ enabled: true, checked: false })
     expect(layoutCheckState('toggleSidebar', null)).toEqual({ enabled: false, checked: false })
@@ -37,7 +37,7 @@ describe('layoutCheckState', () => {
 
 describe('View > Sidebar / Viewer (menu.ts viewItem)', () => {
   it('is built from what the window in front shows, and disabled with no window', () => {
-    let current: LayoutChecks | null = { sidebar: true, viewer: false }
+    let current: LayoutChecks | null = { sidebar: true, viewer: false, viewerMaximized: false }
     const actions = { openWindow: vi.fn(), sendCommand: vi.fn(), layoutChecks: () => current }
     expect(viewItem('en', actions, entryFor('toggleViewer'))).toMatchObject({ type: 'checkbox', checked: false, enabled: true })
     current = null
@@ -45,7 +45,7 @@ describe('View > Sidebar / Viewer (menu.ts viewItem)', () => {
   })
 
   it('a click puts the check Electron flipped back to what the window shows, after sending the command', () => {
-    const current: LayoutChecks = { sidebar: true, viewer: true }
+    const current: LayoutChecks = { sidebar: true, viewer: true, viewerMaximized: false }
     const sent: MenuCommand[] = []
     const actions = { openWindow: vi.fn(), sendCommand: (command: MenuCommand) => sent.push(command), layoutChecks: () => current }
     const item = viewItem('en', actions, entryFor('toggleViewer'))

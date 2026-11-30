@@ -64,7 +64,7 @@ describe('ResumeBar', () => {
     })
   })
 
-  it('TODO 628: when resetsAt is known at a usage limit it shows 「解除後に再開」, and pressing it places a reservation in main', async () => {
+  it('TODO 628: when resetsAt is known at a usage limit it shows "Resume after reset" (ja locale), and pressing it places a reservation in main', async () => {
     // resetsAt (epoch seconds) of the 5-hour window. 2026-10-10 10:00 (local).
     const resetsAt = Math.floor(new Date(2026, 9, 10, 10, 0, 0, 0).getTime() / 1000)
     useUsage.setState({ snapshot: { status: 'rejected', usingOverage: false, receivedAt: 0, fiveHour: { utilization: 1, resetsAt } } })
@@ -108,7 +108,7 @@ describe('ResumeBar', () => {
     expect(host.querySelector('.resume-reserve-button')).toBeNull()
   })
 
-  it('TODO 628: when the reservation appears in the overview, it shows 「◯時に再開します」 and a cancel; pressing it makes main delete it', async () => {
+  it('TODO 628: when the reservation appears in the overview, it shows "Resuming at HH:MM" (ja locale) and a cancel; pressing it makes main delete it', async () => {
     const at = new Date(2026, 9, 10, 10, 5, 0, 0).getTime()
     useSchedule.setState({ overview: { jobs: [], autoRun: true, resumeReservations: [{ id: 'res-1', threadId: 't1', at }], laterSends: [] } })
     act(() => root.render(createElement(ResumeBar, { threadId: 't1', reason: 'interrupt-limit' })))
@@ -125,7 +125,7 @@ describe('ResumeBar', () => {
 describe('store (source)', () => {
   const src = (path: string): string => readFileSync(join(__dirname, '..', path), 'utf8')
 
-  it('a list row shows 「!」 in the same place as the unread dot', () => {
+  it('a list row shows "!" in the same place as the unread dot', () => {
     const list = src('src/renderer/src/components/ThreadList.tsx')
     expect(list).toContain('rowBadgeOf(summary)')
     expect(list).toContain('thread-badge interrupted')

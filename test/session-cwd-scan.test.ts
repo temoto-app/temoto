@@ -69,7 +69,7 @@ class FakeAdapter implements AgentAdapter {
   readonly label = 'Fake'
   readonly transcripts = new FakeTranscripts()
   readonly spawn = vi.fn(async (): Promise<AgentSession> => {
-    throw new Error('この test は起動しない')
+    throw new Error('this test must not start')
   })
   async listModels(): Promise<readonly { id: string; label: string }[]> {
     return []
@@ -181,8 +181,8 @@ describe('subtree scan request on thread creation (item 246)', () => {
         uri: `transcript://-proj/${SID}.jsonl`,
         sessionId: SID,
         cwd: dir,
-        title: '続き',
-        firstPrompt: '続き',
+        title: 'continued',
+        firstPrompt: 'continued',
         model: null,
         mtimeMs: Date.now(),
         size: 10

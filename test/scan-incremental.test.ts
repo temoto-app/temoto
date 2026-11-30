@@ -85,9 +85,9 @@ beforeAll(async () => {
   mkdirSync(join(home(), 'quiet'), { recursive: true })
   mkdirSync(join(home(), 'busy'), { recursive: true })
   mkdirSync(join(outside(), 'apps'), { recursive: true })
-  writeFileSync(join(home(), 'quiet', 'kept.md'), '# 静かな側\n')
-  writeFileSync(join(home(), 'busy', 'old.md'), '# 消える\n')
-  writeFileSync(join(outside(), 'apps', 'tool.md'), '# ホーム外\n')
+  writeFileSync(join(home(), 'quiet', 'kept.md'), '# quiet side\n')
+  writeFileSync(join(home(), 'busy', 'old.md'), '# vanishing\n')
+  writeFileSync(join(outside(), 'apps', 'tool.md'), '# outside home\n')
 
   db = new Database(join(dbDir, 'aios.db'))
   db.pragma(`key='${KEY}'`)
@@ -127,7 +127,7 @@ describe('incremental scan (partial scan + pruning)', () => {
 
     // Changes only the file's contents. **The parent directory's mtime does not change**, so
     // the incremental scan does not open `quiet` = this row is not updated (the safe-side handling is in 6.2.2).
-    writeFileSync(target, '# 静かな側 (書き換えたが親の mtime は変わらない)\n')
+    writeFileSync(target, '# quiet side (rewritten but the parent mtime does not change)\n')
     // Runs only the scan (`start()` sets up watching after the scan). If watching were set up, the FSEvents for the write just before
     // would arrive late at the new subscription (fseventsd delay), and watching would wrongly update this row
     // — what we want to see is the scan's pruning, so watching is not mixed in (it showed up 2 times in 8 in the whole-suite test of TODO 262).
@@ -152,7 +152,7 @@ describe('incremental scan (partial scan + pruning)', () => {
     const added = join(home(), 'busy', 'new.md')
     expect(store.findByPath(gone)).not.toBeNull()
     rmSync(gone)
-    writeFileSync(added, '# 増えた\n')
+    writeFileSync(added, '# added\n')
 
     const service = makeService()
     expect(service.plan()).toMatchObject({ deep: false })
@@ -177,7 +177,7 @@ describe('incremental scan (partial scan + pruning)', () => {
   it('a root outside home is not pruned (there is no watcher, so content differences are also picked up)', async () => {
     const target = join(outside(), 'apps', 'tool.md')
     const before = rowOf(target)
-    writeFileSync(target, '# ホーム外 (書き換えた)\n')
+    writeFileSync(target, '# outside home (rewritten)\n')
     // Expires outside home too → an incremental scan that walks both roots.
     settings.write('scan.outsideHomeIntervalMs', '0')
     try {

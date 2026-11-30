@@ -87,8 +87,8 @@ beforeAll(() => {
 
   memoryDir = join(projects, encodeProjectDir(cwd), paths.memorySubdir ?? 'memory')
   mkdirSync(join(memoryDir, 'sub'), { recursive: true })
-  writeFileSync(join(memoryDir, 'MEMORY.md'), '- [診断](diagnosis.md)\n')
-  writeFileSync(join(memoryDir, 'diagnosis.md'), '# 診断\n')
+  writeFileSync(join(memoryDir, 'MEMORY.md'), '- [diagnosis](diagnosis.md)\n')
+  writeFileSync(join(memoryDir, 'diagnosis.md'), '# Diagnosis\n')
   writeFileSync(join(memoryDir, '日本語.md'), '# 日本語\n')
   writeFileSync(join(memoryDir, 'notes.txt'), 'not markdown\n')
   writeFileSync(join(memoryDir, 'sub', 'deep.md'), '# deep\n')
@@ -183,10 +183,10 @@ describe('item 254: the read exception for exclusion rules (4.4.1)', () => {
     const uri = pathToUri(memo('diagnosis.md'))
     expect(viewer.open(uri)).not.toBeNull()
     const read = await viewer.read(TEXT, uri)
-    expect(read).toMatchObject({ kind: 'text', text: '# 診断\n', readOnly: true })
+    expect(read).toMatchObject({ kind: 'text', text: '# Diagnosis\n', readOnly: true })
     const write = await viewer.write(TEXT, uri, 'overwritten', null)
     expect(write).toMatchObject({ ok: false, reason: 'denied' })
-    expect(readFileSync(memo('diagnosis.md'), 'utf8')).toBe('# 診断\n')
+    expect(readFileSync(memo('diagnosis.md'), 'utf8')).toBe('# Diagnosis\n')
     viewer.close(TEXT, uri)
   })
 
@@ -207,7 +207,7 @@ describe('item 254: the read exception for exclusion rules (4.4.1)', () => {
 
   it('the selection check (item 97) also passes the read exception: a selection in memory can be attached to a send', () => {
     const accepted = checkSelection(
-      { uri: pathToUri(memo('diagnosis.md')), text: '診断', fromLine: 1, toLine: 1, truncated: false },
+      { uri: pathToUri(memo('diagnosis.md')), text: 'Diagnosis', fromLine: 1, toLine: 1, truncated: false },
       fsAccess
     )
     expect(accepted?.uri).toBe(pathToUri(memo('diagnosis.md')))

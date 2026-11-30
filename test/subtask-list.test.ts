@@ -39,7 +39,7 @@ function started(taskId: string, ts: number, isSubagent = true): AiosEvent {
     payload: {
       taskId,
       toolUseId: `tu-${taskId}`,
-      description: `説明 ${taskId}`,
+      description: `Description ${taskId}`,
       subagentType: isSubagent ? 'general-purpose' : null,
       isSubagent,
       isBackgroundShell: false
@@ -78,7 +78,7 @@ function finished(
   return {
     ...base(ts),
     kind: 'subtask_finished',
-    payload: { taskId, toolUseId: `tu-${taskId}`, status, summary: `要約 ${taskId}`, usage, outputFile: null }
+    payload: { taskId, toolUseId: `tu-${taskId}`, status, summary: `Summary ${taskId}`, usage, outputFile: null }
   }
 }
 
@@ -118,7 +118,7 @@ describe("applySubtaskEvent (main's record)", () => {
 describe('the child agent row of foldTimeline (item 93)', () => {
   it('a finished child is one row at the position of subtask_finished. Description and kind from the start, and the start row and progress are not shown', () => {
     const events: AiosEvent[] = [
-      { ...base(1), kind: 'user_text', payload: { text: '2 本走らせて' } },
+      { ...base(1), kind: 'user_text', payload: { text: 'Run 2' } },
       started('a', 10),
       started('b', 11),
       progress('a', 20, { usage: { totalTokens: 1, toolUses: 1, durationMs: 1 } }),
@@ -131,13 +131,13 @@ describe('the child agent row of foldTimeline (item 93)', () => {
     expect(b).toMatchObject({
       kind: 'subtask',
       taskId: 'b',
-      description: '説明 b',
+      description: 'Description b',
       subagentType: 'general-purpose',
       status: 'failed',
       usage: null,
       startedAt: 11
     })
-    expect(a).toMatchObject({ taskId: 'a', status: 'completed', summary: '要約 a', startedAt: 10 })
+    expect(a).toMatchObject({ taskId: 'a', status: 'completed', summary: 'Summary a', startedAt: 10 })
   })
 
   it('an end of tool execution, and an end whose start was not seen (a previous page, a child from before resume) are not shown', () => {

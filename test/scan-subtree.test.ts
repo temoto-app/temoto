@@ -71,7 +71,7 @@ function makeRepo(root: string): void {
 beforeEach(async () => {
   base = makeTestDir('subtree-test')
   mkdirSync(join(home(), 'old'), { recursive: true })
-  writeFileSync(join(home(), 'old', 'kept.md'), '# 前からある\n')
+  writeFileSync(join(home(), 'old', 'kept.md'), '# pre-existing\n')
   db = new Database(':memory:')
   db.pragma('foreign_keys = ON')
   runMigrations(db)

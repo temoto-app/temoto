@@ -36,7 +36,7 @@ beforeEach(() => {
   store = new ThreadStore(db, HOME)
   thread = store.createThread({
     id: 'thread-1',
-    title: 'テスト',
+    title: 'Test',
     cwd: '/Users/tester/work',
     allowedDirs: ['/Users/tester/work'],
     retention: 'forever',
@@ -63,7 +63,7 @@ function event(partial: Partial<AiosEvent> & Pick<AiosEvent, 'kind' | 'payload'>
 
 describe('ThreadStore — thread', () => {
   it('can be created and read back, and the reference scope is returned as a URI', () => {
-    expect(thread.title).toBe('テスト')
+    expect(thread.title).toBe('Test')
     expect(thread.cwdUri).toBe('file:///Users/tester/work')
     expect(thread.allowedDirUris).toEqual(['file:///Users/tester/work'])
     expect(thread.retention).toBe('forever')
@@ -78,7 +78,7 @@ describe('ThreadStore — thread', () => {
     expect(thread.approvalStrict).toBe(false)
     const strict = store.createThread({
       id: 'thread-strict',
-      title: '厳格',
+      title: 'Strict',
       cwd: '/Users/tester/work',
       allowedDirs: [],
       retention: 'forever',
@@ -97,7 +97,7 @@ describe('ThreadStore — thread', () => {
     // A thread in the dump (T19) shows neither a UUID nor even a label (TODO 62).
     const scratch = store.createThread({
       id: '7a851af7-8169-4bfa-ae3a-64caa3624db4',
-      title: '使い捨て',
+      title: 'Disposable',
       cwd: scratchCwd(HOME, '7a851af7-8169-4bfa-ae3a-64caa3624db4'),
       allowedDirs: [],
       retention: 'forever',
@@ -110,7 +110,7 @@ describe('ThreadStore — thread', () => {
     const names = store.listThreads().map((t) => t.cwdName)
     expect(names).toContain('work')
     // Even after saving and reading back, it is re-derived (no column was added).
-    store.setTitle(thread.id, '改名')
+    store.setTitle(thread.id, 'Renamed')
     expect(store.getThread(thread.id)?.cwdName).toBe('work')
   })
 
@@ -119,7 +119,7 @@ describe('ThreadStore — thread', () => {
     expect(thread.rainbow).toBe(0)
     const second = store.createThread({
       id: 'thread-2',
-      title: '2 本目',
+      title: 'Second',
       cwd: '/Users/tester/git/foo',
       allowedDirs: [],
       retention: 'forever',
@@ -132,7 +132,7 @@ describe('ThreadStore — thread', () => {
     // Another thread with the same cwd has the same color (it is already in the table).
     const third = store.createThread({
       id: 'thread-3',
-      title: '同じ場所',
+      title: 'Same place',
       cwd: '/Users/tester/git/foo',
       allowedDirs: [],
       retention: 'forever',
@@ -151,7 +151,7 @@ describe('ThreadStore — thread', () => {
   it('no affiliation (scratch) and old rows without a cwd have no rainbow and do not pollute the table (item 108 / 58)', () => {
     const scratch = store.createThread({
       id: 'scratch-thread',
-      title: '使い捨て',
+      title: 'Disposable',
       cwd: scratchCwd(HOME, 'scratch-thread'),
       allowedDirs: [],
       retention: 'forever',
@@ -242,20 +242,20 @@ describe('ThreadStore — thread', () => {
 
   it('per-column UPDATE keeps the ViewerPane memory (not erased by updates of other columns)', () => {
     store.setViewerState('thread-1', 'file:///Users/tester/work/b.py', 'q')
-    store.setTitle('thread-1', '改名')
+    store.setTitle('thread-1', 'Renamed')
     const reloaded = store.getThread('thread-1')
-    expect(reloaded?.title).toBe('改名')
+    expect(reloaded?.title).toBe('Renamed')
     expect(reloaded?.lastViewerUri).toBe('file:///Users/tester/work/b.py')
     expect(reloaded?.lastViewerHighlight).toBe('q')
   })
 
   it('list and update', () => {
-    store.setTitle('thread-1', '変更後')
+    store.setTitle('thread-1', 'After change')
     expect(store.setUnread('thread-1', true)).toBe(true)
     // A write that does not change the value returns false (judged by the UPDATE's condition).
     expect(store.setUnread('thread-1', true)).toBe(false)
     const [reloaded] = store.listThreads()
-    expect(reloaded?.title).toBe('変更後')
+    expect(reloaded?.title).toBe('After change')
     expect(reloaded?.unread).toBe(true)
   })
 
@@ -303,22 +303,22 @@ describe('ThreadStore — soft delete (item 64)', () => {
 
   it('writes neither saves nor the display memory to a deleted thread', () => {
     store.removeThread('thread-1', 1000)
-    expect(store.setTitle('thread-1', '蘇生')).toBe(false)
+    expect(store.setTitle('thread-1', 'Revived')).toBe(false)
     expect(store.setUnread('thread-1', true)).toBe(false)
     expect(store.touchLastEvent('thread-1', 5000)).toBe(false)
     expect(store.addAllowedDir('thread-1', '/Users/tester/x')).toBe(false)
     expect(store.setViewerState('thread-1', 'file:///Users/tester/work/a.py', null)).toBe(false)
     const row = db.prepare(`SELECT title, last_viewer_uri FROM threads WHERE id = ?`).get('thread-1')
-    expect(row).toEqual({ title: 'テスト', last_viewer_uri: null })
+    expect(row).toEqual({ title: 'Test', last_viewer_uri: null })
     expect(store.getThread('thread-1')).toBeNull()
   })
 
   it('also disappears from the index read paths (body, title, startup list)', () => {
     store.appendEvents(thread, 'session-1', [
-      event({ id: 'ev-1', kind: 'user_text', payload: { text: '消える発言' } })
+      event({ id: 'ev-1', kind: 'user_text', payload: { text: 'A vanishing remark' } })
     ])
-    expect(store.eventText('ev-1')?.text).toBe('消える発言')
-    expect(store.threadTitle('thread-1')).toBe('テスト')
+    expect(store.eventText('ev-1')?.text).toBe('A vanishing remark')
+    expect(store.threadTitle('thread-1')).toBe('Test')
     expect(store.indexableEvents().map((e) => e.id)).toEqual(['ev-1'])
 
     store.removeThread('thread-1')
@@ -355,8 +355,8 @@ describe('ThreadStore — soft delete (item 64)', () => {
     store.setRetention('thread-1', 'days', 7)
     const old = Date.now() - 10 * 24 * 60 * 60 * 1000
     store.appendEvents(days, 's1', [
-      event({ id: 'old', ts: old, kind: 'user_text', payload: { text: '古い' } }),
-      event({ id: 'new', kind: 'user_text', payload: { text: '新しい' } })
+      event({ id: 'old', ts: old, kind: 'user_text', payload: { text: 'Old' } }),
+      event({ id: 'new', kind: 'user_text', payload: { text: 'New' } })
     ])
     store.removeThread('thread-1')
     expect(store.applyRetention()).toBe(1)
@@ -394,7 +394,7 @@ describe('ThreadStore — restore of deleted (item 191)', () => {
     expect(store.listThreads()).toHaveLength(0)
     const deleted = store.listDeletedThreads()
     expect(deleted).toHaveLength(1)
-    expect(deleted[0]).toMatchObject({ id: 'thread-1', title: 'テスト', deletedAt: 1234 })
+    expect(deleted[0]).toMatchObject({ id: 'thread-1', title: 'Test', deletedAt: 1234 })
 
     expect(store.restoreThread('thread-1')).toBe(true)
     expect(store.listThreads().map((t) => t.id)).toEqual(['thread-1'])
@@ -418,7 +418,7 @@ describe('ThreadStore — restore of deleted (item 191)', () => {
 
     const other = store.createThread({
       id: 'thread-2',
-      title: '別のスレッド',
+      title: 'Another thread',
       cwd: '/Users/tester/other',
       allowedDirs: ['/Users/tester/other'],
       retention: 'forever',
@@ -433,7 +433,7 @@ describe('ThreadStore — restore of deleted (item 191)', () => {
   it('the deleted list is newest deletion first', () => {
     store.createThread({
       id: 'thread-2',
-      title: '2 番目',
+      title: 'Number 2',
       cwd: '/Users/tester/two',
       allowedDirs: [],
       retention: 'forever',
@@ -473,7 +473,7 @@ describe('ThreadStore — what may and may not be saved', () => {
   it('does not save delta (body, thinking) (4.3.1)', () => {
     const written = store.appendEvents(thread, 'session-1', [
       event({ kind: 'assistant_delta', payload: { text: 'abc' } }),
-      event({ kind: 'thinking_delta', payload: { text: 'なるほど' } }),
+      event({ kind: 'thinking_delta', payload: { text: 'I see' } }),
       event({ kind: 'assistant_text', payload: { text: 'abc' } })
     ])
     expect(written.written).toBe(1)
@@ -484,7 +484,7 @@ describe('ThreadStore — what may and may not be saved', () => {
   it("code-review of TODO 686: previewChanged is true only when the parent's user_text / assistant_text is written", () => {
     // A child's message (actor subagent) is not used as the list preview: previewChanged is false even though written > 0.
     const child = store.appendEvents(thread, 'session-1', [
-      event({ kind: 'assistant_text', actor: 'subagent', payload: { text: '子の発言' } })
+      event({ kind: 'assistant_text', actor: 'subagent', payload: { text: 'Child remark' } })
     ])
     expect(child.written).toBe(1)
     expect(child.previewChanged).toBe(false)
@@ -495,7 +495,7 @@ describe('ThreadStore — what may and may not be saved', () => {
     expect(tool.written).toBe(1)
     expect(tool.previewChanged).toBe(false)
     // The parent's user_text / assistant_text are true.
-    const parent = store.appendEvents(thread, 'session-1', [event({ kind: 'user_text', payload: { text: '親の発言' } })])
+    const parent = store.appendEvents(thread, 'session-1', [event({ kind: 'user_text', payload: { text: 'Parent remark' } })])
     expect(parent.written).toBe(1)
     expect(parent.previewChanged).toBe(true)
   })
@@ -555,7 +555,7 @@ describe('ThreadStore — what may and may not be saved', () => {
           usage: { inputTokens: 1, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 4 },
           stopReason: null,
           denials: [],
-          text: '最後の応答の本文',
+          text: 'Body of the last reply',
           cacheTtlMs: 3_600_000
         }
       })
@@ -568,11 +568,11 @@ describe('ThreadStore — what may and may not be saved', () => {
 
   it('runs redaction before saving (also on user messages)', () => {
     store.appendEvents(thread, 'session-1', [
-      event({ id: 'u', kind: 'user_text', payload: { text: 'api_key=abcd1234efgh5678 で試して' } }),
+      event({ id: 'u', kind: 'user_text', payload: { text: 'api_key=abcd1234efgh5678 to try' } }),
       event({
         id: 'a',
         kind: 'assistant_text',
-        payload: { text: '了解です。Bearer abcdefghij0123456789 を使います' }
+        payload: { text: 'Understood. Using Bearer abcdefghij0123456789' }
       }),
       event({
         id: 't',
@@ -593,7 +593,7 @@ describe('ThreadStore — what may and may not be saved', () => {
     expect(all).not.toContain('sk-abc123DEF456ghi789')
     expect(all).toContain('[redacted]')
     // The context remains.
-    expect(all).toContain('で試して')
+    expect(all).toContain(' to try')
   })
 
   it('TODO 403: does not save the child model (subagentModel) specified by the parent (runtime only)', () => {
@@ -625,7 +625,7 @@ describe('ThreadStore — what may and may not be saved', () => {
         payload: {
           taskId: 'a',
           toolUseId: 'tu-a',
-          description: 'token=abcd1234efgh5678 で調べる',
+          description: 'investigate with token=abcd1234efgh5678',
           subagentType: 'general-purpose',
           isSubagent: true,
           isBackgroundShell: false
@@ -643,7 +643,7 @@ describe('ThreadStore — what may and may not be saved', () => {
           status: null,
           usage: { totalTokens: 1, toolUses: 1, durationMs: 1 },
           lastToolName: 'Read',
-          summary: '途中'
+          summary: 'In progress'
         }
       }),
       event({
@@ -653,7 +653,7 @@ describe('ThreadStore — what may and may not be saved', () => {
           taskId: 'a',
           toolUseId: 'tu-a',
           status: 'completed',
-          summary: '結果は Bearer abcdefghij0123456789 で取れた',
+          summary: 'Got the result with Bearer abcdefghij0123456789',
           usage: { totalTokens: 100, toolUses: 3, durationMs: 900 },
           outputFile: '/tmp/tasks/a.output'
         }
@@ -679,7 +679,7 @@ describe('ThreadStore — what may and may not be saved', () => {
     const secret: Thread = { ...thread, retention: 'none' }
     store.setRetention('thread-1', 'none', null)
     const written = store.appendEvents(secret, 'session-1', [
-      event({ kind: 'user_text', payload: { text: '機密の作業' } })
+      event({ kind: 'user_text', payload: { text: 'Confidential work' } })
     ])
     expect(written.written).toBe(0)
     expect(written.previewChanged).toBe(false)
@@ -749,7 +749,7 @@ describe('ThreadStore — what may and may not be saved', () => {
         payload: {
           ...base,
           decidedAt: 2000,
-          outcome: { kind: 'denied', by: 'user', message: 'ユーザが拒否しました' }
+          outcome: { kind: 'denied', by: 'user', message: 'The user denied it' }
         }
       })
     ])
@@ -760,7 +760,7 @@ describe('ThreadStore — what may and may not be saved', () => {
     expect(item.payload.outcome).toEqual({
       kind: 'denied',
       by: 'user',
-      message: 'ユーザが拒否しました'
+      message: 'The user denied it'
     })
   })
 
@@ -780,7 +780,7 @@ describe('ThreadStore — what may and may not be saved', () => {
         payload: {
           ...base,
           decidedAt: 2000,
-          outcome: { kind: 'denied', by: 'user', message: '代わりに password=hunter2 を使って' }
+          outcome: { kind: 'denied', by: 'user', message: 'Use password=hunter2 instead' }
         }
       })
     ])
@@ -793,7 +793,7 @@ describe('ThreadStore — what may and may not be saved', () => {
           requestId: 'r3',
           toolUseId: 't3',
           decidedAt: 3000,
-          outcome: { kind: 'allowed', by: 'user', answer: 'その他: PASSWORD: s3cr3t!' }
+          outcome: { kind: 'allowed', by: 'user', answer: 'Other: PASSWORD: s3cr3t!' }
         }
       })
     ])
@@ -885,8 +885,8 @@ describe('ThreadStore — retention and bulk delete (4.3.1)', () => {
     store.setRetention('thread-1', 'days', 7)
     const old = Date.now() - 10 * 24 * 60 * 60 * 1000
     store.appendEvents({ ...thread, retention: 'days', retentionDays: 7 }, 's1', [
-      event({ id: 'old', ts: old, kind: 'user_text', payload: { text: '古い' } }),
-      event({ id: 'new', kind: 'user_text', payload: { text: '新しい' } })
+      event({ id: 'old', ts: old, kind: 'user_text', payload: { text: 'Old' } }),
+      event({ id: 'new', kind: 'user_text', payload: { text: 'New' } })
     ])
     store.applyRetention()
     const ids = store.readTimeline('thread-1').map((e) => e.id)
@@ -925,7 +925,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
   ): Promise<void> {
     const pending = broker.request({
       threadId,
-      threadTitle: 'テスト',
+      threadTitle: 'Test',
       toolName,
       summary: '',
       input: input as never
@@ -940,7 +940,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     return new ApprovalBroker({ onChanged: () => {}, onDecided: () => {} }, STOP_ALL, target)
   }
 
-  it('「常に許可」 → takes effect with a new ThreadStore + Broker (a round trip across a restart)', async () => {
+  it('Always allow → takes effect with a new ThreadStore + Broker (a round trip across a restart)', async () => {
     await always(makeBroker(), 'Bash', { command: './build.sh  all' })
 
     // 'Restart': the ThreadStore and the Broker are rebuilt on the same DB.
@@ -951,7 +951,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     expect(
       await broker.request({
         threadId: 'thread-1',
-        threadTitle: 'テスト',
+        threadTitle: 'Test',
         toolName: 'Bash',
         summary: '',
         input: { command: './build.sh all' } as never
@@ -965,7 +965,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     await always(broker, 'Bash', { command: './build.sh all' }, 'thread-1')
     store.createThread({
       id: 'thread-2',
-      title: '別',
+      title: 'Other',
       cwd: '/Users/tester/work',
       allowedDirs: [],
       retention: 'forever',
@@ -976,7 +976,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     expect(
       await broker.request({
         threadId: 'thread-2',
-        threadTitle: '別',
+        threadTitle: 'Other',
         toolName: 'Bash',
         summary: '',
         input: { command: './build.sh all' } as never
@@ -997,10 +997,10 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     expect(
       await broker.request({
         threadId: 'thread-1',
-        threadTitle: 'テスト',
+        threadTitle: 'Test',
         toolName: 'Write',
         summary: '',
-        input: { file_path: '/tmp/なにか.txt' } as never,
+        input: { file_path: '/tmp/something.txt' } as never,
         cwd: join(HOME, 'proj')
       })
     ).toMatchObject({ by: 'rule' })
@@ -1013,7 +1013,7 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
     expect(
       await broker.request({
         threadId: 'thread-1',
-        threadTitle: 'テスト',
+        threadTitle: 'Test',
         toolName: 'Read',
         summary: '',
         input: { file_path: '/b' } as never
@@ -1025,15 +1025,15 @@ describe('persistence of approval rules (T22 / T40, `approval.rules` of `app_set
 
   it('drops broken JSON and elements of the wrong shape', () => {
     const settings = new AppSettingsStore(db)
-    settings.write('approval.rules', '{壊れ')
+    settings.write('approval.rules', '{broken')
     expect(store.loadApprovalRules()).toHaveLength(0)
 
     settings.writeJson('approval.rules', [
       { id: 'ok', toolName: 'Read', command: null, createdAt: 1 },
       { id: '', toolName: 'Read', command: null, createdAt: 1 },
-      { id: 'x', toolName: 'Read', command: null, createdAt: 'いつか' },
+      { id: 'x', toolName: 'Read', command: null, createdAt: 'someday' },
       { id: 'y', toolName: 'Read', command: 7, createdAt: 1 },
-      'ただの文字列',
+      'just a string',
       null
     ])
     expect(store.loadApprovalRules().map((r) => r.id)).toEqual(['ok'])
@@ -1123,8 +1123,8 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
 
   it('the preview is decided by the last message and matches previewOf (a recount)', () => {
     expect(recordOf('thread-1').preview).toBeNull()
-    store.appendEvents(thread, null, [text('user_text', '質問  です\n改行')])
-    expect(recordOf('thread-1').preview).toBe('質問 です 改行')
+    store.appendEvents(thread, null, [text('user_text', 'Question  here\nnext line')])
+    expect(recordOf('thread-1').preview).toBe('Question here next line')
     // A kind that is not a message does not move the preview.
     store.appendEvents(thread, null, [
       event({
@@ -1132,7 +1132,7 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
         payload: { toolUseId: 't', ok: true, bytes: 3, text: 'x' }
       } as Parameters<typeof event>[0])
     ])
-    expect(recordOf('thread-1').preview).toBe('質問 です 改行')
+    expect(recordOf('thread-1').preview).toBe('Question here next line')
     store.appendEvents(thread, null, [text('assistant_text', 'a'.repeat(300))])
     expect(recordOf('thread-1').preview).toBe('a'.repeat(120))
     expect(recordOf('thread-1').preview).toBe(store.previewOf('thread-1'))
@@ -1140,17 +1140,17 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
 
   it('the preview is built from the text after redaction', () => {
     const secret = 'sk-ant-api03-' + 'x'.repeat(40)
-    store.appendEvents(thread, null, [text('user_text', `鍵は ${secret} です`)])
+    store.appendEvents(thread, null, [text('user_text', `The key is ${secret}`)])
     expect(recordOf('thread-1').preview).not.toContain(secret)
     expect(recordOf('thread-1').preview).toBe(store.previewOf('thread-1'))
   })
 
   it('deleting the conversation log also deletes the preview (one / all / retention)', () => {
-    store.appendEvents(thread, null, [text('user_text', '残らない')])
+    store.appendEvents(thread, null, [text('user_text', 'Not kept')])
     store.clearTimeline('thread-1')
     expect(recordOf('thread-1').preview).toBeNull()
 
-    store.appendEvents(thread, null, [text('user_text', '残らない')])
+    store.appendEvents(thread, null, [text('user_text', 'Not kept')])
     store.clearAllTimelines()
     expect(recordOf('thread-1').preview).toBeNull()
 
@@ -1158,12 +1158,12 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
     const now = Date.now()
     const day = 24 * 60 * 60 * 1000
     store.appendEvents(thread, null, [
-      { ...text('user_text', '古いけど残る'), ts: now - 2 * day },
-      { ...text('assistant_text', 'もっと新しいのに消える'), ts: now - 10 * day }
+      { ...text('user_text', 'Old but kept'), ts: now - 2 * day },
+      { ...text('assistant_text', 'Newer but dropped'), ts: now - 10 * day }
     ])
     store.setRetention('thread-1', 'days', 5)
     store.applyRetention(now)
-    expect(recordOf('thread-1').preview).toBe('古いけど残る')
+    expect(recordOf('thread-1').preview).toBe('Old but kept')
   })
 
   it("a thread with retention='none' has no preview (since no row is written)", () => {
@@ -1177,7 +1177,7 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
       modelId: null,
       thinking: null
     })
-    store.appendEvents(none, null, [text('user_text', '書かれない')])
+    store.appendEvents(none, null, [text('user_text', 'Not written')])
     expect(recordOf('thread-none').preview).toBeNull()
   })
 
@@ -1199,21 +1199,21 @@ describe('ThreadStore — one list row held in columns (item 75, migration 14)',
     const insertEvent = old.prepare(`
       INSERT INTO thread_events (id, thread_id, session_id, seq, ts, kind, actor, payload, payload_bytes)
       VALUES (?, ?, NULL, ?, 1, ?, 'main', ?, 0)`)
-    insertEvent.run('e1', 'a', 1, 'user_text', JSON.stringify({ text: '最初' }))
-    insertEvent.run('e2', 'a', 2, 'assistant_text', JSON.stringify({ text: '最後の  回答' }))
+    insertEvent.run('e1', 'a', 1, 'user_text', JSON.stringify({ text: 'First' }))
+    insertEvent.run('e2', 'a', 2, 'assistant_text', JSON.stringify({ text: 'Last  answer' }))
     insertEvent.run('e3', 'a', 3, 'tool_use', JSON.stringify({ name: 'Read' }))
-    insertEvent.run('e4', 'b', 1, 'user_text', '{壊れた')
+    insertEvent.run('e4', 'b', 1, 'user_text', '{broken')
 
     expect(runMigrations(old)).toBe(MIGRATIONS[MIGRATIONS.length - 1]!.version)
     const rows = old.prepare(`SELECT id, turns, cost_usd, preview FROM threads ORDER BY id`).all()
     expect(rows).toEqual([
-      { id: 'a', turns: 5, cost_usd: 0.75, preview: '最後の  回答' },
+      { id: 'a', turns: 5, cost_usd: 0.75, preview: 'Last  answer' },
       { id: 'b', turns: 0, cost_usd: 0, preview: null },
       { id: 'c', turns: 0, cost_usd: 0, preview: null }
     ])
     // The reader normalizes it (SQL backfill cannot fold whitespace). The latest session is in started_at order.
     const migrated = new ThreadStore(old, HOME)
-    expect(migrated.getThreadRecord('a')?.preview).toBe('最後の 回答')
+    expect(migrated.getThreadRecord('a')?.preview).toBe('Last answer')
     expect(migrated.getThreadRecord('a')?.latestBackendSessionId).toBe('b2')
     old.close()
   })

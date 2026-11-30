@@ -109,7 +109,7 @@ describe('contract with the backend CLI', () => {
       }
       expect(init).toBeDefined()
       const servers = (init?.payload as { mcpServers?: { gateway?: boolean; state: string }[] }).mcpServers ?? []
-      console.log(`[contract] init まで ${Date.now() - sentAt} ms`, servers.map((x) => x.state))
+      console.log(`[contract] until init: ${Date.now() - sentAt} ms`, servers.map((x) => x.state))
       expect(servers.filter((x) => x.gateway !== true && x.state === 'pending')).toEqual([])
     } finally {
       await session.stop()
@@ -118,7 +118,7 @@ describe('contract with the backend CLI', () => {
 
   it('init arrives even when launched with the OS sandbox enabled (`--settings`) (TODO 1106); not checked for versions not in the feature table', async () => {
     if (!adapter.supports('os-sandbox')) {
-      console.log('[contract] os-sandbox の無い版なので skip')
+      console.log('[contract] skipped: this version has no os-sandbox')
       return
     }
     const events: AiosEvent[] = []

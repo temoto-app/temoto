@@ -222,7 +222,7 @@ describe('throttling of FsIndexer.start() (real DB)', () => {
     root = makeTestDir('schedule-test')
     dbDir = makeTestDir('scheduledb-test')
     mkdirSync(join(root, 'notes'), { recursive: true })
-    writeFileSync(join(root, 'notes/a.md'), '# 記録\n')
+    writeFileSync(join(root, 'notes/a.md'), '# record\n')
 
     db = new Database(join(dbDir, 'aios.db'))
     db.pragma(`key='${KEY}'`)
@@ -286,12 +286,12 @@ describe('throttling of FsIndexer.start() (real DB)', () => {
 
     // Watching is set up: a change arrives as a diff.
     await sleep(300)
-    writeFileSync(join(root, 'notes/b.md'), '# 追加\n')
+    writeFileSync(join(root, 'notes/b.md'), '# addition\n')
     expect(await waitFor(() => batches.length > 0, 8_000)).toBe(true)
 
     await service.stop()
     const seen = batches.length
-    writeFileSync(join(root, 'notes/c.md'), '# 止めた後\n')
+    writeFileSync(join(root, 'notes/c.md'), '# after stopping\n')
     await sleep(600)
     expect(batches.length).toBe(seen)
   }, 20_000)

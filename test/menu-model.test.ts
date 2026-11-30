@@ -91,6 +91,7 @@ describe('menu table (item 195)', () => {
         'CmdOrCtrl+,',
         'CmdOrCtrl+B',
         'CmdOrCtrl+Alt+B',
+        'CmdOrCtrl+Shift+M',
         'CmdOrCtrl+Shift+.',
         'CmdOrCtrl+S',
         'CmdOrCtrl+Shift+O',
@@ -112,6 +113,7 @@ describe('menu table (item 195)', () => {
         'Ctrl+,',
         'Ctrl+B',
         'Ctrl+Alt+B',
+        'Ctrl+Shift+M',
         'Ctrl+Shift+.',
         'Ctrl+S',
         'Ctrl+Shift+O',
@@ -156,11 +158,20 @@ describe('menu table (item 195)', () => {
     }
   })
 
-  it('puts the sidebar after the 「表示」 order, which is the same top-down order as the icon bar (threads / files / search / extensions)', () => {
+  it('puts the sidebar after the View menu order, which is the same top-down order as the icon bar (threads / files / search / extensions)', () => {
     const commands = viewMenuEntries('darwin').map((entry) =>
       entry === 'separator' ? 'separator' : entry.command
     )
-    expect(commands).toEqual(['showThreads', 'showFiles', 'showSearch', 'showExtensions', 'separator', 'toggleSidebar', 'toggleViewer'])
+    expect(commands).toEqual([
+      'showThreads',
+      'showFiles',
+      'showSearch',
+      'showExtensions',
+      'separator',
+      'toggleSidebar',
+      'toggleViewer',
+      'toggleViewerMaximized'
+    ])
   })
 })
 
@@ -177,7 +188,7 @@ describe('extensions (TODO 367)', () => {
   })
 })
 
-describe('「保存」 (item 313)', () => {
+describe('ja Save label (item 313)', () => {
   it('is registered with the ⌘S / Ctrl+S accelerator and the label is in the table for both EN / JA', () => {
     expect(SAVE_ITEM.command).toBe('save')
     expect(SAVE_ITEM.accelerator).toBe('CmdOrCtrl+S')
@@ -189,7 +200,7 @@ describe('「保存」 (item 313)', () => {
   })
 })
 
-describe('「新しいスレッド」 (TODO 408)', () => {
+describe('ja New thread label (TODO 408)', () => {
   it('is registered with the ⌘⇧O / Ctrl+Shift+O accelerator and overlaps neither the renderer keydown nor roles', () => {
     expect(NEW_THREAD_ITEM.command).toBe('newThread')
     expect(NEW_THREAD_ITEM.accelerator).toBe('CmdOrCtrl+Shift+O')
@@ -202,7 +213,7 @@ describe('「新しいスレッド」 (TODO 408)', () => {
   })
 })
 
-describe('「隠しファイルを表示」 (TODO 261)', () => {
+describe('ja Show hidden files label (TODO 261)', () => {
   it('uses ⌘⇧. (Ctrl+Shift+.) like Finder, and the label is in the native UI table for both EN / JA', () => {
     expect(HIDDEN_FILES_ITEM.accelerator).toBe('CmdOrCtrl+Shift+.')
     expect(NATIVE_DICTIONARIES.ja[HIDDEN_FILES_ITEM.label]).toBe('隠しファイルを表示')
@@ -219,7 +230,7 @@ describe('「隠しファイルを表示」 (TODO 261)', () => {
   })
 })
 
-describe('「ヘルプ > Temoto ヘルプ」 (TODO 1174)', () => {
+describe('ja Help > Temoto Help label (TODO 1174)', () => {
   it('has no key and sends openHelp, with the label in the table for both EN / JA; menu.ts puts it in the role help menu', () => {
     expect(HELP_ITEM).toEqual({ command: 'openHelp', label: 'menu.helpItem' })
     // TODO 1254: the product name is written as `{app}` and filled in by nativeText
@@ -232,7 +243,7 @@ describe('「ヘルプ > Temoto ヘルプ」 (TODO 1174)', () => {
   })
 })
 
-describe('「再読み込み」 (TODO 468)', () => {
+describe('ja Reload label (TODO 468)', () => {
   it("has no accelerator (⌘R / Ctrl+R go to the viewer's go-to-symbol) and the label is in the table for both EN / JA", () => {
     expect(Object.keys(RELOAD_ITEM)).toEqual(['label'])
     expect(NATIVE_DICTIONARIES.ja[RELOAD_ITEM.label]).toBe('再読み込み')

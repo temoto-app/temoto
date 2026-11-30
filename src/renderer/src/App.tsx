@@ -21,6 +21,8 @@ import { dragEndRatio, dragSplit, viewerFits, viewerFolded, viewerSlot } from '.
 import {
   LAYOUT_PANE_SELECTOR,
   isViewerHidden,
+  isViewerMaximized,
+  toggleViewerMaximized,
   moveFocusOutOf,
   setViewerFits,
   setViewerHidden,
@@ -32,6 +34,7 @@ import {
   useWindowSizes
 } from './windowLayout.js'
 import { LayoutToggles } from './components/LayoutToggles.js'
+import { installViewerMaximizeExits, useViewerMaximized } from './viewerMaximize.js'
 import {
   DEFAULT_SIDEBAR_WIDTH,
   SIDEBAR_MAX_PX,
@@ -72,6 +75,9 @@ const KEY_STEP = 0.02
 
 /** One keyboard step of the sidebar divider (px). */
 const SIDEBAR_KEY_STEP = 16
+
+/** TODO 1359: the viewer's slot while it is maximized — the pane itself, whatever the layout says, and no divider. */
+const MAXIMIZED_SLOT = { pane: 'viewer', divider: false } as const
 
 export function App(): React.JSX.Element {
   const init = useStore((state) => state.init)
@@ -165,6 +171,8 @@ export function App(): React.JSX.Element {
         // TODO 1327: Cmd+B also moves the focus out of the panel it hides (`toggleSidebarLayout`).
         if (command === 'toggleSidebar') toggleSidebarLayout()
         else if (command === 'toggleViewer') toggleViewerRef.current()
+        // TODO 1359: the viewer alone fills the window, or the layout comes back.
+        else if (command === 'toggleViewerMaximized') toggleViewerMaximized()
         else if (command === 'showThreads') showSidebarMode('threads')
         else if (command === 'showFiles') showSidebarMode('files')
         else if (command === 'showSearch') showSidebarMode('search')
@@ -276,6 +284,11 @@ export function App(): React.JSX.Element {
   // Whether the user hid it is the window layout's (`windowLayout.ts`, per window); read and written through the store
   // (`isViewerHidden` is synchronous, so the drag below sees its own change at once).
   const viewerCollapsed = useViewerLayout((state) => state.viewerHidden)
+  // TODO 1359: the viewer fills the window. A temporary state over the layout: the sidebar, ThreadPane and the dividers stay mounted
+  // and are hidden with CSS (`.workspace.viewer-maximized`), so their state and scroll positions are there when it ends. A viewer the
+  // user hid, or a narrow window folded to its strip, is shown while maximized and goes back to that on the restore.
+  const viewerMaximized = useViewerMaximized()
+  useEffect(() => installViewerMaximizeExits(), [])
   /** Width of `.workspace`, for the "too narrow for both panes" fold. NaN until measured (= room). */
   const [hostWidth, setHostWidth] = useState(Number.NaN)
   useEffect(() => {
@@ -286,14 +299,16 @@ export function App(): React.JSX.Element {
     return () => observer.disconnect()
   }, [])
   const viewerFitsNow = viewerFits(hostWidth, !sidebarCollapsed)
-  const folded = viewerFolded(viewerCollapsed, viewerFitsNow)
-  const slot = viewerSlot(viewerCollapsed, viewerFitsNow, viewerDragging)
+  const folded = !viewerMaximized && viewerFolded(viewerCollapsed, viewerFitsNow)
+  const slot = viewerMaximized ? MAXIMIZED_SLOT : viewerSlot(viewerCollapsed, viewerFitsNow, viewerDragging)
   // Whether the viewer is on screen goes to the window layout's store too (`isViewerShown`): main mutes the window's Web pages while it
   // is not, and checks View > Viewer with it (TODO 1327 review). Folded to the strip by a narrow window counts as not on screen.
   useEffect(() => {
     setViewerFits(viewerFitsNow)
   }, [viewerFitsNow])
   const unfoldViewer = useCallback(() => {
+    // Maximized (TODO 1359) the viewer is on screen already; the hidden flag stays as it was, so the restore brings that back.
+    if (isViewerMaximized()) return
     setViewerHidden(false)
   }, [])
   /** The strip was pressed. Too narrow even so: collapse the sidebar to make room. */
@@ -459,10 +474,12 @@ export function App(): React.JSX.Element {
           </span>
         ) : null}
         <LayoutToggles
-          sidebarShown={!sidebarCollapsed}
+          sidebarShown={!sidebarCollapsed && !viewerMaximized}
           viewerShown={!folded}
+          viewerMaximized={viewerMaximized}
           onToggleSidebar={toggleSidebarLayout}
           onToggleViewer={toggleViewer}
+          onToggleMaximized={toggleViewerMaximized}
         />
       </header>
       {/* TODO 1306: the one-time passphrase notice, a damaged DB with "restore from the most recent backup", and the result of a restore.
@@ -487,14 +504,15 @@ export function App(): React.JSX.Element {
       */}
       <div
         ref={workspace}
-        className={dragging ? 'workspace dragging' : 'workspace'}
+        className={`workspace${dragging ? ' dragging' : ''}${viewerMaximized ? ' viewer-maximized' : ''}`}
         style={
           {
             // The sidebar is in px. It stays set while collapsed (5.5.1, T24 / T27) —
             // the `.sidebar-panel` that reads it just disappears from the DOM, so when opened
             // it returns at the width from before collapsing. **Do not put 0 to collapse** (the width would be lost).
             '--sidebar-width': `${sidebarWidth}px`,
-            ...(folded ? {} : { '--thread-grow': ratio, '--viewer-grow': 1 - ratio })
+            // Maximized (TODO 1359) the viewer is alone, so no ratio either: a grow below 1 would leave part of the width empty.
+            ...(folded || viewerMaximized ? {} : { '--thread-grow': ratio, '--viewer-grow': 1 - ratio })
           } as React.CSSProperties
         }
       >

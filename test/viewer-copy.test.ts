@@ -65,7 +65,7 @@ describe('the viewer copy button (5.1.2.1, T25)', () => {
     expect(root.querySelectorAll('button.code-copy')).toHaveLength(1)
   })
 
-  it('the button gets the aria-label and title in the language that arrived', () => {
+  it('the button gets the aria-label and title in the language that arrived (ja locale)', () => {
     const root = body('```js\nconst a = 1\n```')
     attachCopyButtons(root)
     const button = root.querySelector<HTMLButtonElement>('button.code-copy')
@@ -92,7 +92,7 @@ describe('the viewer copy button (5.1.2.1, T25)', () => {
   })
 
   it('an indented-notation block also copies the original with the 4 spaces removed', async () => {
-    const root = body('本文\n\n    const a = 1\n')
+    const root = body('body\n\n    const a = 1\n')
     attachCopyButtons(root)
     root.querySelector<HTMLButtonElement>('button.code-copy')?.click()
     await vi.runAllTimersAsync()

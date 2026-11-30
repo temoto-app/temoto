@@ -18,7 +18,7 @@
 set -euo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  echo "verify-selfsign: macOS 専用。" >&2
+  echo "verify-selfsign: macOS only." >&2
   exit 1
 fi
 
@@ -33,21 +33,21 @@ APP_PATH="${AIOS_SELFSIGN_APP:-$HOME/Applications/aios.app}"
 
 log() { echo "verify-selfsign: $*"; }
 step() { echo; echo "== $* =="; }
-need_human() { echo "  -> [人の操作が要る] $*"; }
+need_human() { echo "  -> [manual step needed] $*"; }
 
 # --- cert ---------------------------------------------------------------------
 # Makes a self-signed code-signing certificate in the login keychain. If a signing identity with the same name already exists,
 # it does nothing (it only reads `security find-identity`, and writes nothing).
 cmd_cert() {
-  step "証明書 (${CERT_NAME})"
+  step "Certificate (${CERT_NAME})"
   if security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"${CERT_NAME}\""; then
-    log "既に \"${CERT_NAME}\" という署名用 identity がある。作り直さない。"
-    log "作り直したいときは先にキーチェーンアクセス.app で証明書と秘密鍵を削除する。"
+    log "A signing identity named \"${CERT_NAME}\" already exists. Not recreating it."
+    log "To recreate it, first delete the certificate and private key in Keychain Access.app."
     return 0
   fi
 
   if ! command -v openssl >/dev/null 2>&1; then
-    log "openssl が無いので自動では作れない。手順 (b) を使う:"
+    log "openssl is not available, so it cannot be created automatically. Use procedure (b):"
     print_manual_cert_steps
     return 1
   fi
@@ -58,13 +58,13 @@ cmd_cert() {
   local pass
   pass=$(openssl rand -base64 24)
 
-  log "openssl req で自己署名証明書を作る (RSA 2048、10 年、コード署名用の拡張つき)。"
+  log "Creating a self-signed certificate with openssl req (RSA 2048, 10 years, with the code-signing extension)."
   if ! openssl req -x509 -newkey rsa:2048 -keyout "$key" -out "$crt" -days 3650 -nodes \
     -subj "/CN=${CERT_NAME}" \
     -addext "extendedKeyUsage=codeSigning" \
     -addext "keyUsage=digitalSignature" \
     >/dev/null 2>&1; then
-    log "openssl req に失敗した。手順 (b) を使う:"
+    log "openssl req failed. Use procedure (b):"
     print_manual_cert_steps
     return 1
   fi
@@ -72,42 +72,42 @@ cmd_cert() {
   # The macOS keychain (Security.framework) may be unable to read PKCS#12 that uses OpenSSL 3.x's default encryption (AES-256-CBC). For
   # compatibility, it is written out with -legacy (RC2/3DES). With an older or differently built openssl where -legacy is not available
   # (no legacy provider), it falls back to a plain export.
-  log "PKCS#12 に書き出す (security import 用)。"
+  log "Exporting to PKCS#12 (for security import)."
   if ! openssl pkcs12 -export -legacy -out "$p12" -inkey "$key" -in "$crt" \
       -passout "pass:${pass}" >/dev/null 2>&1; then
     if ! openssl pkcs12 -export -out "$p12" -inkey "$key" -in "$crt" \
         -passout "pass:${pass}" >/dev/null 2>&1; then
-      log "openssl pkcs12 に失敗した。手順 (b) を使う:"
+      log "openssl pkcs12 failed. Use procedure (b):"
       print_manual_cert_steps
       return 1
     fi
   fi
 
-  need_human "ログインキーチェーンのパスワードを聞かれることがある (security import / add-trusted-cert)。"
-  need_human "「常に許可」や管理者のダイアログが出たら許可する。"
-  read -r -p "続けてよければ Enter (中断は Ctrl-C): " _ || true
+  need_human "You may be asked for the login keychain password (security import / add-trusted-cert)."
+  need_human "If an \"Always Allow\" or administrator dialog appears, allow it."
+  read -r -p "Press Enter to continue (Ctrl-C to abort): " _ || true
 
-  log "security import で秘密鍵と証明書をログインキーチェーンに入れる (codesign からアクセス可に)。"
+  log "Importing the private key and certificate into the login keychain with security import (accessible from codesign)."
   security import "$p12" -k "$KEYCHAIN" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
 
-  log "security add-trusted-cert でコード署名用に信頼設定する (自己署名は既定で信頼されないため)。"
+  log "Trusting it for code signing with security add-trusted-cert (self-signed certificates are not trusted by default)."
   security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$crt"
 
   rm -f "$key" "$p12"
-  log "できた。確認: security find-identity -v -p codesigning"
+  log "Done. Check with: security find-identity -v -p codesigning"
 }
 
 print_manual_cert_steps() {
   cat <<'EOF'
-  手動の手順 (キーチェーンアクセス.app):
-    1. キーチェーンアクセス.app を開く。
-    2. メニュー: キーチェーンアクセス -> 証明書アシスタント -> 証明書を作成…
-    3. 名前: "aios dev" (AIOS_SIGN_IDENTITY と揃える)。
-       ID の種類: 自己署名のルート。証明書の種類: コード署名。
-    4. 「デフォルトを上書き」で鍵長 2048 / 有効期限を長めに (既定のままでも可)。
-    5. 作成後、ログインキーチェーンの「システム証明書」ではなく「ログイン」に入ったことを確認。
-    6. 証明書をダブルクリック -> 「信頼」を展開 -> 「コード署名」を「常に信頼」に。
-  終わったら: bash scripts/verify-selfsign.sh build
+  Manual procedure (Keychain Access.app):
+    1. Open Keychain Access.app.
+    2. Menu: Keychain Access -> Certificate Assistant -> Create a Certificate...
+    3. Name: "aios dev" (match AIOS_SIGN_IDENTITY).
+       Identity Type: Self Signed Root. Certificate Type: Code Signing.
+    4. Choose "Let me override defaults" and use a 2048-bit key and a longer validity period (the defaults also work).
+    5. After creating it, check that it went into the "login" keychain, not "System".
+    6. Double-click the certificate -> expand "Trust" -> set "Code Signing" to "Always Trust".
+  When done: bash scripts/verify-selfsign.sh build
 EOF
 }
 
@@ -120,24 +120,24 @@ EOF
 app_running() { pgrep -f "$APP_PATH/Contents/MacOS/" >/dev/null 2>&1; }
 
 cmd_build() {
-  step "殻の作り直し (AIOS_SIGN_IDENTITY=\"${CERT_NAME}\")"
+  step "Rebuilding the shell (AIOS_SIGN_IDENTITY=\"${CERT_NAME}\")"
   if app_running; then
-    log "$APP_PATH が動いている。終了してからもう一度走らせる。" >&2
+    log "$APP_PATH is running. Quit it and run this again." >&2
     exit 1
   fi
   local target
   target=$(readlink "$APP_PATH/Contents/Resources/app" 2>/dev/null || true)
   if [ -n "$target" ] && [ -f "$target/scripts/make-app.mjs" ] && [ -f "$target/out/main/index.js" ]; then
-    need_human "殻の作り直し ($target の make-app.mjs、向き先はそのまま) が走る。パスワードやクリックは不要のはず。"
+    need_human "The shell will be rebuilt (make-app.mjs of $target; the target stays the same). No password or click should be needed."
     ( cd "$target" && AIOS_SIGN_IDENTITY="$CERT_NAME" node scripts/make-app.mjs "$(dirname "$APP_PATH")" )
   else
-    log "殻の向き先が読めない (${target:-無し})。この repo ($root) で npm run app を走らせる (向き先がこの repo になる)。"
-    need_human "ビルドと殻の作り直し (npm run app) が走る。パスワードやクリックは不要のはず。"
+    log "Cannot read the shell's target (${target:-none}). Running npm run app in this repo ($root) (the target becomes this repo)."
+    need_human "A build and a shell rebuild (npm run app) will run. No password or click should be needed."
     ( cd "$root" && AIOS_SIGN_IDENTITY="$CERT_NAME" npm run app )
   fi
 
   if [ ! -d "$APP_PATH" ]; then
-    log "殻が見つからない: $APP_PATH" >&2
+    log "Shell not found: $APP_PATH" >&2
     exit 1
   fi
   show_signature
@@ -146,38 +146,38 @@ cmd_build() {
 # --- sign ----------------------------------------------------------------------
 # Re-signs only, without remaking (the target and the contents do not change). TODO 375.
 cmd_sign() {
-  step "署名だけし直す (AIOS_SIGN_IDENTITY=\"${CERT_NAME}\")"
+  step "Re-signing only (AIOS_SIGN_IDENTITY=\"${CERT_NAME}\")"
   AIOS_SIGN_IDENTITY="$CERT_NAME" node "$root/scripts/sign-app.mjs" "$APP_PATH"
   show_signature
 }
 
 show_signature() {
-  step "codesign -dv --verbose=2 の要点"
+  step "Key points of codesign -dv --verbose=2"
   local out
   out=$(codesign -dv --verbose=2 "$APP_PATH" 2>&1) || true
   echo "$out"
   echo
-  printf '%-16s %s\n' "Authority=" "$(printf '%s\n' "$out" | grep -m1 '^Authority=' || echo '(無し)')"
-  printf '%-16s %s\n' "TeamIdentifier=" "$(printf '%s\n' "$out" | grep -m1 '^TeamIdentifier=' || echo '(無し)')"
-  printf '%-16s %s\n' "Signature=" "$(printf '%s\n' "$out" | grep -m1 '^Signature=' || echo '(無し)')"
+  printf '%-16s %s\n' "Authority=" "$(printf '%s\n' "$out" | grep -m1 '^Authority=' || echo '(none)')"
+  printf '%-16s %s\n' "TeamIdentifier=" "$(printf '%s\n' "$out" | grep -m1 '^TeamIdentifier=' || echo '(none)')"
+  printf '%-16s %s\n' "Signature=" "$(printf '%s\n' "$out" | grep -m1 '^Signature=' || echo '(none)')"
   local cdhash
   cdhash=$(printf '%s\n' "$out" | grep -m1 '^CDHash=' | sed 's/^CDHash=//')
-  printf '%-16s %s\n' "CDHash=" "${cdhash:-(無し)}"
+  printf '%-16s %s\n' "CDHash=" "${cdhash:-(none)}"
 
   if printf '%s\n' "$out" | grep -q '^Signature=adhoc'; then
-    log "ad-hoc のまま。AIOS_SIGN_IDENTITY が証明書名と一致しているか、証明書がキーチェーンに" >&2
-    log "あるか (security find-identity -v -p codesigning) を確認する。" >&2
+    log "Still ad-hoc. Check that AIOS_SIGN_IDENTITY matches the certificate name and that the certificate is in the keychain" >&2
+    log "(security find-identity -v -p codesigning)." >&2
     exit 1
   fi
 
   echo "$cdhash" >> "$work/cdhash.log"
-  log "cdhash を $work/cdhash.log に追記した (check で前回と比較)。"
+  log "Appended the cdhash to $work/cdhash.log (check compares it with the previous one)."
 }
 
 # --- check ---------------------------------------------------------------------
 # Looks at the difference of the cdhash from the previous build, and whether the keychain item exists.
 cmd_check() {
-  step "cdhash の履歴"
+  step "cdhash history"
   if [ -s "$work/cdhash.log" ]; then
     tail -5 "$work/cdhash.log" | nl -ba
     local n
@@ -187,90 +187,90 @@ cmd_check() {
       a=$(tail -2 "$work/cdhash.log" | head -1)
       b=$(tail -1 "$work/cdhash.log")
       if [ "$a" = "$b" ]; then
-        log "直前の 2 回の cdhash が同じ。作り直しが起きていない可能性がある (build をやり直す)。"
+        log "The last two cdhash values are the same. The shell may not have been rebuilt (run build again)."
       else
-        log "直前の 2 回の cdhash が違う -> 作り直しごとに cdhash は変わっている (ad-hoc と同じ)。"
-        log "これでも 2 回目の起動でキーチェーン確認が出なければ、証明書 (designated requirement) が"
-        log "cdhash とは別に同一性を保証している証拠になる。"
+        log "The last two cdhash values differ -> the cdhash changes with every rebuild (same as ad-hoc)."
+        log "If no keychain prompt appears on the second launch even so, that is evidence that the certificate (designated requirement)"
+        log "guarantees identity independently of the cdhash."
       fi
     fi
   else
-    log "cdhash.log が無い。先に build を 2 回実行する。"
+    log "cdhash.log not found. Run build twice first."
   fi
 
-  step "\"aios Safe Storage\" のキーチェーン項目"
+  step "The \"aios Safe Storage\" keychain item"
   if security find-generic-password -s "aios Safe Storage" >/dev/null 2>&1; then
-    log "項目がある (DB の鍵を復号できている = 少なくとも 1 回は「常に許可」された)。"
-    need_human "ACL に証明書が載っているかは security dump-keychain -a (確認ダイアログが出ることがある) で見る。自動化していない。"
+    log "The item exists (the DB key can be decrypted = \"Always Allow\" was pressed at least once)."
+    need_human "Whether the certificate is in the ACL can be seen with security dump-keychain -a (a confirmation dialog may appear). Not automated."
   else
-    log "項目が無い。まだ一度も起動して許可していないか、DB が暗号化されていない。"
+    log "The item does not exist. The app has not been launched and allowed yet, or the DB is not encrypted."
   fi
 }
 
 # --- all -----------------------------------------------------------------------
 cmd_all() {
-  step "TODO 103 の検証 (all)"
+  step "TODO 103 verification (all)"
   cat <<EOF
-これから行うこと (todo/103.md「準備 … 検証手順」の 1〜7 に対応):
-  1. cert  - 自己署名証明書 "${CERT_NAME}" を作る (無ければ)。キーチェーンのパスワードを聞かれうる。
-  2. build - AIOS_SIGN_IDENTITY="${CERT_NAME}" で殻を作り直す (向き先は今のまま)。
-  3. ここで一度 ${APP_PATH} を起動し、「aios Safe Storage」の確認が出たら「常に許可」を押す。
-     (このスクリプトはネイティブダイアログを操作できない。手でクリックすること。)
-  4. build をもう一度実行する (cdhash は変わるはずだが署名 ID = 証明書名は変わらない)。
-  5. ${APP_PATH} をもう一度起動し、確認が出ないか目で見る。
-  6. check - cdhash の履歴と Safe Storage の項目の有無を出す。
-  7. 結果を $work/result.md に書く (手引き自体は書き換えない - 案文だけ出す)。
+What will happen (steps 1-7 of the verification procedure in todo/103.md):
+  1. cert  - Create the self-signed certificate "${CERT_NAME}" (if missing). You may be asked for the keychain password.
+  2. build - Rebuild the shell with AIOS_SIGN_IDENTITY="${CERT_NAME}" (the target stays the same).
+  3. Launch ${APP_PATH} once here, and press "Always Allow" if the "aios Safe Storage" prompt appears.
+     (This script cannot operate native dialogs. Click by hand.)
+  4. Run build once more (the cdhash should change, but the signing identity = certificate name stays the same).
+  5. Launch ${APP_PATH} again and check by eye whether a prompt appears.
+  6. check - Show the cdhash history and whether the Safe Storage item exists.
+  7. Write the result to $work/result.md (the project guide itself is not rewritten; only a draft is printed).
 EOF
 
   cmd_cert
   cmd_build
 
   echo
-  need_human "いま ${APP_PATH} を起動し、「aios Safe Storage」のキーチェーン確認が出たら「常に許可」を押す。"
-  need_human "起動を確認したら終了 (Cmd-Q) してからここに戻る。"
-  read -r -p "『常に許可』を押して終了したら Enter: " _ || true
+  need_human "Launch ${APP_PATH} now, and press \"Always Allow\" if the \"aios Safe Storage\" keychain prompt appears."
+  need_human "After confirming it launched, quit it (Cmd-Q) and come back here."
+  read -r -p "Press Enter after pressing 'Always Allow' and quitting: " _ || true
 
   cmd_build
 
   echo
-  need_human "もう一度 ${APP_PATH} を起動する。"
-  read -r -p "確認ダイアログが出た? [y/N] " shown
+  need_human "Launch ${APP_PATH} again."
+  read -r -p "Did a confirmation dialog appear? [y/N] " shown
   shown=${shown:-N}
 
   cmd_check
 
   {
-    echo "# TODO 103 検証結果 ($(date '+%Y-%m-%d %H:%M'))"
+    echo "# TODO 103 verification result ($(date '+%Y-%m-%d %H:%M'))"
     echo
-    echo "- 証明書名 (AIOS_SIGN_IDENTITY): ${CERT_NAME}"
-    echo "- 2 回目の作り直し後の起動でキーチェーン確認が出たか: ${shown}"
+    echo "- Certificate name (AIOS_SIGN_IDENTITY): ${CERT_NAME}"
+    echo "- Did the keychain prompt appear on launch after the second rebuild: ${shown}"
     echo
     echo "## codesign -dv --verbose=2 ${APP_PATH}"
     echo '```'
     codesign -dv --verbose=2 "$APP_PATH" 2>&1 || true
     echo '```'
     echo
-    echo "## cdhash の履歴"
+    echo "## cdhash history"
     echo '```'
-    cat "$work/cdhash.log" 2>/dev/null || echo "(無し)"
+    cat "$work/cdhash.log" 2>/dev/null || echo "(none)"
     echo '```'
     echo
     if [ "$shown" = "y" ] || [ "$shown" = "Y" ]; then
-      echo "## 結論 (案)"
-      echo "第 1 段 (自己署名 + curl 配布) は不成立。自己署名でもキーチェーンの確認が出た。"
-      echo "手引きの \`~/Applications/aios.app\` の節への追記案:"
-      echo '> **自己署名の証明書 (AIOS_SIGN_IDENTITY) で署名しても、作り直すたびにキーチェーンの確認が出た** (2026-09-28 実測)。'
-      echo '> ad-hoc と同じ扱いを受けている。原因は未確認 (証明書の信頼設定・identifier の指定漏れ等)。TODO 103 は継続調査。'
+      echo "## Conclusion (draft)"
+      echo "Stage 1 (self-signed + curl distribution) does not hold. The keychain prompt appeared even with a self-signed certificate."
+      echo "Draft addition to the \`~/Applications/aios.app\` section of the project guide:"
+      echo '> **Even when signed with a self-signed certificate (AIOS_SIGN_IDENTITY), the keychain prompt appeared after every rebuild** (measured 2026-09-28).'
+      echo '> It is treated the same as ad-hoc. The cause is unconfirmed (certificate trust settings, a missing identifier, etc.). TODO 103 stays under investigation.'
     else
-      echo "## 結論 (案)"
-      echo "第 1 段 (自己署名 + curl 配布) が成り立つ見込み。2 回目の作り直し後は確認が出なかった。"
-      echo "手引きの \`~/Applications/aios.app\` の節への追記案:"
-      echo '> **自己署名の証明書 (`AIOS_SIGN_IDENTITY`) で署名すれば、作り直してもキーチェーンの確認は出ない** (2026-09-28 実測)。'
-      echo '> designated requirement が証明書に結び付くため。TODO 103 の第 1 段はこれで成立。'
+      echo "## Conclusion (draft)"
+      echo "Stage 1 (self-signed + curl distribution) looks viable. No prompt appeared after the second rebuild."
+      echo "Draft addition to the \`~/Applications/aios.app\` section of the project guide:"
+      echo '> **When signed with a self-signed certificate (`AIOS_SIGN_IDENTITY`), no keychain prompt appears even after a rebuild** (measured 2026-09-28).'
+      echo '> This is because the designated requirement is bound to the certificate. Stage 1 of TODO 103 holds on this basis.'
     fi
   } > "$work/result.md"
 
-  step "書いた: $work/result.md"
+  step "Wrote: $work/result.md"
   cat "$work/result.md"
 }
 
@@ -281,7 +281,7 @@ case "${1:-all}" in
   check) cmd_check ;;
   all) cmd_all ;;
   *)
-    echo "使い方: $0 [cert|build|sign|check|all]" >&2
+    echo "Usage: $0 [cert|build|sign|check|all]" >&2
     exit 1
     ;;
 esac

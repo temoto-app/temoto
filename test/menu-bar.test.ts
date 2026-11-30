@@ -34,7 +34,7 @@ const rows = (n: number, prefix = 't') => Array.from({ length: n }, (_, i) => ro
 const input = (locale: 'en' | 'ja', pending = 0): TrayMenuInput => ({ ...emptyTrayMenu(locale), pending })
 
 describe('trayMenuModel (TODO 1269)', () => {
-  it('shows a gray 「待ちの承認なし」 when there are 0 pending approvals, and clicking does nothing', () => {
+  it('shows a gray ja "no pending approvals" label when there are 0 pending approvals, and clicking does nothing', () => {
     const items = trayMenuModel(input('ja'))
     expect(items.map((entry) => (entry.kind === 'separator' ? '---' : entry.id))).toEqual(['pickFolder', '---', 'show', 'newThread', '---', 'pending', '---', 'quit'])
     const pending = items.find((entry) => entry.kind === 'item' && entry.id === 'pending')

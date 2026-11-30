@@ -13,7 +13,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { ViewerResource } from '../src/shared/types.js'
 import type { ViewerHostMessage } from '../src/shared/plugin.js'
 import {
-  installViewerDraftCountReport,
+  installViewerDraftReport,
   restoreDraft,
   syncDraft,
   withDraft,
@@ -90,8 +90,8 @@ describe('restoreDraft (decision on return)', () => {
   })
 })
 
-describe('installViewerDraftCountReport (TODO 103 code-review)', () => {
-  it("sends the count only when the table's count changes (no body, no URI); does not send an initial 0", () => {
+describe('installViewerDraftReport (TODO 103 code-review, TODO 1361)', () => {
+  it("sends the URIs only when the table's set of files changes (never the body); does not send an initial empty table", () => {
     let state = { viewerDrafts: {} as Record<string, { text: string; baseMtimeMs: number }> }
     let listener: ((next: typeof state, previous: typeof state) => void) | null = null
     const store = {
@@ -104,8 +104,8 @@ describe('installViewerDraftCountReport (TODO 103 code-review)', () => {
       }
     }
     const sent: unknown[] = []
-    const stop = installViewerDraftCountReport(store, (count) => {
-      sent.push(count)
+    const stop = installViewerDraftReport(store, (uris) => {
+      sent.push([...uris])
     })
     expect(sent).toEqual([])
     const setTable = (table: typeof state.viewerDrafts): void => {
@@ -114,11 +114,14 @@ describe('installViewerDraftCountReport (TODO 103 code-review)', () => {
       listener?.(state, previous)
     }
     setTable({ 'file:///a': { text: 'secret', baseMtimeMs: 1 } })
-    // The same count (only the body changed) is not sent
+    // The same files (only the body changed) are not sent
     setTable({ 'file:///a': { text: 'secret 2', baseMtimeMs: 1 } })
     setTable({ 'file:///a': { text: 'x', baseMtimeMs: 1 }, 'file:///b': { text: 'y', baseMtimeMs: 2 } })
+    // The same count but another file (saved a, edited c) is sent: the settings screen names the files
+    setTable({ 'file:///b': { text: 'y', baseMtimeMs: 2 }, 'file:///c': { text: 'z', baseMtimeMs: 3 } })
     setTable({})
-    expect(sent).toEqual([1, 2, 0])
+    expect(sent).toEqual([['file:///a'], ['file:///a', 'file:///b'], ['file:///b', 'file:///c'], []])
+    expect(JSON.stringify(sent)).not.toContain('secret')
     stop()
     expect(listener).toBeNull()
   })
@@ -399,7 +402,7 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     expect(container.querySelector('.draft-conflict')).toBeNull()
   })
 
-  it('「ディスクの内容を読み直す」 in the conflict band discards the draft and removes it from the table too', async () => {
+  it('"Reload from disk" in the conflict band discards the draft and removes it from the table too', async () => {
     await typeDraft('const a = 6\n')
     await open(B)
     disk[A] = { text: 'const a = 1 // edited\n', mtimeMs: 150 }

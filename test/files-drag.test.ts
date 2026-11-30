@@ -70,7 +70,7 @@ describe('files-drag store', () => {
       const target = new EventTarget()
       const uninstall = installFilesDragForgetGuards(target)
       target.dispatchEvent(new Event(type))
-      expect(filesDragActive(), `${type} で忘れる`).toBe(false)
+      expect(filesDragActive(), `forgotten on ${type}`).toBe(false)
       uninstall()
     }
   })

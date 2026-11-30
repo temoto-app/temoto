@@ -377,7 +377,7 @@ describe('restoring per-window state (item 36)', () => {
     it('a window with no record selects nothing (item 80)', () => {
       const saved = [{ ...OK, restore: true as const }]
       const threadExists = (): boolean => {
-        throw new Error('呼ばれてはいけない')
+        throw new Error('must not be called')
       }
       expect(planRestore({ saved, displays: ONE_DISPLAY, threadExists })).toEqual([
         { bounds: OK, threadId: null, maximized: false }

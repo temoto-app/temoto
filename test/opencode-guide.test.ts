@@ -88,7 +88,7 @@ describe('provider guidance (TODO 529 stage 2)', () => {
 })
 
 describe('OpenAI / Google guidance and usage guidance (TODO 1101 / 1102)', () => {
-  it('the top says 「ログインは契約を使うときだけ」; OpenAI is ChatGPT login + the usage screen, Google is API key only', () => {
+  it('the top says login is only for using a subscription (ja locale); OpenAI is ChatGPT login + the usage screen, Google is API key only', () => {
     const notes = providerNotesOf(table, null).map((n) => parseReason(n))
     expect(notes[0]?.code).toBe('provider-intro')
     expect(notes).toContainEqual({

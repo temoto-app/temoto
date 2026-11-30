@@ -57,7 +57,7 @@ function table(command: string): CompatTable {
 
 function spec(overrides: Partial<SelfUpdateTable> = {}): SelfUpdateTable {
   const base = loadCompatTable().selfUpdate
-  if (base === undefined) throw new Error('compat の selfUpdate が無い')
+  if (base === undefined) throw new Error('compat selfUpdate is missing')
   return { ...base, ...overrides }
 }
 

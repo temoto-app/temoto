@@ -37,7 +37,7 @@ function summary(
   return {
     thread: {
       id,
-      title: `スレッド ${id}`,
+      title: `Thread ${id}`,
       cwdUri: `file:///Users/tester/${id}`,
       cwdName: id,
       allowedDirUris: [],
@@ -261,7 +261,7 @@ describe('child agent list (how item 93 shows it)', () => {
   const child = (tokens: number): RunningSubtask => ({
     taskId: 't1',
     toolUseId: 'tu1',
-    description: '束 A',
+    description: 'Bundle A',
     subagentType: 'general-purpose',
     status: 'running',
     startedAt: 1,
@@ -337,7 +337,7 @@ describe('backend cache (item 88 / 68)', () => {
   })
 })
 
-describe('「さらに読む」 (item 88)', () => {
+describe('Load more (item 88)', () => {
   it('remembers the position at open, and pressing it prepends the previous page and advances the rest', async () => {
     const older = (id: string): AiosEvent =>
       ({ id, sessionId: 's', threadId: 'a', ts: 0, actor: 'main', kind: 'user_text', payload: { text: id } }) as AiosEvent

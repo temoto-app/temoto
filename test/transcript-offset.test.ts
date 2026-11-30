@@ -51,7 +51,7 @@ function assistantText(uuid: string, text: string): string {
     message: {
       role: 'assistant',
       content: [
-        { type: 'thinking', thinking: '考え中の独り言 (取らない)' },
+        { type: 'thinking', thinking: 'inner monologue (not taken)' },
         { type: 'text', text }
       ]
     }
@@ -59,7 +59,7 @@ function assistantText(uuid: string, text: string): string {
 }
 
 const LINES = [
-  line({ type: 'summary', summary: '要約行 (メッセージではない)' }),
+  line({ type: 'summary', summary: 'summary line (not a message)' }),
   userText('u1', '日本語の質問です。承認インボックスはどこ?'),
   assistantText('a1', '絵文字 🎉👨‍👩‍👧 と結合文字 é を含む回答。'),
   // A user line that has only tool_result carries no body (constraint 10).
@@ -67,7 +67,7 @@ const LINES = [
     type: 'user',
     uuid: 'tr1',
     message: {
-      content: [{ type: 'tool_result', tool_use_id: 't1', content: '秘密のツール出力' }]
+      content: [{ type: 'tool_result', tool_use_id: 't1', content: 'secret tool output' }]
     }
   }),
   '{"type":"user","uuid":"broken", "message": ',
@@ -110,8 +110,8 @@ describe('where the transcript is (item 78)', () => {
     if (content === null) return
     expect(content.messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2', 'a2'])
     // tool_result and thinking do not enter the body (constraint 10 / 4.3.1).
-    expect(content.messages.some((m) => m.text.includes('秘密のツール出力'))).toBe(false)
-    expect(content.messages.some((m) => m.text.includes('独り言'))).toBe(false)
+    expect(content.messages.some((m) => m.text.includes('secret tool output'))).toBe(false)
+    expect(content.messages.some((m) => m.text.includes('monologue'))).toBe(false)
 
     const raw = readFileSync(file)
     const text = raw.toString('utf8')
@@ -165,7 +165,7 @@ describe('where the transcript is (item 78)', () => {
     const locator = locatorOf(first, 'a1')
 
     // Rewriting with a line added at the top = every byte position of every line shifts, and the size grows. The version differs but the size grew, so it goes into the 'append' side; the uuid check fails and it falls back.
-    writeTranscript([userText('u0', '先頭に差し込んだ行'), ...LINES])
+    writeTranscript([userText('u0', 'a line inserted at the top'), ...LINES])
     const parses = reader.fullParseCount
     const shifted = await reader.readMessageText(FILE_ID, 'a1', locator)
     expect(shifted).toEqual({ text: '絵文字 🎉👨‍👩‍👧 と結合文字 é を含む回答。', stale: true, missing: false })
@@ -186,7 +186,7 @@ describe('where the transcript is (item 78)', () => {
     const reader = new TranscriptReader(home)
     const first = await reader.readMessages(FILE_ID)
     if (first === null) throw new Error('unreadable')
-    appendFileSync(file, userText('u3', '後から追記された行') + '\n')
+    appendFileSync(file, userText('u3', 'a line appended later') + '\n')
     const parses = reader.fullParseCount
     const result = await reader.readMessageText(FILE_ID, 'a2', locatorOf(first, 'a2'))
     expect(result).toEqual({ text: 'サロゲートペア 𠮷野家 の後ろでもずれない', stale: false, missing: false })
@@ -324,7 +324,7 @@ describe('the index keeps the location in metadata and passes it on re-read (ite
   it('applies masking to the heading (name), and rewrites a heading already left in plain text at the next ingestion (TODO 1123)', async () => {
     const file = { id: 'p/secret.jsonl', uri: 'transcript://p/secret.jsonl' }
     const key = 'ghp_0123456789abcdefghijABCDEFGHIJ'
-    const message = { id: 'm9', role: 'user', text: `${key} を使って`, ts: 1, sessionId: 's' }
+    const message = { id: 'm9', role: 'user', text: `${key} use it`, ts: 1, sessionId: 's' }
     const nameOf = (): string =>
       db
         .prepare(`SELECT name FROM documents WHERE source = 'transcript' AND source_id = ?`)
@@ -332,7 +332,7 @@ describe('the index keeps the location in metadata and passes it on re-read (ite
         .get('p/secret.jsonl#m9') as string
     await service.indexTranscriptMessages(file, [message])
     expect(nameOf()).not.toContain(key)
-    expect(nameOf()).toContain('を使って')
+    expect(nameOf()).toContain('use it')
     // Reproduces the plain-text heading left by an earlier version, and checks that re-importing corrects it.
     db.prepare(`UPDATE documents SET name = ? WHERE source = 'transcript' AND source_id = ?`).run(
       key,

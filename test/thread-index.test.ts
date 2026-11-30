@@ -47,10 +47,10 @@ describe('indexFromList', () => {
 
   it('when only 1 row differs, the other rows are reused', () => {
     const first = indexFromList([summary('b', 2), summary('a', 1)])
-    const next = indexFromList([summary('b', 2, { title: '改名' }), summary('a', 1)], first)
+    const next = indexFromList([summary('b', 2, { title: 'Renamed' }), summary('a', 1)], first)
     expect(next).not.toBe(first)
     expect(next.byId['a']).toBe(first.byId['a'])
-    expect(next.byId['b']?.thread.title).toBe('改名')
+    expect(next.byId['b']?.thread.title).toBe('Renamed')
     expect(next.order).toBe(first.order)
   })
 
@@ -78,8 +78,8 @@ describe('applyThreadChange', () => {
   })
 
   it('the row is replaced even when only preview changes', () => {
-    const next = applyThreadChange(base, summary('b', 2, { preview: '新しい発言' }))
-    expect(next.byId['b']?.preview).toBe('新しい発言')
+    const next = applyThreadChange(base, summary('b', 2, { preview: 'New remark' }))
+    expect(next.byId['b']?.preview).toBe('New remark')
     expect(next.byId['b']?.thread).toBe(base.byId['b']?.thread)
   })
 

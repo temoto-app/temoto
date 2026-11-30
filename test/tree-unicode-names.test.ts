@@ -58,7 +58,7 @@ describe('directories with Japanese, NFD, emoji, and Hangul names (TODO 1231)', 
     const byName = new Map(top.entries.map((entry) => [entry.name, entry]))
     for (const name of NAMES) {
       const dir = byName.get(name)
-      expect(dir, `親の一覧に ${name} が出る`).toBeDefined()
+      expect(dir, `${name} appears in the parent listing`).toBeDefined()
       expect(dir?.isDirectory).toBe(true)
       // Converting the URI back to a path matches the original name on disk (NFD is not normalized either).
       expect(uriToPath(dir!.uri)).toBe(join(root, name))
@@ -82,7 +82,7 @@ describe('directories with Japanese, NFD, emoji, and Hangul names (TODO 1231)', 
     expect(nfc.entries.map((e) => e.name)).toEqual(expect.arrayContaining(['a.md', 'b.md', 'c.md']))
   })
 
-  it('filename search also matches the .md under `株`', async () => {
+  it('filename search also matches the .md under the Japanese-named directory', async () => {
     const result = await fs.searchFiles('a.md', 50)
     const hit = result.entries.some((h) => h.uri === pathToUri(join(root, '株', 'a.md')))
     expect(hit).toBe(true)

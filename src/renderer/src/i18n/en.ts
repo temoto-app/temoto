@@ -1206,6 +1206,7 @@ export const en: Messages = {
   'shortcuts.command.view.extensions': 'Show Extensions',
   'shortcuts.command.view.toggleSidebar': 'Toggle sidebar',
   'shortcuts.command.view.toggleViewer': 'Toggle viewer',
+  'shortcuts.command.view.maximizeViewer': 'Maximize viewer / restore layout',
   'shortcuts.command.view.hiddenFiles': 'Show / hide hidden files',
   'shortcuts.command.app.settings': 'Open settings',
   'shortcuts.command.file.save': 'Save',
@@ -1696,6 +1697,9 @@ export const en: Messages = {
   // TODO 1327: the layout toggles at the right of the title bar (VS Code's Toggle Primary / Secondary Side Bar).
   'layout.toggleSidebar': 'Toggle Sidebar',
   'layout.toggleViewer': 'Toggle Viewer',
+  // TODO 1359: the viewer alone fills the window; pressed again (or Esc) the layout comes back.
+  'layout.maximizeViewer': 'Maximize Viewer',
+  'layout.restoreViewer': 'Restore Layout',
   // TODO 1257: Files back / forward (the rows picked in Files, per conversation).
   'files.back': 'Back to the previous item picked in Files',
   'files.forward': 'Forward to the next item picked in Files',
@@ -2094,6 +2098,11 @@ export const en: Messages = {
   // TODO 1333: the stages (checking / downloading / installed and waiting) and when an installed version takes over
   'update.stagedAt': 'Installed {when}',
   'update.waiting': 'Not switched yet: {reason}.',
+  // TODO 1361: the files whose unsaved viewer edits hold the installed version back
+  'update.viewerDrafts.title': 'Files with unsaved edits in a viewer ({count}):',
+  'update.viewerDrafts.open': 'Open it in the viewer to save or discard the edits',
+  'update.viewerDrafts.elsewhere': '(in another window)',
+  'update.viewerDrafts.more': 'and {count} more',
   'update.schedule': '{app} checks for a new version about 2 minutes after it starts and then every 6 hours, and installs it in the background.',
   'update.scheduleOff': 'Automatic checks are off. Use “Check for Updates” when you want one.',
   'update.applyWhen': 'An installed version takes over when {app} quits, when you press “Restart to Update”, or on its own once you have not used this Mac for 10 minutes and no conversation is responding, waiting for approval, or has a reserved message or a running ! command. The text in your prompt box is kept across that restart (attachments are not, so they hold it back). Unsaved edits in a viewer hold it back too, until you save or discard them. Background shells stop holding it back an hour after the version was installed.',

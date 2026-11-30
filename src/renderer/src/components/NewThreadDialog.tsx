@@ -68,6 +68,7 @@ import { FolderNotice } from './FolderNotice.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { rainbowStyle } from '../rainbow.js'
+import { claimEscape } from '../escape-claim.js'
 
 /**
  * How to handle the places in the dialog that do not accept Drop (outside the dotted frame). It is drawn as a child of the list (ThreadList), so
@@ -152,7 +153,10 @@ export function NewThreadDialog({ onClose }: { onClose: () => void }): React.JSX
     const onKey = (event: KeyboardEvent): void => {
       // TODO 1141: an Esc during conversion cancels the conversion. The dialog does not close.
       if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape') return
+      // The dialog used this Esc (TODO 1359 review, `escape-claim.ts`).
+      claimEscape(event)
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

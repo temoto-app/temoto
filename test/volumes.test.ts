@@ -117,7 +117,7 @@ describe('VolumeRegistry', () => {
     uuids[join(volumesDir, 'Disk A')] = 'UUID-A'
   })
 
-  it('an allowed volume that is not mounted stays in the list as 「未マウント」', async () => {
+  it('an allowed volume that is not mounted stays in the list as "not mounted"', async () => {
     renameSync(join(volumesDir, 'DiskB'), join(base, 'DiskB.off'))
     try {
       const r = registry()

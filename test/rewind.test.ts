@@ -30,7 +30,7 @@ beforeEach(() => {
   store = new ThreadStore(db, HOME)
   thread = store.createThread({
     id: 'thread-1',
-    title: '相談',
+    title: 'consult',
     cwd: '/Users/tester/work',
     allowedDirs: ['/Users/tester/work'],
     retention: 'forever',
@@ -70,7 +70,7 @@ describe('migration 16 and the origin of a fork', () => {
   it('the origin at creation round-trips as JSON, and the part shown to the renderer does not include the session id or identifiers', () => {
     const fork = store.createThread({
       id: 'thread-2',
-      title: '相談',
+      title: 'consult',
       cwd: '/Users/tester/work',
       allowedDirs: [],
       retention: 'forever',
@@ -259,7 +259,7 @@ describe('review of TODO 1121: the source session of a fork is looked up in reco
   function seed(): void {
     thread = store.createThread({
       id: 'thread-t',
-      title: '続き',
+      title: 'continued',
       cwd: '/Users/tester/work',
       allowedDirs: ['/Users/tester/work'],
       retention: 'forever',

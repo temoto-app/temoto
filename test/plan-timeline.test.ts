@@ -47,7 +47,7 @@ function toolUses(name: string, input: unknown): Extract<AiosEvent, { kind: 'too
 }
 
 /** A plan longer than the 1,000-character clipping. */
-const LONG_PLAN = `${fixture.input.plan}\n${'## 手順\n1. 何かをする\n'.repeat(200)}`
+const LONG_PLAN = `${fixture.input.plan}\n${'## Steps\n1. Do something\n'.repeat(200)}`
 
 describe('Adapter: put the full text of the plan in tool_use (item 167)', () => {
   it('puts the full text from the real plan request (spike 22)', () => {

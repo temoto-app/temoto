@@ -60,7 +60,7 @@ describe('vocabulary set (host-side validation)', () => {
 })
 
 describe('ViewerModeSwitch draws interpolation (same component as the Model picker)', () => {
-  it('lines up Nearest / Bilinear in the SegmentedControl radiogroup, with the accessible name 「補間」 and the description as title', () => {
+  it('lines up Nearest / Bilinear in the SegmentedControl radiogroup, with the accessible name "Interpolation" and the description as title', () => {
     const html = renderToStaticMarkup(
       createElement(ViewerModeSwitch, {
         report: { uri: 'file:///tmp/a.png', modes: ['nearest', 'bilinear'], current: 'nearest' },
@@ -79,7 +79,7 @@ describe('ViewerModeSwitch draws interpolation (same component as the Model pick
     expect(buttons[1]?.getAttribute('title')).toBe('Smooth interpolation')
   })
 
-  it('Source / Preview stay as before with 「View」 and no title', () => {
+  it('Source / Preview stay as before with "View" and no title', () => {
     const html = renderToStaticMarkup(
       createElement(ViewerModeSwitch, {
         report: { uri: 'file:///tmp/a.md', modes: ['preview', 'source'], current: 'source' },

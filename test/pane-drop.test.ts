@@ -172,7 +172,7 @@ describe('does not stay silent when something cannot be attached (TODO 489)', ()
     expect(host.querySelector('.composer-attach-failed')).toBeNull()
   })
 
-  it('TODO 600: when 「参照範囲に追加」 is refused, shows the folder name and reason instead of silently removing the band; does not show folders that passed', async () => {
+  it('TODO 600: when "add to scope" (ja locale) is refused, shows the folder name and reason instead of silently removing the band; does not show folders that passed', async () => {
     const { useDropNotices } = await import('../src/renderer/src/dropStore.js')
     useDropNotices.setState({ allowFailed: {} })
     const allowDir = vi.fn(async (_threadId: string, dirUri: string) => {
@@ -249,12 +249,12 @@ describe('a drop on the prompt textarea inserts a full path (item 258)', () => {
 
   it('does not attach; a path written like Terminal goes at the cursor (a space becomes `\\ `)', async () => {
     const { textarea } = await render()
-    setValue(textarea, '見て  ください', 3)
+    setValue(textarea, 'ab  cd', 3)
     const drop = fire(textarea, 'drop', transfer({ files: ['file:///Users/me/my%20shot%20(1).png'] }))
     await settle()
     expect(drop.defaultPrevented).toBe(true)
     expect(addAttachment).not.toHaveBeenCalled()
-    expect(textarea.value).toBe('見て /Users/me/my\\ shot\\ \\(1\\).png ください')
+    expect(textarea.value).toBe('ab /Users/me/my\\ shot\\ \\(1\\).png cd')
   })
 
   it('multiple paths are space-separated; the aios file list URI (text/uri-list) is the same', async () => {

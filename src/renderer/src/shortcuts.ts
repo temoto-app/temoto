@@ -320,12 +320,13 @@ export function globalNavShortcut(event: ShortcutKey & { readonly code?: string 
   return null
 }
 
-/** TODO 1327: the title bar's layout toggles (VS Code's Toggle Primary / Secondary Side Bar). */
-export type LayoutToggleId = 'sidebar' | 'viewer'
+/** TODO 1327: the title bar's layout toggles (VS Code's Toggle Primary / Secondary Side Bar), and TODO 1359's maximized viewer. */
+export type LayoutToggleId = 'sidebar' | 'viewer' | 'maximize'
 
 const LAYOUT_TOGGLE_COMMAND_OF: Readonly<Record<LayoutToggleId, KeybindingCommandId>> = {
   sidebar: 'view.toggleSidebar',
-  viewer: 'view.toggleViewer'
+  viewer: 'view.toggleViewer',
+  maximize: 'view.maximizeViewer'
 }
 
 /** The key notation in the layout toggle's tooltip (the menu accelerator, after the user's assignment). */

@@ -30,31 +30,31 @@ function ev(partial: Partial<AiosEvent> & Pick<AiosEvent, 'kind' | 'payload'>): 
 describe('foldTimeline: streaming (5.1)', () => {
   it('accumulates delta and drops it once confirmed', () => {
     const mid = foldTimeline([
-      ev({ kind: 'user_text', payload: { text: 'やって' } }),
-      ev({ kind: 'assistant_delta', payload: { text: 'こん' } }),
-      ev({ kind: 'assistant_delta', payload: { text: 'にちは' } })
+      ev({ kind: 'user_text', payload: { text: 'Do it' } }),
+      ev({ kind: 'assistant_delta', payload: { text: 'Hel' } }),
+      ev({ kind: 'assistant_delta', payload: { text: 'lo' } })
     ])
-    expect(mid.streaming).toBe('こんにちは')
+    expect(mid.streaming).toBe('Hello')
     expect(mid.items.map((i) => i.kind)).toEqual(['user'])
 
     const done = foldTimeline([
-      ev({ kind: 'user_text', payload: { text: 'やって' } }),
-      ev({ kind: 'assistant_delta', payload: { text: 'こん' } }),
-      ev({ kind: 'assistant_delta', payload: { text: 'にちは' } }),
-      ev({ kind: 'assistant_text', payload: { text: 'こんにちは' } })
+      ev({ kind: 'user_text', payload: { text: 'Do it' } }),
+      ev({ kind: 'assistant_delta', payload: { text: 'Hel' } }),
+      ev({ kind: 'assistant_delta', payload: { text: 'lo' } }),
+      ev({ kind: 'assistant_text', payload: { text: 'Hello' } })
     ])
     expect(done.streaming).toBe('')
     expect(done.items.map((i) => i.kind)).toEqual(['user', 'assistant'])
   })
 
   it('thinking is held apart from the body and disappears when confirmed', () => {
-    const mid = foldTimeline([ev({ kind: 'thinking_delta', payload: { text: 'ふむ' } })])
-    expect(mid.thinking).toBe('ふむ')
+    const mid = foldTimeline([ev({ kind: 'thinking_delta', payload: { text: 'Hmm' } })])
+    expect(mid.thinking).toBe('Hmm')
     expect(mid.items).toHaveLength(0)
 
     const after = foldTimeline([
-      ev({ kind: 'thinking_delta', payload: { text: 'ふむ' } }),
-      ev({ kind: 'assistant_text', payload: { text: '答え' } })
+      ev({ kind: 'thinking_delta', payload: { text: 'Hmm' } }),
+      ev({ kind: 'assistant_text', payload: { text: 'Answer' } })
     ])
     expect(after.thinking).toBe('')
   })
@@ -131,12 +131,12 @@ describe('foldTimeline: tool call', () => {
     }
     const folded = foldTimeline([
       ev({ id: 'p1', kind: 'permission_request', payload: { ...pending, decidedAt: null, outcome: { kind: 'pending' } } }),
-      ev({ id: 'p2', kind: 'permission_request', payload: { ...pending, decidedAt: 300, outcome: { kind: 'denied', by: 'user', message: 'やめて' } } })
+      ev({ id: 'p2', kind: 'permission_request', payload: { ...pending, decidedAt: 300, outcome: { kind: 'denied', by: 'user', message: 'Stop it' } } })
     ])
     expect(folded.items).toHaveLength(1)
     const [item] = folded.items
     if (item?.kind !== 'approval') throw new Error('wrong kind')
-    expect(item.outcome).toEqual({ kind: 'denied', by: 'user', message: 'やめて' })
+    expect(item.outcome).toEqual({ kind: 'denied', by: 'user', message: 'Stop it' })
   })
 })
 
@@ -148,7 +148,7 @@ describe('foldTimeline: subagent hierarchy (4.6)', () => {
         payload: {
           toolUseId: 'parent',
           name: 'Task',
-          summary: '調査',
+          summary: 'Investigate',
           input: {},
           truncated: false
         }
@@ -157,7 +157,7 @@ describe('foldTimeline: subagent hierarchy (4.6)', () => {
         kind: 'assistant_text',
         actor: 'subagent',
         parentToolUseId: 'parent',
-        payload: { text: 'サブの発言' }
+        payload: { text: 'Sub remark' }
       }),
       ev({
         kind: 'tool_use',
@@ -172,7 +172,7 @@ describe('foldTimeline: subagent hierarchy (4.6)', () => {
         }
       }),
       ev({ kind: 'tool_result', payload: { toolUseId: 'child', ok: true, bytes: 10 } }),
-      ev({ kind: 'assistant_text', payload: { text: '親の結論' } })
+      ev({ kind: 'assistant_text', payload: { text: 'Parent conclusion' } })
     ])
 
     expect(folded.items.map((i) => i.kind)).toEqual(['tool', 'assistant'])
@@ -203,7 +203,7 @@ describe('foldTimeline: other', () => {
           resumed: true
         }
       }),
-      ev({ kind: 'error', payload: { message: '落ちた', code: null, origin: 'exit' } }),
+      ev({ kind: 'error', payload: { message: 'Crashed', code: null, origin: 'exit' } }),
       ev({ kind: 'unknown', payload: { raw: '{}', hint: 'future' } }),
       ev({
         kind: 'result',
@@ -233,13 +233,13 @@ describe('foldTimeline: other', () => {
 })
 
 describe('display helpers', () => {
-  it('dwell time (4.2: make old requests stand out)', () => {
+  it('dwell time (4.2: make old requests stand out) (ja locale)', () => {
     expect(formatHeld(5_000, t)).toBe('5 秒')
     expect(formatHeld(125_000, t)).toBe('2 分')
     expect(formatHeld(7_300_000, t)).toBe('2 時間')
   })
 
-  it('the time an approval rule was made: time for today, month and day otherwise (T22 / 4.2.1)', () => {
+  it('the time an approval rule was made: time for today, month and day otherwise (T22 / 4.2.1) (ja locale)', () => {
     const now = new Date(2026, 8, 22, 13, 5).getTime()
     expect(formatWhen(new Date(2026, 8, 22, 9, 7).getTime(), t, now)).toBe('今日 09:07')
     expect(formatWhen(new Date(2026, 8, 22, 0, 0).getTime(), t, now)).toBe('今日 00:00')

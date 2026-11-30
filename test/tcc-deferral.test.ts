@@ -214,7 +214,7 @@ describe('FsIndexer deferral of protected folders (TODO 805)', () => {
     expect(await found(fs, 'desk-note.txt')).toBe(true)
   }, 30_000)
 
-  it('"今すぐ含める": runs a scan that includes the protected folders, re-arms the watch, and resets the record to 0', async () => {
+  it('"Include now": runs a scan that includes the protected folders, re-arms the watch, and resets the record to 0', async () => {
     const fs = make()
     await fs.start()
     expect(await scanDone(fs)).toBe(true)

@@ -32,8 +32,8 @@ const LOOSE_POLICY: ApprovalPolicy = {
 }
 
 const question = (over: Partial<ApprovalQuestion> = {}): ApprovalQuestion => ({
-  question: 'どれ?',
-  header: '選択',
+  question: 'Which?',
+  header: 'Choice',
   multiSelect: false,
   options: [
     { label: 'A', description: '' },
@@ -78,8 +78,8 @@ describe('questionsOf (reading questions from the real request)', () => {
   it('does not accept a request with duplicate question texts (they would not be answer keys)', () => {
     const input = {
       questions: [
-        { question: '同じ', options: [{ label: 'A', description: '' }] },
-        { question: '同じ', options: [{ label: 'B', description: '' }] }
+        { question: 'Same', options: [{ label: 'A', description: '' }] },
+        { question: 'Same', options: [{ label: 'B', description: '' }] }
       ]
     } as unknown as JsonValue
     expect(questionsOf(fixture.toolName, input)).toBeNull()
@@ -108,50 +108,50 @@ describe('answeredInput (arguments returned to the backend)', () => {
   })
 
   it("labels not in the options are dropped (the renderer's values are re-verified in main)", () => {
-    const { updatedInput } = answeredInput({}, [question()], { 'どれ?': ['C'] })
+    const { updatedInput } = answeredInput({}, [question()], { 'Which?': ['C'] })
     expect((updatedInput as Record<string, unknown>)['answers']).toEqual({})
   })
 
   it('unknown question texts are dropped', () => {
-    const { updatedInput } = answeredInput({}, [question()], { 'ほかの質問': ['A'] })
+    const { updatedInput } = answeredInput({}, [question()], { 'Other question': ['A'] })
     expect((updatedInput as Record<string, unknown>)['answers']).toEqual({})
   })
 
   it("multi select becomes one comma-separated string (the backend's encoding)", () => {
     const q = question({ multiSelect: true })
-    const { updatedInput } = answeredInput({}, [q], { 'どれ?': ['A', 'B', 'A'] })
-    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'どれ?': 'A, B' })
+    const { updatedInput } = answeredInput({}, [q], { 'Which?': ['A', 'B', 'A'] })
+    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'Which?': 'A, B' })
   })
 
   it('when two come for a single select, takes only the first', () => {
-    const { updatedInput } = answeredInput({}, [question()], { 'どれ?': ['B', 'A'] })
-    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'どれ?': 'B' })
+    const { updatedInput } = answeredInput({}, [question()], { 'Which?': ['B', 'A'] })
+    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'Which?': 'B' })
   })
 
   it("without a selection, the free text becomes that question's answer", () => {
-    const { updatedInput, summary } = answeredInput({}, [question()], {}, { 'どれ?': '  C 案  ' })
-    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'どれ?': 'C 案' })
+    const { updatedInput, summary } = answeredInput({}, [question()], {}, { 'Which?': '  Plan C  ' })
+    expect((updatedInput as Record<string, unknown>)['answers']).toEqual({ 'Which?': 'Plan C' })
     expect((updatedInput as Record<string, unknown>)['annotations']).toBeUndefined()
-    expect(summary).toBe('どれ? → C 案')
+    expect(summary).toBe('Which? → Plan C')
   })
 
   it('with a selection, the free text becomes a note (not put into response)', () => {
     const { updatedInput, summary } = answeredInput(
       {},
       [question()],
-      { 'どれ?': ['A'] },
-      { 'どれ?': 'ただし急ぎで' }
+      { 'Which?': ['A'] },
+      { 'Which?': 'but urgent' }
     )
     const record = updatedInput as Record<string, unknown>
-    expect(record['answers']).toEqual({ 'どれ?': 'A' })
-    expect(record['annotations']).toEqual({ 'どれ?': { notes: 'ただし急ぎで' } })
+    expect(record['answers']).toEqual({ 'Which?': 'A' })
+    expect(record['annotations']).toEqual({ 'Which?': { notes: 'but urgent' } })
     // Using `response` means the backend does not pass the choice to the model (measured 2026-09-22).
     expect(record['response']).toBeUndefined()
-    expect(summary).toBe('どれ? → A (ただし急ぎで)')
+    expect(summary).toBe('Which? → A (but urgent)')
   })
 
   it('whitespace-only free text is treated as absent', () => {
-    const { updatedInput } = answeredInput({}, [question()], { 'どれ?': ['A'] }, { 'どれ?': '   ' })
+    const { updatedInput } = answeredInput({}, [question()], { 'Which?': ['A'] }, { 'Which?': '   ' })
     expect((updatedInput as Record<string, unknown>)['annotations']).toBeUndefined()
   })
 })
@@ -237,14 +237,14 @@ describe('ApprovalBroker and questions', () => {
 describe('asDecision (IPC entry)', () => {
   it('passes an answer as an answer', () => {
     expect(
-      asDecision({ kind: 'answer', answers: { どれ: ['A'] }, texts: { どれ: 'ひとこと' } })
-    ).toEqual({ kind: 'answer', answers: { どれ: ['A'] }, texts: { どれ: 'ひとこと' } })
+      asDecision({ kind: 'answer', answers: { which: ['A'] }, texts: { which: 'a note' } })
+    ).toEqual({ kind: 'answer', answers: { which: ['A'] }, texts: { which: 'a note' } })
   })
 
   it('passes auto only when true (TODO 1194; dropping it hides "auto-select the recommendation")', () => {
-    expect(asDecision({ kind: 'answer', answers: { どれ: ['A'] }, auto: true })).toEqual({
+    expect(asDecision({ kind: 'answer', answers: { which: ['A'] }, auto: true })).toEqual({
       kind: 'answer',
-      answers: { どれ: ['A'] },
+      answers: { which: ['A'] },
       texts: {},
       auto: true
     })
@@ -253,8 +253,8 @@ describe('asDecision (IPC entry)', () => {
 
   it('drops non-strings (only the shape is tidied and matching the content is left to the Broker)', () => {
     expect(
-      asDecision({ kind: 'answer', answers: { どれ: ['A', 7], ほか: 'x' }, texts: { どれ: 9 } })
-    ).toEqual({ kind: 'answer', answers: { どれ: ['A'] }, texts: {} })
+      asDecision({ kind: 'answer', answers: { which: ['A', 7], other: 'x' }, texts: { which: 9 } })
+    ).toEqual({ kind: 'answer', answers: { which: ['A'] }, texts: {} })
   })
 
   it('the shape does not break even without an answer', () => {
@@ -262,7 +262,7 @@ describe('asDecision (IPC entry)', () => {
   })
 
   it('an unknown kind falls to a refusal', () => {
-    expect(asDecision({ kind: 'なにか' })).toMatchObject({ kind: 'deny' })
+    expect(asDecision({ kind: 'something' })).toMatchObject({ kind: 'deny' })
   })
 
   it('"Always allow" is ignored even if a scope is sent (`scope` is gone as of T40)', () => {

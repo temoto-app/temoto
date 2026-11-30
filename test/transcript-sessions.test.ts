@@ -85,11 +85,11 @@ describe('transcript list (item 111)', () => {
   it('reads session id, cwd, title, first message, the model of the last response, and size, most recent first', async () => {
     writeTranscript('-Users-tester-work-app', SID, [
       JSON.stringify({ type: 'queue-operation', operation: 'enqueue', sessionId: SID }),
-      userLine(SID, CWD, 'u1', [{ type: 'text', text: '  テストを直して\n2 行目 ' }]),
-      assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'はい' }], { model: 'claude-haiku-4-5-20251001' }),
-      JSON.stringify({ type: 'ai-title', aiTitle: 'テストの修正', sessionId: SID }),
-      userLine(SID, CWD, 'u2', [{ type: 'text', text: '続けて' }]),
-      assistantLine(SID, CWD, 'a2', [{ type: 'text', text: '了解' }], { model: 'claude-sonnet-5' }),
+      userLine(SID, CWD, 'u1', [{ type: 'text', text: '  Fix the tests\nline 2 ' }]),
+      assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'Yes' }], { model: 'claude-haiku-4-5-20251001' }),
+      JSON.stringify({ type: 'ai-title', aiTitle: 'Fix tests', sessionId: SID }),
+      userLine(SID, CWD, 'u2', [{ type: 'text', text: 'Continue' }]),
+      assistantLine(SID, CWD, 'a2', [{ type: 'text', text: 'Understood' }], { model: 'claude-sonnet-5' }),
       // The model name is not taken from the answer of a built-in command (which does not call the API).
       assistantLine(SID, CWD, 'a3', [{ type: 'text', text: 'cost' }], { model: loadCompatTable().streamEvents?.syntheticModel ?? '<synthetic>' })
     ], Date.now() - 60_000)
@@ -104,8 +104,8 @@ describe('transcript list (item 111)', () => {
     expect(sessions.map((s) => s.sessionId)).toEqual([OTHER, SID])
     const found = sessions[1]!
     expect(found.cwd).toBe(CWD)
-    expect(found.title).toBe('テストの修正')
-    expect(found.firstPrompt).toBe('テストを直して 2 行目')
+    expect(found.title).toBe('Fix tests')
+    expect(found.firstPrompt).toBe('Fix the tests line 2')
     expect(found.model).toBe('claude-sonnet-5')
     expect(found.uri).toBe(`transcript://-Users-tester-work-app/${SID}.jsonl`)
     expect(found.size).toBeGreaterThan(0)
@@ -130,29 +130,29 @@ describe('transcript list (item 111)', () => {
     writeTranscript('-Users-tester-work-app', CMD, [
       userLine(CMD, CWD, 'u0', '<command-name>/model</command-name>'),
       userLine(CMD, CWD, 'u1', '<local-command-stdout>Set model</local-command-stdout>', { meta: true }),
-      userLine(CMD, CWD, 'u2', [{ type: 'text', text: '本題' }]),
+      userLine(CMD, CWD, 'u2', [{ type: 'text', text: 'Main topic' }]),
       assistantLine(CMD, CWD, 'a1', [{ type: 'text', text: 'ok' }])
     ])
     const reader = new TranscriptReader(home)
     const sessions = await reader.listSessions()
     expect(sessions.map((s) => s.sessionId)).toEqual([CMD])
-    expect(sessions[0]!.firstPrompt).toBe('本題')
+    expect(sessions[0]!.firstPrompt).toBe('Main topic')
   })
 
   it('even for a large transcript reads only the head and the tail, and picks up the title from the tail too', async () => {
     const filler = 'x'.repeat(1000)
-    const lines = [userLine(SID, CWD, 'u1', [{ type: 'text', text: '最初' }])]
+    const lines = [userLine(SID, CWD, 'u1', [{ type: 'text', text: 'First' }])]
     for (let i = 0; i < 200; i++) {
       lines.push(assistantLine(SID, CWD, `a${i}`, [{ type: 'text', text: filler }], { model: 'claude-haiku-4-5-20251001' }))
     }
-    lines.push(JSON.stringify({ type: 'ai-title', aiTitle: '尻尾の題名', sessionId: SID }))
-    lines.push(assistantLine(SID, CWD, 'last', [{ type: 'text', text: '最後' }], { model: 'claude-opus-5-5' }))
+    lines.push(JSON.stringify({ type: 'ai-title', aiTitle: 'Tail title', sessionId: SID }))
+    lines.push(assistantLine(SID, CWD, 'last', [{ type: 'text', text: 'Last' }], { model: 'claude-opus-5-5' }))
     writeTranscript('-Users-tester-work-app', SID, lines)
     const reader = new TranscriptReader(home)
     const found = await reader.findSession(SID)
-    expect(found?.title).toBe('尻尾の題名')
+    expect(found?.title).toBe('Tail title')
     expect(found?.model).toBe('claude-opus-5-5')
-    expect(found?.firstPrompt).toBe('最初')
+    expect(found?.firstPrompt).toBe('First')
   })
 
   it('describeUri: goes back to the file from the uri of an index hit (with a message id)', async () => {
@@ -175,17 +175,17 @@ describe('transcript list (item 111)', () => {
 describe('past part of a transcript (item 111)', () => {
   it('turns rows up to the read stop into user / assistant / tool_use / tool_result events, and sidechain and meta do not appear', async () => {
     const lines = [
-      userLine(SID, CWD, 'u1', [{ type: 'text', text: '質問' }], { ts: '2026-09-27T01:00:00.000Z' }),
+      userLine(SID, CWD, 'u1', [{ type: 'text', text: 'Question' }], { ts: '2026-09-27T01:00:00.000Z' }),
       assistantLine(SID, CWD, 'a1', [
         { type: 'thinking', thinking: '…' },
-        { type: 'text', text: '見ます' },
+        { type: 'text', text: 'Looking' },
         { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/Users/tester/work/app/a.ts' } }
       ]),
       userLine(SID, CWD, 'r1', [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'const a = 1\n' }]),
       userLine(SID, CWD, 'side', [{ type: 'text', text: 'child' }], { sidechain: true }),
       userLine(SID, CWD, 'meta', '<local-command-stdout>x</local-command-stdout>', { meta: true }),
-      assistantLine(SID, CWD, 'a2', [{ type: 'text', text: '答え' }]),
-      userLine(SID, CWD, 'u2', [{ type: 'text', text: '続きの質問 (aios で送った分)' }])
+      assistantLine(SID, CWD, 'a2', [{ type: 'text', text: 'Answer' }]),
+      userLine(SID, CWD, 'u2', [{ type: 'text', text: 'Follow-up question (sent from aios)' }])
     ]
     const file = writeTranscript('-Users-tester-work-app', SID, lines)
     // The read-through point = up to just before the last line (the part sent by aios).
@@ -201,9 +201,9 @@ describe('past part of a transcript (item 111)', () => {
       expect(event.actor).toBe('main')
     }
     const [q, a, tool, result] = events!
-    expect(q!.kind === 'user_text' && q!.payload).toEqual({ text: '質問', messageId: 'u1' })
+    expect(q!.kind === 'user_text' && q!.payload).toEqual({ text: 'Question', messageId: 'u1' })
     expect(q!.ts).toBe(Date.parse('2026-09-27T01:00:00.000Z'))
-    expect(a!.kind === 'assistant_text' && a!.payload.text).toBe('見ます')
+    expect(a!.kind === 'assistant_text' && a!.payload.text).toBe('Looking')
     expect(tool!.kind === 'tool_use' && tool!.payload.toolUseId).toBe('toolu_1')
     expect(tool!.kind === 'tool_use' && tool!.payload.name).toBe('Read')
     // tool_result is only the length (the body is not included; constraint 10).
@@ -217,18 +217,18 @@ describe('past part of a transcript (item 111)', () => {
   it('TODO 878: shows nameless attachments as many as the image blocks of a user row, does not carry base64, and an image-only message also appears', async () => {
     const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA'.repeat(50) } }
     const lines = [
-      userLine(SID, CWD, 'u1', [{ type: 'text', text: '見て' }, img, img]),
-      assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'はい' }]),
+      userLine(SID, CWD, 'u1', [{ type: 'text', text: 'Look' }, img, img]),
+      assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'Yes' }]),
       userLine(SID, CWD, 'u2', [img]),
-      userLine(SID, CWD, 'u3', [{ type: 'text', text: '画像なし' }])
+      userLine(SID, CWD, 'u3', [{ type: 'text', text: 'No image' }])
     ]
     writeTranscript('-Users-tester-work-app', SID, lines)
     const reader = new TranscriptReader(home)
     const events = await reader.readHistory(`-Users-tester-work-app/${SID}.jsonl`, { threadId: 't1', sessionId: SID }, 1 << 30)
     const users = events!.filter((e) => e.kind === 'user_text').map((e) => (e.kind === 'user_text' ? e.payload : null))
-    expect(users[0]).toEqual({ text: '見て', attachments: [{ name: '' }, { name: '' }], messageId: 'u1' })
+    expect(users[0]).toEqual({ text: 'Look', attachments: [{ name: '' }, { name: '' }], messageId: 'u1' })
     expect(users[1]).toEqual({ text: '', attachments: [{ name: '' }], messageId: 'u2' })
-    expect(users[2]).toEqual({ text: '画像なし', messageId: 'u3' })
+    expect(users[2]).toEqual({ text: 'No image', messageId: 'u3' })
     expect(JSON.stringify(events)).not.toContain('AAAA')
   })
 })

@@ -80,4 +80,9 @@ export function sameWindowLayout(a: WindowLayout, b: WindowLayout): boolean {
 export interface LayoutChecks {
   readonly sidebar: boolean
   readonly viewer: boolean
+  /**
+   * TODO 1359: the viewer fills the window (View > Maximize Viewer). A temporary state over the layout, never remembered; while it is
+   * on, `sidebar` is false (the sidebar is off the screen whatever the layout says) and `viewer` is true.
+   */
+  readonly viewerMaximized: boolean
 }

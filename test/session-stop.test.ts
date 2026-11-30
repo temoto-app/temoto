@@ -214,7 +214,7 @@ describe('stop in the prompt field (item 161)', () => {
       open = resolve
     })
     const thread = await manager.createThread({})
-    const sending = manager.send(thread.id, { text: '一つ目' })
+    const sending = manager.send(thread.id, { text: 'First' })
     await vi.waitFor(() => expect(runtimeOf(thread.id).state).toBe('starting'))
 
     await manager.interrupt(thread.id)
@@ -226,7 +226,7 @@ describe('stop in the prompt field (item 161)', () => {
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     // The message is written (so it matches the record), and the interrupt is sent right after.
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['First'])
     await vi.waitFor(() => expect(session.interrupts).toBe(1))
     expect(session.aborts).toBe(0)
     expect(runtimeOf(thread.id).state).toBe('stopping')
@@ -243,9 +243,9 @@ describe('stop in the prompt field (item 161)', () => {
       open = resolve
     })
     const thread = await manager.createThread({})
-    const sending = manager.send(thread.id, { text: '一つ目' })
+    const sending = manager.send(thread.id, { text: 'First' })
     await vi.waitFor(() => expect(runtimeOf(thread.id).state).toBe('starting'))
-    expect((await manager.send(thread.id, { text: '予約' })).kind).toBe('queued')
+    expect((await manager.send(thread.id, { text: 'Reserved' })).kind).toBe('queued')
     await manager.interrupt(thread.id)
     open()
     await sending
@@ -255,13 +255,13 @@ describe('stop in the prompt field (item 161)', () => {
     session.emit({ threadId: thread.id, kind: 'result', payload: INTERRUPTED })
     await vi.waitFor(() => expect(runtimeOf(thread.id).state).toBe('idle'))
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(texts(session)).toEqual(['一つ目'])
-    expect(reserved(thread.id)).toEqual(['予約'])
+    expect(texts(session)).toEqual(['First'])
+    expect(reserved(thread.id)).toEqual(['Reserved'])
   })
 
   it('stop while awaiting approval (awaiting-approval) cancels the pending approvals and sends an abort', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'First' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = manager.handleGatewayRequest({
@@ -288,7 +288,7 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
       payload: {
         taskId,
         toolUseId: `tu-${taskId}`,
-        description: `子 ${taskId}`,
+        description: `Child ${taskId}`,
         subagentType: 'general-purpose',
         isSubagent: true,
         isBackgroundShell: false
@@ -326,7 +326,7 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
   /** A thread that ran one send with two background children started (the parent turn has not ended yet). */
   async function withSubtasks(): Promise<{ threadId: string; session: FakeSession }> {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '子を 2 本走らせて' })
+    await manager.send(thread.id, { text: 'Run 2 children' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     session.emit(started(thread.id, 'a'))
@@ -336,7 +336,7 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
     return { threadId: thread.id, session }
   }
 
-  it('stop while responding: if children remain after the abort, stops the whole process after a grace period, and closes the children with 「停止」', async () => {
+  it('stop while responding: if children remain after the abort, stops the whole process after a grace period, and closes the children with stopped', async () => {
     const { threadId, session } = await withSubtasks()
     await manager.interrupt(threadId)
     expect(session.interrupts).toBe(1)
@@ -358,12 +358,12 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
       ])
     )
     // The next send resumes the same conversation (does not write to the stopped process).
-    await manager.send(threadId, { text: '続き' })
+    await manager.send(threadId, { text: 'Continue' })
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
-    expect(adapter.sessions.at(-1)?.sent.map((input) => input.text)).toEqual(['続き'])
+    expect(adapter.sessions.at(-1)?.sent.map((input) => input.text)).toEqual(['Continue'])
   })
 
-  it("stop after the parent's turn ended (idle) closes the children with 「停止」 without waiting and stops the whole process", async () => {
+  it("stop after the parent's turn ended (idle) closes the children with stopped without waiting and stops the whole process", async () => {
     const { threadId, session } = await withSubtasks()
     session.emit({ threadId, kind: 'result', payload: RESULT })
     await vi.waitFor(() => expect(runtimeOf(threadId).state).toBe('idle'))
@@ -377,7 +377,7 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
     expect(runtimeOf(threadId).subtasks).toHaveLength(0)
   })
 
-  it("an idle stop on a conversation already retiring (in the middle of stopping) does not stack the stop and the children's 「停止」 rows (wave 71 review X)", async () => {
+  it("an idle stop on a conversation already retiring (in the middle of stopping) does not stack the stop and the children's stopped rows (wave 71 review X)", async () => {
     const { threadId, session } = await withSubtasks()
     session.emit({ threadId, kind: 'result', payload: RESULT })
     await vi.waitFor(() => expect(runtimeOf(threadId).state).toBe('idle'))
@@ -417,16 +417,16 @@ describe('stop also halts background sub-agents (TODO 1153 stage 1)', () => {
     await manager.interrupt(threadId)
     session.emit({ threadId, kind: 'result', payload: INTERRUPTED })
     await vi.waitFor(() => expect(runtimeOf(threadId).state).toBe('idle'))
-    await manager.send(threadId, { text: '別の話' })
+    await manager.send(threadId, { text: 'Another topic' })
     await new Promise((resolve) => setTimeout(resolve, GRACE_MS * 3))
     expect(session.alive).toBe(true)
-    expect(texts(session)).toEqual(['子を 2 本走らせて', '別の話'])
+    expect(texts(session)).toEqual(['Run 2 children', 'Another topic'])
     expect(runtimeOf(threadId).subtasks).toHaveLength(2)
   })
 
   it('with no children it is as before (idle stop is SIGINT, the process is not stopped)', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'First' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })

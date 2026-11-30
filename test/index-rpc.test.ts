@@ -73,10 +73,10 @@ describe('calling IndexKernel over RPC', () => {
     const root = makeTestDir('rpc-test')
     temporary.push(root)
     mkdirSync(join(root, 'notes'))
-    writeFileSync(join(root, 'notes/report.md'), '# 報告\n\n索引プロセスの本文。\n')
+    writeFileSync(join(root, 'notes/report.md'), '# Report\n\nBody from the index process.\n')
 
     const events = new Map([
-      ['e1', { text: '会話の本文です', threadId: 't1', ts: 1 }]
+      ['e1', { text: 'Conversation body', threadId: 't1', ts: 1 }]
     ])
     const asked: string[] = []
 
@@ -86,7 +86,7 @@ describe('calling IndexKernel over RPC', () => {
         asked.push(eventId)
         return events.get(eventId) ?? null
       },
-      'conversation.threadTitle': () => 'テストスレッド',
+      'conversation.threadTitle': () => 'Test thread',
       'transcript.readMessageText': () => null,
       'plugin.read': () => null
     })
@@ -157,7 +157,7 @@ describe('calling IndexKernel over RPC', () => {
 
     // Putting in conversation events makes the index ask main for the body through a reverse RPC (3.4).
     await wired.main.request('index.conversationEvents', {
-      events: [{ id: 'e1', threadId: 't1', title: '会話', ts: 1 }]
+      events: [{ id: 'e1', threadId: 't1', title: 'Conversation', ts: 1 }]
     })
     for (let i = 0; i < 100 && asked.length === 0; i += 1) {
       await new Promise((done) => setTimeout(done, 20))
@@ -517,13 +517,13 @@ describe('IndexClient (fake child process)', () => {
           version: '200:900',
           sessionId: null,
           messages: [
-            { id: 'm1', role: 'user', text: '本文', ts: 1, sessionId: 's', offset: 5, length: 40 }
+            { id: 'm1', role: 'user', text: 'body', ts: 1, sessionId: 's', offset: 5, length: 40 }
           ]
         }
       },
       readMessageText: async (_fileId, messageId, locator) => {
         locators.push(locator)
-        return { text: `本文 ${messageId}`, stale: locator === null, missing: false }
+        return { text: `body ${messageId}`, stale: locator === null, missing: false }
       }
     }
     const { client } = await makeClient(feed)
@@ -557,10 +557,10 @@ describe('IndexClient (fake child process)', () => {
     }
     const responses = child.posted.filter((m) => m.kind === 'res')
     expect(responses.map((m) => (m as { result: unknown }).result)).toEqual([
-      '本文 m1',
-      '本文 m1',
-      '本文 m1',
-      '本文 m1'
+      'body m1',
+      'body m1',
+      'body m1',
+      'body m1'
     ])
     expect(locators).toEqual([{ offset: 5, length: 40, version: '1:2' }, null, null, null])
     expect(reads).toEqual(['p/b.jsonl'])
@@ -873,7 +873,7 @@ describe('IndexClient (fake child process)', () => {
     await stopping
   }, 20_000)
 
-  it('TODO 860: 「消す」 notifications requested before startup are queued and flow ahead of the others right after open', async () => {
+  it('TODO 860: "delete" notifications requested before startup are queued and flow ahead of the others right after open', async () => {
     children.length = 0
     const { client } = await makeClient()
     // SessionManager.start (applyRetention) runs before the index process does.

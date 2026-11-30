@@ -18,6 +18,7 @@ import { ensureUsage, useNow, useUsage } from '../usageStore.js'
 import { usageBadgeParts } from '../usage-format.js'
 import { UsageDetails } from './UsageDetails.js'
 import { Tooltip } from './Tooltip.js'
+import { claimEscape } from '../escape-claim.js'
 
 interface Anchor {
   readonly right: number
@@ -40,7 +41,10 @@ export function UsageBadge(): React.JSX.Element | null {
       if (root.current !== null && !root.current.contains(event.target as Node)) setAnchor(null)
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setAnchor(null)
+      if (event.key !== 'Escape') return
+      // The popup used this Esc (TODO 1359 review, `escape-claim.ts`).
+      claimEscape(event)
+      setAnchor(null)
     }
     window.addEventListener('pointerdown', onDown)
     window.addEventListener('keydown', onKey)

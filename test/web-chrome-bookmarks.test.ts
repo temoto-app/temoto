@@ -62,13 +62,13 @@ describe('main/web/chrome-bookmarks: pure functions', () => {
     const json = {
       profile: {
         info_cache: {
-          Default: { name: 'かずむ' },
+          Default: { name: 'Alice' },
           'Profile 1': {}
         }
       }
     }
     expect(parseChromeProfiles(json)).toEqual([
-      { dir: 'Default', name: 'かずむ' },
+      { dir: 'Default', name: 'Alice' },
       { dir: 'Profile 1', name: 'Profile 1' }
     ])
   })

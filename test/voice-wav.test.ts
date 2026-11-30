@@ -108,7 +108,7 @@ describe('insertAtCursor (item 226)', () => {
   })
   it('drops leading and trailing whitespace and does nothing when empty', () => {
     expect(insertAtCursor('x', 1, 1, '  ')).toEqual({ text: 'x', caret: 1 })
-    expect(insertAtCursor('', 0, 0, ' こんにちは ')).toEqual({ text: 'こんにちは', caret: 5 })
+    expect(insertAtCursor('', 0, 0, ' hello ')).toEqual({ text: 'hello', caret: 5 })
   })
   it('clips out-of-range and reversed positions', () => {
     expect(insertAtCursor('abc', 99, 99, '1')).toEqual({ text: 'abc 1', caret: 5 })

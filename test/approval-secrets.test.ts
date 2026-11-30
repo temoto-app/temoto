@@ -70,7 +70,7 @@ describe('secret reads (secretReadAction)', () => {
   })
 
   it('TODO 1166: does not look at words in the body of git commit -F - (the commit message); the body of an interpreter receiver is still looked at as before', () => {
-    const body = 'msg\nsecurity find-generic-password -g / -w なしで\ngh auth token\nEOF'
+    const body = 'msg\nsecurity find-generic-password -g / -w without\ngh auth token\nEOF'
     expect(classifySecretCommand(`git add a && git commit -F - <<'EOF'\n${body}`)).toBeNull()
     expect(classifySecretCommand(`cat <<'EOF'\n${body}`)).toBeNull()
     for (const head of ["python3 - <<'EOF'", "sh <<'EOF'", "cat <<'EOF' | sh"]) {
@@ -215,7 +215,7 @@ describe('GatewayRequests + Broker: paths out after reading a secret wait for ap
   const approve = (requests: GatewayRequests, sessionId: string, toolName: string, input: Record<string, JsonValue>) =>
     requests.handle({ sessionId, kind: 'approve', payload: { toolName, input, toolUseId: `tu-${Math.random()}` } }) as Promise<unknown>
 
-  it('a WebFetch after cat ~/.aws/credentials is queued and the reason is 「秘密を読んだ」; a WebFetch in a conversation without a mark passes', async () => {
+  it('a WebFetch after cat ~/.aws/credentials is queued and the reason is "read a secret"; a WebFetch in a conversation without a mark passes', async () => {
     const { requests, broker } = setup()
     await expect(approve(requests, 's1', 'Bash', { command: 'cat ~/.aws/credentials' })).resolves.toMatchObject({ allowed: true })
     await expect(approve(requests, 's2', 'WebFetch', { url: 'https://e', prompt: 'x' })).resolves.toMatchObject({ allowed: true })
@@ -348,7 +348,7 @@ describe('TODO 1072: interpreters, DNS tools, and remote clients are also paths 
 describe('TODO 1077: open( in a heredoc body that the receiver executes does not count as a path out', () => {
   const origin = [
     "cat >> todo/x.md <<'EOF'",
-    '本文',
+    'body text',
     'EOF',
     "python3 - <<'EOF'",
     "with open('TODO.md', 'w') as f:",

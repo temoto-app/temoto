@@ -17,9 +17,9 @@ import type { AiosEvent, ApprovalOutcome } from '../src/shared/agent.js'
 const outcome = (over: Partial<Extract<ApprovalOutcome, { kind: 'allowed' }>> = {}): ApprovalOutcome => ({
   kind: 'allowed',
   by: 'user',
-  answer: 'どれ? → A (推奨)',
+  answer: 'Which? → A (Recommended)',
   autoPicked: true,
-  autoPick: { question: 'どれ?', options: ['A (推奨)', 'B'], recommended: 0, chosen: 0, waitedMs: 5000 },
+  autoPick: { question: 'Which?', options: ['A (Recommended)', 'B'], recommended: 0, chosen: 0, waitedMs: 5000 },
   ...over
 })
 
@@ -55,7 +55,7 @@ describe('persistence', () => {
       store.appendEvents(thread, 's', [
         permissionEvent('e1', outcome()),
         permissionEvent('e2', outcome({ autoPick: { question: 'q', options: [secret, 'B'], recommended: 0, chosen: 9, waitedMs: 1 } })),
-        permissionEvent('e3', { kind: 'allowed', by: 'user', answer: 'どれ? → B' })
+        permissionEvent('e3', { kind: 'allowed', by: 'user', answer: 'Which? → B' })
       ])
       const rows = store.readTimeline('th')
       const get = (id: string): ApprovalOutcome => {
@@ -64,7 +64,7 @@ describe('persistence', () => {
         return row.payload.outcome
       }
       const first = get('e1')
-      expect(first).toMatchObject({ autoPicked: true, autoPick: { options: ['A (推奨)', 'B'], recommended: 0, chosen: 0 } })
+      expect(first).toMatchObject({ autoPicked: true, autoPick: { options: ['A (Recommended)', 'B'], recommended: 0, chosen: 0 } })
       const second = get('e2')
       expect(JSON.stringify(second)).not.toContain(secret)
       // Keep an out-of-range position inside the choices
@@ -97,19 +97,19 @@ describe("the timeline's question label", () => {
     act(() => root.render(createElement(OutcomeLabel, { outcome: value, requestedAt: 0 })))
   }
 
-  it('an automatically chosen question shows 「自動で選択」 with the question, options, recommendation, and chosen answer', async () => {
+  it('an automatically chosen question shows "Auto-selected" with the question, options, recommendation, and chosen answer', async () => {
     await render(outcome())
     const record = host.querySelector('[data-testid="auto-pick-record"]')
     expect(record).not.toBeNull()
-    expect(record?.textContent).toContain('どれ?')
-    expect(record?.textContent).toContain('A (推奨)')
+    expect(record?.textContent).toContain('Which?')
+    expect(record?.textContent).toContain('A (Recommended)')
     expect(record?.textContent).toContain('B')
-    expect(record?.querySelector('li.chosen')?.textContent).toContain('A (推奨)')
+    expect(record?.querySelector('li.chosen')?.textContent).toContain('A (Recommended)')
     expect(host.textContent).toMatch(/Auto-selected|自動で選択/)
   })
 
   it('does not appear on a question answered by hand', async () => {
-    await render({ kind: 'allowed', by: 'user', answer: 'どれ? → B' })
+    await render({ kind: 'allowed', by: 'user', answer: 'Which? → B' })
     expect(host.querySelector('[data-testid="auto-pick-record"]')).toBeNull()
     expect(host.textContent).not.toMatch(/Auto-selected|自動で選択/)
   })

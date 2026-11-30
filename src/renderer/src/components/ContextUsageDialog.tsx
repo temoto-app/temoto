@@ -22,6 +22,7 @@ import { formatTokens } from '../context-usage.js'
 import { formatWhen } from '../thread/timeline.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 import { Tooltip } from './Tooltip.js'
+import { claimEscape } from '../escape-claim.js'
 
 type Load =
   | { readonly state: 'loading'; readonly result: ContextBreakdownResult | null }
@@ -69,7 +70,10 @@ export function ContextUsageDialog({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape') return
+      // The dialog used this Esc (TODO 1359 review, `escape-claim.ts`).
+      claimEscape(event)
+      onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

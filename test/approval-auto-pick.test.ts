@@ -19,13 +19,13 @@ const input = (
 ): JsonValue => ({
   questions: [
     {
-      question: 'どれ?',
+      question: 'Which?',
       header: 'h',
       multiSelect: over.multiSelect === true,
       options: labels.map((label) => ({ label, description: '' }))
     },
     ...(over.extra === true
-      ? [{ question: 'もう 1 つ?', header: 'h2', multiSelect: false, options: [{ label: 'x', description: '' }] }]
+      ? [{ question: 'Another?', header: 'h2', multiSelect: false, options: [{ label: 'x', description: '' }] }]
       : [])
   ]
 })
@@ -59,8 +59,8 @@ describe('isRecommendedLabel', () => {
 
 describe('recommendedPick', () => {
   it('returns the label when there is one question, single select, and the first is recommended', () => {
-    expect(pickOf(input(['A (Recommended)', 'B']))).toEqual({ question: 'どれ?', label: 'A (Recommended)' })
-    expect(pickOf(input(['みかん (推奨)', 'りんご']))).toEqual({ question: 'どれ?', label: 'みかん (推奨)' })
+    expect(pickOf(input(['A (Recommended)', 'B']))).toEqual({ question: 'Which?', label: 'A (Recommended)' })
+    expect(pickOf(input(['みかん (推奨)', 'りんご']))).toEqual({ question: 'Which?', label: 'みかん (推奨)' })
   })
   it('null when the recommendation is not first, multi select, or multiple questions', () => {
     expect(pickOf(input(['A', 'B (Recommended)']))).toBeNull()
@@ -102,21 +102,21 @@ describe('ApprovalBroker auto-pick', () => {
     const auto = ask(broker, input(['A (Recommended)', 'B']))
     broker.decide(broker.list()[0]?.id ?? '', {
       kind: 'answer',
-      answers: { 'どれ?': ['A (Recommended)'] },
+      answers: { 'Which?': ['A (Recommended)'] },
       auto: true
     })
     await expect(auto).resolves.toMatchObject({ allowed: true, autoPicked: true })
 
     // It chose something other than the recommendation but claims auto -> no mark
     const lie = ask(broker, input(['A (Recommended)', 'B']))
-    broker.decide(broker.list()[0]?.id ?? '', { kind: 'answer', answers: { 'どれ?': ['B'] }, auto: true })
+    broker.decide(broker.list()[0]?.id ?? '', { kind: 'answer', answers: { 'Which?': ['B'] }, auto: true })
     expect((await lie).autoPicked).toBeUndefined()
   })
 
   it('auto arrives and gets the mark even through the IPC entry (asDecision)', async () => {
     const broker = makeBroker(true)
     const auto = ask(broker, input(['A (Recommended)', 'B']))
-    const wire = JSON.parse(JSON.stringify({ kind: 'answer', answers: { 'どれ?': ['A (Recommended)'] }, auto: true }))
+    const wire = JSON.parse(JSON.stringify({ kind: 'answer', answers: { 'Which?': ['A (Recommended)'] }, auto: true }))
     broker.decide(broker.list()[0]?.id ?? '', asDecision(wire))
     await expect(auto).resolves.toMatchObject({ allowed: true, autoPicked: true })
   })
@@ -140,11 +140,11 @@ describe('ApprovalBroker auto-pick', () => {
     broker.autoPickDisabled('a')
     expect(broker.list().find((item) => item.threadId === 'a')?.autoPick).toBeUndefined()
     expect(broker.list().find((item) => item.threadId === 'b')?.autoPick).toBeDefined()
-    const auto = { kind: 'answer', answers: { 'どれ?': ['A (Recommended)'] }, auto: true } as const
+    const auto = { kind: 'answer', answers: { 'Which?': ['A (Recommended)'] }, auto: true } as const
     expect(broker.decide(id, auto)).toBe(false)
     expect(broker.list()).toHaveLength(2)
     // A human answer (no auto) passes, and gets no mark
-    expect(broker.decide(id, { kind: 'answer', answers: { 'どれ?': ['A (Recommended)'] } })).toBe(true)
+    expect(broker.decide(id, { kind: 'answer', answers: { 'Which?': ['A (Recommended)'] } })).toBe(true)
     expect((await q).autoPicked).toBeUndefined()
   })
 
@@ -158,7 +158,7 @@ describe('ApprovalBroker auto-pick', () => {
     const broker = makeBroker(true)
     const q = ask(broker, input(['A (Recommended)', 'B']))
     const id = broker.list()[0]?.id ?? ''
-    const auto = { kind: 'answer', answers: { 'どれ?': ['A (Recommended)'] }, auto: true } as const
+    const auto = { kind: 'answer', answers: { 'Which?': ['A (Recommended)'] }, auto: true } as const
     expect(broker.decide(id, auto)).toBe(true)
     expect(broker.decide(id, auto)).toBe(false)
     await expect(q).resolves.toMatchObject({ autoPicked: true })

@@ -12,7 +12,7 @@ import { installComposerDraftReport } from './composer-drafts.js'
 import { installCarriedDrafts } from './carried-drafts.js'
 import { useThreads } from './threadStore.js'
 import { useStore } from './store.js'
-import { installViewerDraftCountReport } from './viewer-drafts.js'
+import { installViewerDraftReport } from './viewer-drafts.js'
 import { currentPaneSaver, installViewerDraftsClose } from './viewer-drafts-close.js'
 import { installFilesDragForgetGuards } from './files-drag.js'
 import { applyWindowLayout, installWindowLayoutReport } from './windowLayout.js'
@@ -35,7 +35,7 @@ installFilesDragForgetGuards()
 installComposerDraftReport(useThreads, (ids) => window.aios.threads.reportComposerDrafts(ids))
 // TODO 103 (code-review): tell main the count of the viewer's draft table (so unsaved drafts of files that were navigated away from
 // are not discarded by the auto-update idle restart). Only the count.
-installViewerDraftCountReport(useStore, (count) => window.aios.viewer.reportStoredDrafts(count))
+installViewerDraftReport(useStore, (uris) => window.aios.viewer.reportStoredDrafts(uris))
 // TODO 1333: carry the Composer text over an idle restart for an update: answer main's request to collect it, and put back what the previous run carried.
 installCarriedDrafts(window.aios.update, {
   sources: () => ({
@@ -78,7 +78,9 @@ async function windowLayout(): Promise<WindowLayout> {
 
 void windowLayout().then((layout) => {
   applyWindowLayout(layout)
-  installWindowLayoutReport((next, viewerShown) => window.aios.app.setWindowLayout(next, viewerShown))
+  installWindowLayoutReport((next, viewerShown, viewerMaximized) =>
+    window.aios.app.setWindowLayout(next, viewerShown, viewerMaximized)
+  )
   createRoot(root).render(
     <StrictMode>
       <App />

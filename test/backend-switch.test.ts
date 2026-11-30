@@ -60,7 +60,7 @@ describe('modelMenuEntries (grouped display)', () => {
     backend('d', 'Agent D', { modelSelect: false })
   ]
 
-  it('puts its own rows first and continues with models of other usable backends as 「バックエンド › モデル」', () => {
+  it('puts its own rows first and continues with models of other usable backends as "Backend › Model"', () => {
     const entries = modelMenuEntries({
       backends,
       currentBackendId: 'a',
@@ -96,7 +96,7 @@ describe('modelMenuEntries (grouped display)', () => {
     expect(ok.find((e) => e.backendId === 'a')?.backendReason).toBeUndefined()
   })
 
-  it('TODO 1026: a rewind fork is not in-place even before sending and is fork (the row gets 「新しいスレッドで続ける」)', () => {
+  it('TODO 1026: a rewind fork is not in-place even before sending and is fork (the row gets "Continue in a new thread" in ja)', () => {
     const rewound = { backend: 'a', lastEventAt: null, transcriptOrigin: null, forkedFrom: { threadId: 't', eventId: 'e', files: false } }
     expect(backendSwitchKind(rewound, 'b')).toBe('fork')
   })

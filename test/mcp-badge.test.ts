@@ -27,7 +27,7 @@ const connectors = [
 ]
 
 describe('summarizeMcp (item 164)', () => {
-  it('shows no badge when only the global side (including needs-auth) is present, the screenshot case 「MCP 4 (3 要認証)」', () => {
+  it('shows no badge when only the global side (including needs-auth) is present, the screenshot case "MCP 4 (3 need auth)" (ja label)', () => {
     const summary = summarizeMcp([gateway, ...connectors])
     expect(summary.visible).toBe(false)
     expect(summary.total).toBe(0)
@@ -35,7 +35,7 @@ describe('summarizeMcp (item 164)', () => {
     expect(summary.globalHidden).toBe(4)
   })
 
-  it('shows nothing when there is only the gateway or nothing (drops the 「MCP 0」 of item 110)', () => {
+  it('shows nothing when there is only the gateway or nothing (drops the "MCP 0" of item 110)', () => {
     expect(summarizeMcp([gateway]).visible).toBe(false)
     expect(summarizeMcp([]).visible).toBe(false)
   })
@@ -84,7 +84,7 @@ describe('summarizeMcp (item 164)', () => {
   })
 })
 
-describe('groupMcpBySource (the 「MCP サーバ」 section of the settings screen, item 164)', () => {
+describe('groupMcpBySource (the "MCP servers" section of the settings screen, item 164)', () => {
   it('sorts by name within each source and puts those without a source last', () => {
     const groups = groupMcpBySource([
       { name: 'b', state: 'connected', source: 'user' },

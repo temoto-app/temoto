@@ -58,7 +58,7 @@ const markdown = summary({
   host: 'crashed',
   crashes: 2
 })
-const text = summary({ id: 'aios.text', name: 'テキスト', displayName: 'Text', description: 'Plain text.', required: true })
+const text = summary({ id: 'aios.text', name: 'Text file', displayName: 'Text', description: 'Plain text.', required: true })
 const extra = summary({
   id: 'acme.mail',
   name: 'Mail',
@@ -491,7 +491,7 @@ describe('details (ThreadPane place, TODO 458)', () => {
     expect(host.querySelector('.extension-permissions [role="alert"]')?.textContent).toBe(en['reason.plugin-consent-unbound'])
   })
 
-  it('TODO 459: in the right column of the overview, shows the extension\'s own license and bundled libraries ("使う拡張" of THIRD_PARTY_NOTICES.md)', async () => {
+  it('TODO 459: in the right column of the overview, shows the extension\'s own license and bundled libraries (the extension column of THIRD_PARTY_NOTICES.md)', async () => {
     const g = globalThis as { __AIOS_THIRD_PARTY_NOTICES_MD__?: string }
     g.__AIOS_THIRD_PARTY_NOTICES_MD__ = readFileSync(join(process.cwd(), 'THIRD_PARTY_NOTICES.md'), 'utf8')
     try {

@@ -117,14 +117,14 @@ describe('ApprovalBroker', () => {
       summary: '/a.txt',
       input: {}
     })
-    broker.decide(broker.list()[0]!.id, { kind: 'deny', message: 'だめ' })
+    broker.decide(broker.list()[0]!.id, { kind: 'deny', message: 'no' })
     const result = await pending
     // The text written is wrapped in the backend's sentence as "do this instead" (item 182; the Adapter builds the sentence).
     expect(result).toEqual({
       allowed: false,
       by: 'user',
-      message: 'だめ',
-      reply: { kind: 'feedback', text: 'だめ' }
+      message: 'no',
+      reply: { kind: 'feedback', text: 'no' }
     })
     expect(decided).toEqual(['Write:user:false'])
   })

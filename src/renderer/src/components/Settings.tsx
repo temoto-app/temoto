@@ -96,7 +96,8 @@ import {
   MIN_COLLAPSE_OLD_AFTER_DAYS
 } from '@shared/thread-collapse.js'
 import { initUpdate, useUpdate } from '../updateStore.js'
-import type { UpdateStatus } from '@shared/update.js'
+import type { UpdateStatus, UpdateViewerDrafts } from '@shared/update.js'
+import { displayPath, fullPath } from '@shared/uri.js'
 import { initAgentUpdate, useAgentUpdate } from '../agentUpdateStore.js'
 import type { AgentUpdateStatus } from '@shared/agent-update.js'
 import { formatReason } from '@shared/reason.js'
@@ -822,6 +823,44 @@ function describeUpdatePhase(t: Translate, status: UpdateStatus): string {
 }
 
 /**
+ * TODO 1361: the files whose unsaved viewer edits hold the installed version back (every window, including files switched away from), so a draft the user
+ * no longer remembers can be found. A file in this window's draft table opens in the viewer on a click (the usual `select`, which brings its draft back
+ * so it can be saved or discarded); a draft held by another window is only named (this window's viewer would show the file without it).
+ */
+function UpdateViewerDraftList({ drafts }: { drafts: UpdateViewerDrafts }): React.JSX.Element {
+  const t = useT()
+  const homeUri = useStore((state) => state.appInfo?.homeUri ?? '')
+  const ownDrafts = useStore((state) => state.viewerDrafts)
+  const select = useStore((state) => state.select)
+  const more = drafts.total - drafts.uris.length
+  const labelOf = (uri: string): string => {
+    if (!uri.startsWith('file:')) return uri
+    return homeUri === '' ? fullPath(uri) : displayPath(uri, homeUri)
+  }
+  return (
+    <div className="hint update-viewer-drafts">
+      <p>{t('update.viewerDrafts.title', { count: drafts.total })}</p>
+      <ul>
+        {drafts.uris.map((uri) => (
+          <li key={uri}>
+            {Object.prototype.hasOwnProperty.call(ownDrafts, uri) ? (
+              <button type="button" className="link" title={t('update.viewerDrafts.open')} onClick={() => select(uri)}>
+                {labelOf(uri)}
+              </button>
+            ) : (
+              <>
+                {labelOf(uri)} <span className="update-viewer-drafts-elsewhere">{t('update.viewerDrafts.elsewhere')}</span>
+              </>
+            )}
+          </li>
+        ))}
+        {more > 0 ? <li>{t('update.viewerDrafts.more', { count: more })}</li> : null}
+      </ul>
+    </div>
+  )
+}
+
+/**
  * TODO 103: the current version and the latest version, "Check for updates" ("Install" if auto-update is OFF, and "Restart to update" after installing).
  * The version string is the `package.json` version, the same as the BottomBar badge and About (316). In a form where it does not work (such as a dev shell) only the reason is shown.
  */
@@ -871,6 +910,7 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
               {t('update.waiting', { reason: describeReason(t, status.waiting) || '' })}
             </p>
           ) : null}
+          {status.auto && status.viewerDrafts !== null ? <UpdateViewerDraftList drafts={status.viewerDrafts} /> : null}
           {status.auto ? <p className="hint">{t('update.applyWhen')}</p> : null}
         </>
       ) : null}

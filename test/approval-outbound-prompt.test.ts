@@ -115,7 +115,7 @@ describe('ApprovalPrompt: do not ask for this host in future (TODO 1029)', () =>
 })
 
 describe('ApprovalPrompt: paths outside the working folder (TODO 1020)', () => {
-  it('the heading is the wording, not the name, and the body is 「作業フォルダの外のパス: …」', async () => {
+  it('the heading is the wording, not the name, and the body is "Path outside the working folder: …"', async () => {
     await render({ toolName: 'ExternalDirectory', summary: '/outside', input: { path: '/outside', resources: ['/outside/*'] } })
     const kind = host.querySelector('.question-kind')!.textContent ?? ''
     expect(['作業フォルダの外', 'Outside the working folder']).toContain(kind)

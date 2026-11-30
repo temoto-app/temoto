@@ -47,22 +47,22 @@ const thinking = (text: string): AiosEvent => ev('thinking_delta', { text })
 /** Three synthetic turns. The last turn ends while still receiving (its deltas should survive). */
 function synthetic(): AiosEvent[] {
   return [
-    ev('user_text', { text: '一つ目' }),
-    thinking('考え'),
-    thinking('中'),
-    delta('こん'),
-    delta('にちは'),
-    ev('assistant_text', { text: 'こんにちは' }),
+    ev('user_text', { text: 'First' }),
+    thinking('Thinking'),
+    thinking('ial'),
+    delta('Hel'),
+    delta('lo'),
+    ev('assistant_text', { text: 'Hello' }),
     ev('result', { ok: true, subtype: 'success', turns: 1, durationMs: 1, costUsd: 0, usage: { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 }, stopReason: null, denials: [], text: null }),
-    ev('user_text', { text: '二つ目' }),
-    delta('ツールを'),
+    ev('user_text', { text: 'Second' }),
+    delta('Using a tool'),
     ev('tool_use', { toolUseId: 'tu1', name: 'Read', summary: 'a.txt', input: {} }),
-    delta('読みました'),
-    ev('assistant_text', { text: '読みました' }),
-    ev('user_text', { text: '三つ目' }),
-    thinking('まだ'),
-    delta('受信'),
-    delta('中')
+    delta('Read it'),
+    ev('assistant_text', { text: 'Read it' }),
+    ev('user_text', { text: 'Third' }),
+    thinking('Still'),
+    delta('receiv'),
+    delta('ial')
   ]
 }
 
@@ -81,8 +81,8 @@ function inBatches(events: readonly AiosEvent[], sizes: readonly number[]): read
 
 describe('appendEvents: drops delta without changing the rendering result', () => {
   for (const [name, source] of [
-    ['fixture (実物の 1 ターン)', fixtureEvents],
-    ['合成の 3 ターン (受信中で終わる)', synthetic]
+    ['fixture (one real turn)', fixtureEvents],
+    ['synthetic 3 turns (ending while receiving)', synthetic]
   ] as const) {
     it(`${name}: fold is the same with one at a time, all at once, and in scattered batches`, () => {
       const all = source()
@@ -97,7 +97,7 @@ describe('appendEvents: drops delta without changing the rendering result', () =
   it('no confirmed delta remains, only the delta being received remains', () => {
     const kept = inBatches(synthetic(), [1])
     const deltas = kept.filter((e) => e.kind === 'assistant_delta' || e.kind === 'thinking_delta')
-    expect(deltas.map((e) => (e.payload as { text: string }).text)).toEqual(['まだ', '受信', '中'])
+    expect(deltas.map((e) => (e.payload as { text: string }).text)).toEqual(['Still', 'receiv', 'ial'])
     // All confirmed versions are kept.
     expect(kept.filter((e) => e.kind === 'assistant_text')).toHaveLength(2)
   })
@@ -193,15 +193,15 @@ describe('keepsLiveEvents (TODO 570, option A)', () => {
 describe('an ending error and session_started reset the in-flight state to empty (TODO 941)', () => {
   const exitError = (): AiosEvent => ev('error', { message: 'died', origin: 'exit' })
   it('delta -> an exit error empties the timeline streaming / thinking', () => {
-    const base = [ev('user_text', { text: 'q' }), thinking('考え'), delta('書きかけ')]
-    expect(foldTimeline(base).streaming).toBe('書きかけ')
+    const base = [ev('user_text', { text: 'q' }), thinking('Thinking'), delta('Half-writ')]
+    expect(foldTimeline(base).streaming).toBe('Half-writ')
     const folded = foldTimeline([...base, exitError()])
     expect(folded.streaming).toBe('')
     expect(folded.thinking).toBe('')
   })
   it('delta -> session_started also empties it', () => {
     const started = ev('session_started', { sessionId: 's', model: 'm', cwd: '/', tools: [] })
-    expect(foldTimeline([ev('user_text', { text: 'q' }), delta('書きかけ'), started]).streaming).toBe('')
+    expect(foldTimeline([ev('user_text', { text: 'q' }), delta('Half-writ'), started]).streaming).toBe('')
   })
   it('the store side follows the same rule and drops delta before the exit error', () => {
     const events = [ev('user_text', { text: 'q' }), delta('a'), exitError(), delta('b')]
@@ -213,29 +213,29 @@ describe('an ending error and session_started reset the in-flight state to empty
 
 describe('liveDeltasOnly (TODO 1139, in-flight delta of a thread that is not open)', () => {
   it('holds only delta and not confirmed rows', () => {
-    const d1 = delta('文の')
+    const d1 = delta('Sentence')
     const out = liveDeltasOnly([], [ev('user_text', { text: 'q' }), d1, ev('tool_use', {})])
     expect(out).toEqual([])
-    const out2 = liveDeltasOnly([], [ev('user_text', { text: 'q' }), d1, thinking('考え')])
+    const out2 = liveDeltasOnly([], [ev('user_text', { text: 'q' }), d1, thinking('Thinking')])
     expect(out2).toHaveLength(2)
     expect(out2.every((e) => e.kind === 'assistant_delta' || e.kind === 'thinking_delta')).toBe(true)
   })
 
   it('adds subsequent delta, and drops them when confirmed (assistant_text / result) arrives', () => {
-    const a = delta('途')
-    const b = delta('中')
+    const a = delta('part')
+    const b = delta('ial')
     const first = liveDeltasOnly([], [a])
     const second = liveDeltasOnly(first, [b])
     expect(second.map((e) => e.id)).toEqual([a.id, b.id])
-    expect(liveDeltasOnly(second, [ev('assistant_text', { text: '途中' })])).toEqual([])
+    expect(liveDeltasOnly(second, [ev('assistant_text', { text: 'partial' })])).toEqual([])
   })
 
   it('returns the same array when unchanged, and on open it is mixed after the DB rows and shown as in-flight', () => {
     const cur: AiosEvent[] = []
     expect(liveDeltasOnly(cur, [ev('result', {})])).toBe(cur)
     const q = ev('user_text', { text: 'q' })
-    const live = liveDeltasOnly([], [delta('文の途中から')])
+    const live = liveDeltasOnly([], [delta('Mid-sentence start')])
     const merged = mergeLoaded([q], live)
-    expect(foldTimeline(merged).streaming).toBe('文の途中から')
+    expect(foldTimeline(merged).streaming).toBe('Mid-sentence start')
   })
 })

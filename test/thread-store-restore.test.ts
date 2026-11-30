@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeletedThreadSummary, Thread, ThreadRemoveResult } from '../src/shared/thread.js'
 
 const DELETED: DeletedThreadSummary[] = [
-  { id: 'd1', title: '消したスレッド', cwdName: 'work', rainbow: 3, deletedAt: 2000 },
+  { id: 'd1', title: 'Deleted thread', cwdName: 'work', rainbow: 3, deletedAt: 2000 },
   { id: 'd2', title: '', cwdName: '', rainbow: null, deletedAt: 1000 }
 ]
 

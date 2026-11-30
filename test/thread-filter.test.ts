@@ -62,7 +62,7 @@ describe('works in the 3 views and removes the old collapse (TODO 1012)', () => 
   const ids = (items: ReturnType<typeof arrangeThreads>): string[] =>
     items.flatMap((item) => (item.kind === 'thread' ? [item.id] : []))
 
-  it('a collapsed row is hidden behind 「さらに表示」 unless filtering', () => {
+  it('a collapsed row is hidden behind "Show more" unless filtering', () => {
     expect(ids(arrangeThreads('recent', rows))).toEqual(['1'])
   })
 

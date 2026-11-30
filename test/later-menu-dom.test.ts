@@ -59,7 +59,7 @@ const openMenu = (): void => {
 
 describe('LaterMenu', () => {
   it('the open position resets on close and it closes on scroll (fix for TODO 1041)', () => {
-    useThreads.setState({ drafts: { t1: '本文' }, attachments: {} })
+    useThreads.setState({ drafts: { t1: 'body text' }, attachments: {} })
     act(() => root.render(createElement(LaterMenu, { threadId: 't1' })))
     openMenu()
     const first = document.querySelector<HTMLElement>('.menu-popover.above')!
@@ -94,7 +94,7 @@ describe('LaterMenu', () => {
 
   it('choosing N hours later queues the body and attachments as a reservation and empties the input', async () => {
     useThreads.setState({
-      drafts: { t1: '続きをお願い' },
+      drafts: { t1: 'please continue' },
       attachments: {
         t1: [{ uri: 'file:///tmp/a.txt', name: 'a.txt', kind: 'reference', mediaType: null, bytes: 3 }]
       }
@@ -107,14 +107,14 @@ describe('LaterMenu', () => {
     expect(reserveLater).toHaveBeenCalledTimes(1)
     const [threadId, input] = reserveLater.mock.calls[0] as unknown as [string, { text: string; at: number; attachments: unknown[] }]
     expect(threadId).toBe('t1')
-    expect(input.text).toBe('続きをお願い')
+    expect(input.text).toBe('please continue')
     expect(input.attachments).toHaveLength(1)
     expect(input.at).toBeGreaterThanOrEqual(before + 2 * 3_600_000)
     expect(useThreads.getState().drafts['t1']).toBe('')
     expect(useThreads.getState().attachments['t1']).toEqual([])
   })
 
-  it('if the release time is unknown 「上限の解除後」 cannot be chosen, and if known it reserves at release + 5 minutes', async () => {
+  it('if the release time is unknown "after the limit is lifted" cannot be chosen, and if known it reserves at release + 5 minutes', async () => {
     useThreads.setState({ drafts: { t1: 'x' } })
     act(() => root.render(createElement(LaterMenu, { threadId: 't1' })))
     openMenu()
@@ -139,23 +139,23 @@ describe('LaterList', () => {
           autoRun: true,
           resumeReservations: [],
           laterSends: [
-            { id: 'l1', threadId: 't1', at, preview: 'あとで', attachments: 2, failed: false, error: null },
-            { id: 'l2', threadId: 't2', at, preview: '別', attachments: 0, failed: false, error: null }
+            { id: 'l1', threadId: 't1', at, preview: 'first preview', attachments: 2, failed: false, error: null },
+            { id: 'l2', threadId: 't2', at, preview: 'second preview', attachments: 0, failed: false, error: null }
           ]
         }
       })
     )
     act(() => root.render(createElement(LaterList, { threadId: 't1' })))
-    expect(host.textContent).toContain('あとで')
-    expect(host.textContent).not.toContain('別')
+    expect(host.textContent).toContain('first preview')
+    expect(host.textContent).not.toContain('second preview')
     expect(host.textContent).toContain('23:30')
     await act(async () => host.querySelector<HTMLButtonElement>('button.reservation-action')!.click())
     expect(remove).toHaveBeenCalledWith('l1')
   })
 
-  it('TODO 989 (review): a reservation that could not be sent remains as 「失敗」, and can be sent again / returned to the input', async () => {
+  it('TODO 989 (review): a reservation that could not be sent remains as "failed" (ja locale), and can be sent again / returned to the input', async () => {
     const retryLater = vi.fn(async () => undefined)
-    const takeLater = vi.fn(async () => ({ text: '戻す本文', attachments: [] }))
+    const takeLater = vi.fn(async () => ({ text: 'returned body', attachments: [] }))
     ;(window as unknown as { aios: { schedule: object } }).aios.schedule = {
       ...(window as unknown as { aios: { schedule: object } }).aios.schedule,
       retryLater,
@@ -167,7 +167,7 @@ describe('LaterList', () => {
           jobs: [],
           autoRun: true,
           resumeReservations: [],
-          laterSends: [{ id: 'f1', threadId: 't1', at: Date.now(), preview: 'こけた', attachments: 0, failed: true, error: 'x' }]
+          laterSends: [{ id: 'f1', threadId: 't1', at: Date.now(), preview: 'failed preview', attachments: 0, failed: true, error: 'x' }]
         }
       })
     )
@@ -176,10 +176,10 @@ describe('LaterList', () => {
     const buttons = [...host.querySelectorAll<HTMLButtonElement>('button.reservation-action')]
     await act(async () => buttons.find((b) => b.textContent === 'もう一度送る')!.click())
     expect(retryLater).toHaveBeenCalledWith('f1')
-    useThreads.setState({ drafts: { t1: '今の下書き' } })
+    useThreads.setState({ drafts: { t1: 'current draft' } })
     await act(async () => buttons.find((b) => b.textContent === '入力欄へ戻す')!.click())
     expect(takeLater).toHaveBeenCalledWith('f1')
-    expect(useThreads.getState().drafts['t1']).toBe('戻す本文\n今の下書き')
+    expect(useThreads.getState().drafts['t1']).toBe('returned body\ncurrent draft')
   })
 })
 

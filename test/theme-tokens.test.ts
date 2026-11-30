@@ -83,7 +83,7 @@ function channel(v: number): number {
 
 function luminance(hex: string): number {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-  if (m === null) throw new Error(`6 桁の #rrggbb で書くこと: ${hex}`)
+  if (m === null) throw new Error(`Write it as a 6-digit #rrggbb: ${hex}`)
   const n = parseInt(m[1]!, 16)
   return 0.2126 * channel(n >> 16) + 0.7152 * channel((n >> 8) & 0xff) + 0.0722 * channel(n & 0xff)
 }
@@ -180,9 +180,9 @@ const STATE_PAIRS: readonly [string, string, number][] = [
 /** A color made by layering `rgba(r, g, b, a)` on a `#rrggbb` ground (to measure contrast on a translucent surface). */
 export function composite(rgba: string, base: string): string {
   const m = /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)$/.exec(rgba.trim())
-  if (m === null) throw new Error(`rgba(r, g, b, a) で書くこと: ${rgba}`)
+  if (m === null) throw new Error(`Write it as rgba(r, g, b, a): ${rgba}`)
   const b = /^#([0-9a-f]{6})$/i.exec(base.trim())
-  if (b === null) throw new Error(`6 桁の #rrggbb で書くこと: ${base}`)
+  if (b === null) throw new Error(`Write it as a 6-digit #rrggbb: ${base}`)
   const n = parseInt(b[1]!, 16)
   const under = [n >> 16, (n >> 8) & 0xff, n & 0xff]
   const alpha = Number(m[4])
@@ -312,10 +312,10 @@ describe('color theme (7.4.1)', () => {
         else if (ch === '{') depth += 1
         else if (ch === '}') {
           depth -= 1
-          expect(depth, `${file}:${line} で余分な }`).toBeGreaterThanOrEqual(0)
+          expect(depth, `${file}:${line} extra }`).toBeGreaterThanOrEqual(0)
         }
       }
-      expect(depth, `${file}: 閉じていない { が ${depth} 個`).toBe(0)
+      expect(depth, `${file}: ${depth} unclosed {`).toBe(0)
     })
   }
 

@@ -25,34 +25,34 @@ describe('attachment marks (TODO 519)', () => {
   })
 
   it("replaces only the mark on the first line and does not touch the second line and after (the user's text)", () => {
-    const text = '(添付: a.png) @src/a.ts (添付: b c.png)\nここも (添付: x.png) のまま'
+    const text = '(添付: a.png) @src/a.ts (添付: b c.png)\nhere too (添付: x.png) as is'
     expect(relabelAttachmentMarks(text, en)).toBe(
-      '(Attached: a.png) @src/a.ts (Attached: b c.png)\nここも (添付: x.png) のまま'
+      '(Attached: a.png) @src/a.ts (Attached: b c.png)\nhere too (添付: x.png) as is'
     )
   })
 
   it('as is when there is no mark; the JA wording is the same as the mark', () => {
-    expect(relabelAttachmentMarks('見て', en)).toBe('見て')
+    expect(relabelAttachmentMarks('look', en)).toBe('look')
     const ja = (name: string): string => translate('ja', 'timeline.user.attachmentMark', { name })
-    expect(relabelAttachmentMarks('(添付: a.png)\n見て', ja)).toBe('(添付: a.png)\n見て')
+    expect(relabelAttachmentMarks('(添付: a.png)\nlook', ja)).toBe('(添付: a.png)\nlook')
   })
 
   it('TODO 608: stripLeadingAttachmentMarks strips only the leading marks', () => {
     expect(stripLeadingAttachmentMarks('(添付: a.png)')).toBe('')
     expect(stripLeadingAttachmentMarks('(添付: a.png) (添付: b.png)')).toBe('')
     expect(stripLeadingAttachmentMarks('(添付: a.png) @src/a.ts')).toBe('@src/a.ts')
-    expect(stripLeadingAttachmentMarks('見て')).toBe('見て')
+    expect(stripLeadingAttachmentMarks('look')).toBe('look')
   })
 
   it('TODO 608: attachmentNamesInLine returns the names in the marks in order', () => {
     expect(attachmentNamesInLine('(添付: a.png) (添付: b c.png)')).toEqual(['a.png', 'b c.png'])
-    expect(attachmentNamesInLine('見て')).toEqual([])
+    expect(attachmentNamesInLine('look')).toEqual([])
   })
 
   it('code-review: a mark whose name contains parentheses (image (1).png) is read as a mark too (519 / 608)', () => {
-    const text = '(添付: image (1).png) (添付: スクリーンショット (2).png) @src/a.ts\n見て'
+    const text = '(添付: image (1).png) (添付: スクリーンショット (2).png) @src/a.ts\nlook'
     expect(relabelAttachmentMarks(text, en)).toBe(
-      '(Attached: image (1).png) (Attached: スクリーンショット (2).png) @src/a.ts\n見て'
+      '(Attached: image (1).png) (Attached: スクリーンショット (2).png) @src/a.ts\nlook'
     )
     expect(stripLeadingAttachmentMarks('(添付: image (1).png) (添付: b (x) c.png)')).toBe('')
     expect(stripLeadingAttachmentMarks('(添付: image (1).png) @src/a.ts')).toBe('@src/a.ts')
@@ -67,12 +67,12 @@ describe('attachment marks (TODO 519)', () => {
       ts: 1,
       actor: 'main',
       kind: 'user_text',
-      payload: { text: '(添付: shot.png)\n見て' }
+      payload: { text: '(添付: shot.png)\nlook' }
     } as AiosEvent
     const plain = foldTimeline([event]).items[0]
     const relabeled = foldTimeline([event], { attachmentLabel: en }).items[0]
-    expect(plain?.kind === 'user' ? plain.text : null).toBe('(添付: shot.png)\n見て')
-    expect(relabeled?.kind === 'user' ? relabeled.text : null).toBe('(Attached: shot.png)\n見て')
+    expect(plain?.kind === 'user' ? plain.text : null).toBe('(添付: shot.png)\nlook')
+    expect(relabeled?.kind === 'user' ? relabeled.text : null).toBe('(Attached: shot.png)\nlook')
   })
 })
 
@@ -89,7 +89,7 @@ function searchHit(partial: Partial<SearchHit>): SearchHit {
     snippet: '',
     threadId: 't',
     eventId: 'e1',
-    context: 'あなた',
+    context: 'You',
     contextCode: null,
     ...partial
   }
@@ -100,24 +100,24 @@ describe('attachment marks in conversation search (⌘K) snippets (TODO 621, con
     translate('en', key, params)
 
   it('redraws the marks of the user\'s own messages (contextCode === "user") in the display language', () => {
-    const hit = searchHit({ contextCode: 'user', snippet: '(添付: shot.png)\n見て' })
-    expect(conversationSnippet(t, hit)).toBe('(Attached: shot.png)\n見て')
+    const hit = searchHit({ contextCode: 'user', snippet: '(添付: shot.png)\nlook' })
+    expect(conversationSnippet(t, hit)).toBe('(Attached: shot.png)\nlook')
   })
 
   it('does not touch hits in answers, tools, and transcripts (even a string that looks just like a mark stays)', () => {
     for (const contextCode of ['assistant', 'tool', 'transcript'] as const) {
-      const hit = searchHit({ contextCode, snippet: '(添付: shot.png)\n見て' })
-      expect(conversationSnippet(t, hit)).toBe('(添付: shot.png)\n見て')
+      const hit = searchHit({ contextCode, snippet: '(添付: shot.png)\nlook' })
+      expect(conversationSnippet(t, hit)).toBe('(添付: shot.png)\nlook')
     }
   })
 
   it('code-review: also redraws a mark whose name contains parentheses, even in a snippet where newlines are folded to spaces', () => {
-    const hit = searchHit({ contextCode: 'user', snippet: '(添付: image (1).png) 見て (かっこ)…' })
-    expect(conversationSnippet(t, hit)).toBe('(Attached: image (1).png) 見て (かっこ)…')
+    const hit = searchHit({ contextCode: 'user', snippet: '(添付: image (1).png) look (parens)…' })
+    expect(conversationSnippet(t, hit)).toBe('(Attached: image (1).png) look (parens)…')
   })
 
   it('as is when there is no mark', () => {
-    const hit = searchHit({ contextCode: 'user', snippet: '見て' })
-    expect(conversationSnippet(t, hit)).toBe('見て')
+    const hit = searchHit({ contextCode: 'user', snippet: 'look' })
+    expect(conversationSnippet(t, hit)).toBe('look')
   })
 })

@@ -172,11 +172,11 @@ describe('manifest and export of aios.gmail', () => {
 
 describe('one message to a document', () => {
   it('heading and text/plain; null for drafts, spam and trash', () => {
-    const doc = messageToDocument(mail('m1', '会議の件'))!
-    expect(doc).toMatchObject({ source: 'aios.gmail', sourceId: 'm1', title: '会議の件', uri: 'gmail://t-m1/m1', updatedAt: 1761600000000 })
-    expect(doc.body).toContain('Subject: 会議の件\nFrom: Alice <alice@example.com>\nTo: me@example.com')
+    const doc = messageToDocument(mail('m1', 'About the meeting'))!
+    expect(doc).toMatchObject({ source: 'aios.gmail', sourceId: 'm1', title: 'About the meeting', uri: 'gmail://t-m1/m1', updatedAt: 1761600000000 })
+    expect(doc.body).toContain('Subject: About the meeting\nFrom: Alice <alice@example.com>\nTo: me@example.com')
     expect(doc.body).toContain('Labels: INBOX')
-    expect(doc.body.endsWith('body of 会議の件')).toBe(true)
+    expect(doc.body.endsWith('body of About the meeting')).toBe(true)
     expect(messageToDocument(mail('d', 'x', ['DRAFT']))).toBeNull()
     expect(messageToDocument(mail('t', 'x', ['TRASH']))).toBeNull()
   })

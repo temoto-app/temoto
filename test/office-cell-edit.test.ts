@@ -164,7 +164,7 @@ describe('formula editing (TODO 1212 stage 2)', () => {
     expect(toValue.has(formulaCellKey('Other', 0, 0))).toBe(true)
   })
 
-  it('a formula without a cached value shows the formula and 「未計算」; restoring drops formulas that reference an unknown sheet', () => {
+  it('a formula without a cached value shows the formula and the ja "not calculated" text; restoring drops formulas that reference an unknown sheet', () => {
     const uncomputed = readWorkbook(
       makeXlsx({ sheets: [{ name: 'S', body: '<sheetData><row r="1"><c r="A1"><f>_xlfn.CONCAT("a","b")</f></c><c r="B1"><f>1+1</f><v>2</v></c></row></sheetData>' }] })
     )

@@ -259,7 +259,7 @@ function build(
     isReferenceable: (path: string) => !path.includes('excluded'),
     isViewable: (path: string) => !path.includes('excluded'),
     assertAllowed: (uri: string) => {
-      if (uri.includes('excluded')) throw new Error('除外対象です')
+      if (uri.includes('excluded')) throw new Error('path is excluded')
       return uri.replace('file://', '')
     }
   } as unknown as FsAccess
@@ -398,22 +398,22 @@ describe('SessionManager - waiting during startup (B-2)', () => {
   it('sending twice in a row to the same thread spawns only one process, and the second becomes a reservation (item 94)', async () => {
     const thread = await manager.createThread({})
     const outcomes = await Promise.all([
-      manager.send(thread.id, { text: '一つ目' }),
-      manager.send(thread.id, { text: '二つ目' })
+      manager.send(thread.id, { text: 'first' }),
+      manager.send(thread.id, { text: 'second' })
     ])
     expect(outcomes.map((o) => o.kind)).toEqual(['sent', 'queued'])
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
     expect(adapter.sessions).toHaveLength(1)
     // The second send while starting (before the response) is not written to stdin.
-    expect(adapter.sessions[0]?.sent.map((i) => i.text)).toEqual(['一つ目'])
-    expect(runtimeOf(thread.id).reservations.map((r) => r.preview)).toEqual(['二つ目'])
+    expect(adapter.sessions[0]?.sent.map((i) => i.text)).toEqual(['first'])
+    expect(runtimeOf(thread.id).reservations.map((r) => r.preview)).toEqual(['second'])
   })
 
   it('when startup fails the caller is told, and reservations queued meanwhile are kept paused. The next send starts again', async () => {
     const thread = await manager.createThread({})
     adapter.nextSpawn = async () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
-      throw new Error('起動できない')
+      throw new Error('cannot start')
     }
     const results = await Promise.allSettled([
       manager.send(thread.id, { text: 'a' }),
@@ -445,7 +445,7 @@ describe('SessionManager - waiting during startup (B-2)', () => {
       adapter.sessions.push(session)
       return session
     }
-    const sending = manager.send(thread.id, { text: '消す前の発言' })
+    const sending = manager.send(thread.id, { text: 'message before delete' })
     await vi.waitFor(() => expect(adapter.spawn).toHaveBeenCalledTimes(1))
     const removing = manager.remove(thread.id)
     release()
@@ -467,7 +467,7 @@ describe('SessionManager - waiting during startup (B-2)', () => {
       adapter.sessions.push(session)
       return session
     }
-    const sending = manager.send(thread.id, { text: '終了前の発言' })
+    const sending = manager.send(thread.id, { text: 'message before exit' })
     sending.catch(() => undefined)
     await vi.waitFor(() => expect(adapter.spawn).toHaveBeenCalledTimes(1))
     const stopping = manager.stop()
@@ -595,9 +595,9 @@ describe('SessionManager - messages that could not be sent are not kept (B-3)', 
   it('a message whose spawn failed is neither saved nor indexed, and the thread name does not change', async () => {
     const thread = await manager.createThread({})
     adapter.nextSpawn = async () => {
-      throw new Error('起動できない')
+      throw new Error('cannot start')
     }
-    await expect(manager.send(thread.id, { text: '送れない発言' })).rejects.toThrow('起動できない')
+    await expect(manager.send(thread.id, { text: 'unsendable message' })).rejects.toThrow('cannot start')
     await settle()
 
     const events = (await manager.timeline(thread.id)).events
@@ -612,16 +612,16 @@ describe('SessionManager - messages that could not be sent are not kept (B-3)', 
   it('resending saves the message in only one row, and the thread name becomes that message', async () => {
     const thread = await manager.createThread({})
     adapter.nextSpawn = async () => {
-      throw new Error('起動できない')
+      throw new Error('cannot start')
     }
-    await expect(manager.send(thread.id, { text: '同じ発言' })).rejects.toThrow()
+    await expect(manager.send(thread.id, { text: 'same message' })).rejects.toThrow()
     adapter.nextSpawn = adapter.spawnOk.bind(adapter)
-    await manager.send(thread.id, { text: '同じ発言' })
+    await manager.send(thread.id, { text: 'same message' })
     await settle()
 
     const userTexts = (await manager.timeline(thread.id)).events.filter((e) => e.kind === 'user_text')
     expect(userTexts).toHaveLength(1)
-    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('同じ発言')
+    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('same message')
     expect(indexed.filter((e) => e.threadId === thread.id)).toHaveLength(1)
   })
 })
@@ -630,7 +630,7 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
   /** Creates a thread and sends once, putting it in the in-response state. */
   async function running(): Promise<{ id: string; session: FakeSession }> {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     return { id: thread.id, session }
@@ -645,29 +645,29 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
   it('a send while responding becomes a reservation without calling session.send, and is not recorded', async () => {
     const { id, session } = await running()
     expect(runtimeOf(id).state).toBe('running')
-    const outcome = await manager.send(id, { text: '二つ目' })
+    const outcome = await manager.send(id, { text: 'second' })
     expect(outcome.kind).toBe('queued')
-    expect(texts(session)).toEqual(['一つ目'])
-    expect(reserved(id)).toEqual(['二つ目'])
+    expect(texts(session)).toEqual(['first'])
+    expect(reserved(id)).toEqual(['second'])
     await settle()
     // A reservation is not in the timeline (it is recorded at the time it is sent).
     const users = (await manager.timeline(id)).events.filter((e) => e.kind === 'user_text')
-    expect(users.map((e) => (e.kind === 'user_text' ? e.payload.text : ''))).toEqual(['一つ目'])
+    expect(users.map((e) => (e.kind === 'user_text' ? e.payload.text : ''))).toEqual(['first'])
   })
 
   it('the first one is sent on result, and the next on the next result. One send = one result', async () => {
     const { id, session } = await running()
-    await manager.send(id, { text: '二つ目' })
-    await manager.send(id, { text: '三つ目' })
-    expect(reserved(id)).toEqual(['二つ目', '三つ目'])
+    await manager.send(id, { text: 'second' })
+    await manager.send(id, { text: 'third' })
+    expect(reserved(id)).toEqual(['second', 'third'])
 
     finish(session, id)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '二つ目']))
-    expect(reserved(id)).toEqual(['三つ目'])
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'second']))
+    expect(reserved(id)).toEqual(['third'])
     expect(runtimeOf(id).state).toBe('running')
 
     finish(session, id)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '二つ目', '三つ目']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'second', 'third']))
     expect(reserved(id)).toEqual([])
 
     finish(session, id)
@@ -677,15 +677,15 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
     await settle()
     const users = (await manager.timeline(id)).events.filter((e) => e.kind === 'user_text')
     expect(users.map((e) => (e.kind === 'user_text' ? e.payload.text : ''))).toEqual([
-      '一つ目',
-      '二つ目',
-      '三つ目'
+      'first',
+      'second',
+      'third'
     ])
   })
 
   it('does not send reservations while awaiting approval (no result has arrived)', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = manager.handleGatewayRequest({
@@ -694,9 +694,9 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
       payload: { toolName: 'Write', toolUseId: 't1', input: { file_path: '/tmp/x' } }
     })
     await vi.waitFor(() => expect(runtimeOf(thread.id).state).toBe('awaiting-approval'))
-    await manager.send(thread.id, { text: '二つ目' })
+    await manager.send(thread.id, { text: 'second' })
     await settle()
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['first'])
 
     // Even if permitted, the message is not sent until the turn ends (result).
     const item = manager.listApprovals()[0]
@@ -705,15 +705,15 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
     await approval
     expect(runtimeOf(thread.id).state).toBe('running')
     await settle()
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['first'])
 
     finish(session, thread.id)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '二つ目']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'second']))
   })
 
   it('TODO 927: answering one of several concurrent approvals stays awaiting approval if the rest are pending', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval1 = manager.handleGatewayRequest({
@@ -745,38 +745,38 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
 
   it('an interrupt sends an abort; the interrupting input goes first and the reservations remain after it', async () => {
     const { id, session } = await running()
-    await manager.send(id, { text: '予約' })
-    const outcome = await manager.sendInterrupt(id, { text: '割り込み' })
+    await manager.send(id, { text: 'reserved' })
+    const outcome = await manager.sendInterrupt(id, { text: 'interrupt' })
     expect(outcome.kind).toBe('queued')
     expect(session.interrupts).toBe(1)
     // The process is not stopped (it is separate from the stop button).
     expect(session.aborts).toBe(0)
     expect(session.alive).toBe(true)
     expect(runtimeOf(id).reservations.map((r) => [r.preview, r.interrupt])).toEqual([
-      ['割り込み', true],
-      ['予約', false]
+      ['interrupt', true],
+      ['reserved', false]
     ])
 
     // On the result of an interruption (the one the Adapter tagged as interrupted), the interrupting input is sent.
     finish(session, id, INTERRUPTED)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '割り込み']))
-    expect(reserved(id)).toEqual(['予約'])
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'interrupt']))
+    expect(reserved(id)).toEqual(['reserved'])
     // It is not woken again (no startup cost for --resume).
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
 
     finish(session, id)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '割り込み', '予約']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'interrupt', 'reserved']))
   })
 
   it('an interrupt during startup (nothing written yet) sends the abort after the write finishes', async () => {
     const thread = await manager.createThread({})
-    const first = manager.send(thread.id, { text: '一つ目' })
-    expect((await manager.sendInterrupt(thread.id, { text: '割り込み' })).kind).toBe('queued')
+    const first = manager.send(thread.id, { text: 'first' })
+    expect((await manager.sendInterrupt(thread.id, { text: 'interrupt' })).kind).toBe('queued')
     await first
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     await vi.waitFor(() => expect(session.interrupts).toBe(1))
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['first'])
   })
 
   it("pressing Cmd+Enter twice does not let the second abort the first one's interrupt", async () => {
@@ -786,19 +786,19 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
     expect(session.interrupts).toBe(1)
     expect(reserved(id)).toEqual(['x', 'y'])
     finish(session, id, INTERRUPTED)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', 'x']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'x']))
     await settle()
     expect(session.interrupts).toBe(1)
     finish(session, id)
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', 'x', 'y']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'x', 'y']))
   })
 
   it('the result after an interrupt is recorded as an abort and the state does not become an error', async () => {
     const { id, session } = await running()
-    await manager.sendInterrupt(id, { text: '割り込み' })
+    await manager.sendInterrupt(id, { text: 'interrupt' })
     finish(session, id, INTERRUPTED)
     expect(runtimeOf(id).state).not.toBe('error')
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '割り込み']))
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'interrupt']))
     await settle()
     const results = (await manager.timeline(id)).events.filter((e) => e.kind === 'result')
     expect(results).toHaveLength(1)
@@ -809,15 +809,15 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
   it('an interrupt when not responding is the same as a normal send (no abort is sent)', async () => {
     const { id, session } = await running()
     finish(session, id)
-    const outcome = await manager.sendInterrupt(id, { text: '二つ目' })
+    const outcome = await manager.sendInterrupt(id, { text: 'second' })
     expect(outcome.kind).toBe('sent')
     expect(session.interrupts).toBe(0)
-    expect(texts(session)).toEqual(['一つ目', '二つ目'])
+    expect(texts(session)).toEqual(['first', 'second'])
   })
 
   it('an interrupt on awaiting approval cancels the dangling approval', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = manager.handleGatewayRequest({
@@ -826,7 +826,7 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
       payload: { toolName: 'Write', toolUseId: 't1', input: { file_path: '/tmp/x' } }
     })
     await vi.waitFor(() => expect(manager.listApprovals()).toHaveLength(1))
-    await manager.sendInterrupt(thread.id, { text: '割り込み' })
+    await manager.sendInterrupt(thread.id, { text: 'interrupt' })
     await expect(approval).resolves.toMatchObject({ allowed: false })
     expect(manager.listApprovals()).toHaveLength(0)
     expect(session.interrupts).toBe(1)
@@ -835,17 +835,17 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
   it('if the abort is not accepted it falls back to a stop (SIGINT), and the interrupting input is sent on resume', async () => {
     const { id, session } = await running()
     session.rejectInterrupt = true
-    await manager.sendInterrupt(id, { text: '割り込み' })
+    await manager.sendInterrupt(id, { text: 'interrupt' })
     await vi.waitFor(() => expect(session.aborts).toBe(1))
     await vi.waitFor(() => expect(adapter.sessions).toHaveLength(2))
     const resumed = adapter.sessions[1]
     if (resumed === undefined) throw new Error('no resumed session')
-    await vi.waitFor(() => expect(texts(resumed)).toEqual(['割り込み']))
+    await vi.waitFor(() => expect(texts(resumed)).toEqual(['interrupt']))
   })
 
   it('the stop button sends an abort and keeps the process. Reservations are kept unsent, and the next send starts from the same process (item 96)', async () => {
     const { id, session } = await running()
-    await manager.send(id, { text: '予約' })
+    await manager.send(id, { text: 'reserved' })
     await manager.interrupt(id)
     expect(session.interrupts).toBe(1)
     expect(session.aborts).toBe(0)
@@ -855,38 +855,38 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
     finish(session, id, INTERRUPTED)
     await settle()
     expect(runtimeOf(id).state).toBe('idle')
-    expect(texts(session)).toEqual(['一つ目'])
-    expect(reserved(id)).toEqual(['予約'])
+    expect(texts(session)).toEqual(['first'])
+    expect(reserved(id)).toEqual(['reserved'])
 
     // The queue starts moving on the next send (the reservation queued earlier goes first). It is not woken again (no startup cost for --resume).
-    expect((await manager.send(id, { text: '次' })).kind).toBe('queued')
-    await vi.waitFor(() => expect(texts(session)).toEqual(['一つ目', '予約']))
-    expect(reserved(id)).toEqual(['次'])
+    expect((await manager.send(id, { text: 'next' })).kind).toBe('queued')
+    await vi.waitFor(() => expect(texts(session)).toEqual(['first', 'reserved']))
+    expect(reserved(id)).toEqual(['next'])
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
   })
 
   it("if the stop button's abort is not accepted it falls back to SIGINT, keeps reservations, and the next send starts from a resume (item 96)", async () => {
     const { id, session } = await running()
     session.rejectInterrupt = true
-    await manager.send(id, { text: '予約' })
+    await manager.send(id, { text: 'reserved' })
     await manager.interrupt(id)
     expect(session.interrupts).toBe(1)
     expect(session.aborts).toBe(1)
     await settle()
     expect(adapter.sessions).toHaveLength(1)
-    expect(reserved(id)).toEqual(['予約'])
+    expect(reserved(id)).toEqual(['reserved'])
 
-    expect((await manager.send(id, { text: '次' })).kind).toBe('queued')
+    expect((await manager.send(id, { text: 'next' })).kind).toBe('queued')
     await vi.waitFor(() => expect(adapter.sessions).toHaveLength(2))
     const resumed = adapter.sessions[1]
     if (resumed === undefined) throw new Error('no resumed session')
-    await vi.waitFor(() => expect(texts(resumed)).toEqual(['予約']))
-    expect(reserved(id)).toEqual(['次'])
+    await vi.waitFor(() => expect(texts(resumed)).toEqual(['reserved']))
+    expect(reserved(id)).toEqual(['next'])
   })
 
   it('the stop button also cancels approvals awaiting approval (item 96)', async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const approval = manager.handleGatewayRequest({
@@ -912,9 +912,9 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
 
   it('a reservation can be cancelled / taken out with its content (chip x / pencil)', async () => {
     const { id, session } = await running()
-    const a = await manager.send(id, { text: '消す' })
+    const a = await manager.send(id, { text: 'to delete' })
     const b = await manager.send(id, {
-      text: '直す',
+      text: 'fixed',
       attachments: [
         { uri: 'file:///Users/tester/a.txt', name: 'a.txt', kind: 'reference', mediaType: null, bytes: 1 }
       ]
@@ -924,12 +924,12 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
     expect(manager.cancelReservation(id, a.reservationId)).toBe(true)
     expect(manager.cancelReservation(id, a.reservationId)).toBe(false)
     const taken = manager.takeReservation(id, b.reservationId)
-    expect(taken?.text).toBe('直す')
+    expect(taken?.text).toBe('fixed')
     expect(taken?.attachments?.[0]?.name).toBe('a.txt')
     expect(reserved(id)).toEqual([])
     finish(session, id)
     await settle()
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['first'])
   })
 
   it('a reservation validates its specification before queuing (a model not in the list is not queued)', async () => {
@@ -942,10 +942,10 @@ describe('SessionManager - reservations and interrupts (item 94, formerly B-8)',
 
   it('deleting a thread also deletes its reservations, which are not sent', async () => {
     const { id, session } = await running()
-    await manager.send(id, { text: '予約' })
+    await manager.send(id, { text: 'reserved' })
     await manager.remove(id)
     await settle()
-    expect(texts(session)).toEqual(['一つ目'])
+    expect(texts(session)).toEqual(['first'])
   })
 })
 
@@ -1244,7 +1244,7 @@ describe('SessionManager - create dialog defaults (T5)', () => {
     expect(thread.settingSources).toEqual(['user', 'project', 'local'])
   })
 
-  it('when omitted it inherits the defaults from settings, and an explicit null means 「バックエンドの既定」', async () => {
+  it('when omitted it inherits the defaults from settings, and an explicit null means "the backend default"', async () => {
     manager.setSettings({ defaultModelId: 'model-a', defaultThinking: 'low' })
     const inherited = await manager.createThread({})
     expect(inherited.modelId).toBe('model-a')
@@ -1372,7 +1372,7 @@ describe('SessionManager - working directory history (T5 / TODO 6)', () => {
     expect(byName.get('does-not-exist')?.usable).toBe(false)
     expect(byName.get('does-not-exist')?.reason).toBe('cwd-not-found')
     expect(byName.get('excluded')?.usable).toBe(false)
-    expect(byName.get('excluded')?.reason).toContain('除外')
+    expect(byName.get('excluded')?.reason).toContain('is excluded')
     const cwd = history.find((h) => h.uri === `file://${process.cwd()}`)
     expect(cwd?.usable).toBe(true)
     expect(cwd?.parentName).not.toBe('')
@@ -1513,19 +1513,19 @@ describe('SessionManager - working directory history (T5 / TODO 6)', () => {
 describe('SessionManager - per-message model / thinking (T7)', () => {
   it('overriding stops the running process and wakes it again with the new setting', async () => {
     const thread = await manager.createThread({ modelId: 'model-a', thinking: 'low' })
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
     expect(adapter.spawn.mock.calls[0]?.[0].modelId).toBe('model-a')
     finishTurn(thread.id)
 
-    await manager.send(thread.id, { text: '二つ目', modelId: 'model-b', thinking: 'high' })
+    await manager.send(thread.id, { text: 'second', modelId: 'model-b', thinking: 'high' })
     // It can only be passed as a startup flag, so the second process is woken (4.6.2). The first one has crashed.
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
     const options = adapter.spawn.mock.calls[1]?.[0]
     expect(options?.modelId).toBe('model-b')
     expect(options?.thinking).toBe('high')
     expect(adapter.sessions[0]?.alive).toBe(false)
-    expect(adapter.sessions[1]?.sent.map((i) => i.text)).toEqual(['二つ目'])
+    expect(adapter.sessions[1]?.sent.map((i) => i.text)).toEqual(['second'])
     // The thread's default does not change (only for this message).
     expect(summaries.find((s) => s.thread.id === thread.id)?.thread.modelId).toBe('model-a')
   })
@@ -1581,7 +1581,7 @@ describe('SessionManager - per-message model / thinking (T7)', () => {
     expect(kinds.indexOf('settings_changed')).toBeLessThan(kinds.indexOf('user_text'))
   })
 
-  it('「以後ずっと」 also rewrites the thread default and remains in the same event', async () => {
+  it('"from now on" also rewrites the thread default and remains in the same event', async () => {
     const thread = await manager.createThread({ modelId: 'model-a' })
     await manager.send(thread.id, {
       text: '1',
@@ -1856,7 +1856,7 @@ describe('SessionManager - sweeping scratch areas left empty (T23 / TODO 32)', (
     expect(existsSync(root)).toBe(true)
   })
 
-  it('those with contents remain (does not break 「捨てるつもりが残したくなった」)', async () => {
+  it('those with contents remain (does not break "meant to discard but now want to keep")', async () => {
     mkdirSync(join(root, DEAD), { recursive: true })
     writeFileSync(join(root, DEAD, 'out.txt'), 'x')
     mkdirSync(join(root, DEAD2), { recursive: true })
@@ -2143,7 +2143,7 @@ describe('SessionManager - list differential delivery (item 75)', () => {
   }
 
   it('turn_usage / result / error are broadcast as one row, not all rows', async () => {
-    const other = await manager.createThread({ title: '別' })
+    const other = await manager.createThread({ title: 'other' })
     const { threadId, session } = await started()
     fullLists = 0
     threadChanges = []
@@ -2183,7 +2183,7 @@ describe('SessionManager - list differential delivery (item 75)', () => {
     expect(threadChanges.filter((id) => id === threadId).length).toBeGreaterThanOrEqual(3)
     expect(summaries.find((s) => s.thread.id === threadId)?.thread.unread).toBe(false)
 
-    manager.rename(threadId, '改名')
+    manager.rename(threadId, 'renamed')
     expect(fullLists).toBe(1)
     const created = await manager.createThread({})
     expect(fullLists).toBe(2)
@@ -2193,12 +2193,12 @@ describe('SessionManager - list differential delivery (item 75)', () => {
 
   it('listSummaries returns the cumulative values and preview from columns (does not recount sessions / thread_events)', async () => {
     const { threadId, session } = await started()
-    session.emit({ threadId, kind: 'assistant_text', payload: { text: '回答  です' } } as Parameters<FakeSession['emit']>[0])
+    session.emit({ threadId, kind: 'assistant_text', payload: { text: 'the  answer' } } as Parameters<FakeSession['emit']>[0])
     session.emit({ threadId, kind: 'result', payload: RESULT })
     session.emit({ threadId, kind: 'result', payload: RESULT })
     await settle()
     const summary = manager.listSummaries().find((s) => s.thread.id === threadId)
-    expect(summary?.preview).toBe('回答 です')
+    expect(summary?.preview).toBe('the answer')
     expect(summary?.runtime.turns).toBe(2)
     expect(summary?.runtime.costUsd).toBeCloseTo(RESULT.costUsd * 2, 10)
   })
@@ -2210,17 +2210,17 @@ describe('SessionManager - list differential delivery (item 75)', () => {
     await settle()
     threadChanges = []
     // As in the real thing, the last answer and the `result` go into the same 16 ms batch (the delivery of `result` comes before the save).
-    session.emit({ threadId, kind: 'assistant_text', payload: { text: '新しい 回答' } } as Parameters<FakeSession['emit']>[0])
+    session.emit({ threadId, kind: 'assistant_text', payload: { text: 'a new answer' } } as Parameters<FakeSession['emit']>[0])
     session.emit({ threadId, kind: 'result', payload: RESULT })
     await settle()
     const pushed = summaries.find((s) => s.thread.id === threadId)
-    expect(pushed?.preview).toBe('新しい 回答')
+    expect(pushed?.preview).toBe('a new answer')
     expect(pushed?.thread.unread).toBe(false)
     // The same right after a message is sent (the sent sentence becomes material for the third stage).
     threadChanges = []
-    await manager.send(threadId, { text: '次の 質問' })
+    await manager.send(threadId, { text: 'next question' })
     await settle()
-    expect(summaries.find((s) => s.thread.id === threadId)?.preview).toBe('次の 質問')
+    expect(summaries.find((s) => s.thread.id === threadId)?.preview).toBe('next question')
     expect(threadChanges).toContain(threadId)
   })
 })
@@ -2296,7 +2296,7 @@ describe('SessionManager - probe of an unknown version (item 81)', () => {
     adapter.unknownVersion = true
     adapter.probe.mockImplementationOnce(async () => {
       adapter.unknownVersion = false
-      throw new Error('予期しない失敗')
+      throw new Error('unexpected failure')
     })
     const thread = await manager.createThread({})
     await manager.send(thread.id, { text: 'x' })
@@ -2307,12 +2307,12 @@ describe('SessionManager - probe of an unknown version (item 81)', () => {
 describe('SessionManager - stdin write failure (item 82)', () => {
   it('even if session.send throws, the send is not a failure and shows up on the timeline as a stream error', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     const session = adapter.sessions[0]
     if (session === undefined) throw new Error('no session')
     finishTurn(thread.id)
     session.throwOnSend = true
-    await expect(manager.send(thread.id, { text: '二つ目' })).resolves.toEqual({ kind: 'sent' })
+    await expect(manager.send(thread.id, { text: 'second' })).resolves.toEqual({ kind: 'sent' })
     await settle()
     const errors = (await manager.timeline(thread.id)).events.filter((e) => e.kind === 'error')
     expect(errors).toHaveLength(1)
@@ -2365,7 +2365,7 @@ describe('SessionManager - validating IPC / gateway values (item 86)', () => {
 
   it('retention days are integers of 1 or more only. 0 or a negative does not wipe everything on the spot', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '残る発言' })
+    await manager.send(thread.id, { text: 'remaining message' })
     await settle()
     for (const days of [0, -3, 1.5, Number.NaN, null]) {
       expect(() => manager.setRetention(thread.id, 'days', days)).toThrow('aios-reason:invalid-value')
@@ -2383,13 +2383,13 @@ describe('SessionManager - validating IPC / gateway values (item 86)', () => {
   })
 
   it('the title at creation is cut at the same 120 characters as rename, and a provisional title if only whitespace', async () => {
-    const long = await manager.createThread({ title: `  ${'あ'.repeat(500)}  ` })
-    expect(long.title).toBe('あ'.repeat(120))
+    const long = await manager.createThread({ title: `  ${'a'.repeat(500)}  ` })
+    expect(long.title).toBe('a'.repeat(120))
     const blank = await manager.createThread({ title: '   ' })
     expect(blank.title).toBe('')
     // The provisional title is named by the first send.
-    await manager.send(blank.id, { text: '\n最初の行\n二行目' })
-    expect(summaries.find((s) => s.thread.id === blank.id)?.thread.title).toBe('最初の行')
+    await manager.send(blank.id, { text: '\nfirst line\nsecond line' })
+    expect(summaries.find((s) => s.thread.id === blank.id)?.thread.title).toBe('first line')
   })
 
   it('the gateway search source is only fs / conversation / transcript', async () => {
@@ -2446,13 +2446,13 @@ describe('SessionManager - per-column update and list order (item 83)', () => {
       approvalStrict: true
     })
 
-    await manager.send(a.id, { text: '送る' })
+    await manager.send(a.id, { text: 'send' })
     expect(order()).toEqual(['a', 'b'])
     // The title was set by hand, so it does not change when sent.
     expect(manager.listSummaries()[0]?.thread.title).toBe('a')
   })
 
-  it('TODO 994: switching strict mode off forgets 「この会話では Bash を聞かない」 (not touched when switching on)', async () => {
+  it('TODO 994: switching strict mode off forgets "do not ask about Bash in this conversation" (not touched when switching on)', async () => {
     const a = await manager.createThread({ title: 'a' })
     const broker = (manager as unknown as { broker: { forgetThread(threadId: string): void } }).broker
     const forget = vi.spyOn(broker, 'forgetThread')
@@ -2472,21 +2472,21 @@ describe('SessionManager - per-column update and list order (item 83)', () => {
     expect(manager.allowDir(a.id, 'file:///tmp/x')?.allowedDirUris).toEqual([...before, 'file:///tmp/x'])
   })
 
-  it('a title set by hand to 「新しいスレッド」 is not overwritten by the next send', async () => {
+  it('a title set by hand to the default title text of the ja locale is not overwritten by the next send', async () => {
     const thread = await manager.createThread({})
     manager.rename(thread.id, '新しいスレッド')
-    await manager.send(thread.id, { text: '上書きしないで' })
+    await manager.send(thread.id, { text: 'do not overwrite' })
     expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('新しいスレッド')
   })
 
   it('renaming with an empty title returns to the provisional title and names it again on the next send', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     finishTurn(thread.id)
     manager.rename(thread.id, '   ')
     expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('')
-    await manager.send(thread.id, { text: '二つ目' })
-    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('二つ目')
+    await manager.send(thread.id, { text: 'second' })
+    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('second')
   })
 
   it('TODO 608: the first message with attachments is named by the body line that skips the marker line. If the body is only attachments, the attachment name', async () => {
@@ -2499,8 +2499,8 @@ describe('SessionManager - per-column update and list order (item 83)', () => {
       bytes: 4
     }
     const withText = await manager.createThread({})
-    await manager.send(withText.id, { text: '見て', attachments: [image] })
-    expect(summaries.find((s) => s.thread.id === withText.id)?.thread.title).toBe('見て')
+    await manager.send(withText.id, { text: 'look', attachments: [image] })
+    expect(summaries.find((s) => s.thread.id === withText.id)?.thread.title).toBe('look')
 
     const attachmentOnly = await manager.createThread({})
     await manager.send(attachmentOnly.id, { text: '', attachments: [image] })
@@ -2510,19 +2510,19 @@ describe('SessionManager - per-column update and list order (item 83)', () => {
   it('code-review (608): even an image with parentheses in its name (image (1).png) is named skipping the marker', async () => {
     const image = {
       uri: 'aios-clipboard:00000000-0000-0000-0000-000000000609',
-      name: 'スクリーンショット (2).png',
+      name: 'Screenshot (2).png',
       kind: 'image' as const,
       mediaType: 'image/png',
       base64: Buffer.from('fake').toString('base64'),
       bytes: 4
     }
     const withText = await manager.createThread({})
-    await manager.send(withText.id, { text: '見て', attachments: [image] })
-    expect(summaries.find((s) => s.thread.id === withText.id)?.thread.title).toBe('見て')
+    await manager.send(withText.id, { text: 'look', attachments: [image] })
+    expect(summaries.find((s) => s.thread.id === withText.id)?.thread.title).toBe('look')
 
     const attachmentOnly = await manager.createThread({})
     await manager.send(attachmentOnly.id, { text: '', attachments: [image] })
-    expect(summaries.find((s) => s.thread.id === attachmentOnly.id)?.thread.title).toBe('スクリーンショット (2).png')
+    expect(summaries.find((s) => s.thread.id === attachmentOnly.id)?.thread.title).toBe('Screenshot (2).png')
   })
 })
 
@@ -2576,7 +2576,7 @@ describe('SessionManager - command list and timeline pages (items 68 / 88)', () 
     expect(light).toEqual(options.backends)
   })
 
-  it('「さらに読む」 returns one page with seq < before from the newer side in oldest-first order, and counts the rest', async () => {
+  it('"load more" returns one page with seq < before from the newer side in oldest-first order, and counts the rest', async () => {
     const thread = await manager.createThread({})
     await manager.send(thread.id, { text: 'hi' })
     const session = adapter.sessions.at(-1)
@@ -2638,7 +2638,7 @@ describe('SessionManager - command list and timeline pages (items 68 / 88)', () 
     expect(manager.threadWorkingCwd('no-such-thread')).toBeNull()
   })
 
-  it('the count for 「さらに読む」 is rounded to one page, and a removed thread returns empty', async () => {
+  it('the count for "load more" is rounded to one page, and a removed thread returns empty', async () => {
     const thread = await manager.createThread({})
     await manager.send(thread.id, { text: 'a' })
     await manager.send(thread.id, { text: 'b' })
@@ -2661,12 +2661,12 @@ describe('SessionManager - the provisional title is a language-independent marke
     expect(thread.title).toBe('')
     expect(row(thread.id)).toEqual({ title: '', title_auto: 1 })
     // An empty rename also goes back to the same mark.
-    manager.rename(thread.id, '名前')
+    manager.rename(thread.id, 'name')
     manager.rename(thread.id, '  ')
     expect(row(thread.id)).toEqual({ title: '', title_auto: 1 })
   })
 
-  it('a 「新しいスレッド」 (title_auto = 1) left in an older DB is read out as an empty string', async () => {
+  it('a Japanese default title (title_auto = 1) left in an older DB is read out as an empty string', async () => {
     const thread = await manager.createThread({})
     db.prepare(`UPDATE threads SET title = '新しいスレッド' WHERE id = ?`).run(thread.id)
     const listed = manager.listSummaries().find((s) => s.thread.id === thread.id)?.thread
@@ -2676,12 +2676,12 @@ describe('SessionManager - the provisional title is a language-independent marke
     expect(store.threadTitle(thread.id)).toBe('')
     expect(store.getThread(thread.id)?.title).toBe('')
     // It is still the provisional title, so it is named by the next send (the decision is made by a column; the string is not looked at).
-    await manager.send(thread.id, { text: '名付ける' })
-    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('名付ける')
-    expect(row(thread.id)).toEqual({ title: '名付ける', title_auto: 0 })
+    await manager.send(thread.id, { text: 'name it' })
+    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('name it')
+    expect(row(thread.id)).toEqual({ title: 'name it', title_auto: 0 })
   })
 
-  it('a title set by hand to 「新しいスレッド」 (title_auto = 0) is not folded into the provisional title marker', async () => {
+  it('a title set by hand to the default title text of the ja locale (title_auto = 0) is not folded into the provisional title marker', async () => {
     const thread = await manager.createThread({})
     manager.rename(thread.id, '新しいスレッド')
     expect(row(thread.id)).toEqual({ title: '新しいスレッド', title_auto: 0 })
@@ -2699,7 +2699,7 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
     payload: {
       taskId,
       toolUseId: `tu-${taskId}`,
-      description: `子 ${taskId}`,
+      description: `child ${taskId}`,
       subagentType: isSubagent ? 'general-purpose' : null,
       isSubagent,
       isBackgroundShell: false
@@ -2721,7 +2721,7 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
   /** A thread sent once (no `result` has arrived yet). */
   async function sentThread(): Promise<{ threadId: string; session: FakeSession }> {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '子を 2 本走らせて' })
+    await manager.send(thread.id, { text: 'run 2 children' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     return { threadId: thread.id, session }
@@ -2787,15 +2787,15 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
     first.session.emit({ threadId: first.threadId, kind: 'result', payload: RESULT })
 
     const other = await manager.createThread({})
-    await expect(manager.send(other.id, { text: '別のスレッド' })).rejects.toThrow(
+    await expect(manager.send(other.id, { text: 'another thread' })).rejects.toThrow(
       'aios-reason:concurrency-limit'
     )
     expect(first.session.alive).toBe(true)
 
     first.session.emit({ ...finished('a'), threadId: first.threadId })
-    await manager.send(other.id, { text: '別のスレッド' })
+    await manager.send(other.id, { text: 'another thread' })
     expect(first.session.alive).toBe(false)
-    expect(adapter.sessions.at(-1)?.sent.map((i) => i.text)).toEqual(['別のスレッド'])
+    expect(adapter.sessions.at(-1)?.sent.map((i) => i.text)).toEqual(['another thread'])
   })
 
   it('TODO 840: with a limit of 1, sending to 2 threads almost simultaneously counts the one starting, and the second gets concurrency-limit (does not exceed the limit)', async () => {
@@ -2942,7 +2942,7 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
     session.emit({ ...started('a'), threadId })
     expect(runtimeOf(threadId).subtasks[0]).toMatchObject({
       taskId: 'a',
-      description: '子 a',
+      description: 'child a',
       status: 'running',
       usage: null,
       lastToolName: null
@@ -2990,7 +2990,7 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
       })
   }
 
-  it('the real thing (spike 19): a turn the parent started by itself after the children ended is 「応答中」, and no eviction happens meanwhile', async () => {
+  it('the real thing (spike 19): a turn the parent started by itself after the children ended is "responding", and no eviction happens meanwhile', async () => {
     manager.setSettings({ idleTimeoutMs: 60_000 })
     const { threadId, session } = await sentThread()
     const states: string[] = []
@@ -3026,13 +3026,13 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
     session.emit({ ...finished('a'), threadId })
     expect(runtimeOf(threadId).state).toBe('idle')
     // Not decided by the child's end alone (if no turn starts, it could not return). It is learned from the content rows.
-    session.emit({ threadId, kind: 'assistant_delta', payload: { text: '子が' } })
+    session.emit({ threadId, kind: 'assistant_delta', payload: { text: 'child says' } })
     expect(runtimeOf(threadId).state).toBe('running')
-    const outcome = await manager.send(threadId, { text: '割り込まずに待つ' })
+    const outcome = await manager.send(threadId, { text: 'wait without interrupting' })
     expect(outcome.kind).toBe('queued')
     expect(session.sent).toHaveLength(1)
     session.emit({ threadId, kind: 'result', payload: RESULT })
-    await vi.waitFor(() => expect(session.sent.map((i) => i.text)).toEqual(['子を 2 本走らせて', '割り込まずに待つ']))
+    await vi.waitFor(() => expect(session.sent.map((i) => i.text)).toEqual(['run 2 children', 'wait without interrupting']))
   })
 
   it("a sub-agent's message (a subagent row) is not regarded as the start of the parent's turn", async () => {
@@ -3047,13 +3047,13 @@ describe('SessionManager - background sub-agents and eviction (item 93)', () => 
       payload: { text: '17' }
     })
     expect(runtimeOf(threadId).state).toBe('idle')
-    const outcome = await manager.send(threadId, { text: '次' })
+    const outcome = await manager.send(threadId, { text: 'next' })
     expect(outcome.kind).toBe('sent')
   })
 
   it("looks up which child's tool call an approval request belongs to from the child's tool_use row, and attaches it (the real id)", async () => {
     const thread = await manager.createThread({ approvalStrict: true })
-    await manager.send(thread.id, { text: '子を 2 本走らせて' })
+    await manager.send(thread.id, { text: 'run 2 children' })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const events = fixtureEvents(session, thread.id)
@@ -3447,7 +3447,7 @@ describe('SessionManager - ViewerPane and the conversation (item 97)', () => {
   it('a selection attached to a send is embedded in the prompt and is not used for the title', async () => {
     const thread = await manager.createThread({ cwdUri: `file://${dir}` })
     await manager.send(thread.id, {
-      text: 'これは何?',
+      text: 'What is this?',
       selection: {
         uri: `file://${join(dir, 'a.ts')}`,
         text: 'const a = 1',
@@ -3457,8 +3457,8 @@ describe('SessionManager - ViewerPane and the conversation (item 97)', () => {
       }
     })
     const sent = adapter.sessions.at(-1)?.sent.at(-1)?.text
-    expect(sent).toBe('Selected in a.ts (line 1):\n```\nconst a = 1\n```\nこれは何?')
-    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('これは何?')
+    expect(sent).toBe('Selected in a.ts (line 1):\n```\nconst a = 1\n```\nWhat is this?')
+    expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('What is this?')
   })
 
   it('a selection that hits an exclusion is refused without sending. A whitespace-only selection is removed and sent. In a reservation it counts as an attachment', async () => {
@@ -3677,7 +3677,7 @@ describe('SessionManager - conversation boundaries and the work list (items 117 
     expect(spawns).toEqual(['new', 'backend-2'])
   })
 
-  it('reset and compaction return context usage to 「分からない」, and it shows again at the next response', async () => {
+  it('reset and compaction return context usage to "unknown", and it shows again at the next response', async () => {
     const { threadId, session } = await begin()
     session.emit(usage(threadId, 500))
     expect(runtimeOf(threadId).contextUsage?.cacheReadTokens).toBe(500)
@@ -3883,8 +3883,8 @@ describe('SessionManager - rewind to here (item 113)', () => {
     expect(runtimeOf(thread.id).state).toBe('running')
   })
 
-  it("TODO 992 part 1: handing off from a branch 「軽くして」 also includes rows before the branch (the original thread's rows). Rows after the branch point are not included", async () => {
-    const thread = await manager.createThread({ title: '相談' })
+  it("TODO 992 part 1: handing off from a branch (make it lighter) also includes rows before the branch (the original thread's rows). Rows after the branch point are not included", async () => {
+    const thread = await manager.createThread({ title: 'consult' })
     await turn(thread.id, 'first', 1)
     const second = await turn(thread.id, 'second', 2)
     const fork = await manager.rewind(thread.id, second.userId, { files: false })
@@ -3904,7 +3904,7 @@ describe('SessionManager - rewind to here (item 113)', () => {
   })
 
   it("TODO 992 part 1: handing off from a branch rewound before the first message (one that does not inherit the original conversation) does not add the original thread's rows", async () => {
-    const thread = await manager.createThread({ title: '相談' })
+    const thread = await manager.createThread({ title: 'consult' })
     const first = await turn(thread.id, 'first', 1)
     const empty = await manager.rewind(thread.id, first.userId, { files: false })
     await turn(empty.id, 'solo', 5)
@@ -3916,7 +3916,7 @@ describe('SessionManager - rewind to here (item 113)', () => {
   })
 
   it('review X (TODO 992 part 1): the ancestor is read only up to the branch point, and the record does not come off even if the ancestor advances past the branch point', async () => {
-    const a = await manager.createThread({ title: '相談' })
+    const a = await manager.createThread({ title: 'consult' })
     await turn(a.id, 'first', 1)
     const second = await turn(a.id, 'second', 2)
     const aSession = adapter.sessions.at(-1)!
@@ -3956,7 +3956,7 @@ describe('SessionManager - rewind to here (item 113)', () => {
   })
 
   it('conversation only: creates a new thread branched from the conversation up to the previous response, leaving the original intact', async () => {
-    const thread = await manager.createThread({ title: '相談' })
+    const thread = await manager.createThread({ title: 'consult' })
     await turn(thread.id, 'first', 1)
     const second = await turn(thread.id, 'second', 2)
     const before = (await manager.timeline(thread.id)).events.length
@@ -3964,7 +3964,7 @@ describe('SessionManager - rewind to here (item 113)', () => {
     const fork = await manager.rewind(thread.id, second.userId, { files: false })
     expect(fork.id).not.toBe(thread.id)
     expect(fork.forkedFrom).toEqual({ threadId: thread.id, eventId: second.userId, files: false })
-    expect(fork.title).toBe('相談')
+    expect(fork.title).toBe('consult')
     expect(fork.cwdUri).toBe(thread.cwdUri)
     expect(fork.backend).toBe(thread.backend)
     // Past entries are not copied. The original thread also does not change.
@@ -4075,7 +4075,7 @@ describe('SessionManager - continue in a new conversation after lightening (TODO
   }
 
   it("creates a new thread and attaches the original messages and answers' text to the head of only the first send (not recorded). The original stays intact", async () => {
-    const thread = await manager.createThread({ title: '大きな相談' })
+    const thread = await manager.createThread({ title: 'big consult' })
     await turn(thread.id, 'first question', 'first answer', 40_000)
     await turn(thread.id, 'second question', 'second answer')
     const before = (await manager.timeline(thread.id)).events.length
@@ -4086,7 +4086,7 @@ describe('SessionManager - continue in a new conversation after lightening (TODO
 
     const created = await manager.handoff(thread.id)
     expect(created.id).not.toBe(thread.id)
-    expect(created.title).toBe('大きな相談')
+    expect(created.title).toBe('big consult')
     expect(created.forkedFrom?.handoff).toBe(true)
     expect(created.forkedFrom?.threadId).toBe(thread.id)
     expect(created.forkedFrom?.files).toBe(false)
@@ -4322,7 +4322,7 @@ describe('SessionManager - model choice across backends (TODO 1018)', () => {
   })
 
   it('a thread with a conversation branches into a new thread with a changed backend, and attaches the transcript to the first send. The original stays intact', async () => {
-    const thread = await manager.createThread({ title: '相談', modelId: 'model-a' })
+    const thread = await manager.createThread({ title: 'consult', modelId: 'model-a' })
     await turn(thread.id, 'first question', 'first answer')
     const created = await manager.switchBackend(thread.id, 'other', 'o-1')
     expect(created.id).not.toBe(thread.id)
@@ -4385,7 +4385,7 @@ describe('SessionManager - model choice across backends (TODO 1018)', () => {
   })
 
   it('review: a branch to another backend does not reassemble the handoff text at creation or at the first send', async () => {
-    const thread = await manager.createThread({ title: '相談', modelId: 'model-a' })
+    const thread = await manager.createThread({ title: 'consult', modelId: 'model-a' })
     await turn(thread.id, 'first question', 'first answer')
     const reads = vi.spyOn(ThreadStore.prototype, 'readTimelinePage')
     try {
@@ -4496,10 +4496,10 @@ describe('SessionManager - images pasted from the clipboard (item 319, wave 17 b
 
   it('a send becomes an image block, with only the name in the text. The content is not saved (constraint 9 / 10)', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '見て', attachments: [pasted] })
+    await manager.send(thread.id, { text: 'look', attachments: [pasted] })
     const session = adapter.sessions.at(-1)!
     expect(session.sent[0]?.images).toEqual([{ mediaType: 'image/png', base64: BASE64 }])
-    expect(session.sent[0]?.text).toBe('(添付: Pasted image 1.png)\n見て')
+    expect(session.sent[0]?.text).toBe('(添付: Pasted image 1.png)\nlook')
     finishTurn(thread.id)
     await settle()
     const events = (await manager.timeline(thread.id)).events
@@ -4513,7 +4513,7 @@ describe('SessionManager - images pasted from the clipboard (item 319, wave 17 b
     const thumbnail = `data:image/webp;base64,${Buffer.concat([Buffer.from('RIFF'), Buffer.from([4, 0, 0, 0]), Buffer.from('WEBPVP8 ')]).toString('base64')}`
     const thread = await manager.createThread({})
     await manager.send(thread.id, {
-      text: '見て',
+      text: 'look',
       attachments: [
         { ...pasted, thumbnail },
         { ...pasted, uri: 'file:///Users/tester/work/shot.png', name: 'shot.png', thumbnail },
@@ -4537,8 +4537,8 @@ describe('SessionManager - images pasted from the clipboard (item 319, wave 17 b
 
   it('even when queued as a reservation, ThreadRuntime holds only the count (no base64). Taking it out returns it with the content', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
-    const queued = await manager.send(thread.id, { text: '二つ目', attachments: [pasted] })
+    await manager.send(thread.id, { text: 'first' })
+    const queued = await manager.send(thread.id, { text: 'second', attachments: [pasted] })
     if (queued.kind !== 'queued') throw new Error('not queued')
     expect(runtimeOf(thread.id).reservations.map((r) => r.attachments)).toEqual([1])
     expect(JSON.stringify(summaries)).not.toContain(BASE64)
@@ -4557,8 +4557,8 @@ describe('SessionManager - images pasted from the clipboard (item 319, wave 17 b
 describe('SessionManager - scheduled-run thread (TODO 323, wave 18 bundle A)', () => {
   const request = {
     jobId: 'job-1',
-    name: '朝の確認',
-    prompt: 'メールを見て',
+    name: 'morning check',
+    prompt: 'check mail',
     cwd: '/Users/tester/work',
     modelId: 'model-b',
     thinking: 'high' as const,
@@ -4568,7 +4568,7 @@ describe('SessionManager - scheduled-run thread (TODO 323, wave 18 bundle A)', (
   it('wakes a new thread and sends: the title is the job name, the clock marker, and the model / thinking as specified', async () => {
     const threadId = await manager.runScheduledJob(request)
     const thread = summaries.find((s) => s.thread.id === threadId)?.thread
-    expect(thread?.title).toBe('朝の確認')
+    expect(thread?.title).toBe('morning check')
     expect(thread?.scheduledJobId).toBe('job-1')
     expect(thread?.cwdUri).toBe('file:///Users/tester/work')
     expect(thread?.modelId).toBe('model-b')
@@ -4633,18 +4633,18 @@ describe('SessionManager - scheduled-run thread (TODO 323, wave 18 bundle A)', (
   it('the end of the first turn is notified with the head of the response attached (redacted). From the second on, the usual notification', async () => {
     const threadId = await manager.runScheduledJob(request)
     const session = adapter.sessions.at(-1)!
-    session.emit({ threadId, kind: 'assistant_text', payload: { text: '要返信は 2 件。\n\n鍵 sk-ant-api03-' + 'a'.repeat(40) } })
+    session.emit({ threadId, kind: 'assistant_text', payload: { text: 'Replies needed: 2.\n\nkey sk-ant-api03-' + 'a'.repeat(40) } })
     session.emit({ threadId, kind: 'result', payload: RESULT })
     expect(notifyCalls).toHaveLength(1)
     expect(notifyCalls[0]?.kind).toBe('scheduledDone')
-    expect(notifyCalls[0]?.excerpt).toMatch(/^要返信は 2 件。 鍵 /)
+    expect(notifyCalls[0]?.excerpt).toMatch(/^Replies needed: 2\. key /)
     expect(notifyCalls[0]?.excerpt).not.toContain('a'.repeat(40))
-    await manager.send(threadId, { text: '続けて' })
+    await manager.send(threadId, { text: 'continue' })
     finishTurn(threadId)
     expect(notifyCalls.at(-1)?.kind).toBe('turnEnded')
   })
 
-  it('if the first turn ends up awaiting approval, a 「止まった」 notification', async () => {
+  it('if the first turn ends up awaiting approval, a "stopped" notification', async () => {
     const threadId = await manager.runScheduledJob({ ...request, approvalStrict: true })
     const session = adapter.sessions.at(-1)!
     void manager.handleGatewayRequest({
@@ -4754,7 +4754,7 @@ describe('attachments: an image in an excluded temp folder is attached by conten
   })
 
   it('a PNG becomes kind: image (with base64) and does not ask for permission for the reference scope. The name is the file name', async () => {
-    const path = join(shotDir, 'スクリーンショット 2026-10-05 9.40.11.png')
+    const path = join(shotDir, 'Screenshot 2026-10-05 9.40.11.png')
     writeFileSync(path, PNG)
     const thread = await manager.createThread({})
     const uri = `file://${encodeURI(path)}`
@@ -4763,7 +4763,7 @@ describe('attachments: an image in an excluded temp folder is attached by conten
       ok: true,
       attachment: {
         uri,
-        name: 'スクリーンショット 2026-10-05 9.40.11.png',
+        name: 'Screenshot 2026-10-05 9.40.11.png',
         kind: 'image',
         mediaType: 'image/png',
         base64: PNG.toString('base64'),
@@ -4933,8 +4933,8 @@ describe('SessionManager - loginTarget cwd (review of TODO 960)', () => {
 describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
   const request = {
     jobId: 'job-sandbox',
-    name: '夜の整理',
-    prompt: '片付けて',
+    name: 'evening tidy',
+    prompt: 'tidy up',
     cwd: '/Users/tester/work',
     modelId: null,
     thinking: null,
@@ -5019,12 +5019,12 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
 
   it('switching with the ellipsis wakes the running process again at the next send (it is a startup flag so it cannot be aligned while running)', async () => {
     const thread = await manager.createThread({})
-    await manager.send(thread.id, { text: '一つ目' })
+    await manager.send(thread.id, { text: 'first' })
     finishTurn(thread.id)
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
     manager.setOsSandbox(thread.id, true)
     expect(threadOf(thread.id)?.osSandbox).toBe(true)
-    await manager.send(thread.id, { text: '二つ目' })
+    await manager.send(thread.id, { text: 'second' })
     await vi.waitFor(() => expect(adapter.spawn).toHaveBeenCalledTimes(2))
     expect(lastSpawn().osSandbox).toBeDefined()
     expect(adapter.sessions[0]?.alive).toBe(false)
@@ -5047,7 +5047,7 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
   })
 
-  it('a process woken with the sandbox enabled refuses a request to 「sandbox の外で走らせる」 without asking, even with the default allow-all', async () => {
+  it('a process woken with the sandbox enabled refuses a request to "run outside the sandbox" without asking, even with the default allow-all', async () => {
     ;(adapter as unknown as { unsandboxedRequest: (tool: string, input: unknown) => boolean }).unsandboxedRequest = (tool, input) =>
       tool === 'Bash' && (input as Record<string, unknown>)['dangerouslyDisableSandbox'] === true
     const threadId = await manager.runScheduledJob(request)
@@ -5107,11 +5107,11 @@ describe('SessionManager - fixes from the OS sandbox review (TODO 1106, wave 68 
       adapter.sessions.push(session)
       return session
     }
-    const first = manager.send(thread.id, { text: '一つ目' })
+    const first = manager.send(thread.id, { text: 'first' })
     first.catch(() => undefined)
     await vi.waitFor(() => expect(adapter.spawn).toHaveBeenCalledTimes(1))
     manager.setOsSandbox(thread.id, true)
-    const second = manager.send(thread.id, { text: '二つ目' })
+    const second = manager.send(thread.id, { text: 'second' })
     second.catch(() => undefined)
     release()
     await first
@@ -5127,8 +5127,8 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
   const request = {
     pluginId: 'aios.fake',
     triggerId: 'new-mail',
-    triggerName: '新着メール',
-    title: '見積もりの件',
+    triggerName: 'new mail',
+    title: 'about the quote',
     url: 'https://mail.example.com/t/1',
     cwd: '/Users/tester/work',
     prompt: '[aios trigger] read-only',
@@ -5152,7 +5152,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
   it('wakes a new conversation: origin marker, OS sandbox, read-only startup, and the specified model / thinking', async () => {
     const threadId = await manager.runTriggered(request)
     const thread = summaries.find((s) => s.thread.id === threadId)?.thread
-    expect(thread?.title).toBe('見積もりの件')
+    expect(thread?.title).toBe('about the quote')
     expect(thread?.triggerOrigin).toEqual({ pluginId: 'aios.fake', triggerId: 'new-mail', url: 'https://mail.example.com/t/1' })
     expect(thread?.osSandbox).toBe(true)
     expect(thread?.modelId).toBe('model-b')
@@ -5210,7 +5210,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     expect(manager.isUnattendedTurn(threadId)).toBe(false)
     expect(String((await call('someFutureTool')).error)).toContain('read-only')
     // If a person speaks (in the next session woken because the flag differs), the same kind proceeds to the normal processing.
-    await manager.send(threadId, { text: '続けて' }, 'human')
+    await manager.send(threadId, { text: 'continue' }, 'human')
     const next = adapter.sessions.at(-1)!
     expect(next).not.toBe(session)
     const after = (await manager
@@ -5224,16 +5224,16 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     focusedViews = new Set()
     const threadId = await manager.runTriggered(request)
     const first = adapter.sessions.at(-1)!
-    first.emit({ threadId, kind: 'assistant_text', payload: { text: '要点: 見積もりの返事が要る', messageId: 'm1' } } as never)
+    first.emit({ threadId, kind: 'assistant_text', payload: { text: 'key point: a reply to the quote is needed', messageId: 'm1' } } as never)
     finishTurn(threadId)
     await settle()
     expect(manager.isUnattendedTurn(threadId)).toBe(false)
     expect(triggerSettled).toEqual([threadId])
     const done = notifyCalls.find((call) => call.kind === 'triggerDone')
-    expect(done?.threadTitle).toBe('新着メール|見積もりの件')
-    expect(done?.excerpt).toContain('要点')
+    expect(done?.threadTitle).toBe('new mail|about the quote')
+    expect(done?.excerpt).toContain('key point')
     // A person's continuation: woken again because the flag differs (no read-only).
-    await manager.send(threadId, { text: '返信案を短くして' }, 'human')
+    await manager.send(threadId, { text: 'shorten the reply draft' }, 'human')
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
     expect(adapter.spawn.mock.calls[1]?.[0].readOnly).toBeUndefined()
     const second = adapter.sessions.at(-1)!
@@ -5271,7 +5271,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     const threadId = await manager.runTriggered(request)
     finishTurn(threadId)
     await settle()
-    await manager.send(threadId, { text: '続けてください' })
+    await manager.send(threadId, { text: 'please continue' })
     expect(adapter.spawn).toHaveBeenCalledTimes(1)
     const session = adapter.sessions.at(-1)!
     expect((await approve(session.sessionId, 'Bash', { command: 'curl https://x.example' })).allowed).toBe(false)
@@ -5279,7 +5279,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     finishTurn(threadId)
     crash(session)
     await settle()
-    await manager.send(threadId, { text: '続けてください' }, 'auto')
+    await manager.send(threadId, { text: 'please continue' }, 'auto')
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
     expect(adapter.spawn.mock.calls[1]?.[0].readOnly).toBe(true)
   })
@@ -5288,7 +5288,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     withReadOnlyTools()
     const threadId = await manager.runTriggered(request)
     const first = adapter.sessions.at(-1)!
-    const outcome = await manager.send(threadId, { text: '返信案も' }, 'human')
+    const outcome = await manager.send(threadId, { text: 'reply draft too' }, 'human')
     expect(outcome.kind).toBe('queued')
     // An unattended turn that is running stays read-only (the mark is set, but it is refused by the turn's mark).
     expect((await approve(first.sessionId, 'Write', { file_path: '/Users/tester/work/a.txt', content: 'x' })).allowed).toBe(false)
@@ -5298,7 +5298,7 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     expect(adapter.spawn).toHaveBeenCalledTimes(2)
     expect(adapter.spawn.mock.calls[1]?.[0].readOnly).toBeUndefined()
     const second = adapter.sessions.at(-1)!
-    expect(second.sent[0]?.text).toBe('返信案も')
+    expect(second.sent[0]?.text).toBe('reply draft too')
     crash(second)
     await settle()
     await manager.resendLast(threadId)
@@ -5427,12 +5427,12 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
       expect(await passes(sessionId, 'aios.fake', 'readThing')).toEqual({ approve: true, run: true })
       const others = loadedTools.filter((entry) => !(entry.pluginId === 'aios.fake' && entry.tool.name === 'readThing'))
       for (const [label, replacement] of [
-        ['更新で sideEffect が付いた', [loaded('aios.fake', tool('readThing', true), false)]],
-        ['更新で宣言 (説明) が変わった', [loaded('aios.fake', tool('readThing', false, 'now sends mail'), false)]],
-        ['同じ id の別の拡張機能に入れ替わった (名前の違うもの)', [loaded('aios.fake', tool('readThing'), false, 'Someone else')]],
+        ['sideEffect was added by an update', [loaded('aios.fake', tool('readThing', true), false)]],
+        ['the declaration (description) changed by an update', [loaded('aios.fake', tool('readThing', false, 'now sends mail'), false)]],
+        ['replaced by a different extension with the same id (different name)', [loaded('aios.fake', tool('readThing'), false, 'Someone else')]],
         // Security review: even if the id, the name and the tool declaration are all claimed as the same, it does not pass if the contents (identity) differ.
-        ['同じ id・同じ名前・同じ宣言を名乗る別物 (中身が違う)', [loaded('aios.fake', tool('readThing'), false, 'aios.fake', 'sha256:other-content')]],
-        ['指紋の無い道具 (読み込み元が指紋を付けなかった)', [{ pluginId: 'aios.fake', pluginName: 'aios.fake', tool: tool('readThing'), bundled: false }]]
+        ['something else claiming the same id, name and declaration (different contents)', [loaded('aios.fake', tool('readThing'), false, 'aios.fake', 'sha256:other-content')]],
+        ['a tool with no fingerprint (the loader attached none)', [{ pluginId: 'aios.fake', pluginName: 'aios.fake', tool: tool('readThing'), bundled: false }]]
       ] as const) {
         loadedTools = [...others, ...replacement]
         expect(await passes(sessionId, 'aios.fake', 'readThing'), label).toEqual({ approve: false, run: false })
@@ -5471,12 +5471,12 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
       // Sends whose origin is omitted, such as reservations and resumes, are the same (still read-only).
       finishTurn(threadId)
       await settle()
-      await manager.send(threadId, { text: '続けて' })
+      await manager.send(threadId, { text: 'continue' })
       await expectGate(adapter.sessions.at(-1)!.sessionId)
       // After a person speaks themselves, it is an ordinary conversation (the unattended gate does not apply).
       finishTurn(threadId)
       await settle()
-      await manager.send(threadId, { text: '続けて' }, 'human')
+      await manager.send(threadId, { text: 'continue' }, 'human')
       expect((await passes(adapter.sessions.at(-1)!.sessionId, 'aios.fake', 'otherRead')).run).toBe(true)
     })
   })

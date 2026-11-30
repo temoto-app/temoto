@@ -125,14 +125,14 @@ describe('time notation (pure functions)', () => {
 
   it('input validation: name, prompt, and shape', () => {
     const ok = {
-      name: ' 朝の確認 ',
+      name: ' morning check ',
       enabled: true,
       spec: { kind: 'daily', time: ' 8:00 ' },
-      action: { kind: 'prompt', prompt: 'メールを見て', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
+      action: { kind: 'prompt', prompt: 'check mail', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
     }
     const result = validateScheduledJobInput(ok, mon(0))
     expect(typeof result).toBe('object')
-    expect((result as ScheduledJobInput).name).toBe('朝の確認')
+    expect((result as ScheduledJobInput).name).toBe('morning check')
     expect((result as ScheduledJobInput).spec).toEqual({ kind: 'daily', time: '8:00' })
     expect(validateScheduledJobInput({ ...ok, name: '  ' }, mon(0))).toBe('schedule-name-empty')
     expect(validateScheduledJobInput({ ...ok, action: { ...ok.action, prompt: ' ' } }, mon(0))).toBe('schedule-prompt-empty')
@@ -142,7 +142,7 @@ describe('time notation (pure functions)', () => {
     expect(validateScheduledJobInput(null, mon(0))).toBe('invalid-value')
   })
 
-  it('TODO 629: 「1 回だけ」 returns only one time after the baseline; an unreadable date-time is null', () => {
+  it('TODO 629: "Once" returns only one time after the baseline; an unreadable date-time is null', () => {
     const spec = { kind: 'once', at: '2026-10-05T09:30' } as const
     expect(nextScheduleTime(spec, mon(8))).toBe(new Date(2026, 9, 5, 9, 30).getTime())
     // If the base is already past that time, there is no next run (only once).
@@ -156,7 +156,7 @@ describe('time notation (pure functions)', () => {
     expect(runsPerDay(spec, new Date(2026, 9, 5, 10).getTime())).toBe(0)
   })
 
-  it('code-review (629): a past date-time of an enabled 「1 回だけ」 is refused by input validation; a disabled row is not checked', () => {
+  it('code-review (629): a past date-time of an enabled "Once" is refused by input validation; a disabled row is not checked', () => {
     const past = { kind: 'once', at: '2026-10-05T06:00' } as const
     const future = { kind: 'once', at: '2026-10-05T09:00' } as const
     expect(checkOnceNotPast(past, true, mon(7))).toBe('schedule-once-past')
@@ -192,7 +192,7 @@ describe('decideJob (pure function)', () => {
     expect(decideJob({ job, now: mon(7, 30), running: true, room: true })).toBe('not-due')
   })
 
-  it('TODO 629: a 「1 回だけ」 more than 24 hours past is skip-too-late (other kinds catch up)', () => {
+  it('TODO 629: a "Once" more than 24 hours past is skip-too-late (other kinds catch up)', () => {
     const onceJob = { enabled: true, spec: { kind: 'once', at: '2026-10-05T08:00' } as const, anchorAt: mon(0) }
     expect(decideJob({ job: onceJob, now: mon(8) + ONCE_CATCH_UP_LIMIT_MS, running: false, room: true })).toBe('run')
     expect(
@@ -514,7 +514,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     db = new Database(':memory:')
   })
 
-  it('TODO 629: a 「1 回だけ」 becomes disabled once it runs (not deleted; the last run in the list stays)', async () => {
+  it('TODO 629: a "Once" becomes disabled once it runs (not deleted; the last run in the list stays)', async () => {
     const scheduler = make()
     const job = store.create(input({ spec: { kind: 'once', at: '2026-10-05T08:00' } }), clock)
     clock = mon(7, 59)
@@ -532,7 +532,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(runs).toHaveLength(1)
   })
 
-  it('wave 34 proxy check (655): even trying to run a used-up 「1 回だけ」 a second time with run now is refused', async () => {
+  it('wave 34 proxy check (655): even trying to run a used-up "Once" a second time with run now is refused', async () => {
     const scheduler = make()
     const job = store.create(input({ spec: { kind: 'once', at: '2026-10-05T08:00' } }), clock)
     clock = mon(8, 0) + 10_000
@@ -545,7 +545,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(runs).toHaveLength(1)
   })
 
-  it('TODO 629: a 「1 回だけ」 more than 24 hours past is not run; it is skipped, notified, and disabled', async () => {
+  it('TODO 629: a "Once" more than 24 hours past is not run; it is skipped, notified, and disabled', async () => {
     const scheduler = make()
     const job = store.create(input({ spec: { kind: 'once', at: '2026-10-05T08:00' } }), clock)
     // Stopped for 2 days.
@@ -559,7 +559,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(after.lastSkipAt).toBe(mon(8))
   })
 
-  it('TODO 725: disables when the count limit is reached (the last run and history in the list stay); 「飛ばした」 runs are not counted', async () => {
+  it('TODO 725: disables when the count limit is reached (the last run and history in the list stay); "skipped" runs are not counted', async () => {
     const scheduler = make()
     const job = store.create(input({ spec: { kind: 'interval', minutes: 15 }, maxRuns: 2 }), clock)
     expect(store.get(job.id)?.maxRuns).toBe(2)
@@ -620,7 +620,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(store.get(job.id)?.runCount).toBe(1)
   })
 
-  it('code-review (725): a row that used up its count limit refuses run now (so 「完了 (N/N)」 does not run)', async () => {
+  it('code-review (725): a row that used up its count limit refuses run now (so "Completed (N/N)" does not run)', async () => {
     const scheduler = make()
     const job = store.create(input({ spec: { kind: 'interval', minutes: 15 }, maxRuns: 1 }), clock)
     scheduler.runNow(job.id)
@@ -690,7 +690,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(infoSpy).not.toHaveBeenCalledWith('schedule.completed', expect.anything())
   })
 
-  it('TODO 725: the count limit is not applied to 「1 回だけ」 (always null)', () => {
+  it('TODO 725: the count limit is not applied to "Once" (always null)', () => {
     const past = validateScheduledJobInput(
       {
         name: 'once',
@@ -724,7 +724,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
   it('TODO 628: a resume reservation is sent to an existing thread, does not appear in the list, and becomes disabled once it runs', async () => {
     const scheduler = make()
     const at = mon(9)
-    const reservation = scheduler.reserveResume('thread-existing', '続けて', at)
+    const reservation = scheduler.reserveResume('thread-existing', 'continue', at)
     expect(reservation.threadId).toBe('thread-existing')
     expect(reservation.at).toBe(at)
     // It does not appear in the list (overview().jobs) — it appears in resumeReservations.
@@ -733,7 +733,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     clock = at + 10_000
     scheduler.tick()
     await settle()
-    expect(resumes).toEqual([{ threadId: 'thread-existing', prompt: '続けて' }])
+    expect(resumes).toEqual([{ threadId: 'thread-existing', prompt: 'continue' }])
     // After it runs, it becomes disabled and is also removed from resumeReservations (no new thread was woken).
     expect(scheduler.overview().resumeReservations).toEqual([])
     expect(runs).toHaveLength(0)
@@ -741,40 +741,40 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
 
   it('code-review (628): a resume reservation with a past time is moved to now + 5 minutes and runs at that time', async () => {
     const scheduler = make()
-    const reservation = scheduler.reserveResume('thread-late', '続けて', clock - HOUR)
+    const reservation = scheduler.reserveResume('thread-late', 'continue', clock - HOUR)
     expect(reservation.at).toBe(clock + RESUME_PAST_DELAY_MS)
     expect(scheduler.overview().resumeReservations).toEqual([
       { id: reservation.id, threadId: 'thread-late', at: clock + RESUME_PAST_DELAY_MS }
     ])
     // Exactly now is treated the same as the past.
-    expect(scheduler.reserveResume('thread-now', '続けて', clock).at).toBe(clock + RESUME_PAST_DELAY_MS)
+    expect(scheduler.reserveResume('thread-now', 'continue', clock).at).toBe(clock + RESUME_PAST_DELAY_MS)
     clock += RESUME_PAST_DELAY_MS + 10_000
     scheduler.tick()
     await settle()
     expect(resumes.map((r) => r.threadId).sort()).toEqual(['thread-late', 'thread-now'])
   })
 
-  it('TODO 989: 「あとで送る」 holds the body and attachments, does not appear in the list, and when the time comes it becomes a normal send and the row disappears', async () => {
+  it('TODO 989: "Send later" holds the body and attachments, does not appear in the list, and when the time comes it becomes a normal send and the row disappears', async () => {
     const scheduler = make()
     const at = mon(9)
     const attachments = [{ uri: 'file:///tmp/a.txt', name: 'a.txt', kind: 'reference' as const, mediaType: null, bytes: 3 }]
-    const first = scheduler.reserveLater('t1', { text: '続きを\nお願い', attachments, at })
+    const first = scheduler.reserveLater('t1', { text: 'please\ncontinue', attachments, at })
     // Any number of them can be placed in the same thread (unlike the replacement in 628).
-    const second = scheduler.reserveLater('t1', { text: '2 通目', attachments: [], at: mon(8) })
+    const second = scheduler.reserveLater('t1', { text: 'second message', attachments: [], at: mon(8) })
     expect(scheduler.overview().jobs).toHaveLength(0)
     expect(scheduler.overview().resumeReservations).toEqual([])
     expect(scheduler.overview().laterSends).toEqual([
-      { id: second.id, threadId: 't1', at: mon(8), preview: '2 通目', attachments: 0, failed: false, error: null },
-      { id: first.id, threadId: 't1', at, preview: '続きを お願い', attachments: 1, failed: false, error: null }
+      { id: second.id, threadId: 't1', at: mon(8), preview: 'second message', attachments: 0, failed: false, error: null },
+      { id: first.id, threadId: 't1', at, preview: 'please continue', attachments: 1, failed: false, error: null }
     ])
     clock = mon(8) + 10_000
     scheduler.tick()
     await settle()
-    expect(laters).toEqual([{ threadId: 't1', text: '2 通目', attachments: 0, settings: {} }])
+    expect(laters).toEqual([{ threadId: 't1', text: 'second message', attachments: 0, settings: {} }])
     clock = at + 10_000
     scheduler.tick()
     await settle()
-    expect(laters.map((l) => l.text)).toEqual(['2 通目', '続きを\nお願い'])
+    expect(laters.map((l) => l.text)).toEqual(['second message', 'please\ncontinue'])
     expect(laters[1]?.attachments).toBe(1)
     expect(scheduler.overview().laterSends).toEqual([])
     expect(store.list()).toHaveLength(0)
@@ -796,11 +796,11 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
 
   it('TODO 989: cancel with remove; the per-message model / thinking is passed at send time', async () => {
     const scheduler = make()
-    const cancelled = scheduler.reserveLater('t1', { text: 'やめる', attachments: [], at: mon(9) })
+    const cancelled = scheduler.reserveLater('t1', { text: 'cancel it', attachments: [], at: mon(9) })
     scheduler.remove(cancelled.id)
     expect(scheduler.overview().laterSends).toEqual([])
     scheduler.reserveLater('t2', {
-      text: '設定つき',
+      text: 'with settings',
       attachments: [],
       at: mon(9),
       modelId: 'm1',
@@ -811,14 +811,14 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     scheduler.tick()
     await settle()
     expect(laters).toEqual([
-      { threadId: 't2', text: '設定つき', attachments: 0, settings: { modelId: 'm1', thinking: 'high', settingsScope: 'thread' } }
+      { threadId: 't2', text: 'with settings', attachments: 0, settings: { modelId: 'm1', thinking: 'high', settingsScope: 'thread' } }
     ])
     expect(store.list()).toHaveLength(0)
   })
 
   it('TODO 989 (review): if the send fails, the row stays; it retries automatically on the next tick, and when exhausted it appears in the list as a failure', async () => {
     const scheduler = make()
-    scheduler.reserveLater('t2', { text: 'こける', attachments: [], at: mon(9) })
+    scheduler.reserveLater('t2', { text: 'fails', attachments: [], at: mon(9) })
     fail = new Error('no thread')
     clock = mon(9) + 1000
     for (let i = 0; i <= LATER_AUTO_RETRIES; i += 1) {
@@ -844,7 +844,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
 
   it('TODO 989 (review): a failed reservation can have its content taken out with takeLater, and the row disappears', async () => {
     const scheduler = make()
-    scheduler.reserveLater('t2', { text: '戻す', attachments: [], at: mon(9), thinking: null })
+    scheduler.reserveLater('t2', { text: 'restore', attachments: [], at: mon(9), thinking: null })
     fail = new Error('x')
     clock = mon(9) + 1000
     for (let i = 0; i <= LATER_AUTO_RETRIES; i += 1) {
@@ -853,13 +853,13 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
       clock += 30_000
     }
     const id = scheduler.overview().laterSends[0]!.id
-    expect(scheduler.takeLater(id)).toEqual({ text: '戻す', attachments: [], thinking: null })
+    expect(scheduler.takeLater(id)).toEqual({ text: 'restore', attachments: [], thinking: null })
     expect(store.list()).toHaveLength(0)
     expect(scheduler.takeLater(id)).toBeNull()
   })
 
   it('TODO 989 (review): a row that crashed after starting to send (disabled with an empty result) is left as a failure at startup', () => {
-    const job = store.createLater('t3', '落ちた', [], mon(9), clock)
+    const job = store.createLater('t3', 'failed', [], mon(9), clock)
     store.disable(job.id, clock)
     const scheduler = make()
     scheduler.start()
@@ -868,7 +868,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
 
   it('code-review (628): if the pause was lifted just before firing, it is deleted without sending', async () => {
     const scheduler = make()
-    const reservation = scheduler.reserveResume('thread-done', '続けて', mon(9))
+    const reservation = scheduler.reserveResume('thread-done', 'continue', mon(9))
     resumed.add('thread-done')
     clock = mon(9) + 10_000
     scheduler.tick()
@@ -888,8 +888,8 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
         changes += 1
       }
     })
-    const a = scheduler.reserveResume('thread-a', '続けて', mon(9))
-    const b = scheduler.reserveResume('thread-b', '続けて', mon(9))
+    const a = scheduler.reserveResume('thread-a', 'continue', mon(9))
+    const b = scheduler.reserveResume('thread-b', 'continue', mon(9))
     changes = 0
     scheduler.cancelResumeFor('thread-a')
     expect(store.get(a.id)).toBeNull()
@@ -912,11 +912,11 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
       }
     }
     scheduler = new JobScheduler(store, reentrant, { autoRun: true, now: () => clock, schedule: () => () => undefined })
-    const reservation = scheduler.reserveResume('thread-x', '続けて', mon(9))
+    const reservation = scheduler.reserveResume('thread-x', 'continue', mon(9))
     clock = mon(9) + 10_000
     scheduler.tick()
     await settle()
-    expect(resumes).toEqual([{ threadId: 'thread-x', prompt: '続けて' }])
+    expect(resumes).toEqual([{ threadId: 'thread-x', prompt: 'continue' }])
     // It remains as disabled without being deleted, and the result can also be written.
     const after = store.get(reservation.id)
     expect(after?.enabled).toBe(false)

@@ -1208,6 +1208,7 @@ export const ja = {
   'shortcuts.command.view.extensions': '拡張機能を表示',
   'shortcuts.command.view.toggleSidebar': 'サイドバーを畳む / 開く',
   'shortcuts.command.view.toggleViewer': 'ビューアを隠す / 出す',
+  'shortcuts.command.view.maximizeViewer': 'ビューアを最大化 / 元の配置に戻す',
   'shortcuts.command.view.hiddenFiles': '隠しファイルを表示 / 隠す',
   'shortcuts.command.app.settings': '設定を開く',
   'shortcuts.command.file.save': '保存',
@@ -1699,6 +1700,9 @@ export const ja = {
   // TODO 1327: the layout toggles at the right of the title bar (VS Code's Toggle Primary / Secondary Side Bar).
   'layout.toggleSidebar': 'サイドバーの表示を切り替える',
   'layout.toggleViewer': 'ビューアの表示を切り替える',
+  // TODO 1359: the viewer alone fills the window; pressed again (or Esc) the layout comes back.
+  'layout.maximizeViewer': 'ビューアを最大化',
+  'layout.restoreViewer': '元の配置に戻す',
   // TODO 1257: back / forward for Files (the item selected in Files, per conversation).
   'files.back': 'ファイルで前に選んだ項目へ戻る',
   'files.forward': 'ファイルで次に選んだ項目へ進む',
@@ -2097,6 +2101,11 @@ export const ja = {
   // TODO 1333: the stages (checking / downloading / installed and waiting) and when an installed version takes over
   'update.stagedAt': '{when} に入れました',
   'update.waiting': 'まだ切り替わっていません: {reason}。',
+  // TODO 1361: the files whose unsaved viewer edits hold the installed version back
+  'update.viewerDrafts.title': 'ビューアに未保存の編集があるファイル ({count} 件):',
+  'update.viewerDrafts.open': 'ビューアで開いて、編集を保存するか破棄する',
+  'update.viewerDrafts.elsewhere': '(別の窓)',
+  'update.viewerDrafts.more': 'ほか {count} 件',
   'update.schedule': '{app} は起動の約 2 分後と、その後 6 時間ごとに新しい版を確認し、裏で入れます。',
   'update.scheduleOff': '自動の確認は止めています。確認したいときは「更新を確認」を押してください。',
   'update.applyWhen': '入れた版に切り替わるのは、{app} を終了したとき、「再起動して更新」を押したとき、またはこの Mac を 10 分使っていなくて、応答中・承認待ち・送信の予約・実行中の ! のどれも無いときです。プロンプト欄の書きかけは、この再起動をまたいで残ります (添付は残せないので、あると切り替えを待ちます)。ビューアの未保存の編集は残せないので、保存するか破棄するまで切り替えを待ちます。裏のシェルは、版を入れて 1 時間たつと待たなくなります。',

@@ -93,7 +93,7 @@ function runTests() {
 
   const report = readJson(jsonPath)
   if (report === null) {
-    console.error('check: test の JSON レポートが読めなかった。再実行なしで失敗とする。')
+    console.error('check: could not read the test JSON report. Treating it as a failure without a rerun.')
     return first.status ?? 1
   }
   const failedFiles = report.testResults
@@ -105,7 +105,7 @@ function runTests() {
   }
 
   console.log(
-    `\ncheck: 落ちたファイルだけ再実行 (${failedFiles.length} 件): ${failedFiles.map(relPath).join(', ')}`
+    `\ncheck: rerunning only the failed files (${failedFiles.length}): ${failedFiles.map(relPath).join(', ')}`
   )
   const retryJsonPath = join(OUT_DIR, 'test-retry.json')
   if (existsSync(retryJsonPath)) rmSync(retryJsonPath)
@@ -117,7 +117,7 @@ function runTests() {
   const retryReport = readJson(retryJsonPath)
   const { ok, flaky, stillFailed, reportMissing } = classifyRetry(failedFiles, retryReport, retry.status ?? 1)
   if (reportMissing) {
-    console.error('check: 再実行の JSON レポートが読めなかった。失敗とする。')
+    console.error('check: could not read the rerun JSON report. Treating it as a failure.')
     return 1
   }
   for (const file of flaky) {
@@ -125,15 +125,15 @@ function runTests() {
       FLAKY_LOG,
       `${JSON.stringify({ ts: new Date().toISOString(), file: relPath(file) })}\n`
     )
-    console.log(`check: 不安定 (flaky、再実行で通った) として記録: ${relPath(file)}`)
+    console.log(`check: recorded as flaky (passed on rerun): ${relPath(file)}`)
   }
   if (stillFailed.length > 0) {
-    console.error(`check: 再実行しても落ちた (本当の失敗): ${stillFailed.map(relPath).join(', ')}`)
+    console.error(`check: still failing after the rerun (a real failure): ${stillFailed.map(relPath).join(', ')}`)
     return 1
   }
   if (!ok) {
     // Every file is passed, yet the re-run's exit code is non-zero (a problem in vitest itself). It fails on the safe side.
-    console.error('check: 再実行の終了コードが非 0 だった (JSON 上は全部 passed)。失敗とする。')
+    console.error('check: the rerun exited non-zero (all passed in the JSON). Treating it as a failure.')
     return retry.status ?? 1
   }
   return 0
@@ -144,9 +144,9 @@ function reportLeftoverVitest() {
   const res = spawnSync('pgrep', ['-f', 'vitest'], { encoding: 'utf8' })
   const pids = res.status === 0 ? res.stdout.trim().split('\n').filter((s) => s !== '') : []
   if (pids.length === 0) {
-    console.log('check: 残った vitest のプロセスは無い')
+    console.log('check: no leftover vitest processes')
   } else {
-    console.warn(`check: 残った vitest のプロセスがある (この回とは無関係かもしれない): ${pids.join(', ')}`)
+    console.warn(`check: leftover vitest processes found (they may be unrelated to this run): ${pids.join(', ')}`)
   }
 }
 
@@ -164,10 +164,10 @@ function step(name, fn) {
   const code = fn()
   const ms = Date.now() - start
   if (code !== 0) {
-    console.error(`\ncheck: ${name} で失敗 (${ms}ms, exit ${code})`)
+    console.error(`\ncheck: ${name} failed (${ms}ms, exit ${code})`)
     process.exit(code)
   }
-  console.log(`check: ${name} 通った (${ms}ms)`)
+  console.log(`check: ${name} passed (${ms}ms)`)
 }
 
 // TODO 761 (fix of 745): so that `classifyRetry` can be imported and checked from `test/check-script.test.ts`, the main body runs only
@@ -180,14 +180,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   step('test', () => runTests())
   step('build', () => run('npm', ['run', 'build:app']))
 
-  console.log('\ncheck: typecheck / lint / test / build、全部通った')
+  console.log('\ncheck: typecheck / lint / test / build all passed')
   const after = treeState()
   if (before !== null && after !== null && before.clean && after.clean && before.commit === after.commit) {
     mkdirSync(OUT_DIR, { recursive: true })
     writeFileSync(PASSED_STAMP, JSON.stringify({ commit: after.commit, at: new Date().toISOString() }) + '\n')
-    console.log(`check: ${after.commit.slice(0, 12)} を check 済みとして ${relPath(PASSED_STAMP)} に記録`)
+    console.log(`check: ${after.commit.slice(0, 12)} recorded as checked in ${relPath(PASSED_STAMP)}`)
   } else {
-    console.log('check: 未 commit の変更があった (または HEAD が変わった) ので、check 済みの印は書かない')
+    console.log('check: there were uncommitted changes (or HEAD changed), so the checked stamp is not written')
   }
   reportLeftoverVitest()
 }

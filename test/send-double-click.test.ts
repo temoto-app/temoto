@@ -57,7 +57,7 @@ describe('double send (TODO 1272)', () => {
 
   it('two clicks in the same tick send only one message', async () => {
     const { useThreads } = await load(() => Promise.resolve({ kind: 'sent' }))
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'question' } })
     const first = useThreads.getState().send('t1', undefined)
     const second = useThreads.getState().send('t1', undefined)
     await Promise.all([first, second])
@@ -66,7 +66,7 @@ describe('double send (TODO 1272)', () => {
 
   it('a late second click after the send finished does not send either (the field is empty)', async () => {
     const { useThreads } = await load(() => Promise.resolve({ kind: 'sent' }))
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'question' } })
     await useThreads.getState().send('t1', undefined)
     await useThreads.getState().send('t1', undefined)
     expect(window.aios.threads.send).toHaveBeenCalledTimes(1)
@@ -75,9 +75,9 @@ describe('double send (TODO 1272)', () => {
   it('a click in the middle of the send round trip does not send', async () => {
     let release: (v: unknown) => void = () => undefined
     const { useThreads } = await load(() => new Promise((r) => (release = r)))
-    useThreads.setState({ drafts: { t1: '質問' } })
+    useThreads.setState({ drafts: { t1: 'question' } })
     const first = useThreads.getState().send('t1', undefined)
-    useThreads.setState((s) => ({ drafts: { ...s.drafts, t1: '次の文' } }))
+    useThreads.setState((s) => ({ drafts: { ...s.drafts, t1: 'next text' } }))
     await useThreads.getState().send('t1', undefined)
     await new Promise((r) => setTimeout(r, 0))
     expect(window.aios.threads.send).toHaveBeenCalledTimes(1)

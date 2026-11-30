@@ -27,11 +27,11 @@ describe('productNameFor / windowTitleFor (item 225)', () => {
     expect(windowTitleFor(t, 'aios', null)).toBeNull()
   })
 
-  it('with a non-default userData, 「(複製)」 is added to the product name', () => {
+  it('with a non-default userData, the ja "(copy)" suffix is added to the product name', () => {
     expect(productNameFor(t, 'aios', '/tmp/aios-v18')).toBe('aios (複製)')
   })
 
-  it('with a non-default userData, document.title takes the form 「名前 (複製) — パス」', () => {
+  it('with a non-default userData, document.title takes the form "name (copy) — path" (Japanese suffix)', () => {
     expect(windowTitleFor(t, 'aios', '/tmp/aios-v18')).toBe('aios (複製) — /tmp/aios-v18')
   })
 

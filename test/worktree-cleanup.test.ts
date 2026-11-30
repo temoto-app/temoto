@@ -119,7 +119,7 @@ describe('cleanupWorktree (TODO 633 stage 1, real git, throwaway repo)', () => {
     expect(parseGitlinks(text)).toEqual(['vendor/lib'])
   })
 
-  it('keeps it as 「未 push」 when a branch with no upstream has a commit the main repo lacks', async () => {
+  it('keeps it as "not pushed" when a branch with no upstream has a commit the main repo lacks', async () => {
     const path = addWorktree('ahead')
     writeFileSync(join(path, 'b.txt'), 'b\n')
     git(path, 'add', 'b.txt')

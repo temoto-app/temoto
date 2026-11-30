@@ -163,7 +163,7 @@ describe('TODO 1169 / 1191: heredoc bodies are not matched by string even in the
   for (const body of [hook, 'sendmail a@example.com']) {
     for (const trailer of trailers) {
       it(`does not match data bodies: ${body} / trailer ${JSON.stringify(trailer)}`, () => {
-        expect(matchOutboundCommand(`cat >> docs/notes/x.md <<'EOF'\n説明: ${body}\nEOF${trailer}`)).toBeNull()
+        expect(matchOutboundCommand(`cat >> docs/notes/x.md <<'EOF'\nNote: ${body}\nEOF${trailer}`)).toBeNull()
       })
     }
   }

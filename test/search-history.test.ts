@@ -44,7 +44,7 @@ describe('search-history pure functions', () => {
     expect(pushHistory([f('a')], 'x'.repeat(SEARCH_HISTORY_MAX_LENGTH + 1), 'files')).toEqual([f('a')])
     expect(pushHistory([f('a')], 3, 'files')).toEqual([f('a')])
     expect(pushHistory([f('a')], 'b', 'bogus')).toEqual([f('a')])
-    expect(pushHistory([], '  語  ', 'conversation')).toEqual([{ query: '語', mode: 'conversation' }])
+    expect(pushHistory([], '  word  ', 'conversation')).toEqual([{ query: 'word', mode: 'conversation' }])
   })
   it('up to 20 entries (the oldest drop first)', () => {
     let h: readonly SearchHistoryEntry[] = []

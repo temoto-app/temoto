@@ -42,7 +42,7 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     const pending = deferred<{ kind: 'sent' }>()
     stubAios({ send: vi.fn().mockReturnValue(pending.promise) })
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
-    useThreads.setState({ drafts: { t1: '元の文' } })
+    useThreads.setState({ drafts: { t1: 'Original text' } })
 
     const sendPromise = useThreads.getState().send('t1', undefined)
     // Before the await, the field should already be emptied synchronously.
@@ -50,13 +50,13 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     expect(useThreads.getState().sending.has('t1')).toBe(true)
 
     // Retyped during the round trip.
-    useThreads.getState().setDraft('t1', '次の文')
+    useThreads.getState().setDraft('t1', 'Next text')
 
     pending.resolve({ kind: 'sent' })
     await sendPromise
 
     // Text typed during the round trip remains (it is not cleared on main's success).
-    expect(useThreads.getState().drafts['t1']).toBe('次の文')
+    expect(useThreads.getState().drafts['t1']).toBe('Next text')
     expect(useThreads.getState().sending.has('t1')).toBe(false)
   })
 
@@ -64,7 +64,7 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     const pending = deferred<unknown>()
     stubAios({ send: vi.fn().mockReturnValue(pending.promise) })
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
-    useThreads.setState({ drafts: { t1: '元の文' } })
+    useThreads.setState({ drafts: { t1: 'Original text' } })
 
     const sendPromise = useThreads.getState().send('t1', undefined)
     expect(useThreads.getState().drafts['t1']).toBe('')
@@ -72,7 +72,7 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     pending.reject(new Error('agent-not-logged-in'))
     await sendPromise
 
-    expect(useThreads.getState().drafts['t1']).toBe('元の文')
+    expect(useThreads.getState().drafts['t1']).toBe('Original text')
     expect(useThreads.getState().error).not.toBeNull()
     expect(useThreads.getState().sending.has('t1')).toBe(false)
   })
@@ -81,15 +81,15 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     const pending = deferred<unknown>()
     stubAios({ send: vi.fn().mockReturnValue(pending.promise) })
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
-    useThreads.setState({ drafts: { t1: '元の文' } })
+    useThreads.setState({ drafts: { t1: 'Original text' } })
 
     const sendPromise = useThreads.getState().send('t1', undefined)
-    useThreads.getState().setDraft('t1', '打ち直した文')
+    useThreads.getState().setDraft('t1', 'Retyped text')
 
     pending.reject(new Error('agent-not-logged-in'))
     await sendPromise
 
-    expect(useThreads.getState().drafts['t1']).toBe('元の文\n打ち直した文')
+    expect(useThreads.getState().drafts['t1']).toBe('Original text\nRetyped text')
   })
 
   it('attachments are the same: put back on failure, and those added during the round trip stay in front', async () => {
@@ -98,7 +98,7 @@ describe('threadStore.send — draft during the round trip (TODO 750)', () => {
     const { useThreads } = await import('../src/renderer/src/threadStore.js')
     const original = { uri: 'file:///a.txt', kind: 'reference' as const, name: 'a.txt', mediaType: null, bytes: 0 }
     const extra = { uri: 'file:///b.txt', kind: 'reference' as const, name: 'b.txt', mediaType: null, bytes: 0 }
-    useThreads.setState({ drafts: { t1: '文' }, attachments: { t1: [original] } })
+    useThreads.setState({ drafts: { t1: 'Text' }, attachments: { t1: [original] } })
 
     const sendPromise = useThreads.getState().send('t1', undefined)
     expect(useThreads.getState().attachments['t1']).toEqual([])
@@ -191,7 +191,7 @@ describe('threadStore.send — the mark to move to the bottom (TODO 823)', () =>
     expect(useThreads.getState().sendScroll).toEqual({ threadId: 't1', seq: 1 })
     await useThreads.getState().decide('p', { kind: 'allow' })
     expect(useThreads.getState().sendScroll?.seq).toBe(2)
-    await useThreads.getState().decide('x', { kind: 'deny', message: 'こうして' })
+    await useThreads.getState().decide('x', { kind: 'deny', message: 'Do this' })
     expect(useThreads.getState().sendScroll?.seq).toBe(3)
     expect(decide).toHaveBeenCalledTimes(5)
   })

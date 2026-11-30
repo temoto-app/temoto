@@ -187,7 +187,7 @@ describe('after an OpenCode denial (fixture, TODO 1023)', () => {
     return events
   }
 
-  it('without message: no error row appears and the result is 「中断」 with 1 denial', () => {
+  it('without message: no error row appears and the result is the ja "interrupted" with 1 denial', () => {
     const events = runReject(BARE)
     expect(events.some((e) => e.kind === 'error')).toBe(false)
     const toolResult = events.find((e) => e.kind === 'tool_result')
