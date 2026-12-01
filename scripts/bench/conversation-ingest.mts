@@ -233,17 +233,17 @@ function reverseRpc(counter: { n: number }) {
 }
 
 async function main(): Promise<void> {
-  console.log(`件数: ${COUNT.toLocaleString()} (会話 / 転写それぞれ)`)
+  console.log(`count: ${COUNT.toLocaleString()} (each of conversation / transcript)`)
   await ensureTokenizer()
 
   // Old
   const legacy = open('legacy.db')
   const legacyRpc = { n: 0 }
   const legacyRead = reverseRpc(legacyRpc)
-  await measure('旧 会話 初回', legacy, legacyRpc, () => legacyConversation(legacy.store, legacyRead))
-  await measure('旧 会話 全件流し直し', legacy, legacyRpc, () => legacyConversation(legacy.store, legacyRead))
-  await measure('旧 転写 初回', legacy, legacyRpc, () => legacyTranscript(legacy.store))
-  await measure('旧 転写 全件流し直し', legacy, legacyRpc, () => legacyTranscript(legacy.store))
+  await measure('old conversation first run', legacy, legacyRpc, () => legacyConversation(legacy.store, legacyRead))
+  await measure('old conversation full re-run', legacy, legacyRpc, () => legacyConversation(legacy.store, legacyRead))
+  await measure('old transcript first run', legacy, legacyRpc, () => legacyTranscript(legacy.store))
+  await measure('old transcript full re-run', legacy, legacyRpc, () => legacyTranscript(legacy.store))
   legacy.db.close()
 
   // New
@@ -257,11 +257,11 @@ async function main(): Promise<void> {
     transcripts: null,
     onStatus: () => {}
   })
-  await measure('新 会話 初回', fresh, freshRpc, () => service.indexConversationEvents(events))
-  await measure('新 会話 全件流し直し (7 日ごとの保険)', fresh, freshRpc, () => service.indexConversationEvents(events))
-  await measure('新 会話 高水位より後だけ (通常の起動)', fresh, freshRpc, () => service.indexConversationEvents([]))
-  await measure('新 転写 初回', fresh, freshRpc, () => service.indexTranscriptMessages(file, messages))
-  await measure('新 転写 全件流し直し', fresh, freshRpc, () => service.indexTranscriptMessages(file, messages))
+  await measure('new conversation first run', fresh, freshRpc, () => service.indexConversationEvents(events))
+  await measure('new conversation full re-run (the 7-day safety net)', fresh, freshRpc, () => service.indexConversationEvents(events))
+  await measure('new conversation after the high-water mark only (normal startup)', fresh, freshRpc, () => service.indexConversationEvents([]))
+  await measure('new transcript first run', fresh, freshRpc, () => service.indexTranscriptMessages(file, messages))
+  await measure('new transcript full re-run', fresh, freshRpc, () => service.indexTranscriptMessages(file, messages))
   await service.stop()
   fresh.db.close()
 

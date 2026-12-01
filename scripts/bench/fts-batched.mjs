@@ -97,7 +97,7 @@ const segments = () =>
   db.prepare(`SELECT COUNT(DISTINCT id >> 37) AS n, SUM(LENGTH(block)) AS bytes FROM chunk_fts_data WHERE id > 100`).get()
 
 console.log(
-  `# ${LEGACY ? 'legacy (crisismerge 既定, merge なし)' : `P2+P3 (${PER_TX} 文書/tx, crisismerge ${CRISIS_MERGE}, merge 刻み)`} — 暗号化あり`
+  `# ${LEGACY ? 'legacy (crisismerge default, no merge)' : `P2+P3 (${PER_TX} docs/tx, crisismerge ${CRISIS_MERGE}, merge step)`} — encrypted`
 )
 console.log('docs      chunks    window_s  max_tx_ms  max_merge_ms  max_block_ms  block>100  segments  fts_MB  wal_MB')
 
@@ -178,7 +178,7 @@ console.log(
   (statSync(join(dir, 's.db')).size / 1048576).toFixed(0),
   '| segments',
   g.n,
-  '| mergeStep 呼び出し',
+  '| mergeStep calls',
   mergeCalls
 )
 db.close()

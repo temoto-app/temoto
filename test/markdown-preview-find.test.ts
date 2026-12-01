@@ -148,4 +148,49 @@ describe('aios.markdown Preview in-document find', () => {
     expect(marks[0]!.classList.contains('cm-searchHit-current')).toBe(false)
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
   })
+
+  // TODO 1365 item 13: the same as aios.html (an unreadable revision closes the box instead of leaving it open without a bar).
+  it('closes the box when an unreadable revision arrives, and a later readable one does not bring the bar back', () => {
+    resource(null)
+    fire({ key: 'f', metaKey: true })
+    typeQuery('alpha')
+    expect(root.querySelector('.doc-find')).not.toBeNull()
+    handlers.onResource?.({
+      uri: 'file:///a.md',
+      editable: true,
+      theme: 'light',
+      highlightQuery: null,
+      draft: null,
+      resource: { kind: 'error', message: 'EACCES' },
+    } as never)
+    expect(root.querySelector('.doc-find')).toBeNull()
+    resource(null)
+    expect(root.querySelector('.doc-find')).toBeNull()
+    expect(root.querySelector('mark')).toBeNull()
+    // Once a readable revision is back, a fresh Cmd+F opens a new box (the closed one is not stuck "open").
+    expect(fire({ key: 'f', metaKey: true }).defaultPrevented).toBe(true)
+    expect(root.querySelectorAll('.doc-find').length).toBe(1)
+  })
+
+  // Review of TODO 1365 item 13: with nothing drawn (the "cannot open" message), Cmd+F must not open a box over the message.
+  it('does not open the box on Cmd+F while the unreadable message is shown, and opens it again once a readable revision arrives', () => {
+    resource('alpha')
+    handlers.onResource?.({
+      uri: 'file:///a.md',
+      editable: true,
+      theme: 'light',
+      highlightQuery: null,
+      draft: null,
+      resource: { kind: 'error', message: 'EACCES' },
+    } as never)
+    expect(root.querySelector('.message')).not.toBeNull()
+    expect(fire({ key: 'f', metaKey: true }).defaultPrevented).toBe(false)
+    expect(root.querySelector('.doc-find')).toBeNull()
+    // The host's search-term highlight of the removed body is gone too (nothing points at the removed DOM).
+    handlers.onRecenter?.(undefined as never)
+    expect(root.querySelector('mark')).toBeNull()
+    resource(null)
+    expect(fire({ key: 'f', metaKey: true }).defaultPrevented).toBe(true)
+    expect(root.querySelectorAll('.doc-find').length).toBe(1)
+  })
 })

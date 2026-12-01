@@ -66,13 +66,13 @@ const docx = zip({
     'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
     'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>' +
-    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>見出しの段落</w:t></w:r></w:p>' +
-    '<w:p><w:r><w:t xml:space="preserve">本文の </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>太字</w:t></w:r>' +
-    '<w:r><w:t xml:space="preserve"> と &lt;script&gt;alert(1)&lt;/script&gt;</w:t></w:r></w:p>' +
-    '<w:p><w:hyperlink r:id="rId2"><w:r><w:t>外部のリンク</w:t></w:r></w:hyperlink></w:p>' +
-    '<w:p><w:hyperlink r:id="rId3"><w:r><w:t>危ないリンク</w:t></w:r></w:hyperlink></w:p>' +
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Heading paragraph</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t xml:space="preserve">Body text </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>' +
+    '<w:r><w:t xml:space="preserve"> and &lt;script&gt;alert(1)&lt;/script&gt;</w:t></w:r></w:p>' +
+    '<w:p><w:hyperlink r:id="rId2"><w:r><w:t>External link</w:t></w:r></w:hyperlink></w:p>' +
+    '<w:p><w:hyperlink r:id="rId3"><w:r><w:t>Unsafe link</w:t></w:r></w:hyperlink></w:p>' +
     '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
-    '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="Picture 1" descr="赤い点"/>' +
+    '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="Picture 1" descr="Red dot"/>' +
     '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
     '<pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr>' +
     '<pic:blipFill><a:blip r:embed="rId4"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic>' +
@@ -105,16 +105,16 @@ const xlsx = zip({
   'xl/workbook.xml':
     XML +
     `<workbook xmlns="${S}" xmlns:r="${REL}"><workbookPr/><sheets>` +
-    '<sheet name="一覧" sheetId="1" r:id="rId1"/>' +
+    '<sheet name="List" sheetId="1" r:id="rId1"/>' +
     '<sheet name="Hidden" sheetId="3" state="hidden" r:id="rId3"/>' +
     '<sheet name="Empty" sheetId="2" r:id="rId2"/>' +
     '</sheets></workbook>',
   'xl/sharedStrings.xml':
     XML +
     `<sst xmlns="${S}" count="3" uniqueCount="3">` +
-    '<si><t>名前</t></si>' +
+    '<si><t>Name</t></si>' +
     '<si><r><t>東京</t></r><r><rPr><b/></rPr><t>都</t></r><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si>' +
-    '<si><t xml:space="preserve"> 前後に空白 </t></si>' +
+    '<si><t xml:space="preserve"> padded text </t></si>' +
     '</sst>',
   'xl/styles.xml':
     XML +
@@ -127,10 +127,10 @@ const xlsx = zip({
   'xl/worksheets/sheet1.xml':
     XML +
     `<worksheet xmlns="${S}"><sheetData>` +
-    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>インライン</t></is></c><c r="D1" t="s"><v>2</v></c></row>' +
+    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>Inline</t></is></c><c r="D1" t="s"><v>2</v></c></row>' +
     '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>42</v></c><c r="C2"><v>0.30000000000000004</v></c></row>' +
     '<row r="4"><c r="A4" s="1"><v>46299</v></c><c r="B4" s="2"><v>46299.5</v></c><c r="C4" s="3"><v>1.5</v></c><c r="D4" s="4"><v>0.75</v></c></row>' +
-    '<row r="5"><c r="A5" t="b"><v>1</v></c><c r="B5" t="e"><v>#DIV/0!</v></c><c r="C5" t="str"><f>A1&amp;"x"</f><v>名前x</v></c><c r="D5"/></row>' +
+    '<row r="5"><c r="A5" t="b"><v>1</v></c><c r="B5" t="e"><v>#DIV/0!</v></c><c r="C5" t="str"><f>A1&amp;"x"</f><v>Namex</v></c><c r="D5"/></row>' +
     '</sheetData></worksheet>',
   'xl/worksheets/sheet2.xml': XML + `<worksheet xmlns="${S}"><sheetData/></worksheet>`,
   'xl/worksheets/sheet3.xml':

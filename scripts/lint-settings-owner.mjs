@@ -113,7 +113,7 @@ export function checkSettingsOwner(root = repoRoot) {
           violations.push({
             file: rel,
             line,
-            message: `[${rule.name}] owner: '${owner}' の鍵 ${original} を .${method}() で書いている`
+            message: `[${rule.name}] owner: '${owner}': key ${original} is written with .${method}()`
           })
         }
       }
@@ -125,9 +125,9 @@ export function checkSettingsOwner(root = repoRoot) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const violations = checkSettingsOwner()
   if (violations.length > 0) {
-    console.error(`app_settings の owner 違反が ${violations.length} 件あります (TODO 85):`)
+    console.error(`${violations.length} app_settings owner violation(s) (TODO 85):`)
     for (const v of violations) console.error(`  ${v.file}:${v.line}  ${v.message}`)
     process.exit(1)
   }
-  console.log("lint:settings-owner OK — 鍵は owner の書いたプロセスでしか write / remove していない")
+  console.log("lint:settings-owner OK — keys are written / removed only by the owner process")
 }

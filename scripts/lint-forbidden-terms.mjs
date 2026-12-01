@@ -61,12 +61,12 @@ for (const file of files) {
 
 if (violations.length > 0) {
   console.error(
-    `禁止語が ${config.allowedPaths.join(' / ')} の外に ${violations.length} 件あります (制約 6):`
+    `forbidden terms outside ${config.allowedPaths.join(' / ')}: ${violations.length} (constraint 6):`
   )
   for (const v of violations) console.error(`  ${v.rel}:${v.line}  [${v.term}]  ${v.text}`)
   process.exit(1)
 }
 
 console.log(
-  `lint:terms OK — ${files.length} ファイルを検査、禁止語 ${config.terms.length} 件の違反なし`
+  `lint:terms OK — checked ${files.length} files, ${config.terms.length} forbidden terms, no violations`
 )

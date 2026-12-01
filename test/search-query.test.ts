@@ -91,7 +91,7 @@ describe('query number (P6)', () => {
     expect(result.total).toBe(0)
   })
 
-  it('the same number is executed (the boundary is only 「より小さい」)', async () => {
+  it('the same number is executed (the boundary is only the ja "less than" word)', async () => {
     await index.search('インボックス', 'conversation', { seq: 30 })
     const before = searches
     const result = await index.search('インボックス', 'conversation', { seq: 30 })

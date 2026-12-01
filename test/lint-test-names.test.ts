@@ -1,7 +1,8 @@
 /**
  * `npm run lint:test-names` (TODO 1285): `node scripts/test-names-i18n.mjs check test` is part of `npm run lint`.
  * It must exit 0 on the real tree, exit 1 on a planted Japanese test name, and also on a name the tool cannot extract
- * unless the allow file lists it. Quoted-only names (Japanese the test is about) stay allowed.
+ * unless the allow file lists it. Quoted-only names (Japanese inside quotes) fail too, unless an allow entry
+ * of category "quoted" names them (TODO 1351 part 3).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
@@ -49,9 +50,14 @@ describe('lint:test-names', () => {
     expect(r.stdout).toContain('日本語の名前')
   })
 
-  it('allows a name that only quotes Japanese (the thing under test)', () => {
+  it('fails on a name that only quotes Japanese unless the allow file names it', () => {
     put(`import { it } from 'vitest'\nit('splits "日本語" into tokens', () => {})\n`)
-    expect(check().status).toBe(0)
+    writeFileSync(join(dir, 'none.json'), '[]')
+    const bare = check('--allow', join(dir, 'none.json'))
+    expect(bare.status).toBe(1)
+    expect(bare.stdout).toContain('remaining Japanese test names: 1')
+    writeFileSync(join(dir, 'allow.json'), JSON.stringify([{ file: 'test/x.test.ts', category: 'quoted', includes: '"日本語"', reason: 'the ja input under test' }]))
+    expect(check('--allow', join(dir, 'allow.json')).status).toBe(0)
   })
 
   it('fails on an each-table with Japanese data unless the allow file lists it', () => {

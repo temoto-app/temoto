@@ -52,7 +52,7 @@ Copyright (c) 2021 Beta
     expect(notices.map((n) => n.heading)).toEqual(['alpha (alpha-pkg 1.0.0) — 説明', 'beta', 'gamma (no license line, no code block)'])
   })
 
-  it('takes the license name from the 「- ライセンス:」 and 「- 許諾:」 lines', () => {
+  it('takes the license name from the ja license line and the ja permission line', () => {
     const [alpha, beta] = parseThirdPartyNotices(sample)
     expect(alpha?.license).toBe('MIT')
     expect(beta?.license).toBe('BSD-2-Clause')
@@ -84,7 +84,7 @@ Copyright (c) 2021 Beta
     expect(parseThirdPartyNotices('body without a heading')).toEqual([])
   })
 
-  it('455-1: an indented continuation line joins the previous description line, the license name ends before 「。」, and bullets inside the full text are not picked up', () => {
+  it('455-1: an indented continuation line joins the previous description line, the license name ends before the ja full stop, and bullets inside the full text are not picked up', () => {
     const md = `## delta
 - 許諾: Apache License 2.0 (Copyright X)。同梱の字形と、
   wasm は各自の許諾に従う。
@@ -163,7 +163,7 @@ x
 - ライセンス: MIT
 `
 
-  it('lists the `id`s of the 「- 使う拡張:」 line, and gives empty for 「なし」 or when there is no line', () => {
+  it('lists the `id`s of the ja used-extensions line, and gives empty for the ja none marker or when there is no line', () => {
     const [a, b, c] = parseThirdPartyNotices(md)
     expect(a?.extensions).toEqual(['aios.text', 'aios.markdown'])
     expect(b?.extensions).toEqual([])
@@ -179,7 +179,7 @@ x
   const notices = parseThirdPartyNotices(read('THIRD_PARTY_NOTICES.md'))
   const ids = (id: string): string[] => noticesForExtension(notices, id).map((n) => n.heading.split(' ')[0] ?? '')
 
-  it('real file: every heading has a 「- 使う拡張:」 line, and every id it names has plugins/<id>/manifest.json', () => {
+  it('real file: every heading has a ja used-extensions line, and every id it names has plugins/<id>/manifest.json', () => {
     for (const notice of notices) {
       expect(notice.meta.some((line) => line.startsWith('- 使う拡張:')), notice.heading).toBe(true)
       for (const id of notice.extensions) expect(existsSync(join(repoRoot, 'plugins', id, 'manifest.json')), id).toBe(true)
@@ -293,7 +293,7 @@ describe('parseInlineMarkdown / metaBody (TODO 453, do not show heading and desc
     expect(parseInlineMarkdown('')).toEqual([])
   })
 
-  it('metaBody drops only the leading 「- 」', () => {
+  it('metaBody drops only the leading bullet marker', () => {
     expect(metaBody('- Version: 1.0.0')).toBe('Version: 1.0.0')
     expect(metaBody('Version - 1')).toBe('Version - 1')
   })
@@ -340,14 +340,14 @@ describe('headings of libraries used by the core (renderer / main / gateway) (TO
     }
   })
 
-  it('React (react / react-dom / scheduler) is grouped into one heading, and 「使う拡張」 is 「なし (本体)」', () => {
+  it('React (react / react-dom / scheduler) is grouped into one heading, and the used-extensions line is the ja none (core) value', () => {
     const notice = notices.find((n) => n.heading.startsWith('React ('))
     expect(notice).toBeDefined()
     expect(notice?.extensions).toEqual([])
     expect(notice?.heading).toContain('scheduler')
   })
 
-  it('zustand / @tanstack/react-virtual have 「使う拡張」 as 「なし (本体)」', () => {
+  it('zustand / @tanstack/react-virtual have the ja none (core) value on the used-extensions line', () => {
     for (const name of ['zustand', '@tanstack/react-virtual']) {
       const notice = notices.find((n) => n.heading === name)
       expect(notice, name).toBeDefined()
@@ -386,7 +386,7 @@ describe('BuildInfoSection is built from a single place, THIRD_PARTY_NOTICES.md 
     expect(source).toMatch(/thirdPartyNotices\(\)\.map\(/)
   })
 
-  it('TODO 453: does not add 「License」 or 「ライセンス」 shells to headings (they overlap the license name) / markers are drawn with InlineMarkdown', () => {
+  it('TODO 453: does not add License or ja license shells to headings (they overlap the license name) / markers are drawn with InlineMarkdown', () => {
     expect(source).not.toContain('build.notices.entry')
     expect(source).toContain('metaBody(line)')
   })

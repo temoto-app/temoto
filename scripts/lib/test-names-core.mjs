@@ -308,7 +308,15 @@ export function duplicates(calls) {
   return new Map([...seen].filter(([, n]) => n > 1))
 }
 
-/** True when the only Japanese in the name is inside corner brackets or quotes (a quoted UI string kept on purpose). */
+/**
+ * True when an allow-file entry { file, category: "quoted", includes, reason } names this test name in this file.
+ * `includes` is required and non-empty, so an entry can never cover a whole file. Shared by `check` and `apply`.
+ */
+export function isQuotedAllowed(allow, file, name) {
+  return allow.some((a) => a.category === 'quoted' && a.file === file && typeof a.includes === 'string' && a.includes !== '' && name.includes(a.includes))
+}
+
+/** True when the only Japanese in the name is inside corner brackets or quotes (it passes `check` only when isQuotedAllowed names it). */
 export function japaneseOnlyQuoted(name) {
   if (!hasJa(name)) return false
   const stripped = name

@@ -25,7 +25,7 @@ export function defaultSecretKeyPath(env = process.env) {
  */
 export function parseEmbeddedPublicKeys(source) {
   const m = /PLUGIN_SIGNING_PUBLIC_KEYS\s*:\s*readonly string\[\]\s*=\s*\[([^\]]*)\]/.exec(source)
-  if (m === null) throw new Error('PLUGIN_SIGNING_PUBLIC_KEYS が sums-signature.ts に見つからない')
+  if (m === null) throw new Error('PLUGIN_SIGNING_PUBLIC_KEYS not found in sums-signature.ts')
   return [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1])
 }
 
@@ -36,7 +36,7 @@ export function readEmbeddedPublicKeys(root) {
 
 /** Reads the secret key (PEM of PKCS8). Refuses it if group or other can read it (enforces 0600). */
 export function readSecretKey(path) {
-  if ((statSync(path).mode & 0o077) !== 0) throw new Error(`秘密鍵の権限が広い (chmod 600 ${path})`)
+  if ((statSync(path).mode & 0o077) !== 0) throw new Error(`private key permissions are too wide (chmod 600 ${path})`)
   return createPrivateKey(readFileSync(path, 'utf8'))
 }
 
@@ -75,14 +75,14 @@ export function signReleaseSums({ distDir, writeFile, root, secretKeyPath = defa
   const sums = readFileSync(join(distDir, 'SHA256SUMS'))
   if (!existsSync(secretKeyPath)) {
     if (embedded.length > 0) {
-      throw new Error(`拡張機能の署名鍵が無い (${secretKeyPath})。公開鍵を埋めた版は署名が必須。docs/notes/wave84.md の手順で鍵を置く`)
+      throw new Error(`extension signing key is missing (${secretKeyPath}). A build with the public key embedded must be signed. Place the key as in docs/notes/wave84.md`)
     }
-    return { signed: false, warning: `拡張機能の署名鍵が無い (${secretKeyPath}) — SHA256SUMS.sig なしで続ける (公開鍵が空の間だけ許す)` }
+    return { signed: false, warning: `extension signing key is missing (${secretKeyPath}) — continuing without SHA256SUMS.sig (allowed only while the public key list is empty)` }
   }
   const key = readSecretKey(secretKeyPath)
   const text = signSums(sums, key)
   if (embedded.length > 0 && !verifySums(sums, text, embedded)) {
-    throw new Error('署名鍵が本体に埋め込んだ公開鍵のどれとも対にならない。鍵を取り違えている')
+    throw new Error('the signing key does not pair with any public key embedded in the app. The wrong key is in use')
   }
   writeFile(join(distDir, SUMS_SIGNATURE_ASSET), text)
   return { signed: true, warning: null }

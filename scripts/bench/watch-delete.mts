@@ -135,7 +135,7 @@ async function measure(name: string, run: (store: IndexStore, db: Db, changes: R
     .pluck()
     .get() as number
   db.close()
-  console.log(`${name}: 残り ${left.toLocaleString()} 行`)
+  console.log(`${name}: ${left.toLocaleString()} rows left`)
   return { totalMs, maxTxMs: tx.maxTxMs, slowTx: tx.slowTx, transactions: tx.transactions, maxBlockMs }
 }
 
@@ -156,8 +156,8 @@ const batched = await measure('new', async (store, db, changes) => {
 })
 
 const fmt = (m: Measured): string =>
-  `総時間 ${m.totalMs.toFixed(0)} ms / トランザクション ${m.transactions} 回 (最長 ${m.maxTxMs.toFixed(1)} ms、100 ms 超え ${m.slowTx} 回) / 1 回の停止最長 ${m.maxBlockMs.toFixed(1)} ms`
-console.log(`消す ${DELETE_COUNT.toLocaleString()} 件 (+ ディレクトリ) / 残す ${KEEP_COUNT.toLocaleString()} 件`)
-console.log(`旧: ${fmt(old)}`)
-console.log(`新: ${fmt(batched)}`)
+  `total ${m.totalMs.toFixed(0)} ms / transactions ${m.transactions} (longest ${m.maxTxMs.toFixed(1)} ms, over 100 ms ${m.slowTx}) / longest single stall ${m.maxBlockMs.toFixed(1)} ms`
+console.log(`delete ${DELETE_COUNT.toLocaleString()} (+ directories) / keep ${KEEP_COUNT.toLocaleString()}`)
+console.log(`old: ${fmt(old)}`)
+console.log(`new: ${fmt(batched)}`)
 rmSync(dir, { recursive: true, force: true })

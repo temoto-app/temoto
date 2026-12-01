@@ -93,7 +93,7 @@ populate(CWD, CWD_FILES)
 populate(OTHER, FILES - CWD_FILES)
 db.exec(`INSERT INTO chunk_fts(chunk_fts) VALUES('optimize')`)
 console.log(
-  `合成: ファイル ${FILES.toLocaleString()} (cwd ${CWD_FILES.toLocaleString()}) / チャンク ${(FILES * CHUNKS_PER_FILE).toLocaleString()} / ${Math.round(performance.now() - built)} ms`
+  `synthetic: files ${FILES.toLocaleString()} (cwd ${CWD_FILES.toLocaleString()}) / chunks ${(FILES * CHUNKS_PER_FILE).toLocaleString()} / ${Math.round(performance.now() - built)} ms`
 )
 store.resetCaches()
 
@@ -144,8 +144,8 @@ const windowSql = db.prepare(`
 
 const tree = directoryTreeOf(store)
 const scopes = [
-  { name: 'cwd (小さい木)', path: CWD },
-  { name: 'cwd (全体を含む木)', path: ROOT }
+  { name: 'cwd (small tree)', path: CWD },
+  { name: 'cwd (tree containing everything)', path: ROOT }
 ]
 for (const scope of scopes) {
   const started = performance.now()
@@ -153,20 +153,20 @@ for (const scope of scopes) {
   const first = performance.now() - started
   const again = time(() => tree.subtree(scope.path))
   console.log(
-    `${scope.name}: 部分木のディレクトリ ${sub?.ids.size ?? 0} 件 / 初回 ${first.toFixed(1)} ms (パス表込み) / 2 回目 ${again.ms.toFixed(2)} ms`
+    `${scope.name}: subtree directories ${sub?.ids.size ?? 0} / first run ${first.toFixed(1)} ms (including the path table) / second run ${again.ms.toFixed(2)} ms`
   )
 }
 
-console.log('\nEQP 全域:')
+console.log('\nEQP global:')
 for (const row of db.prepare(`EXPLAIN QUERY PLAN ${base} ORDER BY score LIMIT ?`).all('"common"', LIMIT) as { detail: string }[])
   console.log('  ', row.detail)
-console.log('EQP cwd 絞り:')
+console.log('EQP cwd-narrowed:')
 for (const row of db
   .prepare(`EXPLAIN QUERY PLAN ${base} AND d.parent_id IN (SELECT value FROM json_each(?)) ORDER BY score LIMIT ?`)
   .all('"common"', '[]', LIMIT) as { detail: string }[])
   console.log('  ', row.detail)
 
-console.log('EQP ファイル名検索の部分木 (fsNamesByParents):')
+console.log('EQP subtree of file name search (fsNamesByParents):')
 for (const row of db
   .prepare(
     `EXPLAIN QUERY PLAN SELECT id, name, parent_id FROM documents INDEXED BY documents_tree
@@ -178,7 +178,7 @@ for (const row of db
 const queries = ['"common"', '"rareword"', '"ab"*', `"${vocab[7]}"`]
 for (const scope of scopes) {
   const json = tree.subtree(scope.path)?.json ?? '[]'
-  console.log(`\n本文検索 — ${scope.name}`)
+  console.log(`\nbody search — ${scope.name}`)
   for (const match of queries) {
     const g = time(() => globalSql.all(match, LIMIT))
     const c = time(() => cwdSql.all(match, json, LIMIT))
@@ -186,7 +186,7 @@ for (const scope of scopes) {
     const hits = (globalSql.all(match, 1_000_000) as unknown[]).length
     const inside = (cwdSql.all(match, json, 1_000_000) as unknown[]).length
     console.log(
-      `  ${match.padEnd(12)} 一致 ${String(hits).padStart(7)} (cwd ${String(inside).padStart(6)}) | 全域 ${g.ms.toFixed(1).padStart(7)} ms | cwd 絞り ${c.ms.toFixed(1).padStart(7)} ms | A 合計 ${(g.ms + c.ms).toFixed(1).padStart(7)} ms | B 窓関数 ${w.ms.toFixed(1).padStart(7)} ms`
+      `  ${match.padEnd(12)} hits ${String(hits).padStart(7)} (cwd ${String(inside).padStart(6)}) | global ${g.ms.toFixed(1).padStart(7)} ms | cwd-narrowed ${c.ms.toFixed(1).padStart(7)} ms | A total ${(g.ms + c.ms).toFixed(1).padStart(7)} ms | B window function ${w.ms.toFixed(1).padStart(7)} ms`
     )
   }
 }
@@ -197,7 +197,7 @@ for (const scope of scopes) {
   const big = JSON.stringify(Array.from({ length: 124_000 }, (_, i) => i + 1))
   const fixed = time(() => cwdSql.all('"rareword"', big, LIMIT))
   console.log(
-    `\ncwd 絞りの固定費 (部分木 124,000 ディレクトリ・JSON ${(big.length / 1024).toFixed(0)} KB): ${fixed.ms.toFixed(1)} ms (JSON を作るのは初回だけ)`
+    `\nfixed cost of cwd narrowing (subtree of 124,000 directories, JSON ${(big.length / 1024).toFixed(0)} KB): ${fixed.ms.toFixed(1)} ms (the JSON is built only the first time)`
   )
 }
 
@@ -206,14 +206,14 @@ for (const scope of scopes) {
 const nameSearch = new FileNameSearch(store)
 // A version that always walks the subtree first (the share threshold is turned off). It shows how much a second read helps on a large tree.
 const forced = new FileNameSearch(store, { cwdPassMaxShare: 1 })
-console.log('\nファイル名検索 (中央値 / 3 回)')
+console.log('\nfile name search (median of 3 runs)')
 for (const query of ['file1', 'a', vocab[3] ?? 'x']) {
   const results: string[] = []
   const cases: { label: string; search: FileNameSearch; cwd: string | null }[] = [
-    { label: 'cwd 無し', search: nameSearch, cwd: null },
-    { label: 'cwd 小', search: nameSearch, cwd: CWD },
-    { label: 'cwd 大', search: nameSearch, cwd: ROOT },
-    { label: 'cwd 大 (先に歩く)', search: forced, cwd: ROOT }
+    { label: 'no cwd', search: nameSearch, cwd: null },
+    { label: 'small cwd', search: nameSearch, cwd: CWD },
+    { label: 'large cwd', search: nameSearch, cwd: ROOT },
+    { label: 'large cwd (walk first)', search: forced, cwd: ROOT }
   ]
   for (const item of cases) {
     const samples: number[] = []
@@ -224,7 +224,7 @@ for (const query of ['file1', 'a', vocab[3] ?? 'x']) {
       samples.push(performance.now() - started)
     }
     results.push(
-      `${item.label} ${median(samples).toFixed(0)} ms (cwd ${outcome.cwd?.total ?? '-'} / 全域 ${outcome.total})`
+      `${item.label} ${median(samples).toFixed(0)} ms (cwd ${outcome.cwd?.total ?? '-'} / global ${outcome.total})`
     )
   }
   console.log(`  ${JSON.stringify(query).padEnd(8)} ${results.join(' | ')}`)

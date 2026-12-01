@@ -86,7 +86,7 @@ async function renderBlock(): Promise<void> {
 const steps = (): string[] => [...host.querySelectorAll('.step')].map((el) => el.textContent ?? '')
 
 describe('SubagentBlock (item 257)', () => {
-  it('by default the latest 3 steps and 「+N」. Pressing shows all, and again collapses', async () => {
+  it('by default the latest 3 steps and a +N row. Pressing shows all, and again collapses', async () => {
     await setup([1, 2, 3, 4, 5, 6].map(childTool), [])
     await renderBlock()
     expect(steps()).toEqual(['f4.ts', 'f5.ts', 'f6.ts'])

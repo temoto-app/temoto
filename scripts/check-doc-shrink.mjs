@@ -18,13 +18,13 @@ import { TextDecoder } from 'node:util'
 
 /** The tail check. Returns null if there is no problem, or the reason as a string if there is one. @param {Uint8Array} bytes */
 export function tailProblem(bytes) {
-  if (bytes.length === 0) return '空のファイル'
+  if (bytes.length === 0) return 'empty file'
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    return 'UTF-8 として読めない (文字の途中で切れている)'
+    return 'not valid UTF-8 (cut off in the middle of a character)'
   }
-  if (bytes[bytes.length - 1] !== 0x0a) return '改行で終わっていない'
+  if (bytes[bytes.length - 1] !== 0x0a) return 'does not end with a newline'
   return null
 }
 
@@ -36,7 +36,7 @@ export function shrinkProblem(before, after, maxShrink) {
   if (before <= 0) return null
   const ratio = (before - after) / before
   if (ratio >= maxShrink) {
-    return `HEAD の ${before} バイトから ${after} バイトへ ${(ratio * 100).toFixed(1)}% 縮んだ (上限 ${maxShrink * 100}%)`
+    return `shrank from ${before} bytes at HEAD to ${after} bytes by ${(ratio * 100).toFixed(1)}% (limit ${maxShrink * 100}%)`
   }
   return null
 }
@@ -85,16 +85,16 @@ export function run(repoRoot) {
     raw = readFileSync(join(repoRoot, GUARD_PATH), 'utf8')
   } catch {
     if (headBytes(repoRoot, GUARD_PATH) !== null) {
-      return { problems: [`${GUARD_PATH}: HEAD にあるのに読めない (消えている?)`], checked: 0, skipped: null }
+      return { problems: [`${GUARD_PATH}: present at HEAD but unreadable (deleted?)`], checked: 0, skipped: null }
     }
-    return { problems: [], checked: 0, skipped: `${GUARD_PATH} が無い` }
+    return { problems: [], checked: 0, skipped: `${GUARD_PATH} is missing` }
   }
   let config
   try {
     config = JSON.parse(raw)
-    if (!Array.isArray(config?.tail) || !Array.isArray(config?.shrink)) throw new Error('tail / shrink が配列でない')
+    if (!Array.isArray(config?.tail) || !Array.isArray(config?.shrink)) throw new Error('tail / shrink are not arrays')
   } catch (e) {
-    return { problems: [`${GUARD_PATH}: 表として読めない (${e instanceof Error ? e.message : String(e)})`], checked: 0, skipped: null }
+    return { problems: [`${GUARD_PATH}: unreadable as a table (${e instanceof Error ? e.message : String(e)})`], checked: 0, skipped: null }
   }
   const problems = []
   let checked = 0
@@ -114,7 +114,7 @@ export function run(repoRoot) {
       now = readFileSync(join(repoRoot, path))
     } catch {
       // If it is not in HEAD either, the target simply does not exist (skip). If it is in HEAD but missing from the working tree, it was deleted (stop).
-      if (before !== null) problems.push(`${path}: 読めない (消えている?)`)
+      if (before !== null) problems.push(`${path}: unreadable (deleted?)`)
       continue
     }
     if (before === null) continue
@@ -128,14 +128,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url))
   const { problems, checked, skipped } = run(repoRoot)
   if (skipped !== null) {
-    console.log(`lint:docs skip — ${skipped} (守る文書が無い)`)
+    console.log(`lint:docs skip — ${skipped} (no guarded documents)`)
     process.exit(0)
   }
   if (problems.length > 0) {
-    console.error('文書が切れているか、大きく縮んでいます (TODO 184):')
+    console.error('Documents are cut off or have shrunk a lot (TODO 184):')
     for (const p of problems) console.error(`  ${p}`)
-    console.error('意図した縮みなら AIOS_DOC_SHRINK_OK=1 を付けて走らせる (末尾の検査は外れない)。')
+    console.error('If the shrink is intended, run with AIOS_DOC_SHRINK_OK=1 (the tail check is not skipped).')
     process.exit(1)
   }
-  console.log(`lint:docs OK — ${checked} 文書の末尾と縮みを検査`)
+  console.log(`lint:docs OK — checked the tail and shrinkage of ${checked} documents`)
 }

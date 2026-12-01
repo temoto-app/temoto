@@ -590,7 +590,7 @@ describe('TODO 1215: hands over non-UTF-8 Japanese text as readable characters (
     viewer.close(TEXT, pathToUri(target))
   })
 
-  it('does not mistake half-width-kana-only Shift_JIS ("ﾌﾘｺﾐ,100") for EUC-JP kanji (code-review Y4)', async () => {
+  it('does not mistake half-width-kana-only Shift_JIS text for EUC-JP kanji (code-review Y4)', async () => {
     const target = file('pics', 'sjis-hwkana.csv')
     writeFileSync(target, Buffer.from([0xcc, 0xd8, 0xba, 0xd0, 0x2c, 0x31, 0x30, 0x30, 0x0a]))
     viewer.open(pathToUri(target))

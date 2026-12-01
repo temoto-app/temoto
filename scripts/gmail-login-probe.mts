@@ -26,7 +26,7 @@ const fetchFn: FetchFn = async (url, init) => {
 }
 
 const client = parseClientConfig(readFileSync(CLIENT_FILE, 'utf8'))
-console.log('ブラウザで同意画面を開きます (5 分以内に完了してください)…')
+console.log('Opening the consent screen in the browser (finish within 5 minutes)…')
 
 const tokens = await loginWithLoopback({
   client,
@@ -35,25 +35,25 @@ const tokens = await loginWithLoopback({
   openUrl: (url) => {
     // `open` takes the URL as an argument (it does not go through a shell).
     execFile('open', [url], (err) => {
-      if (err !== null) console.error('ブラウザを開けませんでした。次の URL を手で開いてください:\n' + url)
+      if (err !== null) console.error('Could not open the browser. Open this URL by hand:\n' + url)
     })
   }
 })
-console.log(`ログイン OK: scope=${tokens.scope} refreshToken=${tokens.refreshToken !== null ? 'あり' : 'なし'} 期限=${Math.round((tokens.expiresAt - Date.now()) / 60000)} 分後`)
+console.log(`login OK: scope=${tokens.scope} refreshToken=${tokens.refreshToken !== null ? 'yes' : 'no'} expires in ${Math.round((tokens.expiresAt - Date.now()) / 60000)} min`)
 
 const profile = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
   headers: { authorization: `Bearer ${tokens.accessToken}` }
 })
 const body = (await profile.json()) as { emailAddress?: string; messagesTotal?: number; threadsTotal?: number; error?: { message?: string } }
 if (!profile.ok) {
-  console.error(`profile 失敗: http ${profile.status} ${body.error?.message ?? ''}`)
+  console.error(`profile failed: http ${profile.status} ${body.error?.message ?? ''}`)
   process.exit(1)
 }
 console.log(`profile: ${body.emailAddress} / messages=${body.messagesTotal} / threads=${body.threadsTotal}`)
 
 if (tokens.refreshToken !== null) {
   const again = await refreshAccessToken(client, tokens.refreshToken, fetchFn)
-  console.log(`refresh OK: 新しい access token 期限=${Math.round((again.expiresAt - Date.now()) / 60000)} 分後`)
+  console.log(`refresh OK: new access token expires in ${Math.round((again.expiresAt - Date.now()) / 60000)} min`)
 } else {
-  console.log('refresh token が返らなかったので、更新は試していません')
+  console.log('No refresh token was returned, so the refresh was not tried')
 }

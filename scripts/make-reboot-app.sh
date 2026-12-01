@@ -11,7 +11,7 @@
 # After making it, drag ~/Applications/Temoto-reboot.app onto the Dock in Finder.
 set -eu
 
-[ "$(uname)" = Darwin ] || { echo "macOS 専用。" >&2; exit 1; }
+[ "$(uname)" = Darwin ] || { echo "macOS only." >&2; exit 1; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 # Even if it is made from a worktree, the one that users refer to is the main repo's script.
 main=$(git -C "$root" worktree list --porcelain | sed -n '1s/^worktree //p')
@@ -25,13 +25,13 @@ set logFile to (POSIX path of (path to home folder)) & \"Library/Logs/Temoto-reb
 set cmd to \"cd '$main' && sh scripts/reboot-stable.sh\"
 try
 	do shell script \"/bin/zsh -ilc \" & quoted form of cmd & \" > \" & quoted form of logFile & \" 2>&1\"
-	display notification \"最新版で起動しました\" with title \"Temoto reboot\"
+	display notification \"Started the latest version\" with title \"Temoto reboot\"
 on error errMsg
-	display notification \"失敗: \" & errMsg & \" (~/Library/Logs/Temoto-reboot.log)\" with title \"Temoto reboot\"
+	display notification \"Failed: \" & errMsg & \" (~/Library/Logs/Temoto-reboot.log)\" with title \"Temoto reboot\"
 end try
 "
 
 # It needs neither a window nor a bounce of the Dock icon (it runs in the background and only shows a notification).
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$app/Contents/Info.plist" 2>/dev/null || true
-echo "作った: $app"
-echo "Dock へ入れる: Finder で $app を Dock の右側 (ゴミ箱の左) へドラッグ"
+echo "Created: $app"
+echo "Add to the Dock: in Finder, drag $app to the right side of the Dock (left of the Trash)"

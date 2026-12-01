@@ -54,7 +54,7 @@ afterEach(() => {
 })
 
 describe('entrance for renaming a thread (TODO 821)', () => {
-  it('「Rename」 in the right-click menu opens the input, and confirming reaches renameThread', async () => {
+  it('the Rename item in the right-click menu opens the input, and confirming reaches renameThread', async () => {
     const { ThreadRow } = await import('../src/renderer/src/components/ThreadList.js')
     act(() => root.render(createElement(ThreadRow, { summary, active: true, sortKey: 'cwd' })))
     await act(async () => {

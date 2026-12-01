@@ -14,12 +14,12 @@
   "settingsKeysSpecifier": "settings-keys.js",
   "rules": [
     {
-      "name": "索引プロセスは owner: 'main' の鍵を書けない",
+      "name": "the index process cannot write keys with owner: 'main'",
       "scanDirs": ["src/index-kernel", "src/index-host"],
       "forbiddenOwner": "main"
     },
     {
-      "name": "main は owner: 'index' の鍵を書けない",
+      "name": "main cannot write keys with owner: 'index'",
       "scanDirs": ["src/main", "src/gateway", "src/preload"],
       "forbiddenOwner": "index"
     }

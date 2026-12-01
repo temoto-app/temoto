@@ -47,10 +47,10 @@ function buildTree(): number {
 const ms = (at: number): string => `${(Date.now() - at).toLocaleString()} ms`
 
 async function main(): Promise<void> {
-  console.log(`木を作る: ${FILES.toLocaleString()} ファイル …`)
+  console.log(`building the tree: ${FILES.toLocaleString()} files …`)
   let at = Date.now()
   const dirs = buildTree()
-  console.log(`  ${dirs.toLocaleString()} ディレクトリ / ${ms(at)}`)
+  console.log(`  ${dirs.toLocaleString()} directories / ${ms(at)}`)
 
   const db = new Database(join(dbDir, 'aios.db'))
   db.pragma(`key='${KEY}'`)
@@ -69,47 +69,47 @@ async function main(): Promise<void> {
 
   at = Date.now()
   await service.scan({ deep: true })
-  console.log(`1. 深い走査 (初回・全件 INSERT): ${ms(at)}`)
+  console.log(`1. deep scan (first run, INSERT of everything): ${ms(at)}`)
 
   at = Date.now()
   await service.scan({ deep: true })
-  console.log(`2. 深い走査 (2 回目・全件 upsert = これまでの毎回): ${ms(at)}`)
+  console.log(`2. deep scan (second run, upsert of everything = every run so far): ${ms(at)}`)
 
   at = Date.now()
   await service.scan({ deep: false, roots: [root] })
-  console.log(`3. 増分走査 (変更なし・枝刈りあり): ${ms(at)}`)
+  console.log(`3. incremental scan (no change, with pruning): ${ms(at)}`)
 
   // Adds one item to a directory at depth 1 (the route on which the parent's mtime changes, so the pruning is disabled).
   writeFileSync(join(root, 'd0', 'new.txt'), 'new')
   at = Date.now()
   await service.scan({ deep: false, roots: [root] })
-  console.log(`4. 増分走査 (深さ 1 に 1 件追加 = 枝刈りが外れる): ${ms(at)}`)
-  console.log(`   拾えたか: ${store.findByPath(join(root, 'd0', 'new.txt')) !== null}`)
+  console.log(`4. incremental scan (1 added at depth 1 = pruning is lifted): ${ms(at)}`)
+  console.log(`   picked up: ${store.findByPath(join(root, 'd0', 'new.txt')) !== null}`)
 
   // Adds one item to a grandchild or deeper (the parent's mtime does not change = a blind spot of pruning, which the watcher is responsible for catching).
   writeFileSync(join(root, 'd1', 's0', 'deep.txt'), 'deep')
   at = Date.now()
   await service.scan({ deep: false, roots: [root] })
-  console.log(`4b. 増分走査 (孫以下に 1 件追加 = 枝刈りの死角): ${ms(at)}`)
-  console.log(`   拾えたか: ${store.findByPath(join(root, 'd1', 's0', 'deep.txt')) !== null}`)
+  console.log(`4b. incremental scan (1 added below the grandchildren = the blind spot of pruning): ${ms(at)}`)
+  console.log(`   picked up: ${store.findByPath(join(root, 'd1', 's0', 'deep.txt')) !== null}`)
 
   // Deletes an entire tree at depth 1 (to see how well the cleanup works).
   rmSync(join(root, 'd2'), { recursive: true, force: true })
   at = Date.now()
   await service.scan({ deep: false, roots: [root] })
-  console.log(`4c. 増分走査 (深さ 1 の木を削除 = 範囲付きの掃除): ${ms(at)}`)
-  console.log(`   消えたか: ${store.findByPath(join(root, 'd2')) === null}`)
+  console.log(`4c. incremental scan (a tree at depth 1 deleted = scoped cleanup): ${ms(at)}`)
+  console.log(`   removed: ${store.findByPath(join(root, 'd2')) === null}`)
 
   // Incremental scan with pruning turned off (only the writes are skipped; this is the form for roots outside the home directory).
   settings.write('scan.prune', '0')
   at = Date.now()
   await service.scan({ deep: false, roots: [root] })
-  console.log(`5. 増分走査 (枝刈り無し = ホーム外のルート): ${ms(at)}`)
+  console.log(`5. incremental scan (no pruning = a root outside home): ${ms(at)}`)
   settings.remove('scan.prune')
 
   await service.stop()
   const rows = db.prepare(`SELECT count(*) AS n FROM documents`).get() as { n: number }
-  console.log(`documents: ${rows.n.toLocaleString()} 行`)
+  console.log(`documents: ${rows.n.toLocaleString()} rows`)
   db.close()
 }
 

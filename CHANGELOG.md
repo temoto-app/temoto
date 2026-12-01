@@ -3,6 +3,18 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.113.1] - 2026-12-02
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.113.0 as a build; there are no other user-visible changes.
+
+## [0.113.0] - 2026-12-02
+
+### Fixed
+
+- In the Preview of a Markdown file, when the file could no longer be read while the search box was open, the search box stayed open and came back with the old term later. It now closes, and Cmd+F does nothing while the "cannot open" message is shown.
+
 ## [0.112.1] - 2026-12-01
 
 ### Changed

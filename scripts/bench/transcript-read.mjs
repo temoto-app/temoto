@@ -89,21 +89,21 @@ const time = async (label, fn) => {
     const one = performance.now()
     const text = await fn(m)
     worst = Math.max(worst, performance.now() - one)
-    if (text !== m.text) throw new Error(`${label}: 本文が一致しない (${m.id})`)
+    if (text !== m.text) throw new Error(`${label}: body does not match (${m.id})`)
   }
   const total = performance.now() - started
-  console.log(`${label.padEnd(22)} 合計 ${total.toFixed(1).padStart(8)} ms  1 件の最大 ${worst.toFixed(2).padStart(7)} ms`)
+  console.log(`${label.padEnd(22)} total ${total.toFixed(1).padStart(8)} ms  worst single ${worst.toFixed(2).padStart(7)} ms`)
   return total
 }
 
-console.log(`合成転写 ${(size / 1024 / 1024).toFixed(1)} MB / ${lines.length} 行 / 本文のあるメッセージ ${messages.length} 件 / ヒット ${HITS} 件`)
-console.log(`取り込み (readMessages 1 回)  ${importMs.toFixed(1)} ms`)
-const before = await time('旧 (全行解析 × ヒット)', (m) => oldReadMessageText(m.id))
+console.log(`synthetic transcript ${(size / 1024 / 1024).toFixed(1)} MB / ${lines.length} lines / messages with a body ${messages.length} / hits ${HITS}`)
+console.log(`import (one readMessages)  ${importMs.toFixed(1)} ms`)
+const before = await time('old (parse every line × hits)', (m) => oldReadMessageText(m.id))
 const parsesBefore = reader.fullParseCount
-const after = await time('新 (在りか)', async (m) => (await reader.readMessageText(FILE_ID, m.id, locator(m))).text)
-if (reader.fullParseCount !== parsesBefore) throw new Error('在りかの経路で全行解析が走った')
-const fallback = await time('新 (在りか無し + LRU)', async (m) => (await reader.readMessageText(FILE_ID, m.id, null)).text)
-console.log(`全行解析の回数: 在りか 0 回 / 在りか無し ${reader.fullParseCount - parsesBefore} 回`)
-console.log(`在りか / 旧 = 1/${Math.round(before / after)}、在りか無し / 旧 = 1/${Math.round(before / fallback)}`)
+const after = await time('new (locator)', async (m) => (await reader.readMessageText(FILE_ID, m.id, locator(m))).text)
+if (reader.fullParseCount !== parsesBefore) throw new Error('a full parse ran on the locator path')
+const fallback = await time('new (no locator + LRU)', async (m) => (await reader.readMessageText(FILE_ID, m.id, null)).text)
+console.log(`full parse count: locator 0 / no locator ${reader.fullParseCount - parsesBefore}`)
+console.log(`locator / old = 1/${Math.round(before / after)}, no locator / old = 1/${Math.round(before / fallback)}`)
 
 rmSync(home, { recursive: true, force: true })

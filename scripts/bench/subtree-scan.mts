@@ -98,14 +98,14 @@ async function measure<T extends SubtreeScanResult | SubtreeBuildResult>(
   probing = false
   const detail =
     !('state' in result)
-      ? `構築 ${result.built.toLocaleString()} 文書 / 残り ${result.left.toLocaleString()} / ` +
-        `上限超え ${result.capped ? 'あり' : 'なし'}`
+      ? `built ${result.built.toLocaleString()} documents / left ${result.left.toLocaleString()} / ` +
+        `over the limit ${result.capped ? 'yes' : 'no'}`
       : result.state === 'skipped'
       ? `skipped (${result.reason})`
-      : `${result.state} / 記録 ${result.seen.toLocaleString()} / 書いた ${result.written.toLocaleString()} 行 / ` +
-        `刈った ${result.pruned.toLocaleString()} / 掃除 ${result.removed.toLocaleString()}`
+      : `${result.state} / recorded ${result.seen.toLocaleString()} / wrote ${result.written.toLocaleString()} rows / ` +
+        `pruned ${result.pruned.toLocaleString()} / cleaned ${result.removed.toLocaleString()}`
   console.log(
-    `${label}: ${Math.round(totalMs).toLocaleString()} ms (最長の停止 ${maxBlockMs.toFixed(1)} ms) — ${detail}`
+    `${label}: ${Math.round(totalMs).toLocaleString()} ms (longest stall ${maxBlockMs.toFixed(1)} ms) — ${detail}`
   )
 }
 
@@ -121,7 +121,7 @@ function makeIndexer(db: Db): FsIndexer {
 }
 
 async function main(): Promise<void> {
-  console.log(`前からある木: ${EXISTING.toLocaleString()} ファイル …`)
+  console.log(`pre-existing tree: ${EXISTING.toLocaleString()} files …`)
   const existingDirs = buildTree(join(home, 'old'), EXISTING)
 
   const dbDirA = mkdtempSync(join(homedir(), '.aios-subtree-benchdb-'))
@@ -133,15 +133,15 @@ async function main(): Promise<void> {
   let at = Date.now()
   await a.scan({ deep: true })
   await b.scan({ deep: true })
-  console.log(`  ${existingDirs.toLocaleString()} ディレクトリ / 深い走査 2 回 ${Date.now() - at} ms`)
+  console.log(`  ${existingDirs.toLocaleString()} directories / 2 deep scans ${Date.now() - at} ms`)
 
-  console.log(`新しいリポジトリ: ${FILES.toLocaleString()} ファイル / 1 ディレクトリ ${PER_DIR} 件 …`)
+  console.log(`new repository: ${FILES.toLocaleString()} files / ${PER_DIR} per directory …`)
   at = Date.now()
   const dirs = buildTree(repo, FILES)
   const entries = FILES + dirs + Math.ceil(dirs / 50)
-  console.log(`  ${dirs.toLocaleString()} ディレクトリ (エントリ約 ${entries.toLocaleString()}) / ${Date.now() - at} ms`)
+  console.log(`  ${dirs.toLocaleString()} directories (about ${entries.toLocaleString()} entries) / ${Date.now() - at} ms`)
 
-  await measure('1. 初回 (既定の上限)', () => a.scanSubtree(repo))
+  await measure('1. first run (default limit)', () => a.scanSubtree(repo))
 
   // 1c. Building the body of the subtree (item 249). On a machine in use (normally the build does not start by waiting for idle).
   const storeA = new IndexStore(dbA)
@@ -158,31 +158,31 @@ async function main(): Promise<void> {
   let cteAt = performance.now()
   const candidates = storeA.pendingInSubtree(rootId, SUBTREE_BUILD_MAX_DOCS + 1).length
   console.log(
-    `1c-0. 部分木の本文待ちを引く (再帰 CTE、上限 +1 = ${SUBTREE_BUILD_MAX_DOCS + 1} 件): ` +
-      `${(performance.now() - cteAt).toFixed(1)} ms / ${candidates.toLocaleString()} 件`
+    `1c-0. fetch the subtree's pending bodies (recursive CTE, limit +1 = ${SUBTREE_BUILD_MAX_DOCS + 1}): ` +
+      `${(performance.now() - cteAt).toFixed(1)} ms / ${candidates.toLocaleString()}`
   )
   cteAt = performance.now()
   const all = storeA.pendingInSubtree(rootId, Number.MAX_SAFE_INTEGER).length
   console.log(
-    `1c-0'. 同 (上限なし = 部分木を全部たどる): ${(performance.now() - cteAt).toFixed(1)} ms / ${all.toLocaleString()} 件`
+    `1c-0'. same (no limit = walk the whole subtree): ${(performance.now() - cteAt).toFixed(1)} ms / ${all.toLocaleString()}`
   )
-  await measure('1c. 本文の構築 (既定の上限)', () => index.buildSubtree(rootId, repo))
+  await measure('1c. body build (default limit)', () => index.buildSubtree(rootId, repo))
   await index.stop()
   if (entries > SUBTREE_MAX_ENTRIES) {
     // The second run on a tree that was cut short (its directory mtimes are forgotten, so nothing is pruned = everything is walked again).
-    await measure('1b. 打ち切った後の 2 回目 (既定の上限)', () => a.scanSubtree(repo))
-    await measure('2. 初回 (上限なし)', () =>
+    await measure('1b. second run after the cut-off (default limit)', () => a.scanSubtree(repo))
+    await measure('2. first run (no limit)', () =>
       b.scanSubtree(repo, { maxEntries: Number.POSITIVE_INFINITY, maxMs: Number.POSITIVE_INFINITY })
     )
   }
   // From here on, measure on the side where everything fit with no limit (the large tree), or on the side that fit within the default.
   const full = entries > SUBTREE_MAX_ENTRIES ? b : a
   const unlimited = { maxEntries: Number.POSITIVE_INFINITY, maxMs: Number.POSITIVE_INFINITY }
-  await measure('3. 2 回目 (変更なし・枝刈り)', () => full.scanSubtree(repo, unlimited))
+  await measure('3. second run (no change, pruned)', () => full.scanSubtree(repo, unlimited))
   writeFileSync(join(repo, 'd0', 'added.txt'), 'x')
-  await measure('4. 深さ 1 に 1 件足した後', () => full.scanSubtree(repo, unlimited))
+  await measure('4. after adding 1 at depth 1', () => full.scanSubtree(repo, unlimited))
   rmSync(join(repo, 'd0', 's0'), { recursive: true, force: true })
-  await measure('5. 深さ 2 の 1 ディレクトリを消した後', () => full.scanSubtree(repo, unlimited))
+  await measure('5. after removing 1 directory at depth 2', () => full.scanSubtree(repo, unlimited))
 
   await a.stop()
   await b.stop()

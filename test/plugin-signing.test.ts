@@ -190,7 +190,7 @@ describe('release signing stage (signReleaseSums)', () => {
     const d = dist()
     const result = signing.signReleaseSums({ distDir: d, writeFile: writeFileSync, root, secretKeyPath: join(dir, 'none.pem') })
     expect(result.signed).toBe(false)
-    expect(result.warning).toContain('SHA256SUMS.sig なしで続ける')
+    expect(result.warning).toContain('continuing without SHA256SUMS.sig')
     expect(existsSync(join(d, SUMS_SIGNATURE_ASSET))).toBe(false)
   })
 
@@ -208,7 +208,7 @@ describe('release signing stage (signReleaseSums)', () => {
     const k = newKey()
     const keyPath = join(dir, 'wide.pem')
     writeKey(keyPath, k.privateKey, 0o644)
-    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root, secretKeyPath: keyPath })).toThrow(/権限/)
+    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root, secretKeyPath: keyPath })).toThrow(/permissions/)
   })
 
   it('when a public key is embedded, a missing key or a non-matching pair fails (the embedded key is read from root sums-signature.ts)', () => {
@@ -219,10 +219,10 @@ describe('release signing stage (signReleaseSums)', () => {
       join(fakeRoot, 'src', 'main', 'update', 'sums-signature.ts'),
       `export const PLUGIN_SIGNING_PUBLIC_KEYS: readonly string[] = [\n  '${embedded.publicText}'\n]\n`
     )
-    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root: fakeRoot, secretKeyPath: join(dir, 'none.pem') })).toThrow(/署名が必須/)
+    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root: fakeRoot, secretKeyPath: join(dir, 'none.pem') })).toThrow(/must be signed/)
     const wrong = join(dir, 'wrong.pem')
     writeKey(wrong, newKey().privateKey)
-    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root: fakeRoot, secretKeyPath: wrong })).toThrow(/対にならない/)
+    expect(() => signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root: fakeRoot, secretKeyPath: wrong })).toThrow(/does not pair/)
     const right = join(dir, 'right.pem')
     writeKey(right, embedded.privateKey)
     expect(signing.signReleaseSums({ distDir: dist(), writeFile: writeFileSync, root: fakeRoot, secretKeyPath: right }).signed).toBe(true)

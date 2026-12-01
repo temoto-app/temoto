@@ -51,7 +51,7 @@ export function clean(root) {
   const outEntries = exists(out) && lstatSync(out).isDirectory() ? readdirSync(out) : []
   const targets = cleanTargets(root, outEntries, exists(join(root, 'dist')))
   for (const target of targets) {
-    if (!isSafeTarget(root, target)) throw new Error(`clean: 消してはいけないパス: ${target}`)
+    if (!isSafeTarget(root, target)) throw new Error(`clean: path that must not be removed: ${target}`)
     rmSync(target, { recursive: true, force: true })
   }
   return targets
@@ -60,5 +60,5 @@ export function clean(root) {
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = dirname(dirname(fileURLToPath(import.meta.url)))
   const removed = clean(root)
-  console.log(`clean: ${removed.length} 件を消した (out/check/ は残す)${removed.length > 0 ? `: ${removed.map((p) => relative(root, p)).join(' ')}` : ''}`)
+  console.log(`clean: removed ${removed.length} item(s) (out/check/ is kept)${removed.length > 0 ? `: ${removed.map((p) => relative(root, p)).join(' ')}` : ''}`)
 }

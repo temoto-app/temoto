@@ -67,8 +67,8 @@ function docx(): ReturnType<typeof convertDocxInput> {
 describe('convertDocx (mammoth → DOMPurify)', () => {
   it('turns headings, bold, tables and images (data URL) into HTML', async () => {
     const { html } = await docx()
-    expect(html).toContain('<h1>見出しの段落</h1>')
-    expect(html).toContain('<strong>太字</strong>')
+    expect(html).toContain('<h1>Heading paragraph</h1>')
+    expect(html).toContain('<strong>Bold</strong>')
     expect(html).toContain('<td><p>A1</p></td>')
     expect(html).toMatch(/<img [^>]*src="data:image\/png;base64,/)
   })
@@ -98,14 +98,14 @@ describe('convertDocx (mammoth → DOMPurify)', () => {
 describe('readWorkbook (synchronous fflate inflation + DOMParser)', () => {
   it('returns the sheets in order excluding hidden sheets', async () => {
     const book = await readWorkbook(fixture('sample.xlsx'))
-    expect(book.sheets.map((s) => s.name)).toEqual(['一覧', 'Empty'])
+    expect(book.sheets.map((s) => s.name)).toEqual(['List', 'Empty'])
     expect(book.sheets[1]?.rows).toEqual([])
   })
 
   it('shared strings (excluding phonetics), inline, numbers, dates, booleans, errors and formula values', async () => {
     const book = await readWorkbook(fixture('sample.xlsx'))
     const rows = book.sheets[0]?.rows ?? []
-    expect(rows[0]).toEqual(['名前', 'インライン', null, ' 前後に空白 '])
+    expect(rows[0]).toEqual(['Name', 'Inline', null, ' padded text '])
     expect(rows[1]?.[0]).toBe('東京都')
     expect(rows[1]?.[1]).toBe(42)
     expect(formatCell(rows[1]?.[2])).toBe('0.3')
@@ -116,7 +116,7 @@ describe('readWorkbook (synchronous fflate inflation + DOMParser)', () => {
     expect(rows[3]?.[2]).toBe(1.5)
     // Only the time: 0.75 with format 20 (h:mm).
     expect(formatCell(rows[3]?.[3])).toBe('18:00')
-    expect(rows[4]?.slice(0, 3)).toEqual([true, '#DIV/0!', '名前x'])
+    expect(rows[4]?.slice(0, 3)).toEqual([true, '#DIV/0!', 'Namex'])
     expect(sheetExtent(rows)).toEqual({ rows: 5, columns: 4 })
   })
 

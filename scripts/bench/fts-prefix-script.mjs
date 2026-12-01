@@ -61,16 +61,16 @@ function report(label, built, probes) {
       try { n = q.all(m).length } catch { n = -1 }
       row.push(`${m.padEnd(6)} ${String(Math.round(performance.now() - t)).padStart(5)} ms (${n})`)
     }
-    console.log(`  ${ch}  語彙 ${String(share).padStart(5)} / ${VOCAB}  |  ${row.join('  |  ')}`)
+    console.log(`  ${ch}  vocab ${String(share).padStart(5)} / ${VOCAB}  |  ${row.join('  |  ')}`)
   }
 }
 
 const en = build('en', LATIN, LATIN, () => 3 + Math.floor(rnd() * 6))
-report(`ラテン文字 (語頭 ${LATIN.length} 種)`, en, ['a', 'e', 'z'])
+report(`Latin script (${LATIN.length} word-initial letters)`, en, ['a', 'e', 'z'])
 en.db.close()
 
 const ja = build('ja', JA_HEADS, JA_HEADS, () => 1 + Math.floor(rnd() * 3))
-report(`日本語 (語頭 ${JA_HEADS.length} 種)`, ja, ['日', 'の', '青'])
+report(`Japanese (${JA_HEADS.length} word-initial characters)`, ja, ['日', 'の', '青'])
 ja.db.close()
 
 // Whether a one-character word itself, when it is **very frequent** (English "a" / "I", and the Japanese particle "no"), makes even the exact match slow.
@@ -94,7 +94,7 @@ ja.db.close()
   })()
   db.exec(`INSERT INTO chunk_fts(chunk_fts) VALUES('optimize')`)
   const q = db.prepare(`SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY bm25(chunk_fts) LIMIT 250`)
-  console.log(`\n== ラテン文字 + 高頻度の 1 文字語 "a" (語の 5%) ==`)
+  console.log(`\n== Latin script + a high-frequency 1-character word "a" (5% of words) ==`)
   for (const m of ['"a"', '"a"*', '"ab"', '"ab"*']) {
     const t = performance.now()
     const n = q.all(m).length

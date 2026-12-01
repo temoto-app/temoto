@@ -74,7 +74,7 @@ export function checkIndexBoundaries(root = repoRoot) {
           const typeOnly = /\btype\b/.test(match[1] ?? '')
 
           if (rule.forbiddenImports.includes(specifier)) {
-            violations.push({ file: rel, line, message: `[${rule.name}] 禁止モジュール: ${specifier}` })
+            violations.push({ file: rel, line, message: `[${rule.name}] forbidden module: ${specifier}` })
             continue
           }
 
@@ -88,7 +88,7 @@ export function checkIndexBoundaries(root = repoRoot) {
             violations.push({
               file: rel,
               line,
-              message: `[${rule.name}] ${forbidden} への${rule.allowTypeOnly ? '値の' : ''}import: ${specifier}`
+              message: `[${rule.name}] ${forbidden} is imported${rule.allowTypeOnly ? ' as a value' : ''}: ${specifier}`
             })
           }
         }
@@ -101,9 +101,9 @@ export function checkIndexBoundaries(root = repoRoot) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const violations = checkIndexBoundaries()
   if (violations.length > 0) {
-    console.error(`索引プロセスの境界違反が ${violations.length} 件あります (P1 の完了条件):`)
+    console.error(`${violations.length} index process boundary violation(s) (P1 exit criterion):`)
     for (const v of violations) console.error(`  ${v.file}:${v.line}  ${v.message}`)
     process.exit(1)
   }
-  console.log('lint:index OK — 索引と走査は main から出ていて、逆流していない')
+  console.log('lint:index OK — indexing and scanning are out of main, and nothing flows back')
 }

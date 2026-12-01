@@ -442,6 +442,27 @@ export function checkSigningCertificate({ sign, today, readCertificates }) {
   return status.level === 'unknown' ? unknown(`Signing certificate expiry: ${status.message}`) : status
 }
 
+/** The flag that lets a distributed build be signed with something other than Developer ID (TODO 1365 item 14). */
+export const ALLOW_DEV_SIGNING_FLAG = '--allow-dev-signing'
+
+/**
+ * The stop for a distributed build that would not be signed with a Developer ID Application certificate (TODO 1365 item 14, owner decision
+ * 2026-12-02). An expired certificate is missing from `security find-identity -v`, so without this a release after the expiry quietly fell
+ * back to `aios dev` / ad-hoc (only a warning), and that build is rejected by auto-update. Returns the message to stop with, or null.
+ * An intended development-signed build passes with `--allow-dev-signing` (the only exception; `AIOS_SIGN_IDENTITY` alone is not one, since a
+ * name that is no longer in the keychain list is exactly the expired case).
+ * @param {{ sign: { developerId: boolean, label: string }, allowDevSigning: boolean }} input
+ * @returns {string | null}
+ */
+export function developerIdRequiredProblem({ sign, allowDevSigning }) {
+  if (sign.developerId || allowDevSigning) return null
+  return (
+    `The release would be signed with ${sign.label}, not a "Developer ID Application" certificate ` +
+    '(an expired or missing certificate is not listed by `security find-identity -v`). ' +
+    `Recreate the certificate (docs/notes/app-shell.md, "what the owner does by hand"), or pass ${ALLOW_DEV_SIGNING_FLAG} to build a development-signed copy on purpose.`
+  )
+}
+
 /**
  * How the signing stage of the distributed build is decided.
  * - **Hardened Runtime and the entitlements are added only for Developer ID** (the condition of notarization). A self-signed `aios dev` / ad-hoc build

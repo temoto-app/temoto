@@ -10,16 +10,16 @@ root=$(cd "$here/../.." && pwd)
 out="$root/out/vision-helper"
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  echo "build:vision: macOS ではないので画像の分類のヘルパーは組まない" >&2
+  echo "build:vision: not macOS, so the image classification helper is not built" >&2
   exit 0
 fi
 if ! xcode-select -p >/dev/null 2>&1 || ! command -v swiftc >/dev/null 2>&1; then
-  echo "build:vision: Command Line Tools (swiftc) が無いので画像の分類のヘルパーは組まない (xcode-select --install)" >&2
+  echo "build:vision: Command Line Tools (swiftc) not found, so the image classification helper is not built (xcode-select --install)" >&2
   exit 0
 fi
 
 mkdir -p "$out"
 swiftc -O -o "$out/vision-helper" "$here/vision-helper.swift"
 codesign --force --sign "${AIOS_SIGN_IDENTITY:--}" --identifier local.aios.vision-helper "$out/vision-helper" >/dev/null 2>&1 || \
-  echo "build:vision: codesign に失敗した (動かないかもしれない)" >&2
+  echo "build:vision: codesign failed (it may not run)" >&2
 echo "build:vision: $out"

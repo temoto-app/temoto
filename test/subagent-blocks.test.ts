@@ -117,7 +117,7 @@ describe('child agent blocks - sorting the real thing (spike 19)', () => {
   })
 })
 
-describe('child agent blocks - the latest few steps and 「+N」', () => {
+describe('child agent blocks - the latest few steps and a +N row', () => {
   const steps = (count: number): AiosEvent[] => {
     const out: AiosEvent[] = []
     for (let i = 1; i <= count; i++) {
@@ -126,7 +126,7 @@ describe('child agent blocks - the latest few steps and 「+N」', () => {
     return out
   }
 
-  it(`when collapsed, the latest ${RECENT_STEPS} steps and 「+N」, and when expanded everything`, () => {
+  it(`when collapsed, the latest ${RECENT_STEPS} steps and a +N row, and when expanded everything`, () => {
     const items = foldSubagentBlock([...steps(5), child('tp', 'assistant_text', 9, 100)])
     expect(items).toHaveLength(6)
     const collapsed = subagentBlockView(items, false)
@@ -138,7 +138,7 @@ describe('child agent blocks - the latest few steps and 「+N」', () => {
     expect(expanded.items).toBe(items)
   })
 
-  it('if only one would be hidden it is not hidden (showing one more row is shorter than a 「+1」 row)', () => {
+  it('if only one would be hidden it is not hidden (showing one more row is shorter than a +1 row)', () => {
     const items = foldSubagentBlock(steps(RECENT_STEPS + 1))
     const view = subagentBlockView(items, false)
     expect(view.hidden).toBe(0)

@@ -57,8 +57,8 @@ function run(label, name, opts) {
   console.log(JSON.stringify({ label, docs: DOCS, txCount: times.length, totalMs: Math.round(total), txMs: { p50: p(0.5), p99: p(0.99), max: times[times.length - 1].toFixed(1) }, segments: seg.n, ftsMB: (seg.bytes / 1048576).toFixed(1), ...mb(name), optimizeMs: mergeMs, segmentsAfterOptimize: mergeMs === null ? undefined : segments(db).n }))
   db.close()
 }
-run('A: 1 文書 = 1 トランザクション (現行)', 'a.db', { perTx: 1 })
-run('B: 40 文書 = 1 トランザクション', 'b.db', { perTx: 40 })
+run('A: 1 document = 1 transaction (current)', 'a.db', { perTx: 1 })
+run('B: 40 documents = 1 transaction', 'b.db', { perTx: 40 })
 // C / D (automerge stopped) hit SQLITE_FULL at FTS5's limit of 2,000 segments. They are kept for the record but not run by default.
 // run('C: current + automerge stopped (optimize at the end)', 'c.db', { perTx: 1, automerge: false })
 // run('D: 40 documents/tx + automerge stopped', 'd.db', { perTx: 40, automerge: false })

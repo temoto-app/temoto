@@ -201,6 +201,16 @@ describe('test-names-i18n: apply', () => {
     expect(r.err).toContain('Japanese remains')
   })
 
+  it('warns about quoted-only Japanese left by a translation unless the allow file names it (same rule as check)', () => {
+    write('test/q.test.ts', `it('一つ目', () => {})\n`)
+    const items = extract('test/q.test.ts')
+    items[0]!.en = 'shows 「承認待ち」'
+    const none = write('none.json', '[]')
+    expect(apply(items, ['--allow', none]).err).toContain('Japanese remains')
+    const ok = write('ok.json', JSON.stringify([{ file: 'test/q.test.ts', category: 'quoted', includes: '承認待ち', reason: 'the ja badge label' }]))
+    expect(apply(items, ['--allow', ok, '--dry-run']).err).not.toContain('Japanese remains')
+  })
+
   it('leaves items with an empty en pending and reports stale items', () => {
     write('test/s.test.ts', `it('一', () => {})\nit('二', () => {})\n`)
     const items = extract('test/s.test.ts')
@@ -212,14 +222,30 @@ describe('test-names-i18n: apply', () => {
 })
 
 describe('test-names-i18n: check and plan', () => {
-  it('counts the remaining Japanese names per file and allows quoted-only names', () => {
+  it('counts the remaining Japanese names per file; a quoted-only name passes only when the allow file names it', () => {
     write('test/k.test.ts', `it('残り', () => {})\nit('shows 「承認待ち」', () => {})\nit('English', () => {})\n`)
-    const r = run(['check', 'test'])
+    const none = write('none.json', '[]')
+    const r = run(['check', '--allow', none, 'test'])
     expect(r.code).toBe(1)
     expect(r.out).toContain('test/k.test.ts')
-    expect(r.out).toContain('remaining Japanese test names: 1 in 1 file(s); quoted-only (allowed): 1')
+    expect(r.out).toContain('remaining Japanese test names: 2 in 1 file(s); quoted-only (allowed by name in the allow file): 0')
+    // A quoted-only name alone now fails by default (TODO 1351 part 3).
     write('test/k.test.ts', `it('shows 「承認待ち」', () => {})\n`)
-    expect(run(['check', 'test']).code).toBe(0)
+    const bare = run(['check', '--list', '--allow', none, 'test'])
+    expect(bare.code).toBe(1)
+    expect(bare.out).toContain('承認待ち')
+    // An entry must name the name (`includes`), the file, and the "quoted" category.
+    const ok = write('ok.json', JSON.stringify([{ file: 'test/k.test.ts', category: 'quoted', includes: '承認待ち', reason: 'the ja badge label' }]))
+    expect(run(['check', '--allow', ok, 'test']).code).toBe(0)
+    const noIncludes = write('blanket.json', JSON.stringify([{ file: 'test/k.test.ts', category: 'quoted', reason: 'x' }]))
+    expect(run(['check', '--allow', noIncludes, 'test']).code).toBe(1)
+    const otherFile = write('other.json', JSON.stringify([{ file: 'test/z.test.ts', category: 'quoted', includes: '承認待ち', reason: 'x' }]))
+    expect(run(['check', '--allow', otherFile, 'test']).code).toBe(1)
+    const otherName = write('name.json', JSON.stringify([{ file: 'test/k.test.ts', category: 'quoted', includes: '別の語', reason: 'x' }]))
+    expect(run(['check', '--allow', otherName, 'test']).code).toBe(1)
+    // A plain Japanese name is never covered by a quoted entry.
+    write('test/k.test.ts', `it('承認待ちを出す', () => {})\n`)
+    expect(run(['check', '--allow', ok, 'test']).code).toBe(1)
   })
 
   it('splits the files into bundles of about the same size', () => {

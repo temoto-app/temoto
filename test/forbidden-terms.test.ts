@@ -14,7 +14,7 @@ const script = join(repoRoot, 'scripts/lint-forbidden-terms.mjs')
 describe('lint:terms', () => {
   it('the current codebase has no violations', () => {
     const out = execFileSync('node', [script], { encoding: 'utf8' })
-    expect(out).toContain('違反なし')
+    expect(out).toContain('no violations')
   })
 
   it('forbidden terms are placed as literals only in compat/', () => {
@@ -49,7 +49,7 @@ describe('lint:terms', () => {
     writeFileSync(probe, `export const backend = '${term}'\n`)
     try {
       const out = execFileSync('node', [script], { encoding: 'utf8' })
-      expect(out).toContain('違反なし')
+      expect(out).toContain('no violations')
     } finally {
       rmSync(probe, { force: true })
     }

@@ -32,6 +32,16 @@ function fixture(files: Record<string, string>): string {
   return root
 }
 
+type ExceptionRow = { path: string; reason: string; stage?: number }
+
+/** The table's rule, as a judgement on one row: null when fine. */
+function exceptionProblem(e: ExceptionRow): string | null {
+  if (e.reason.length <= 10) return 'reason is missing or too short'
+  if (e.stage !== undefined && e.stage !== 2) return 'stage must be absent or 2'
+  if (/stage\s*2/i.test(e.reason) && e.stage !== 2) return 'the reason mentions stage 2 but stage is not 2'
+  return null
+}
+
 describe('no OS-specific entry outside the OS gate (TODO 986)', () => {
   it('app code has no violation at all', () => {
     expect(checkOsBoundaries(repoRoot)).toEqual([])
@@ -41,14 +51,19 @@ describe('no OS-specific entry outside the OS gate (TODO 986)', () => {
     expect(staleOsExceptions(repoRoot)).toEqual([])
   })
 
-  it('every exception has a reason and those to be moved in stage 2 are marked', () => {
+  it('every exception has a reason, and `stage` is absent or 2 (a reason that mentions stage 2 must say `stage: 2`)', () => {
     const config = JSON.parse(readFileSync(join(repoRoot, 'scripts/os-boundaries.json'), 'utf8')) as {
-      exceptions: { path: string; reason: string; stage?: number }[]
+      exceptions: ExceptionRow[]
     }
-    for (const e of config.exceptions) {
-      expect(e.reason.length).toBeGreaterThan(10)
-      if (e.reason.startsWith('段 2')) expect(e.stage).toBe(2)
-    }
+    for (const e of config.exceptions) expect(exceptionProblem(e), e.path).toBeNull()
+  })
+
+  it('exceptionProblem catches a stage-2 reason without `stage: 2`, a stray stage, and a missing reason', () => {
+    expect(exceptionProblem({ path: 'a', reason: 'To be moved in Stage 2 (TODO 999)' })).not.toBeNull()
+    expect(exceptionProblem({ path: 'a', reason: 'To be moved in stage 2 (TODO 999)', stage: 3 })).not.toBeNull()
+    expect(exceptionProblem({ path: 'a', reason: 'To be moved in stage 2 (TODO 999)', stage: 2 })).toBeNull()
+    expect(exceptionProblem({ path: 'a', reason: 'A permanent exception of the build tools' })).toBeNull()
+    expect(exceptionProblem({ path: 'a', reason: 'short' })).not.toBeNull()
   })
 
   it('catches process.platform (also globalThis.process and the subscript form)', () => {

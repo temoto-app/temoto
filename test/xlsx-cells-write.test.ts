@@ -196,7 +196,7 @@ describe('applyCellEdits (diff rewrite)', () => {
     const rows = readWorkbook(after).sheets[0]?.rows ?? []
     expect(rows[1]?.slice(0, 2)).toEqual(['Osaka', 43])
     // Formula values are not calculated (they stay cached).
-    expect(rows[4]?.[2]).toBe('名前x')
+    expect(rows[4]?.[2]).toBe('Namex')
     const a = rawLocalRecords(before)
     const b = rawLocalRecords(after)
     for (const [name, raw] of a) {

@@ -69,7 +69,7 @@ function build(targetBytes: number): string {
   return parts.join('')
 }
 
-console.log(`styles.css ${(styles.length / 1024).toFixed(0)} KB / 上限 ${(EXPORT_HTML_MAX_BYTES / 1024 / 1024).toFixed(0)} MB${IMAGES ? ' / 画像 4 MB' : ''}`)
+console.log(`styles.css ${(styles.length / 1024).toFixed(0)} KB / limit ${(EXPORT_HTML_MAX_BYTES / 1024 / 1024).toFixed(0)} MB${IMAGES ? ' / images 4 MB' : ''}`)
 for (const mb of SIZES_MB) {
   const html = build(mb * 1024 * 1024)
   const times: number[] = []
@@ -81,7 +81,7 @@ for (const mb of SIZES_MB) {
   }
   times.sort((a, b) => a - b)
   console.log(
-    `${mb} MB (${(Buffer.byteLength(html, 'utf8') / 1024 / 1024).toFixed(1)} MB): 中央値 ${(times[Math.floor(REPEAT / 2)] ?? 0).toFixed(0)} ms / ` +
-      `最大 ${(times[REPEAT - 1] ?? 0).toFixed(0)} ms / 伏せた後 ${(Buffer.byteLength(out, 'utf8') / 1024 / 1024).toFixed(1)} MB`
+    `${mb} MB (${(Buffer.byteLength(html, 'utf8') / 1024 / 1024).toFixed(1)} MB): median ${(times[Math.floor(REPEAT / 2)] ?? 0).toFixed(0)} ms / ` +
+      `max ${(times[REPEAT - 1] ?? 0).toFixed(0)} ms / after redaction ${(Buffer.byteLength(out, 'utf8') / 1024 / 1024).toFixed(1)} MB`
   )
 }

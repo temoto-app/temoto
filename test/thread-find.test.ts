@@ -180,7 +180,7 @@ describe('text of folded content (decision 5)', () => {
     expect(toolFindText({ kind: 'user', id: 'u', ts: 0, text: 'x' })).toBe('')
   })
 
-  it("rows hidden behind a child agent's 「+N」: the message, and the tool's name, summary, arguments, and plan", () => {
+  it("rows hidden behind a child agent's +N row: the message, and the tool's name, summary, arguments, and plan", () => {
     expect(itemFindText({ kind: 'user', id: 'u', ts: 0, text: 'hello' })).toBe('hello')
     const text = itemFindText(toolItem({ plan: 'step one' }))
     expect(text).toContain('Bash')

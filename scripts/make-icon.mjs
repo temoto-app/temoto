@@ -14,7 +14,7 @@ const icns = join(root, 'build', 'icon.icns')
 try {
   execFileSync('rsvg-convert', ['--version'], { stdio: 'ignore' })
 } catch {
-  console.error('rsvg-convert が見つからない。brew install librsvg を実行してから再試行する。')
+  console.error('rsvg-convert not found. Run brew install librsvg and try again.')
   process.exit(1)
 }
 

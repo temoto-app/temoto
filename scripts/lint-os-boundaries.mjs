@@ -65,8 +65,8 @@ function calleeName(expr) {
 
 /** Whether the value has the form of a tool's name or location. Returns the reason it matched. */
 function toolLiteral(value) {
-  if (toolNames.has(value)) return `OS の道具の名前: '${value}'`
-  if (toolPathPatterns.some((re) => re.test(value))) return `OS の道具の置き場所: '${value}'`
+  if (toolNames.has(value)) return `OS tool name: '${value}'`
+  if (toolPathPatterns.some((re) => re.test(value))) return `OS tool location: '${value}'`
   return null
 }
 
@@ -101,14 +101,14 @@ export function checkOsSource(text, fileName) {
       if (bindings !== undefined && ts.isNamedImports(bindings)) {
         for (const el of bindings.elements) {
           const imported = (el.propertyName ?? el.name).text
-          if (imported === config.platformMember) at(el, `走っている OS を読む import: ${imported} from '${from}'`)
+          if (imported === config.platformMember) at(el, `import that reads the running OS: ${imported} from '${from}'`)
         }
       }
     }
     if (from === config.electronModule && clause.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)) {
       for (const el of clause.namedBindings.elements) {
         const imported = (el.propertyName ?? el.name).text
-        if (forbiddenElectronImports.has(imported)) at(el, `electron の macOS だけの API: ${imported}`)
+        if (forbiddenElectronImports.has(imported)) at(el, `macOS-only electron API: ${imported}`)
       }
     }
   }
@@ -128,21 +128,21 @@ export function checkOsSource(text, fileName) {
         objectName === config.processGlobal ||
         (ts.isPropertyAccessExpression(member.object) && member.object.name.text === config.processGlobal)
       if (member.property === config.platformMember && (isProcess || (objectName !== null && platformNamespaces.has(objectName)))) {
-        at(node, `走っている OS を読む形: ${objectName ?? config.processGlobal}.${member.property}`)
+        at(node, `form that reads the running OS: ${objectName ?? config.processGlobal}.${member.property}`)
       }
       for (const rule of config.forbiddenMembers) {
         if (member.property !== rule.property) continue
         if (rule.object !== null && objectName !== rule.object) continue
-        at(node, `macOS だけの API: ${rule.object === null ? '' : `${rule.object}.`}${rule.property} — ${rule.why}`)
+        at(node, `macOS-only API: ${rule.object === null ? '' : `${rule.object}.`}${rule.property} — ${rule.why}`)
       }
     }
     if (ts.isCallExpression(node)) {
       const name = calleeName(node.expression)
       const first = node.arguments[0]
       if (name !== null && spawnCallees.has(name) && first !== undefined && ts.isStringLiteralLike(first)) {
-        const reason = spawnOnlyToolNames.has(first.text) ? `OS の道具の名前: '${first.text}'` : toolLiteral(first.text)
+        const reason = spawnOnlyToolNames.has(first.text) ? `OS tool name: '${first.text}'` : toolLiteral(first.text)
         if (reason !== null) {
-          at(first, `${reason} (${name} の第 1 引数)`)
+          at(first, `${reason} (first argument of ${name})`)
           reported.add(first)
         }
       }
@@ -200,13 +200,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const stale = staleOsExceptions()
   if (violations.length > 0 || stale.length > 0) {
     if (violations.length > 0) {
-      console.error(`OS の口の外に OS 固有の口が ${violations.length} 件あります (TODO 986、ARCHITECTURE 3.4):`)
+      console.error(`${violations.length} OS-specific call(s) outside the OS gateway (TODO 986, ARCHITECTURE 3.4):`)
       for (const v of violations) console.error(`  ${v.file}:${v.line}  ${v.message}`)
-      console.error('  → src/common/os/ (hostPlatform / isMac / OS_TOOLS) か src/main/os/ を通す')
+      console.error('  → go through src/common/os/ (hostPlatform / isMac / OS_TOOLS) or src/main/os/')
     }
-    for (const e of stale) console.error(`  例外の表が無いファイルを指している: ${e.path} (scripts/os-boundaries.json)`)
+    for (const e of stale) console.error(`  exception table points at a file that does not exist: ${e.path} (scripts/os-boundaries.json)`)
     process.exit(1)
   }
   const deferred = config.exceptions.filter((e) => e.stage === 2).length
-  console.log(`lint:os OK — OS 固有の口は src/main/os/・src/common/os/ の中だけ (段 2 で寄せる例外 ${deferred} 件)`)
+  console.log(`lint:os OK — OS-specific calls are only in src/main/os/ and src/common/os/ (${deferred} exception(s) to move in stage 2)`)
 }

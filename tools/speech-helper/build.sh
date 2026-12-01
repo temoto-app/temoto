@@ -13,11 +13,11 @@ root=$(cd "$here/../.." && pwd)
 out="$root/out/speech-helper"
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  echo "build:speech: macOS ではないので音声入力のヘルパーは組まない" >&2
+  echo "build:speech: not macOS, so the speech input helper is not built" >&2
   exit 0
 fi
 if ! xcode-select -p >/dev/null 2>&1 || ! command -v swiftc >/dev/null 2>&1; then
-  echo "build:speech: Command Line Tools (swiftc) が無いので音声入力のヘルパーは組まない (xcode-select --install)" >&2
+  echo "build:speech: Command Line Tools (swiftc) not found, so the speech input helper is not built (xcode-select --install)" >&2
   exit 0
 fi
 
@@ -27,5 +27,5 @@ swiftc -O -parse-as-library \
   -o "$out/speech-helper" "$here/speech-helper.swift"
 # Ad-hoc signing. Even when the identifier is fixed, under ad-hoc the cdhash is the identity (remaking it may make TCC ask for permission again; TODO 227).
 codesign --force --sign "${AIOS_SIGN_IDENTITY:--}" --identifier local.aios.speech-helper "$out/speech-helper" >/dev/null 2>&1 || \
-  echo "build:speech: codesign に失敗した (動かないかもしれない)" >&2
+  echo "build:speech: codesign failed (it may not run)" >&2
 echo "build:speech: $out/speech-helper"

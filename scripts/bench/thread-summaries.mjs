@@ -199,13 +199,13 @@ function measure(label, run) {
 
 console.log(`threads=${THREADS} events/thread=${EVENTS_PER_THREAD} (encrypted, WAL)`)
 const a = measure('before: listSummaries (2N+1)', (db, stmts) => before(db, stmts))
-const b = measure('after:  listSummaries (1 文)', (_db, stmts) => after(stmts))
+const b = measure('after:  listSummaries (1 statement)', (_db, stmts) => after(stmts))
 // The results must be the same (so that what is measured is the same).
 const same =
   a.length === b.length &&
   a.every((x, i) => x.thread.id === b[i].thread.id && x.turns === b[i].turns && Math.abs(x.costUsd - b[i].costUsd) < 1e-9 && x.backend === b[i].backend && x.preview === b[i].preview)
 console.log(`same result: ${same}`)
 const ids = b.map((x) => x.thread.id)
-measure('after:  getThreadRecord (1 件)', (_db, stmts) => stmts.selectRecord.get(ids[Math.floor(rnd() * ids.length)]))
+measure('after:  getThreadRecord (1 item)', (_db, stmts) => stmts.selectRecord.get(ids[Math.floor(rnd() * ids.length)]))
 
 rmSync(dir, { recursive: true, force: true })

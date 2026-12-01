@@ -13,13 +13,15 @@
  * - **If test fails, only the failed files are re-run once.** If they pass, they are reported as "flaky"; if they fail again, as "failed".
  *   This is so that a time-dependent test (712), which fails now and then, does not have to be judged each time as "really broken or not".
  *   Flaky cases are appended to `out/check/flaky.jsonl`, one line per case (material for 712).
+ * - **If every test passed and the only error is vitest's `Timeout calling "onTaskUpdate"` unhandled error** (a load symptom, TODO 1365 item 16),
+ *   the whole suite is run once more (`classifyUnhandledOnly`). A pass is recorded in `flaky.jsonl`; anything else is a failure as usual.
  * - When it finishes, it checks that no vitest process is left over (the pitfall of wave 34). This run waits for its own `spawnSync` to
  *   finish before going on, so it should leave nothing behind, but it also reports whether remnants of other runs exist.
  *
  * It stops at the stage that failed. (Running everything and summarizing at the end was not adopted: when typecheck fails, the time
  * would be wasted on running the heavy build too.)
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,15 +81,91 @@ export function classifyRetry(failedFiles, retryReport, retryExitCode) {
   return { ok, flaky, stillFailed, reportMissing: false }
 }
 
-/** Runs the whole suite with vitest's json reporter, and re-runs only the files that failed, once. */
-function runTests() {
+// eslint-disable-next-line no-control-regex -- strips the ANSI color codes vitest writes
+const ANSI = /\u001b\[[0-9;]*m/g
+
+/**
+ * TODO 1365 item 16: "every test passed, and the only failure is vitest's own `Timeout calling "onTaskUpdate"` unhandled error". Under a heavy
+ * machine load (Spotlight indexing many worktrees) the worker's RPC to the main process times out after the tests are done, vitest prints
+ * "Vitest caught N unhandled errors" and exits 1. Such a run is worth one rerun of the whole suite. A pure function (no spawn, no file I/O;
+ * `test/check-script.test.ts` checks it).
+ *
+ * It is true only when ALL of these hold, so a real failure is never swallowed:
+ *  - the JSON report is readable and no test file failed (and `numFailedTests` is not positive);
+ *  - the output has "Vitest caught N unhandled error(s)" with N >= 1;
+ *  - exactly N lines are `<Name>Error: Timeout calling "onTaskUpdate"` (so any other unhandled error, or one more than the timeouts, is not it).
+ *
+ * @param {{ testResults: readonly { name: string, status: string }[], numFailedTests?: number } | null} report
+ * @param {string} output vitest's stderr text (ANSI colors are removed here)
+ * @returns {{ retry: boolean, count: number }}
+ */
+export function classifyUnhandledOnly(report, output) {
+  const none = { retry: false, count: 0 }
+  if (report === null) return none
+  if (report.testResults.some((t) => t.status === 'failed')) return none
+  if (typeof report.numFailedTests === 'number' && report.numFailedTests > 0) return none
+  const text = output.replace(ANSI, '')
+  const caught = /Vitest caught (\d+) unhandled errors?/.exec(text)
+  if (caught === null) return none
+  const total = Number(caught[1])
+  if (!(total >= 1)) return none
+  const timeouts = text.split('\n').filter((line) => /^\s*(?:[A-Za-z]*Error:\s*)?(?:\[vitest-worker\]:\s*)?Timeout calling "onTaskUpdate"/.test(line)).length
+  return timeouts === total ? { retry: true, count: total } : none
+}
+
+/**
+ * Runs a child with stderr piped, forwards every stderr chunk to `sink` as it arrives (so a killed or stuck run still leaves the failure
+ * details on screen) and also collects the text for the judgment. Async because `spawnSync` can only hand the text over at the end.
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {import('node:child_process').SpawnOptions} options `stdio[2]` must be 'pipe'
+ * @param {{ write: (chunk: string) => unknown }} [sink]
+ * @returns {Promise<{ status: number | null, stderr: string }>}
+ */
+export function spawnTee(cmd, args, options, sink = process.stderr) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, options)
+    let stderr = ''
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk
+      sink.write(chunk)
+    })
+    child.on('error', reject)
+    child.on('close', (status) => resolve({ status, stderr }))
+  })
+}
+
+/**
+ * TODO 1365 review: what to do after a failed run, as a pure function. The rerun of an unhandled-only run goes through the same path as the
+ * first run (JSON report, rerun of only the failed files, flaky record), but only one whole-suite rerun is ever made: on the second attempt an
+ * unhandled-only run fails.
+ * @param {{ report: { testResults: readonly { name: string, status: string }[], numFailedTests?: number } | null, stderr: string, attempt: number }} input
+ * @returns {{ action: 'fail' } | { action: 'rerun-failed', files: string[] } | { action: 'rerun-all', count: number }}
+ */
+export function nextAfterFirstRun({ report, stderr, attempt }) {
+  if (report === null) return { action: 'fail' }
+  const files = report.testResults.filter((t) => t.status === 'failed').map((t) => t.name)
+  if (files.length > 0) return { action: 'rerun-failed', files }
+  const unhandled = classifyUnhandledOnly(report, stderr)
+  if (unhandled.retry && attempt === 1) return { action: 'rerun-all', count: unhandled.count }
+  return { action: 'fail' }
+}
+
+/**
+ * Runs the whole suite with vitest's json reporter. Failed files are rerun once on their own (flaky vs real failure). If every test passed and
+ * the only error is vitest's `Timeout calling "onTaskUpdate"` (TODO 1365 item 16, a load symptom), the whole suite is run once more through
+ * this same path (`attempt` 2); a pass is recorded as flaky, and a second unhandled-only run fails.
+ */
+async function runTests(attempt = 1) {
   mkdirSync(OUT_DIR, { recursive: true })
   const jsonPath = join(OUT_DIR, 'test-result.json')
   if (existsSync(jsonPath)) rmSync(jsonPath)
-  const first = spawnSync(
+  // stdout stays live; stderr is forwarded live and also collected (spawnTee).
+  const first = await spawnTee(
     'npx',
     ['vitest', 'run', '--reporter=default', '--reporter=json', `--outputFile=${jsonPath}`, ...EXCLUDE_BUNDLE],
-    { stdio: 'inherit', cwd: ROOT }
+    { stdio: ['inherit', 'inherit', 'pipe'], cwd: ROOT }
   )
   if (first.status === 0) return 0
 
@@ -96,13 +174,23 @@ function runTests() {
     console.error('check: could not read the test JSON report. Treating it as a failure without a rerun.')
     return first.status ?? 1
   }
-  const failedFiles = report.testResults
-    .filter((t) => t.status === 'failed')
-    .map((t) => t.name)
-  if (failedFiles.length === 0) {
-    // Every file passes in the JSON report, yet the exit code is non-zero (a problem in vitest itself, such as a type error).
+  const next = nextAfterFirstRun({ report, stderr: first.stderr, attempt })
+  if (next.action === 'fail') {
+    // Every file passes in the JSON report, yet the exit code is non-zero (a problem in vitest itself, or the unhandled error came back).
     return first.status ?? 1
   }
+  if (next.action === 'rerun-all') {
+    console.log(
+      `\ncheck: all tests passed, but vitest reported ${next.count} unhandled error(s), all \`Timeout calling "onTaskUpdate"\` (machine load). Rerunning the whole suite once.`
+    )
+    const code = await runTests(2)
+    if (code === 0) {
+      appendFileSync(FLAKY_LOG, `${JSON.stringify({ ts: new Date().toISOString(), kind: 'unhandled-onTaskUpdate', count: next.count })}\n`)
+      console.log('check: recorded as flaky (the unhandled `Timeout calling "onTaskUpdate"` did not come back on the rerun)')
+    }
+    return code
+  }
+  const failedFiles = next.files
 
   console.log(
     `\ncheck: rerunning only the failed files (${failedFiles.length}): ${failedFiles.map(relPath).join(', ')}`
@@ -158,10 +246,10 @@ function treeState() {
   return { commit: head.stdout.trim(), clean: status.stdout.trim() === '' }
 }
 
-function step(name, fn) {
+async function step(name, fn) {
   console.log(`\n=== check: ${name} ===`)
   const start = Date.now()
-  const code = fn()
+  const code = await fn()
   const ms = Date.now() - start
   if (code !== 0) {
     console.error(`\ncheck: ${name} failed (${ms}ms, exit ${code})`)
@@ -175,10 +263,10 @@ function step(name, fn) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const before = treeState()
   rmSync(PASSED_STAMP, { force: true })
-  step('typecheck', () => run('npm', ['run', 'typecheck']))
-  step('lint', () => run('npm', ['run', 'lint']))
-  step('test', () => runTests())
-  step('build', () => run('npm', ['run', 'build:app']))
+  await step('typecheck', () => run('npm', ['run', 'typecheck']))
+  await step('lint', () => run('npm', ['run', 'lint']))
+  await step('test', () => runTests())
+  await step('build', () => run('npm', ['run', 'build:app']))
 
   console.log('\ncheck: typecheck / lint / test / build all passed')
   const after = treeState()

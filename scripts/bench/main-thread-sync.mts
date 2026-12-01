@@ -51,7 +51,7 @@ function fmt(ms: number): string {
 function report(label: string, totalMs: number, count: number): void {
   const per = totalMs / count
   console.log(
-    `${label}: 合計 ${fmt(totalMs)} / ${count.toLocaleString()} 件 / 1 件あたり ${fmt(per)}`
+    `${label}: total ${fmt(totalMs)} / ${count.toLocaleString()} items / per item ${fmt(per)}`
   )
 }
 
@@ -142,7 +142,7 @@ function benchEventText(db: Database.Database, home: string): void {
   const at = now()
   for (const id of ids) store.eventText(id)
   const elapsed = now() - at
-  report('2. eventText (SELECT + JSON.parse ×N、索引の流し直し相当)', elapsed, EVENTS_FOR_EVENT_TEXT)
+  report('2. eventText (SELECT + JSON.parse ×N, equivalent to an index re-run)', elapsed, EVENTS_FOR_EVENT_TEXT)
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +188,7 @@ async function benchTranscriptSnippet(fakeHome: string): Promise<void> {
   }
   const elapsed = now() - at
   report(
-    `3. 転写スニペット (readMessageText、ファイル ${(bytes / 1024 / 1024).toFixed(1)} MB を毎回全行 JSON.parse)`,
+    `3. transcript snippet (readMessageText, JSON.parse of every line of the ${(bytes / 1024 / 1024).toFixed(1)} MB file each time)`,
     elapsed,
     TRANSCRIPT_READS
   )
@@ -226,7 +226,7 @@ function benchReadTimeline(db: Database.Database, home: string): void {
   const at = now()
   for (let r = 0; r < REPEATS; r += 1) store.readTimeline(thread.id)
   const elapsed = now() - at
-  report(`4. readTimeline (${TIMELINE_ROWS.toLocaleString()} 行、開き直し ×N 回)`, elapsed, REPEATS)
+  report(`4. readTimeline (${TIMELINE_ROWS.toLocaleString()} rows, reopened ×N times)`, elapsed, REPEATS)
 }
 
 // ---------------------------------------------------------------------------
@@ -240,12 +240,12 @@ function benchRedactText(): void {
     'password=hunter2 export AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwxyz0123456789\n' +
     '普通の説明文の続きです。'.repeat(30)
   const text = paragraph.repeat(3) // a few KB
-  console.log(`   (redactText 入力: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB)`)
+  console.log(`   (redactText input: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB)`)
 
   const at = now()
   for (let i = 0; i < REDACT_ITERATIONS; i += 1) redactText(text)
   const elapsed = now() - at
-  report('5. redactText (数 KB の本文 ×N 回)', elapsed, REDACT_ITERATIONS)
+  report('5. redactText (a body of a few KB ×N times)', elapsed, REDACT_ITERATIONS)
 }
 
 async function main(): Promise<void> {
@@ -259,9 +259,9 @@ async function main(): Promise<void> {
 
   console.log(`main-thread-sync bench — ${new Date().toISOString()}`)
   console.log(
-    `件数: スレッド ${THREADS} / イベント ${EVENTS_FOR_EVENT_TEXT.toLocaleString()} / ` +
-      `転写 ${(TRANSCRIPT_TARGET_BYTES / 1024 / 1024).toFixed(0)} MB ×${TRANSCRIPT_READS} 回 / ` +
-      `タイムライン ${TIMELINE_ROWS.toLocaleString()} 行 / redactText ×${REDACT_ITERATIONS.toLocaleString()} 回`
+    `counts: threads ${THREADS} / events ${EVENTS_FOR_EVENT_TEXT.toLocaleString()} / ` +
+      `transcript ${(TRANSCRIPT_TARGET_BYTES / 1024 / 1024).toFixed(0)} MB ×${TRANSCRIPT_READS} times / ` +
+      `timeline ${TIMELINE_ROWS.toLocaleString()} rows / redactText ×${REDACT_ITERATIONS.toLocaleString()} times`
   )
   console.log('')
 

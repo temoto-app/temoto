@@ -10,13 +10,13 @@ import { defaultSecretKeyPath, publicKeyText } from './plugin-signing.mjs'
 
 const path = defaultSecretKeyPath()
 if (existsSync(path)) {
-  console.error(`plugin-signing-keygen: 既に鍵がある (${path})。上書きしない。替えるなら別のパスを AIOS_PLUGIN_SIGNING_KEY で渡す`)
+  console.error(`plugin-signing-keygen: a key already exists (${path}). Not overwriting. To replace it, pass another path in AIOS_PLUGIN_SIGNING_KEY`)
   process.exit(1)
 }
 const { privateKey } = generateKeyPairSync('ed25519')
 mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
 writeFileSync(path, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' })
 chmodSync(path, 0o600)
-console.log(`秘密鍵: ${path} (0600。バックアップはオーナーの手で。repo に入れない)`)
-console.log('公開鍵 (src/main/update/sums-signature.ts の PLUGIN_SIGNING_PUBLIC_KEYS に貼る):')
+console.log(`private key: ${path} (0600. The owner backs it up by hand. Do not put it in the repo)`)
+console.log('public key (paste into PLUGIN_SIGNING_PUBLIC_KEYS in src/main/update/sums-signature.ts):')
 console.log(publicKeyText(privateKey))

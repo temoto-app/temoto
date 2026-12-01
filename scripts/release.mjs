@@ -9,16 +9,20 @@
 //
 // **It does not publish.** At the end it prints a `gh release create …` command, which the owner types by hand (owner decision 2 of TODO 492).
 // The configuration is in scripts/release-config.mjs; the signing is in scripts/app-shell.mjs (the same as the shell).
+//   node scripts/release.mjs --allow-dev-signing  lets the build be signed with `aios dev` / ad-hoc on purpose (without it, anything but
+//                                           Developer ID stops the release; TODO 1365 item 14)
 //   node scripts/release.mjs --dry-run      only decides and prints the signing name, Hardened Runtime and notarization (does not build or sign)
 //
 // Environment variables (Developer ID, Hardened Runtime and notarization were added in TODO 951. The procedure is in docs/notes/app-shell.md):
-//   AIOS_SIGN_IDENTITY     the signing name or SHA-1. By default, from the keychain: "Developer ID Application: …" → "aios dev" → ad-hoc + a warning
+//   AIOS_SIGN_IDENTITY     the signing name or SHA-1. By default, from the keychain: "Developer ID Application: …".
+//                          If that is not what would sign (an expired certificate is not listed), the release stops unless --allow-dev-signing
+//                          is given; with it the fall-back is "aios dev" → ad-hoc + a warning
 //   AIOS_NOTARY_PROFILE    the profile name of `xcrun notarytool store-credentials` (default aios). Used only when there is no credentials file
 //   AIOS_NOTARY_CREDENTIALS  the notarization credentials file (default ~/.config/aios/notary.json, chmod 600). When it exists, it is used
 //                          instead of the profile: the profile is in the data protection keychain, which cannot be read while the screen is locked
 //   AIOS_NOTARIZE=0        skip notarization even with Developer ID (to try only the signing)
 //   AIOS_HARDENED_RUNTIME=1  add Hardened Runtime + entitlements even without Developer ID (to try the entitlements locally)
-// Without a Developer ID, it is as before (no Hardened Runtime, no notarization), and the reason for skipping is printed.
+// Without a Developer ID (only with --allow-dev-signing), it is as before (no Hardened Runtime, no notarization), and the reason for skipping is printed.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -54,6 +58,7 @@ import {
   pluginVersionTableText,
   releaseSigningMode,
   teamIdProblem,
+  developerIdRequiredProblem,
   releaseAssets,
   releaseConfig,
   restoreElectronHelpers,
@@ -67,7 +72,7 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const version = pkg.version
 const args = new Set(process.argv.slice(2))
 for (const arg of args) {
-  if (!['--skip-build', '--allow-dirty', '--dry-run'].includes(arg)) {
+  if (!['--skip-build', '--allow-dirty', '--dry-run', '--allow-dev-signing'].includes(arg)) {
     console.error(`release: unknown option: ${arg}`)
     process.exit(2)
   }
@@ -116,6 +121,10 @@ const certCheck = checkSigningCertificate({
 if (certCheck.level === 'expired') die(certCheck.message)
 else if (certCheck.level === 'warn') console.warn(`release: warning: ${certCheck.message}`)
 else say(certCheck.message)
+// TODO 1365 item 14: a distributed build must be signed with Developer ID. An expired certificate is not listed by `find-identity -v`, so the
+// fall-back to `aios dev` / ad-hoc would otherwise go through with only a warning. Also stops with --dry-run (same place as the expiry stop above).
+const devSigning = developerIdRequiredProblem({ sign, allowDevSigning: args.has('--allow-dev-signing') })
+if (devSigning !== null) die(devSigning)
 say(`Hardened Runtime: ${mode.hardened ? `on (${ENTITLEMENTS.app} / ${ENTITLEMENTS.helper})` : 'off'}`)
 // The credentials file wins over the keychain profile (the profile cannot be read while the screen is locked, so an unattended run fails with 69).
 const credentialsEnv = (process.env.AIOS_NOTARY_CREDENTIALS ?? '').trim()

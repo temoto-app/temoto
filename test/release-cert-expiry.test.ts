@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
-import { CERT_WARN_DAYS, certificateExpiryStatus, checkSigningCertificate, parseCertificateList, pemNotAfter, pickSigningCertificate } from '../scripts/release-config.mjs'
+import { ALLOW_DEV_SIGNING_FLAG, CERT_WARN_DAYS, developerIdRequiredProblem, certificateExpiryStatus, checkSigningCertificate, parseCertificateList, pemNotAfter, pickSigningCertificate } from '../scripts/release-config.mjs'
 
 type Status = { level: string; daysLeft: number | null; notAfter: string | null; message: string }
 const status = (notAfter: Date | null, today: Date): Status => certificateExpiryStatus({ notAfter, today })
@@ -175,5 +175,43 @@ describe('release.mjs wiring (TODO 1201)', () => {
     expect(dry).toBeGreaterThan(check)
     expect(release).toContain("if (certCheck.level === 'expired') die(certCheck.message)")
     expect(release).toContain("else if (certCheck.level === 'warn') console.warn(")
+  })
+})
+
+describe('a distributed build must be Developer ID signed (TODO 1365 item 14)', () => {
+  const devId = { developerId: true, label: `${NAME} (${HASH_A})` }
+  const aiosDev = { developerId: false, label: 'aios dev (0123456789ABCDEF0123456789ABCDEF01234567)' }
+  const adhoc = { developerId: false, label: 'ad-hoc' }
+
+  it('lets a Developer ID signature through', () => {
+    expect(developerIdRequiredProblem({ sign: devId, allowDevSigning: false })).toBeNull()
+  })
+
+  it('stops on aios dev and on ad-hoc (the fall-back after the certificate expired), naming what it fell to and how to fix it', () => {
+    for (const sign of [aiosDev, adhoc]) {
+      const message = developerIdRequiredProblem({ sign, allowDevSigning: false }) as string
+      expect(message).toContain(sign.label)
+      expect(message).toContain('Developer ID Application')
+      expect(message).toContain('docs/notes/app-shell.md')
+      expect(message).toContain(ALLOW_DEV_SIGNING_FLAG)
+    }
+  })
+
+  it('the explicit flag is the one way through', () => {
+    expect(ALLOW_DEV_SIGNING_FLAG).toBe('--allow-dev-signing')
+    expect(developerIdRequiredProblem({ sign: aiosDev, allowDevSigning: true })).toBeNull()
+    expect(developerIdRequiredProblem({ sign: adhoc, allowDevSigning: true })).toBeNull()
+  })
+
+  it('release.mjs accepts the flag and stops before the --dry-run exit, right after the expiry check', () => {
+    const release = readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8')
+    expect(release).toContain("'--allow-dev-signing'")
+    const expiry = release.indexOf("if (certCheck.level === 'expired')")
+    const gate = release.indexOf('developerIdRequiredProblem({')
+    const dry = release.indexOf("if (args.has('--dry-run'))")
+    expect(gate).toBeGreaterThan(expiry)
+    expect(dry).toBeGreaterThan(gate)
+    expect(release).toContain("allowDevSigning: args.has('--allow-dev-signing')")
+    expect(release).toContain('if (devSigning !== null) die(devSigning)')
   })
 })

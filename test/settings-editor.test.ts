@@ -114,7 +114,7 @@ describe('search (item 187)', () => {
     expect(filterSettingsItems(SETTINGS_ITEMS, '   ', textOf)).toBe(SETTINGS_ITEMS)
   })
 
-  it('「skill」 shows the Skills section (TODO 773). Also with the Japanese dictionary', () => {
+  it('the query skill shows the Skills section (TODO 773). Also with the Japanese dictionary', () => {
     expect(filterSettingsItems(SETTINGS_ITEMS, 'skill', textOf).map((e) => e.id)).toEqual(['skills'])
     const jaText = (entry: SettingsItem): string =>
       [ja[`settings.category.${entry.category}`], ja[`settings.item.${entry.id}.title`], ja[`settings.item.${entry.id}.description`]].join('\n')

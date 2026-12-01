@@ -53,7 +53,7 @@ describe('renderMarkdown: Redmine ticket numbers', () => {
     expect(hrefs(render('#22955', ''))).toEqual([])
     expect(hrefs(render('#22955', 'http://r.example.com'))).toEqual([])
   })
-  it("in a table, only the numbers in the column headed '#' or 'チケット' become links", () => {
+  it("in a table, only the numbers in the column headed '#' or the ja ticket header become links", () => {
     const md = ['| # | Subject | Count |', '|---|---|---|', '| 22955 | fix | 12345 |', '| #22956 | add | 7 |'].join('\n')
     expect(hrefs(render(md))).toEqual([`${BASE}/issues/22955`, `${BASE}/issues/22956`])
     const other = ['| ID | Subject |', '|---|---|', '| 22955 | fix |'].join('\n')

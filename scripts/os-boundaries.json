@@ -12,13 +12,13 @@
   "sourceExtensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"],
   "gateDirs": ["src/main/os", "src/common/os"],
   "notScanned": [
-    { "path": "scripts/", "reason": "ビルド・lint・リリースの道具。開発機 (macOS) でだけ走り、アプリの実行時には載らない" },
-    { "path": "spikes/", "reason": "Phase 0 の使い捨ての検証スクリプト (アプリのコードではない)" },
-    { "path": "test/", "reason": "テストは platform を注入して両方の枝を叩く。道具の名前は期待値として書く" },
-    { "path": "tools/", "reason": "macOS 専用のヘルパーの源 (Swift)。Windows 版は別のヘルパーになる (TODO 899)" },
-    { "path": "build/", "reason": "アイコン・entitlements などビルドの素材" },
-    { "path": "plugins/", "reason": "plugin は OS に触れない (制約 8、lint:plugins が node:os 等の import ごと拒む)" },
-    { "path": "electron.vite.config.ts / vitest.config.ts", "reason": "ビルドの設定" }
+    { "path": "scripts/", "reason": "Build, lint and release tools. They run only on the development machine (macOS) and are not part of the app at run time" },
+    { "path": "spikes/", "reason": "Throwaway Phase 0 verification scripts (not app code)" },
+    { "path": "test/", "reason": "Tests inject the platform and exercise both branches. Tool names are written as expected values" },
+    { "path": "tools/", "reason": "Sources of the macOS-only helpers (Swift). The Windows version will have different helpers (TODO 899)" },
+    { "path": "build/", "reason": "Build materials such as the icon and entitlements" },
+    { "path": "plugins/", "reason": "Plugins do not touch the OS (constraint 8; lint:plugins rejects imports such as node:os)" },
+    { "path": "electron.vite.config.ts / vitest.config.ts", "reason": "Build configuration" }
   ],
   "platformModules": ["node:os", "os", "node:process", "process"],
   "platformMember": "platform",
@@ -26,10 +26,10 @@
   "forbiddenElectronImports": ["systemPreferences"],
   "electronModule": "electron",
   "forbiddenMembers": [
-    { "object": "app", "property": "dock", "why": "Dock は macOS だけ (src/main/os/electron.ts の setDockBadge / setDockMenu)" },
-    { "object": null, "property": "O_NOFOLLOW", "why": "旗は OS によって無い (Windows)。開くのは src/common/os/open-flags.ts の openNoFollow / openNoFollowSync だけ (TODO 1238)" },
-    { "object": null, "property": "O_NONBLOCK", "why": "旗は OS によって無い (Windows)。開くのは src/common/os/open-flags.ts の openNoFollow / openNoFollowSync だけ (TODO 1238)" },
-    { "object": null, "property": "getCurrentThermalState", "why": "熱の状態は macOS だけ (src/main/os/electron.ts の currentThermalState)" }
+    { "object": "app", "property": "dock", "why": "The Dock exists only on macOS (setDockBadge / setDockMenu in src/main/os/electron.ts)" },
+    { "object": null, "property": "O_NOFOLLOW", "why": "The flag does not exist on every OS (Windows). Only openNoFollow / openNoFollowSync in src/common/os/open-flags.ts may open files with it (TODO 1238)" },
+    { "object": null, "property": "O_NONBLOCK", "why": "The flag does not exist on every OS (Windows). Only openNoFollow / openNoFollowSync in src/common/os/open-flags.ts may open files with it (TODO 1238)" },
+    { "object": null, "property": "getCurrentThermalState", "why": "The thermal state exists only on macOS (currentThermalState in src/main/os/electron.ts)" }
   ],
   "toolNames": [
     "osascript", "tmutil", "pmset", "tccutil", "sysctl", "codesign", "ditto", "xattr", "plutil",
@@ -45,11 +45,11 @@
   "exceptions": [
     {
       "path": "src/main/approval/outbound.ts",
-      "reason": "エージェントが走らせるシェルのコマンドを分類するだけで、aios 自身は呼ばない (osascript での送信を見分ける、TODO 959)"
+      "reason": "Only classifies the shell commands the agent runs; aios itself never calls it (tells apart sending through osascript, TODO 959)"
     },
     {
       "path": "src/main/approval/persistence.ts",
-      "reason": "エージェントが走らせるシェルのコマンドを分類するだけで、aios 自身は呼ばない (launchctl の居座りを見分ける)"
+      "reason": "Only classifies the shell commands the agent runs; aios itself never calls it (tells apart launchctl leaving something resident)"
     }
   ]
 }

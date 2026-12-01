@@ -80,7 +80,7 @@ function timeIt(fn: () => unknown): { median: number; max: number } {
 }
 
 function report(label: string, t: { median: number; max: number }, rows: number): void {
-  console.log(`  ${label}: 中央値 ${t.median.toFixed(2)} ms / 最大 ${t.max.toFixed(2)} ms / ${rows.toLocaleString()} 行`)
+  console.log(`  ${label}: median ${t.median.toFixed(2)} ms / max ${t.max.toFixed(2)} ms / ${rows.toLocaleString()} rows`)
 }
 
 function benchIndexed(): void {
@@ -107,9 +107,9 @@ function benchIndexed(): void {
       big.set(size, id)
     }
     const total = (db.prepare(`SELECT count(*) AS n FROM documents`).get() as { n: number }).n
-    console.log(`1. 索引の経路: 全 ${total.toLocaleString()} 行 / MAX_ROWS ${MAX_ROWS}`)
+    console.log(`1. index path: ${total.toLocaleString()} rows in total / MAX_ROWS ${MAX_ROWS}`)
     for (const [size, id] of big) {
-      console.log(` 子 ${size.toLocaleString()} 件`)
+      console.log(` children ${size.toLocaleString()}`)
       for (const order of ['name', 'modified'] as const) {
         for (const hide of [false, true]) {
           let rows = 0
@@ -126,7 +126,7 @@ function benchIndexed(): void {
     db.exec(
       `CREATE INDEX bench_tree_kind_mtime ON documents (parent_id, kind, mtime_ms DESC, name_folded) WHERE source = 'fs'`
     )
-    console.log(` 候補の索引の作成: ${Math.round(performance.now() - at)} ms (${total.toLocaleString()} 行)`)
+    console.log(` creating the candidate index: ${Math.round(performance.now() - at)} ms (${total.toLocaleString()} rows)`)
     try {
       const sizes = db
         .prepare(
@@ -136,7 +136,7 @@ function benchIndexed(): void {
         .all() as { name: string; bytes: number }[]
       for (const row of sizes) console.log(`  ${row.name}: ${(row.bytes / 1e6).toFixed(1)} MB`)
     } catch {
-      console.log('  (dbstat が無いので大きさは出さない)')
+      console.log('  (no dbstat, so sizes are not shown)')
     }
     const dirs = db.prepare(
       `SELECT ${COLUMNS} FROM documents INDEXED BY bench_tree_kind_mtime
@@ -152,7 +152,7 @@ function benchIndexed(): void {
         const d = dirs.all(id, MAX_ROWS)
         rows = d.length + files.all(id, MAX_ROWS - d.length).length
       })
-      report(`候補 modified 子 ${size.toLocaleString()} 件`, t, rows)
+      report(`candidate modified, ${size.toLocaleString()} children`, t, rows)
     }
     for (const statement of [dirs, files]) {
       const plan = db.prepare(`EXPLAIN QUERY PLAN ${statement.source}`).all(0, 1) as { detail: string }[]
@@ -178,7 +178,7 @@ async function benchLive(): Promise<void> {
       [base],
       { volumesDir: join(base, 'Volumes'), probeUuid: async () => null }
     )
-    console.log('2. その場で読む経路 (索引に無いフォルダ)')
+    console.log('2. read-in-place path (folders not in the index)')
     for (const size of LIVE) {
       const folder = join(base, `live${size}`)
       mkdirSync(folder, { recursive: true })
@@ -201,8 +201,8 @@ async function benchLive(): Promise<void> {
         const totalMs = performance.now() - at
         probing = false
         console.log(
-          `  子 ${size.toLocaleString()} 件 ${sortOrder.padEnd(8)}: ${Math.round(totalMs).toLocaleString()} ms ` +
-            `(最長の停止 ${maxBlock.toFixed(1)} ms) / ${listing.entries.length.toLocaleString()} 行 live=${listing.live}`
+          `  ${size.toLocaleString()} children ${sortOrder.padEnd(8)}: ${Math.round(totalMs).toLocaleString()} ms ` +
+            `(longest stall ${maxBlock.toFixed(1)} ms) / ${listing.entries.length.toLocaleString()} rows live=${listing.live}`
         )
       }
     }

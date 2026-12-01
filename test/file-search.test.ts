@@ -399,7 +399,7 @@ describe('smart case (TODO 291)', () => {
     expect((await caseSearch.search('system', 50)).caseSensitive).toBe(false)
   })
 
-  it('full-width `Ｓｙｓｔｅｍ` is folded to `System` by NFKC and then distinguished', async () => {
+  it('full-width Latin letters are folded to their ASCII forms by NFKC and then distinguished', async () => {
     expect(await caseNames('Ｓｙｓｔｅｍ')).toEqual(await caseNames('System'))
   })
 

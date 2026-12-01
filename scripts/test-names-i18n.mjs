@@ -20,7 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { listFiles } from './lib/comments-core.mjs'
-import { JA, duplicates, embeds, encodeFor, findTargets, japaneseOnlyQuoted, maskedFingerprint } from './lib/test-names-core.mjs'
+import { JA, duplicates, embeds, encodeFor, findTargets, isQuotedAllowed, japaneseOnlyQuoted, maskedFingerprint } from './lib/test-names-core.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const forbidden = JSON.parse(fs.readFileSync(path.join(repoRoot, 'compat/forbidden-terms.json'), 'utf8'))
@@ -166,7 +166,12 @@ function loadItems(inputs) {
 }
 
 /** Applies the items of one file. Returns { text|null, stats, errors, warnings }. */
-function applyToFile(file, items) {
+function loadAllow(allowOpt) {
+  const allowFile = allowOpt ?? path.join(repoRoot, 'scripts/test-names-allow.json')
+  return fs.existsSync(allowFile) ? JSON.parse(fs.readFileSync(allowFile, 'utf8')) : []
+}
+
+function applyToFile(file, items, allow = []) {
   const stats = { replaced: 0, pending: 0, alreadyDone: 0, stale: 0, itemErrors: 0 }
   const errors = []
   const warnings = []
@@ -218,7 +223,7 @@ function applyToFile(file, items) {
       encoded.push({ target: t, text: enc.text, en: item.en })
     }
     if (failed) continue
-    if (JA.test(item.en) && !japaneseOnlyQuoted(item.en)) warnings.push(`${r}:${ts[0].line}: Japanese remains: ${JSON.stringify(item.en)}`)
+    if (JA.test(item.en) && !(japaneseOnlyQuoted(item.en) && isQuotedAllowed(allow, r, item.en))) warnings.push(`${r}:${ts[0].line}: Japanese remains: ${JSON.stringify(item.en)}`)
     edits.push(...encoded)
     stats.replaced += 1
   }
@@ -252,7 +257,8 @@ function applyToFile(file, items) {
 }
 
 function cmdApply(args) {
-  const opts = parseFlags(args, { 'dry-run': 'bool' })
+  const opts = parseFlags(args, { 'dry-run': 'bool', allow: 'value' })
+  const allow = loadAllow(opts.allow)
   if (!opts.rest.length) die('apply: give a translations .json or a directory of them')
   const items = loadItems(opts.rest)
   const byFile = new Map()
@@ -270,7 +276,7 @@ function cmdApply(args) {
       total.stale += its.length
       continue
     }
-    const res = applyToFile(abs, its)
+    const res = applyToFile(abs, its, allow)
     for (const k of ['replaced', 'pending', 'alreadyDone', 'stale', 'itemErrors']) total[k] += res.stats[k]
     warnings.push(...res.warnings)
     res.errors.forEach((e) => console.error(e))
@@ -297,18 +303,20 @@ function cmdCheck(args) {
   const opts = parseFlags(args, { list: 'bool', json: 'bool', allow: 'value' })
   // TODO 1285: names the tool cannot extract (each-tables whose Japanese is test data, not a name) must be listed in the allow file,
   // otherwise `check` fails on them too. Entries: { file, category?, includes?, reason } - `includes` is matched against the call's first 100 chars.
-  const allowFile = opts.allow ?? path.join(repoRoot, 'scripts/test-names-allow.json')
-  const allow = fs.existsSync(allowFile) ? JSON.parse(fs.readFileSync(allowFile, 'utf8')) : []
+  const allow = loadAllow(opts.allow)
   const isAllowed = (file, u) => allow.some((a) => a.file === file && (a.category === undefined || a.category === u.category) && (a.includes === undefined || u.example.includes(a.includes)))
+  // TODO 1351 part 3: a name whose only Japanese sits inside quotes or corner brackets is NOT allowed by default any more.
+  // It passes only when an allow entry with category "quoted" names it: { file, category: "quoted", includes, reason }, where
+  // `includes` is a substring of the test name (required, so an entry can never blanket a file) and `reason` says which product string it quotes.
   const rows = []
   const total = { files: 0, remaining: 0, quotedOnly: 0, unpicked: 0 }
   for (const f of filesOf(opts.rest)) {
     const { targets, unpicked } = findTargets(f, fs.readFileSync(f, 'utf8'))
     const ja = targets.filter((t) => JA.test(t.src))
-    const quoted = ja.filter((t) => japaneseOnlyQuoted(t.src))
+    const quoted = ja.filter((t) => japaneseOnlyQuoted(t.src) && isQuotedAllowed(allow, rel(f), t.src))
     const unp = unpicked.filter((u) => u.count > 0 && !isAllowed(rel(f), u))
     if (!ja.length && !unp.length) continue
-    rows.push({ file: rel(f), remaining: ja.length - quoted.length, quotedOnly: quoted.length, unpicked: unp.length, lines: opts.list ? [...ja.filter((t) => !japaneseOnlyQuoted(t.src)).map((t) => `${t.line}: ${t.src}`), ...unp.map((u) => `${u.line}: [not extractable, ${u.category}] ${u.example.split('\n')[0]}`)] : undefined })
+    rows.push({ file: rel(f), remaining: ja.length - quoted.length, quotedOnly: quoted.length, unpicked: unp.length, lines: opts.list ? [...ja.filter((t) => !quoted.includes(t)).map((t) => `${t.line}: ${t.src}`), ...unp.map((u) => `${u.line}: [not extractable, ${u.category}] ${u.example.split('\n')[0]}`)] : undefined })
     total.files++
     total.remaining += ja.length - quoted.length
     total.quotedOnly += quoted.length
@@ -319,10 +327,10 @@ function cmdCheck(args) {
     for (const r of rows) {
       // Files with nothing left to fix are only listed with --list (keeps `npm run lint` quiet).
       if (!opts.list && !r.remaining && !r.unpicked) continue
-      console.log(`${String(r.remaining).padStart(5)}  ${r.file}${r.quotedOnly ? `  (+${r.quotedOnly} quoted-only)` : ''}${r.unpicked ? `  (+${r.unpicked} not extractable)` : ''}`)
+      console.log(`${String(r.remaining).padStart(5)}  ${r.file}${r.quotedOnly ? `  (+${r.quotedOnly} quoted-only, allow-listed)` : ''}${r.unpicked ? `  (+${r.unpicked} not extractable)` : ''}`)
       r.lines?.forEach((l) => console.log('         ' + l))
     }
-    console.log(`\nremaining Japanese test names: ${total.remaining} in ${total.files} file(s); quoted-only (allowed): ${total.quotedOnly}; names the tool cannot extract and the allow file does not list (tables, concatenations): ${total.unpicked}`)
+    console.log(`\nremaining Japanese test names: ${total.remaining} in ${total.files} file(s); quoted-only (allowed by name in the allow file): ${total.quotedOnly}; names the tool cannot extract and the allow file does not list (tables, concatenations): ${total.unpicked}`)
   }
   if (total.remaining > 0 || total.unpicked > 0) process.exit(1)
 }
@@ -370,4 +378,4 @@ if (cmd === 'extract') cmdExtract(rest)
 else if (cmd === 'apply') cmdApply(rest)
 else if (cmd === 'check') cmdCheck(rest)
 else if (cmd === 'plan') cmdPlan(rest)
-else die('usage: extract --out <dir|file.json> [--chunk-items N|--per-file] [paths] | apply [--dry-run] <json|dir>... | check [--list] [--json] [--allow file] [paths] | plan --bundles N [--out dir] [paths]')
+else die('usage: extract --out <dir|file.json> [--chunk-items N|--per-file] [paths] | apply [--dry-run] [--allow file] <json|dir>... | check [--list] [--json] [--allow file] [paths] | plan --bundles N [--out dir] [paths]')

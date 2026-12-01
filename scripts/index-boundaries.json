@@ -18,7 +18,7 @@
   ],
   "rules": [
     {
-      "name": "索引プロセスは electron と main を知らない",
+      "name": "the index process knows neither electron nor main",
       "scanDirs": ["src/index-kernel", "src/index-host"],
       "forbiddenImports": ["electron"],
       "forbiddenDirs": [
@@ -31,7 +31,7 @@
       "allowTypeOnly": false
     },
     {
-      "name": "common は誰も知らない",
+      "name": "common knows no one",
       "scanDirs": ["src/common"],
       "forbiddenImports": ["electron"],
       "forbiddenDirs": [
@@ -46,7 +46,7 @@
       "allowTypeOnly": false
     },
     {
-      "name": "main は索引側を import type でしか触らない",
+      "name": "main touches the index side only through import type",
       "scanDirs": ["src/main", "src/gateway", "src/preload", "src/renderer"],
       "forbiddenImports": [],
       "forbiddenDirs": ["src/index-kernel", "src/index-host"],

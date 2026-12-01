@@ -117,7 +117,7 @@ export function checkPluginBoundaries(root = repoRoot) {
       // Check the import targets
       for (const { specifier, line } of extractImportSpecifiers(text, file)) {
         if (config.forbiddenImports.includes(specifier)) {
-          violations.push({ file: rel, line, message: `禁止モジュール: ${specifier}` })
+          violations.push({ file: rel, line, message: `forbidden module: ${specifier}` })
           continue
         }
         // It catches the forms both as a prefix and as a form that appears in the middle of a relative path
@@ -127,7 +127,7 @@ export function checkPluginBoundaries(root = repoRoot) {
             (p) => specifier.startsWith(p) || specifier.includes(`/${p}`)
           )
         ) {
-          violations.push({ file: rel, line, message: `アプリ内部への import: ${specifier}` })
+          violations.push({ file: rel, line, message: `import of app internals: ${specifier}` })
           continue
         }
         // A relative import must **never go outside plugins/**.
@@ -139,7 +139,7 @@ export function checkPluginBoundaries(root = repoRoot) {
             violations.push({
               file: rel,
               line,
-              message: `plugins/ の外への相対 import: ${specifier}`
+              message: `relative import outside plugins/: ${specifier}`
             })
             continue
           }
@@ -147,7 +147,7 @@ export function checkPluginBoundaries(root = repoRoot) {
         const allowedPrefix = config.allowedImportPrefixes.some((p) => specifier.startsWith(p))
         const allowedBare = config.allowedBarePackages.includes(specifier)
         if (!allowedPrefix && !allowedBare) {
-          violations.push({ file: rel, line, message: `許可されていない import: ${specifier}` })
+          violations.push({ file: rel, line, message: `import not allowed: ${specifier}` })
         }
       }
 
@@ -157,7 +157,7 @@ export function checkPluginBoundaries(root = repoRoot) {
         lines.forEach((text, i) => {
           re.lastIndex = 0
           if (re.test(text)) {
-            violations.push({ file: rel, line: i + 1, message: `禁止された形: /${pattern}/` })
+            violations.push({ file: rel, line: i + 1, message: `forbidden form: /${pattern}/` })
           }
         })
       }
@@ -169,9 +169,9 @@ export function checkPluginBoundaries(root = repoRoot) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const violations = checkPluginBoundaries()
   if (violations.length > 0) {
-    console.error(`plugins/ の境界違反が ${violations.length} 件あります (Phase 4 の完了条件):`)
+    console.error(`${violations.length} plugins/ boundary violation(s) (Phase 4 exit criterion):`)
     for (const v of violations) console.error(`  ${v.file}:${v.line}  ${v.message}`)
     process.exit(1)
   }
-  console.log('lint:plugins OK — plugins/ から main の API への経路は無し')
+  console.log('lint:plugins OK — no path from plugins/ to main\'s API')
 }

@@ -61,10 +61,15 @@ const find = createDomFind({
     }
   }
 })
+/** Whether a Preview body is on screen (false while the root holds the "cannot open" message or nothing). */
+function hasPreviewBody(): boolean {
+  return root?.querySelector('.markdown-body') != null
+}
 /** The number of the host's match just before the window opened (1-based, 0 if none). Restored on close. */
 let hitIndexBeforeFind = 0
 document.addEventListener('keydown', (event) => {
-  if (mode !== 'preview' || !isFindKey(event)) return
+  // Only while a Preview body is drawn: not in Source, and not over the "cannot open" message (TODO 1365 item 13 review).
+  if (mode !== 'preview' || !hasPreviewBody() || !isFindKey(event)) return
   if (!find.isOpen()) {
     hitIndexBeforeFind = previewHits?.position().index ?? 0
     previewHits?.apply(null)
@@ -297,6 +302,13 @@ bridge.onResource((event) => {
   if (event.resource.kind === 'error') {
     // For a file that cannot be opened, the heading shows no switch (TODO 969).
     bridge.reportViewModes(event.uri, [], mode)
+    // Do not keep searching a document that cannot be read (same as aios.html; TODO 1365 item 13).
+    find.close()
+    // What the removed body held must not stay behind (the editor and the hit marks point at DOM that is about to go).
+    editor?.destroy()
+    editor = null
+    previewHits?.destroy()
+    previewHits = null
     if (root !== null) {
       root.textContent = ''
       const div = document.createElement('div')
