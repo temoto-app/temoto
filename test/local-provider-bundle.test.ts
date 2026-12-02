@@ -5,7 +5,7 @@
  *   where the build writes it; `packageDirsOf` reads esbuild's metafile paths (nested and scoped packages).
  * - After a build (`npm run test:bundle`, the end of `npm run build`): the bundle exists, imports nothing but Node built-ins (nothing is
  *   fetched from npm or a URL when the backend loads it), and every npm package that ended up in it has a section in THIRD_PARTY_NOTICES.md.
- *   Skipped when not built, or when `out/` is older than the build script (a build from before TODO 1315).
+ *   Skipped when not built, or when its output files are older than the build script (a build from before TODO 1315, or a partial build).
  */
 import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -56,8 +56,9 @@ describe('local provider: pinning and paths (TODO 1315)', () => {
 })
 
 const builtScript = join(repoRoot, 'scripts/build-local-provider.mjs')
-const mainBundle = join(repoRoot, 'out/main/index.js')
-const built = existsSync(mainBundle) && statSync(mainBundle).mtimeMs >= statSync(builtScript).mtimeMs
+// Same freshness rule as the other bundle tests (the artifact exists and is not older than the source that shapes it), applied to the
+// files this test reads. A partial build (for example `electron-vite build` alone) leaves `out/main` fresh but no `out/local-provider/`.
+const built = [OUT_FILE, PACKAGES_FILE].every((file) => existsSync(file) && statSync(file).mtimeMs >= statSync(builtScript).mtimeMs)
 
 describe.skipIf(!built)('local provider: the built bundle (TODO 1315)', () => {
   it('exists next to the build output', () => {

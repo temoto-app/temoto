@@ -13,12 +13,20 @@
  * - It does not run in a development shell, under `npm run dev`, or in a duplicate (`detectInstall` returns `unsupported`).
  */
 import { log } from '../../common/logger.js'
-import { UPDATE_AUTO, UPDATE_LAST_RUN_VERSION, UPDATE_STAGED_AT, type SettingKey } from '../../common/settings-keys.js'
+import {
+  UPDATE_AUTO,
+  UPDATE_LAST_RUN_VERSION,
+  UPDATE_RESTART_REQUESTED,
+  UPDATE_STAGED_AT,
+  type SettingKey
+} from '../../common/settings-keys.js'
 import { parseReason, reasonError, type ReasonCode } from '@shared/reason.js'
 import {
   isNewerVersion,
   normalizeVersion,
   type UpdatePhase,
+  type UpdateRestartRequest,
+  type UpdateRestartUnchanged,
   UPDATE_VIEWER_DRAFTS_SHOWN,
   type UpdateStatus,
   type UpdateUnsupportedReason,
@@ -77,6 +85,16 @@ export interface UpdateServiceDeps {
    * and leave the swap to `applyAtQuit` inside the shutdown. If omitted, false (the symlink form does not move the running version, so it swaps first).
    */
   readonly deferSwap?: () => boolean
+  /**
+   * TODO 1374: whether the renames of the swap can succeed (`swapPreflight` in `stage.ts`). Asked before a restart whose swap is left to the shutdown
+   * (`deferSwap`): a swap that fails there only logs, and the old version comes back. A reason code stops the restart (like a failed swap). If omitted, not asked.
+   */
+  readonly swapPreflight?: (version: string) => ReasonCode | null
+  /**
+   * TODO 1374: where this copy runs and what the install location is (paths, a kind and versions only), for the log line of a restart that came back on
+   * the old version. If omitted, nothing is added.
+   */
+  readonly describeInstall?: () => Readonly<Record<string, string | null>>
   /** Delete old versions (always keep `keep`). Returns the versions deleted. */
   readonly prune: (keep: readonly string[]) => readonly string[]
   /**
@@ -87,9 +105,10 @@ export interface UpdateServiceDeps {
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
   /**
    * TODO 1333: carry the windows' unsaved drafts over the idle restart right before it (`CarriedDraftsService.carryBeforeRestart`). Resolves true if nothing
-   * needs carrying or everything was stored; false if something cannot be carried (the restart then waits). If omitted, drafts are not looked at.
+   * needs carrying or everything was stored; false if something cannot be carried (the restart then waits), `'viewer'` when that is the viewer's unsaved
+   * drafts (TODO 1337 item 3). Also run once more by the quit of an update restart (`carryDraftsAtQuit`). If omitted, drafts are not looked at.
    */
-  readonly carryDrafts?: () => Promise<boolean>
+  readonly carryDrafts?: () => Promise<boolean | 'viewer'>
   /** TODO 1333: whether any window still holds a draft (so a stale "cannot carry" is not shown after the drafts are gone). If omitted, assumed true. */
   readonly hasDrafts?: () => boolean
   /**
@@ -193,8 +212,13 @@ export class UpdateService {
   private waiting: ReasonCode | null = null
   /** TODO 1333: the carrying of drafts is in progress (an async step between the decision and the restart). */
   private carrying = false
-  /** TODO 1333: the last attempt to carry the drafts said "cannot" (shown as the waiting reason; cleared when there is nothing to carry). */
-  private carryFailed = false
+  /**
+   * TODO 1333: the last attempt to carry the drafts said "cannot" (shown as the waiting reason; cleared when there is nothing to carry). TODO 1337 item 3:
+   * which part could not be carried (`viewer` = the viewer's unsaved drafts).
+   */
+  private carryFailed: 'draft' | 'viewer' | null = null
+  /** TODO 1337 item 3: the quit of the current restart has run its draft-carrying step (`carryDraftsAtQuit`, once per restart). */
+  private quitCarryTried = false
   /**
    * TODO 1361: the viewer drafts last sent to the windows (only to tell whether they changed). `status()` reads them afresh, so a value cached while
    * auto-update was off or before a version was installed is never shown (review 1).
@@ -206,6 +230,10 @@ export class UpdateService {
    * succeeds (the next idle tick tries again), or when another version is installed.
    */
   private reservationsCarryFailed = false
+  /** TODO 1374: the last "Restart to Update" of this launch was called off (`UpdateStatus.restartCancelled`). */
+  private restartCancelled: ReasonCode | null = null
+  /** TODO 1374: the restart asked for by the previous launch came back on an older version (`UpdateStatus.restartUnchanged`). */
+  private restartUnchanged: UpdateRestartUnchanged | null = null
 
   constructor(private readonly deps: UpdateServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -226,6 +254,7 @@ export class UpdateService {
     if (normalizeVersion(current) !== null && previous !== current) {
       this.deps.settings.writeTyped(UPDATE_LAST_RUN_VERSION, normalizeVersion(current))
     }
+    this.checkRestartLanded()
     if (!this.supported) {
       log.info('update.unsupported', { reason: this.unsupportedReason })
       return
@@ -272,7 +301,9 @@ export class UpdateService {
       keychainPromptExpected: this.staged !== null && this.keychainPrompt,
       stagedAt: this.staged === null ? null : this.stagedAt,
       waiting: this.staged === null || !this.auto ? null : this.waiting,
-      viewerDrafts: this.staged === null || !this.auto ? null : this.viewerDraftsNow()
+      viewerDrafts: this.staged === null || !this.auto ? null : this.viewerDraftsNow(),
+      restartCancelled: this.restartCancelled,
+      restartUnchanged: this.restartUnchanged
     }
   }
 
@@ -343,9 +374,13 @@ export class UpdateService {
    */
   async restartNow(): Promise<void> {
     if (!this.supported || this.staged === null || this.stopped || this.restarting) return
+    this.setRestartCancelled(null)
     if (this.deps.confirmRestart !== undefined) {
       if (!(await this.deps.confirmRestart())) {
-        log.info('update.restart.cancelled', { reason: 'viewer-draft' })
+        // TODO 1374: any "no" of the confirmation (a running conversation, unsaved viewer edits, or another window still asking): until 1374 the log
+        // said `viewer-draft` for all of them, and nothing was shown on the screen.
+        log.info('update.restart.cancelled', { reason: 'not-confirmed', trigger: 'manual' })
+        this.setRestartCancelled('update-restart-cancelled')
         return
       }
       // If it stopped during the confirmation (while the user was looking at the dialog), or was restarted some other way, do nothing.
@@ -488,6 +523,7 @@ export class UpdateService {
     this.stagedAt = this.stagedAtFor(version)
     // TODO 1361 (review 2): the reservations of an earlier attempt say nothing about this version's restart.
     this.reservationsCarryFailed = false
+    this.restartCancelled = null
     log.info('update.staged', { version, reused, ms: this.now() - started })
     try {
       const linked = this.deps.linkedVersion()
@@ -612,7 +648,9 @@ export class UpdateService {
     let next: ReasonCode | null
     if (failedHere) next = 'update-wait-apply-failed'
     else if (blocker !== null) next = this.waitCodeOf(blocker)
-    else if (this.carryFailed && (this.deps.hasDrafts?.() ?? true)) next = 'update-wait-draft'
+    else if (this.carryFailed !== null && (this.deps.hasDrafts?.() ?? true)) {
+      next = this.carryFailed === 'viewer' ? 'update-wait-viewer-draft' : 'update-wait-draft'
+    }
     else if (this.reservationsCarryFailed) next = 'update-wait-queue-uncarriable'
     else if (idle < IDLE_RESTART_SECONDS) next = 'update-wait-input'
     else next = null
@@ -686,11 +724,14 @@ export class UpdateService {
           this.deps.discardCarried?.()
           return
         }
-        this.carryFailed = !carried
-        if (!carried) {
-          if (this.lastBlocker !== 'drafts') log.info('update.restart.held', { reason: 'drafts' })
-          this.lastBlocker = 'drafts'
-          this.setWaiting('update-wait-draft')
+        this.carryFailed = carried === true ? null : carried === 'viewer' ? 'viewer' : 'draft'
+        if (carried !== true) {
+          // Whatever part of this attempt was written goes (the viewer's part is written first).
+          this.deps.discardCarried?.()
+          const held = carried === 'viewer' ? 'viewer-drafts' : 'drafts'
+          if (this.lastBlocker !== held) log.info('update.restart.held', { reason: held })
+          this.lastBlocker = held
+          this.setWaiting(carried === 'viewer' ? 'update-wait-viewer-draft' : 'update-wait-draft')
           return
         }
         const idleNow = this.deps.systemIdleSeconds()
@@ -732,6 +773,38 @@ export class UpdateService {
     }
   }
 
+  /**
+   * TODO 1337 item 3: whether the quit under way is an update restart (idle or "restart and update", not 967's relaunch) whose drafts are to be carried
+   * instead of asked about (606), and that step has not run yet for it. The quit gate asks this before its "save?" settling.
+   */
+  carriesDraftsAtQuit(): boolean {
+    return (
+      this.restarting &&
+      (this.restartTrigger === 'idle' || this.restartTrigger === 'manual') &&
+      !this.quitCarryTried &&
+      this.deps.carryDrafts !== undefined
+    )
+  }
+
+  /**
+   * TODO 1337 item 3: carry the windows' drafts for the quit of this restart (once per restart; collected again, so it holds what the windows have now).
+   * true = everything is stored and the quit may skip the "save?" sheet; false = it may not (an idle restart's quit is then called off, "restart and update"
+   * asks as for Cmd+Q). Never throws.
+   */
+  async carryDraftsAtQuit(): Promise<boolean> {
+    const carry = this.deps.carryDrafts
+    if (!this.carriesDraftsAtQuit() || carry === undefined) return false
+    this.quitCarryTried = true
+    const trigger = this.restartTrigger
+    const outcome = await carry().catch(() => false as const)
+    if (outcome === true) return true
+    // Nothing half-written stays: after a "save?" sheet a stored draft the user discarded would come back at the next launch.
+    this.deps.discardCarried?.()
+    this.carryFailed = outcome === 'viewer' ? 'viewer' : 'draft'
+    log.info('update.restart.held', { reason: outcome === 'viewer' ? 'viewer-drafts' : 'drafts', atQuit: true, trigger })
+    return false
+  }
+
   /** Whether background shells may be ignored now (the installed version is `BACKGROUND_SHELL_GRACE_MS` old). Read by the quit confirmation of an idle restart. */
   backgroundShellsIgnorable(): boolean {
     return this.stagedAt !== null && this.now() - this.stagedAt >= BACKGROUND_SHELL_GRACE_MS
@@ -741,21 +814,29 @@ export class UpdateService {
    * The quit that a restart started (idle, "restart and update", or a relaunch into the installed version) was called off by a `before-quit` route (a
    * settling sheet, a reload in progress, a declined confirmation, or a conversation that became active during an idle restart). The restart intent is
    * gone too (TODO 1337 item 5: `RelaunchIntent.cancel` calls this). Make the service live again: it ticks, and a later tick (or the button) may try again.
-   * Only an idle restart stored carried drafts / reservations, so only then are they dropped.
+   * The idle restart stored carried drafts / reservations, and (TODO 1337 item 3) the quit of an idle or "restart and update" restart may have carried the
+   * drafts again: what was stored is dropped.
    */
-  cancelRestart(): void {
+  cancelRestart(cause?: string): void {
     if (!this.restarting) return
     const trigger = this.restartTrigger
+    const carriedAtQuit = this.quitCarryTried
+    // TODO 1374: the restart will not happen, so the next launch must not read it as asked for.
+    this.writeRestartRequest(null)
     this.restarting = false
     this.restartTrigger = null
+    this.quitCarryTried = false
     this.stopped = false
     this.lastBlocker = null
     this.cancelTick ??= this.schedule(() => this.tick(), TICK_MS)
-    if (trigger === 'idle') this.deps.discardCarried?.()
+    if (trigger === 'idle' || carriedAtQuit) this.deps.discardCarried?.()
     // Wave 110 fix X4: a restart a person asked for settled the drafts and confirmed the running conversation for that quit; take both back, so a draft
-    // made afterwards is asked about at the next Cmd+Q (the same clean-up as a failed swap).
-    else this.deps.restartAborted?.()
-    log.info('update.restart.cancelled', { reason: 'quit-abandoned', trigger })
+    // made afterwards is asked about at the next Cmd+Q (the same clean-up as a failed swap). TODO 1337 item 3: the same once the quit carried the drafts
+    // (that counted them as settled for the quit), also for an idle restart.
+    if (trigger !== 'idle' || carriedAtQuit) this.deps.restartAborted?.()
+    log.info('update.restart.cancelled', { reason: 'quit-abandoned', trigger, cause: cause ?? null })
+    // TODO 1374: a person pressed the button, so the screen says that the quit was called off (an idle restart just tries again later).
+    if (trigger === 'manual') this.setRestartCancelled('update-restart-cancelled-quit')
   }
 
   /**
@@ -768,20 +849,132 @@ export class UpdateService {
     idleSeconds?: number,
     ignoredShells?: boolean
   ): boolean {
-    if (this.deps.deferSwap?.() !== true && !this.applyLink(version)) return false
+    if (this.deps.deferSwap?.() === true) {
+      // TODO 1374: the swap happens inside the shutdown, after the relaunch is registered: check beforehand that it can succeed, so the app does not
+      // quit only to come back on the old version.
+      if (!this.preflightSwap(version)) return false
+    } else if (!this.applyLink(version)) {
+      return false
+    }
     this.restarting = true
     this.restartTrigger = trigger
+    this.quitCarryTried = false
     log.info('update.restart', { version, trigger, idleSeconds, ignoredShells })
     this.stop()
+    // TODO 1374: kept across the restart, so the next launch can tell whether it landed on `version`.
+    this.writeRestartRequest({ version, from: this.deps.currentVersion, at: this.now(), trigger })
     this.deps.relaunch(version)
     return true
+  }
+
+  /** TODO 1374: `swapPreflight`. A refusal is a failed swap (`phase: 'failed'`, the reason code), and no restart. */
+  private preflightSwap(version: string): boolean {
+    let code: ReasonCode | null
+    try {
+      // Review fix: the same "nothing to swap" as `applyLink` (the install location already holds this version or a newer one, e.g. reinstalled by hand
+      // while this process ran). The shutdown's swap is then a no-op, so there is nothing to check: the version folder may well be gone.
+      if (this.linkedAtLeast(version) !== null) return true
+      code = this.deps.swapPreflight?.(version) ?? null
+    } catch (err) {
+      code = failureOf(err, 'update-install-failed')
+    }
+    if (code === null) return true
+    this.fail('apply', code)
+    return false
+  }
+
+  /** TODO 1374: write / remove `update.restartRequested`. A failure only loses the check on the next launch. */
+  private writeRestartRequest(request: UpdateRestartRequest | null): void {
+    try {
+      if (request === null) {
+        this.deps.settings.writeTyped(UPDATE_RESTART_REQUESTED, null)
+        return
+      }
+      // The stored value only accepts the canonical `x.y.z`: a running version that cannot be read is not kept (nothing to compare against).
+      const from = normalizeVersion(request.from)
+      if (from !== null) this.deps.settings.writeTyped(UPDATE_RESTART_REQUESTED, { ...request, from })
+    } catch {
+      // Not kept: the next launch simply does not check.
+    }
+  }
+
+  /** TODO 1374: record (and show) why "Restart to Update" was called off. */
+  private setRestartCancelled(code: ReasonCode | null): void {
+    if (code === this.restartCancelled) return
+    this.restartCancelled = code
+    this.emit()
+  }
+
+  /**
+   * TODO 1374: once at launch. If the previous launch asked to restart into a version and this one still runs an older one, say so (in the Update
+   * section, for this launch) and log where this copy runs and what the install location holds, so the cause can be told from the log. The record is read once.
+   * Not looked at in a development form (a development shell may share the data folder with the distributed build): it is left for that build.
+   */
+  private checkRestartLanded(): void {
+    const reason = this.unsupportedReason
+    if (reason !== null && reason !== 'not-installed' && reason !== 'applications-readonly') return
+    const request = this.readRestartRequest()
+    if (request === null) return
+    this.writeRestartRequest(null)
+    const running = normalizeVersion(this.deps.currentVersion)
+    if (running === null || !isNewerVersion(request.version, running)) {
+      log.info('update.restart.landed', { version: request.version, running, trigger: request.trigger })
+      return
+    }
+    let linked: string | null = null
+    try {
+      linked = this.deps.linkedVersion()
+    } catch {
+      linked = null
+    }
+    // Not running from the install location at all (unsupported), or the location holds the target: an older copy was started. Otherwise the swap did not happen.
+    const cause: ReasonCode =
+      reason !== null || (linked !== null && !isNewerVersion(request.version, linked)) ? 'update-restart-other-copy' : 'update-restart-not-swapped'
+    this.restartUnchanged = { target: request.version, requestedAt: request.at, reason: cause }
+    let install: Readonly<Record<string, string | null>> = {}
+    try {
+      install = this.deps.describeInstall?.() ?? {}
+    } catch {
+      install = {}
+    }
+    log.warn('update.restart.unchanged', {
+      target: request.version,
+      running,
+      from: request.from,
+      trigger: request.trigger,
+      requestedAt: request.at,
+      reason: cause,
+      unsupported: reason,
+      linkedVersion: linked,
+      ...install
+    })
+  }
+
+  private readRestartRequest(): UpdateRestartRequest | null {
+    try {
+      return this.deps.settings.readTyped(UPDATE_RESTART_REQUESTED)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The version at the install location when it is already `version` or newer (nothing to swap), else null. The one judgment shared by `applyLink`
+   * and `preflightSwap` (TODO 1374 review), so the two never disagree. `linked` is passed when the caller already read it.
+   */
+  private linkedAtLeast(version: string, linked: string | null = this.deps.linkedVersion()): string | null {
+    return linked !== null && !isNewerVersion(version, linked) ? linked : null
   }
 
   /** Swap. If `version` or newer is already installed, do nothing (do not overwrite what was rolled back or reinstalled by hand). */
   private applyLink(version: string): boolean {
     try {
       const linked = this.deps.linkedVersion()
-      if (linked !== null && !isNewerVersion(version, linked)) return linked === version
+      if (this.linkedAtLeast(version, linked) !== null) {
+        // TODO 1374: nothing to swap (already this version, or a newer one was put there by hand). Logged, so a restart that "did not switch" can be told apart.
+        log.info('update.apply.skipped', { version, linked })
+        return linked === version
+      }
       this.deps.swapLink(version)
       log.info('update.applied', { from: linked, to: version })
     } catch (err) {

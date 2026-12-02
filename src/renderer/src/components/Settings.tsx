@@ -889,6 +889,17 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
       {status.supported ? null : (
         <p className="hint">{t(`update.unsupported.${status.unsupportedReason ?? 'not-installed'}`)}</p>
       )}
+      {/* TODO 1374: a restart into a new version came back on the old one (shown whatever the phase, also when this copy cannot update). */}
+      {status.restartUnchanged === null ? null : (
+        <p className="denied" aria-live="polite">
+          {t('update.restartUnchanged', {
+            version: status.restartUnchanged.target,
+            current: status.current,
+            when: new Date(status.restartUnchanged.requestedAt).toLocaleString(),
+            reason: describeReason(t, status.restartUnchanged.reason) || ''
+          })}
+        </p>
+      )}
       {status.supported && status.held !== null ? (
         <p className="hint update-held">{t('update.held', { version: status.held })}</p>
       ) : null}
@@ -911,8 +922,15 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
             </p>
           ) : null}
           {status.auto && status.viewerDrafts !== null ? <UpdateViewerDraftList drafts={status.viewerDrafts} /> : null}
+          {/* TODO 1374: what the button does while something holds the switch (it does not wait; no extra dialog). */}
+          {status.auto && status.waiting !== null ? <p className="hint">{t('update.restartNow')}</p> : null}
           {status.auto ? <p className="hint">{t('update.applyWhen')}</p> : null}
         </>
+      ) : null}
+      {status.supported && status.staged !== null && status.restartCancelled !== null ? (
+        <p className="hint" aria-live="polite">
+          {t('update.restartCancelled', { reason: describeReason(t, status.restartCancelled) || '' })}
+        </p>
       ) : null}
       {status.supported && status.staged !== null && status.keychainPromptExpected ? (
         <div className="hint update-keychain">
@@ -946,7 +964,7 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
           </button>
         ) : null}
         {/* TODO 1213: only on failure, open the log folder (the existing entry point of TODO 376). Retry is "Check for updates" above. */}
-        {status.supported && status.phase === 'failed' && status.failure !== 'update-no-release' ? (
+        {(status.supported && status.phase === 'failed' && status.failure !== 'update-no-release') || status.restartUnchanged !== null ? (
           <button type="button" onClick={() => void window.aios.editor.revealLogs()}>
             {t('build.openLogs')}
           </button>

@@ -11,6 +11,10 @@
     signed with the same Team ID, so it should work without this (presumed), but it is needed when trying the Hardened Runtime with a self-signed build (no Team ID).
   - device.audio-input: voice input records through getUserMedia in the renderer. Under the Hardened Runtime, without this entitlement the request is
     denied without showing the microphone prompt. The text TCC shows is NSMicrophoneUsageDescription in Info.plist (infoPlistOps in scripts/app-shell.mjs).
+  - device.camera: the Web view's sites the user allowed (TODO 1370, a video call). Same reason as audio-input: under the Hardened
+    Runtime the camera request is denied without a prompt. The text TCC shows is NSCameraUsageDescription. audio-input now also
+    covers those sites' microphone. Both are on the main executable only, as Chrome does: TCC attributes the capture done in the
+    helpers (the audio / video capture services) to the responsible process, this app (presumed; verify on a Developer ID build).
   - automation.apple-events: Apple Events sent by osascript, run by a session's child (a shell), are attributed to TCC's "responsible process"
     = aios.app. Under the Hardened Runtime, without this the Automation prompt is not shown and the request is denied (presumed; VS Code has the same key).
   - allow-dyld-environment-variables is not set (aios does not use DYLD_*. ELECTRON_RUN_AS_NODE / NODE_OPTIONS are
@@ -25,6 +29,8 @@
     <key>com.apple.security.cs.disable-library-validation</key>
     <true/>
     <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
     <true/>
     <key>com.apple.security.automation.apple-events</key>
     <true/>

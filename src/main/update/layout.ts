@@ -268,6 +268,29 @@ export function bundlePathOf(layout: InstallLayout, version: string): string {
   return join(layout.versionsDir, version, APP_BUNDLE_NAME)
 }
 
+/**
+ * TODO 1374: where this copy runs and what the install location holds, for the log line of a restart that came back on the old version
+ * (`update.restart.unchanged`). Paths, a kind and a version only. `layout` is null in a form where updating does not run.
+ */
+export function describeInstallForLog(
+  layout: InstallLayout | null,
+  execPath: string,
+  fs: LayoutFs = nodeLayoutFs
+): Readonly<Record<string, string | null>> {
+  const bundle = bundleOfExecutable(execPath)
+  const running = { execPath, runningBundle: bundle === null ? null : fs.realpath(bundle) }
+  if (layout === null) return running
+  const symlink = fs.isSymlink(layout.link)
+  return {
+    ...running,
+    link: layout.link,
+    linkKind: symlink === null ? 'missing' : symlink ? 'symlink' : 'bundle',
+    linkTarget: fs.realpath(layout.link),
+    linkBundleVersion: bundleVersion(layout.link, fs),
+    relaunchExecPath: executableOf(layout)
+  }
+}
+
 /** The executable to launch after the swap (`execPath` of `app.relaunch`). After the swap `link` is the real copy in every form, so it comes from `link`. */
 export function executableOf(layout: InstallLayout): string {
   return bundleExecutablePath(layout.link)

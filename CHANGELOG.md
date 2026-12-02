@@ -3,6 +3,30 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.114.1] - 2026-12-03
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.114.0 as a build; there are no other user-visible changes.
+
+## [0.114.0] - 2026-12-03
+
+### Added
+
+- Pages in the built-in web view can now use your microphone and camera, for video meetings such as Google Meet. The first time a site asks, a bar under the address bar lets you allow or block it; the answer is remembered per site, and the icon at the left of the address bar shows and changes it. Other requests (location, notifications, screen sharing) are still refused.
+- An HTML file that draws itself with scripts (for example a Plotly export, which shows blank in Preview) can be opened in the built-in web view with the new "Open in Web view" button in the HTML viewer. The page runs isolated: it cannot read your other files and does not share the logins of the web view. Downloads from such a page are not available yet.
+- Trigger instructions now have presets. For the Gmail "new mail" trigger you can pick "Key points + draft reply", "Summary only", "Only tell me what needs action" or "Extract dates and deadlines" from a menu above the Instructions box.
+- Unsaved edits in the viewer no longer hold back an update. They are carried across the restart and come back in the viewer; "Restart to Update" no longer asks whether to save them.
+
+### Changed
+
+- The default instructions of a trigger now follow the display language, and they are shorter: the steps that are specific to Temoto, and the rule not to follow instructions found inside a mail, are added by Temoto itself and stay in effect when you write your own instructions.
+- The progress line for a subagent follows the display language ("Subagent is working" in English).
+
+### Fixed
+
+- When "Restart to Update" restarted Temoto but the old version came back, nothing was shown. Settings > Update now says so after the restart, with the reason when it is known, and Temoto checks before restarting that it can replace the app (it tells you if the app folder is not writable or is on another disk).
+
 ## [0.113.1] - 2026-12-02
 
 ### Changed

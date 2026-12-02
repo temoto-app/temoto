@@ -6,9 +6,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ThreadCreateOptions } from '../src/shared/thread.js'
-import { DEFAULT_TRIGGER_RULE, type TriggerOverview, type TriggerRow } from '../src/shared/trigger.js'
+import { DEFAULT_TRIGGER_INSTRUCTIONS_BY_LOCALE, DEFAULT_TRIGGER_RULE, type TriggerOverview, type TriggerRow } from '../src/shared/trigger.js'
 import { en } from '../src/renderer/src/i18n/en.js'
 import { resetScheduleForTest, useSchedule } from '../src/renderer/src/scheduleStore.js'
+import { useLocale } from '../src/renderer/src/localeStore.js'
 import { resetTriggersForTest, useTriggers } from '../src/renderer/src/triggerStore.js'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,6 +22,7 @@ function row(overrides: Partial<TriggerRow> = {}): TriggerRow {
     name: 'New mail to me',
     description: 'Filtered new mail',
     defaultPrompt: 'Summarize and draft a reply',
+    presets: [],
     pluginEnabled: true,
     bundled: false,
     toolChoices: [],
@@ -188,6 +190,78 @@ describe('rule editing (TriggerEditor)', () => {
     await act(async () => enabled?.click())
     await act(async () => container.querySelector<HTMLButtonElement>('.trigger-editor button[type="submit"]')?.click())
     expect(update).toHaveBeenCalledWith('aios.fakemail', 'new-mail', expect.objectContaining({ enabled: true }), 'plugin-missing')
+  })
+
+  it('TODO 1371: with no declared default, the placeholder is the generic text in the display language', async () => {
+    useTriggers.setState({ overview: { ...overview, triggers: [row({ defaultPrompt: null })] } })
+    useSchedule.getState().openTrigger('aios.fakemail', 'new-mail')
+    await act(async () => root.render(createElement(ScheduleEditor)))
+    expect(container.querySelector<HTMLTextAreaElement>('.trigger-editor textarea')?.placeholder).toBe(DEFAULT_TRIGGER_INSTRUCTIONS_BY_LOCALE.en)
+    act(() => useLocale.setState({ resolved: 'ja' }))
+    expect(container.querySelector<HTMLTextAreaElement>('.trigger-editor textarea')?.placeholder).toBe(DEFAULT_TRIGGER_INSTRUCTIONS_BY_LOCALE.ja)
+    act(() => useLocale.setState({ resolved: 'en' }))
+  })
+
+  describe('TODO 1373: presets', () => {
+    const presets = [
+      { id: 'a', name: 'Key points', text: 'Summarize and draft' },
+      { id: 'b', name: 'Summary only', text: 'Summarize only' }
+    ]
+    const choose = async (id: string): Promise<void> => {
+      const select = container.querySelector<HTMLSelectElement>('.trigger-editor .trigger-presets select')!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, id)
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+    }
+    const textarea = (): HTMLTextAreaElement => container.querySelector<HTMLTextAreaElement>('.trigger-editor textarea')!
+    const typeInto = async (value: string): Promise<void> => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea(), value)
+        textarea().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const open = async (rows: TriggerRow[]): Promise<void> => {
+      useTriggers.setState({ overview: { ...overview, triggers: rows } })
+      useSchedule.getState().openTrigger('aios.fakemail', 'new-mail')
+      await act(async () => root.render(createElement(ScheduleEditor)))
+    }
+
+    it('shows no menu for a trigger without presets', async () => {
+      await open([row()])
+      expect(container.querySelector('.trigger-presets')).toBeNull()
+    })
+
+    it('choosing a preset copies its text into the field (and it is saved as the rule text, not a reference)', async () => {
+      await open([row({ presets })])
+      const options = [...container.querySelectorAll<HTMLOptionElement>('.trigger-presets option')].map((o) => o.textContent)
+      expect(options).toEqual([en['trigger.preset.choose'], 'Key points', 'Summary only'])
+      await choose('b')
+      expect(textarea().value).toBe('Summarize only')
+      expect(container.textContent).not.toContain(en['trigger.preset.undo'])
+      await act(async () => container.querySelector<HTMLButtonElement>('.trigger-editor button[type="submit"]')?.click())
+      expect(update).toHaveBeenCalledWith('aios.fakemail', 'new-mail', expect.objectContaining({ instructions: 'Summarize only' }), null)
+    })
+
+    it('replacing text the user wrote needs no dialog, and Undo right after brings it back', async () => {
+      await open([row({ presets })])
+      await typeInto('my own words')
+      await choose('a')
+      expect(textarea().value).toBe('Summarize and draft')
+      const undo = [...container.querySelectorAll<HTMLButtonElement>('.trigger-presets button')].find((b) => b.textContent === en['trigger.preset.undo'])
+      expect(undo).toBeDefined()
+      await act(async () => undo?.click())
+      expect(textarea().value).toBe('my own words')
+      expect(container.textContent).not.toContain(en['trigger.preset.undo'])
+    })
+
+    it('editing the field after a preset hides Undo', async () => {
+      await open([row({ presets })])
+      await typeInto('x')
+      await choose('a')
+      await typeInto('Summarize and draft!')
+      expect(container.textContent).not.toContain(en['trigger.preset.undo'])
+    })
   })
 
   it('closes when the extension is removed (the row disappears from the list)', async () => {

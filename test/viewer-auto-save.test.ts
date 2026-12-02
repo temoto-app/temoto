@@ -417,6 +417,7 @@ describe('ViewerPane: auto-save (TODO 555)', () => {
     })
     releaseFirst()
     await until(() => disk[A]?.text === 'const a = 2\n', 'first write landed')
+    await until(() => useStore.getState().viewerDrafts[A]?.baseMtimeMs === 101, 'draft rebased onto the saved version')
     await flush()
     // The new draft remains and is not re-sent to the viewer (keeps the characters typed in the editor and the cursor)
     expect(resources().length).toBe(pushedBefore)
@@ -497,6 +498,9 @@ describe('ViewerPane: auto-save (TODO 555)', () => {
     writeGate = null
     open()
     await until(() => disk[A]?.text === 'const a = 2\n', 'A written')
+    // Wait for the state the assertions below describe (A's draft cleared after the save) instead of a fixed number of event-loop turns:
+    // the post-save bookkeeping takes a variable number of turns on a loaded machine, and a fixed count was the flake of this test.
+    await until(() => useStore.getState().viewerDrafts[A] === undefined, 'A draft cleared')
     await flush()
     // B stays as it is (not blank, the draft is not lost, the unsaved mark remains)
     expect(useStore.getState().selectedUri).toBe(B)

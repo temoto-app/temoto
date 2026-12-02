@@ -20,6 +20,7 @@ import {
 } from '@shared/plugin.js'
 import { MAX_SCHEDULE_INTERVAL_MINUTES, MIN_SCHEDULE_INTERVAL_MINUTES } from '@shared/schedule.js'
 import { TRIGGER_ID_RE, TRIGGER_LIMITS } from '@shared/trigger.js'
+import { LOCALES, type Locale } from '@shared/locale.js'
 import {
   isValidSettingDefault,
   PLUGIN_SETTING_LIMITS,
@@ -76,6 +77,19 @@ const SETTING_BASE = {
   description: z.string().trim().min(1).max(PLUGIN_SETTING_LIMITS.description),
   order: z.number().int().min(0).max(10_000).optional()
 }
+/**
+ * TODO 1371: text per display language. A plain string is the legacy shape; an object has one optional string per language in `LOCALES`
+ * (at least one, no unknown language), so adding a language to `LOCALES` is enough here.
+ */
+function localizedText(max: number) {
+  const text = z.string().trim().min(1).max(max)
+  const perLocale = z
+    .object(Object.fromEntries(LOCALES.map((locale) => [locale, text.optional()])) as Record<Locale, z.ZodOptional<typeof text>>)
+    .strict()
+    .refine((value) => LOCALES.some((locale) => value[locale] !== undefined), 'at least one language is required')
+  return z.union([text, perLocale])
+}
+
 const SETTING_MAX_LENGTH = z.number().int().min(1).max(PLUGIN_SETTING_LIMITS.maxLength).optional()
 /**
  * Shape of an item (fix X, code-review and security review). Same place as VS Code's `format`, but only names from main's fixed table (`SETTING_FORMATS`).
@@ -305,7 +319,23 @@ const MANIFEST = z
             id: z.string().min(1).max(TRIGGER_LIMITS.id).regex(TRIGGER_ID_RE),
             name: z.string().trim().min(1).max(TRIGGER_LIMITS.name),
             description: z.string().trim().min(1).max(TRIGGER_LIMITS.description).optional(),
-            defaultPrompt: z.string().trim().min(1).max(TRIGGER_LIMITS.defaultPrompt).optional()
+            // TODO 1371: a plain string (every language) or `{ en, ja }`. TODO 1372: `procedure` is the implicit Temoto-specific procedure. TODO 1373: presets.
+            defaultPrompt: localizedText(TRIGGER_LIMITS.defaultPrompt).optional(),
+            procedure: localizedText(TRIGGER_LIMITS.procedure).optional(),
+            presets: z
+              .array(
+                z
+                  .object({
+                    id: z.string().min(1).max(TRIGGER_LIMITS.id).regex(TRIGGER_ID_RE),
+                    name: localizedText(TRIGGER_LIMITS.presetName),
+                    prompt: localizedText(TRIGGER_LIMITS.presetPrompt)
+                  })
+                  .strict()
+              )
+              .min(1)
+              .max(TRIGGER_LIMITS.presets)
+              .refine((presets) => new Set(presets.map((preset) => preset.id)).size === presets.length, 'preset ids collide')
+              .optional()
           })
           .strict()
       )

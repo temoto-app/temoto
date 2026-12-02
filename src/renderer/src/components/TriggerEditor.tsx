@@ -10,12 +10,13 @@
 import { useEffect, useState } from 'react'
 import { isThinkingLevel } from '@shared/agent.js'
 import type { ThreadCreateOptions } from '@shared/thread.js'
-import { DEFAULT_TRIGGER_INSTRUCTIONS, MAX_TRIGGER_DAILY_CAP, type TriggerRow, type TriggerRule } from '@shared/trigger.js'
+import { defaultTriggerInstructions, MAX_TRIGGER_DAILY_CAP, type TriggerRow, type TriggerRule } from '@shared/trigger.js'
 import { useThreads } from '../threadStore.js'
 import { useSchedule } from '../scheduleStore.js'
 import { findTrigger, useTriggers } from '../triggerStore.js'
 import { listedModelChoices, modelChoiceLabel, thinkingLabel, thinkingSelectLevels } from '../composer-choice.js'
 import { describeReason, useT } from '../i18n/index.js'
+import { useLocale } from '../localeStore.js'
 import { formatScheduleWhen } from '../schedule-format.js'
 import { ScheduleField } from './ScheduleEditor.js'
 import { describeTriggerToday, useScheduleNow } from './ScheduleList.js'
@@ -73,6 +74,9 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
   const [error, setError] = useState<string | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const locale = useLocale((state) => state.resolved)
+  // TODO 1373: what the Instructions field held before a preset replaced it (only when it was not empty), so the replacement can be undone right away.
+  const [replaced, setReplaced] = useState<{ readonly previous: string | null } | null>(null)
   // The draft starts from the values at the time of opening (not rebuilt on main's push). If Model is undecided, start with the default model.
   const [draft, setDraft] = useState<TriggerRule>(() => ({
     ...row.rule,
@@ -229,13 +233,50 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
         ) : null}
 
         <ScheduleField title={t('trigger.field.instructions')} description={t('trigger.field.instructionsDescription')}>
+          {row.presets.length === 0 ? null : (
+            <div className="schedule-field trigger-presets">
+              <select
+                aria-label={t('trigger.preset.label')}
+                value=""
+                onChange={(event) => {
+                  const preset = row.presets.find((item) => item.id === event.target.value)
+                  if (preset === undefined) return
+                  // A preset is copied into the field (it is not a reference). Replacing text the user wrote is not confirmed; it can be undone right after.
+                  setReplaced(draft.instructions === null || draft.instructions === preset.text ? null : { previous: draft.instructions })
+                  setDraft({ ...draft, instructions: preset.text })
+                }}
+              >
+                <option value="">{t('trigger.preset.choose')}</option>
+                {row.presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                  </option>
+                ))}
+              </select>
+              {replaced === null ? null : (
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => {
+                    setDraft({ ...draft, instructions: replaced.previous })
+                    setReplaced(null)
+                  }}
+                >
+                  {t('trigger.preset.undo')}
+                </button>
+              )}
+            </div>
+          )}
           <label className="schedule-field">
             <textarea
               className="settings-textarea schedule-prompt"
               rows={10}
               value={draft.instructions ?? ''}
-              placeholder={row.defaultPrompt ?? DEFAULT_TRIGGER_INSTRUCTIONS}
-              onChange={(event) => setDraft({ ...draft, instructions: event.target.value === '' ? null : event.target.value })}
+              placeholder={row.defaultPrompt ?? defaultTriggerInstructions(locale)}
+              onChange={(event) => {
+                setReplaced(null)
+                setDraft({ ...draft, instructions: event.target.value === '' ? null : event.target.value })
+              }}
             />
           </label>
         </ScheduleField>

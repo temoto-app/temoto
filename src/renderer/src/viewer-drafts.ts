@@ -9,8 +9,10 @@
  *   - The table key is **the URI only** (the thread is not part of the key). There is one file on disk, so opening the same file in
  *     another thread shows the same draft (like two VS Code editor groups sharing the same dirty
  *     buffer). The table is per window (per renderer) and is not shared across windows.
- *   - **Renderer memory only.** It is passed neither to the DB nor to main (main gets only the URIs, to stop the auto-update idle
- *     restart and to name the files that stop it - code review of TODO 103, TODO 1361). It is gone after an app restart.
+ *   - **Renderer memory only.** Main gets only the URIs (to cross-check what is carried over an update restart and to name the files on the settings
+ *     screen - code review of TODO 103, TODO 1361). It is gone after an app restart, **except a restart for an update** (TODO 1337 item 3): then the table
+ *     is collected right before the quit, kept in the encrypted DB only until a window of the next launch has it back (`carried-drafts.ts`), and restored
+ *     into the first window's table without overwriting anything there.
  *   - Entries disappear when: saved / "reload from disk" / closed with the close button (including "close without saving" in the unsaved
  *     confirmation) / the edit was undone back to the original body. The viewer closing on a thread switch
  *     (the destination thread has no memory) is not "closing", so the draft stays.

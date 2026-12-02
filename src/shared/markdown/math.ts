@@ -136,11 +136,23 @@ function isAsciiAlnum(code: number): boolean {
  * The currency guards (`$5 and $10`, `$5-$10`, `US$100`, `$20, $30`): the char after the opener is not a space, the char before the closer
  * is not a space, the char after the closer is not a digit / ASCII letter / `_` / `{` / `(`, and the first unescaped `$` after the opener must be that closer.
  */
+/**
+ * A count of the characters the formula scanners look at (a few increments per character, no clock). Tests read it to check that a long row
+ * costs work proportional to its length: unlike a wall-clock bound it does not move with machine load.
+ */
+let scanWork = 0
+export function mathScanWork(reset = false): number {
+  const value = scanWork
+  if (reset) scanWork = 0
+  return value
+}
+
 function findDollarClose(src: string, start: number, width: 1 | 2, max: number): number {
   const first = start + width
   if (first >= max) return -1
   if (isSpace(src.charCodeAt(first))) return -1
   for (let i = first; i < max && i - first <= MAX_MATH_LENGTH; i++) {
+    scanWork++
     const c = src.charCodeAt(i)
     if (c === BACKSLASH) {
       i++
@@ -277,6 +289,7 @@ function skipCodeSpan(text: string, i: number, noCloser: Set<number>): number {
   // A run length with no closer after it has none later either; remembering that keeps a row of lone backticks linear.
   if (noCloser.has(n)) return i + n
   const closer = text.indexOf('`'.repeat(n), i + n)
+  scanWork += (closer < 0 ? text.length : closer) - i
   if (closer < 0) {
     noCloser.add(n)
     return i + n
@@ -292,6 +305,7 @@ function countCells(row: string): number {
   const noCloser = new Set<number>()
   let cells = 1
   for (let i = 0; i < text.length; i++) {
+    scanWork++
     const c = text.charCodeAt(i)
     if (c === BACKSLASH) {
       i++
@@ -325,6 +339,7 @@ function protectBars(line: string, columns: number): string {
   const max = line.length
   let i = 0
   while (i < max) {
+    scanWork++
     const c = line.charCodeAt(i)
     if (c === BACKTICK) {
       i = skipCodeSpan(line, i, noCloser)
@@ -344,6 +359,7 @@ function protectBars(line: string, columns: number): string {
       // Same window and stop at a backtick as the inline rule, so many `\(` without a `\)` stay linear.
       const open = i + 2
       for (let j = open; j < max && j - open <= MAX_MATH_LENGTH; j++) {
+        scanWork++
         const d = line.charCodeAt(j)
         if (d === BACKSLASH) {
           if (line.charCodeAt(j + 1) === 0x29) {

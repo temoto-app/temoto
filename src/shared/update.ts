@@ -89,6 +89,34 @@ export interface UpdateStatus {
    * Shown even while another reason comes first: those edits hold the restart as soon as that reason is gone.
    */
   readonly viewerDrafts: UpdateViewerDrafts | null
+  /**
+   * TODO 1374: the last "Restart to Update" of this launch was called off before the app quit (`update-restart-cancelled` /
+   * `update-restart-cancelled-quit`). Shown next to the button; dropped when the button is pressed again or another version is installed.
+   */
+  readonly restartCancelled: ReasonCode | null
+  /**
+   * TODO 1374: the previous launch asked to restart into `target` (by the button, an idle restart or a relaunch), and this launch still runs an older version.
+   * Shown in the Update section for this launch (never silently on the old version). null when the restart landed, or none was asked for.
+   */
+  readonly restartUnchanged: UpdateRestartUnchanged | null
+}
+
+/** TODO 1374: a restart into a new version that came back on the old one. */
+export interface UpdateRestartUnchanged {
+  /** The version the restart was for. */
+  readonly target: string
+  /** When the restart was asked for (ms). */
+  readonly requestedAt: number
+  /** `update-restart-not-swapped` (the install location still holds the old version) or `update-restart-other-copy` (it holds the new one). */
+  readonly reason: ReasonCode
+}
+
+/** TODO 1374: what is kept across the restart (`update.restartRequested`): which version the restart was for, from which one, and when. */
+export interface UpdateRestartRequest {
+  readonly version: string
+  readonly from: string
+  readonly at: number
+  readonly trigger: 'idle' | 'manual' | 'relaunch'
 }
 
 /** TODO 1361: how many files the settings screen names in `UpdateStatus.viewerDrafts` (the rest is "and N more"). */
@@ -104,18 +132,38 @@ export interface UpdateViewerDrafts {
 
 /**
  * TODO 1333: the Composer text carried over an idle restart of the app (ARCHITECTURE 8.5). Collected from the windows right before the restart, kept in the encrypted
- * DB (`update.carriedDrafts`) and handed back to the windows of the next launch, then deleted. **Only the Composer text** (owner decision 2026-11-26): the viewer's
- * unsaved drafts are not carried and still hold the idle restart.
+ * DB (`update.carriedDrafts`) and handed back to the windows of the next launch, then deleted. The viewer's unsaved drafts travel on the same round trip
+ * (`CarriedDraftsReply.viewer`, TODO 1337 item 3) but are stored under their own key (`update.carriedViewerDrafts`) and handed back separately.
  */
 export interface CarriedDrafts {
   /** Composer text per thread id (only non-blank text). */
   readonly composer: Readonly<Record<string, string>>
 }
 
-/** What a window answers to "collect your drafts": the drafts, or that it holds something that cannot be carried (`carriable: false`). */
+/** TODO 1337 item 3: one unsaved viewer draft (the renderer's draft table entry, TODO 312). */
+export interface CarriedViewerDraft {
+  /** The draft body (for an `.xlsx` with cell drafts, the edit list as text). */
+  readonly text: string
+  /** The mtime of the contents the draft is based on (the conflict check of `restoreDraft`). */
+  readonly baseMtimeMs: number
+}
+
+/** TODO 1337 item 3: unsaved viewer drafts per URI (the shape of the renderer's draft table). */
+export type CarriedViewerDrafts = Readonly<Record<string, CarriedViewerDraft>>
+
+/** TODO 1337 item 3: what a window gets back at launch. `token` goes back with the acknowledgement once the drafts are in its table. */
+export interface CarriedViewerDraftsHandout {
+  readonly token: string
+  readonly drafts: CarriedViewerDrafts
+}
+
+/**
+ * What a window answers to "collect your drafts": the drafts, or that it holds something that cannot be carried (`carriable: false`; `blocked: 'viewer'`
+ * when it is the viewer's drafts, e.g. over the limits, so the waiting reason can say so).
+ */
 export type CarriedDraftsReply =
-  | { readonly carriable: true; readonly drafts: CarriedDrafts }
-  | { readonly carriable: false }
+  | { readonly carriable: true; readonly drafts: CarriedDrafts; readonly viewer?: CarriedViewerDrafts }
+  | { readonly carriable: false; readonly blocked?: 'viewer' }
 
 /** The request main sends to every window. `id` ties the replies to one attempt. */
 export interface CarriedDraftsRequest {
@@ -125,6 +173,15 @@ export interface CarriedDraftsRequest {
 /** Upper limits on what is carried (bytes of UTF-8 text). Over them, the drafts stay where they are and keep blocking the idle restart. */
 export const CARRIED_DRAFTS_MAX_BYTES = 1_000_000
 export const CARRIED_DRAFTS_MAX_ENTRIES = 200
+
+/**
+ * TODO 1337 item 3: limits on the carried viewer drafts (UTF-8 bytes of the text, plus the URI for the total). Over any of them nothing of the viewer is
+ * carried and the restart waits (`update-wait-viewer-draft`).
+ */
+export const CARRIED_VIEWER_DRAFT_MAX_BYTES = 1_000_000
+export const CARRIED_VIEWER_DRAFTS_MAX_BYTES = 4_000_000
+export const CARRIED_VIEWER_DRAFTS_MAX_ENTRIES = 100
+const CARRIED_VIEWER_URI_MAX = 4096
 
 /**
  * Matches only the canonical version `x.y.z` without `v` (1 to 6 digits per part). Used to check stored versions (`agent.update.*`, `plugins.updated`) and
@@ -187,6 +244,32 @@ export function parseCarriedDrafts(value: unknown): CarriedDrafts | null {
   }
   if (entries > CARRIED_DRAFTS_MAX_ENTRIES || bytes > CARRIED_DRAFTS_MAX_BYTES) return null
   return { composer }
+}
+
+/**
+ * TODO 1337 item 3: narrow a value that crossed the process boundary (a window's reply, the stored JSON) to `CarriedViewerDrafts`. URIs are non-empty
+ * strings of a sane length (main never opens them: they go back to a window's table, and the viewer opens them through main's checks as always), texts are
+ * strings, mtimes finite numbers. null for anything else, an unknown field, or over the limits.
+ */
+export function parseCarriedViewerDrafts(value: unknown): CarriedViewerDrafts | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const out: Record<string, CarriedViewerDraft> = {}
+  let bytes = 0
+  let entries = 0
+  for (const [uri, entry] of Object.entries(value)) {
+    if (uri === '' || uri.length > CARRIED_VIEWER_URI_MAX || typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null
+    const record = entry as Record<string, unknown>
+    for (const key of Object.keys(record)) if (key !== 'text' && key !== 'baseMtimeMs') return null
+    const { text, baseMtimeMs } = record
+    if (typeof text !== 'string' || typeof baseMtimeMs !== 'number' || !Number.isFinite(baseMtimeMs)) return null
+    const size = utf8Bytes(text)
+    if (size > CARRIED_VIEWER_DRAFT_MAX_BYTES) return null
+    bytes += size + utf8Bytes(uri)
+    entries += 1
+    out[uri] = { text, baseMtimeMs }
+  }
+  if (entries > CARRIED_VIEWER_DRAFTS_MAX_ENTRIES || bytes > CARRIED_VIEWER_DRAFTS_MAX_BYTES) return null
+  return out
 }
 
 /** Whether there is nothing to carry. */

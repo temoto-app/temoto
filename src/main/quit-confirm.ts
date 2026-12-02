@@ -50,7 +50,7 @@ export class QuitConfirm {
     if (this.deps.systemShutdown?.() === true) return 'pass'
     if (this.idleRestart) {
       // Only background shells past their grace (and stopped reservations that are carried, TODO 1337) may be ignored; a response, approval, subagent, `!`,
-      // a reservation that would be lost, or a viewer draft that appeared since calls the quit off.
+      // or a reservation that would be lost calls the quit off (a viewer draft is carried by the quit gate's update-carry step, TODO 1337 item 3).
       if (this.deps.idleRestartStillOk?.() === true) return 'pass'
       this.idleRestart = false
       this.deps.idleRestartLost?.()

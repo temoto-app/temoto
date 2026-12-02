@@ -330,8 +330,10 @@ When a pane is shown, one side of its icon is filled; when it is hidden, only th
   <li>Markdown と HTML は見出しで Preview / Source を切り替えます。編集したときだけ保存ボタンが出ます (<kbd>⌘S</kbd>)。自動保存は設定の「ファイルの表示」で選べます (既定は off)。</li>
   <li>別のビューアで開き直す (「Reopen With…」) と、拡張子ごとに覚えます。</li>
   <li>HTML の Preview は、その HTML の中だけを描き、外部や他のファイルは読み込みません (script も動きません)。ページの中の <code>#…</code> のリンクだけが働きます。</li>
+  <li>スクリプトで描く HTML (Plotly の書き出しなど) は Preview では空白になります。見出しの「<strong>Web 表示で開く</strong>」で、アプリ内の Web 表示に<strong>隔離して</strong>開くとスクリプトが動きます。隔離した表示は、ほかのファイルを読めず (読めるのは同じフォルダのスクリプト・スタイル・画像・フォントだけ。ホームや「ダウンロード」の直下のような広いフォルダでは HTML 自身だけ)、ログイン済みのサイトとも分かれ、cookie や保存領域はアプリを終えると消えます。インターネットからの読み込み (CDN など) と送信はできるので、信用できない HTML はその中身を外へ送れる点に注意してください。上限は 64 MB で、再読み込みでファイルを読み直します。起動し直すとこのタブは戻りません。</li>
   <li><kbd>⌘T</kbd> で空のビューアを出し、アドレス欄に URL やファイルのパス (<code>main.ts:42</code> のような行付きも) を打って開けます。</li>
   <li>回答の中の http(s) のリンクは、アプリ内の <strong>Web 表示</strong> (タブ・URL 欄・履歴・お気に入り) で開きます。</li>
+  <li>Web 表示のサイト (Google Meet などのビデオ会議) がマイクやカメラを求めると、URL 欄の下の帯で聞きます。「許可」「ブロック」はサイトごとに覚え、URL 欄の左のアイコン (サイトの設定) で見直し・取り消しができます (変えたらページを再読み込み)。使えるのは https のサイトで、表示しているタブだけです。位置情報・通知・画面共有は使えません。初めて許可するときは macOS の確認も出ます。</li>
   <li>コードでは、同じ語の強調・<kbd>⌘D</kbd> と複数カーソル・折り畳み・記号の一覧 (<kbd>⌘R</kbd>)・宣言へ (<kbd>F12</kbd>)・代入と使用の一覧 (<kbd>⇧F12</kbd>) が使えます (開いているファイルの中だけ)。LSP・補完・診断はありません。込み入った編集は外部エディタで。</li>
 </ul>
 </div>
@@ -346,8 +348,10 @@ Extensions run isolated and reach files only through {{app.name}}’s permission
   <li>Markdown and HTML switch between Preview and Source in the header. The Save button appears only when there are edits (<kbd>⌘S</kbd>). Auto save is under Settings &gt; File Viewer (off by default).</li>
   <li>Reopening a file with another viewer (“Reopen With…”) is remembered per file extension.</li>
   <li>The HTML Preview draws only that HTML file and loads nothing from outside or from other files (scripts do not run). Only links inside the page (<code>#…</code>) work.</li>
+  <li>An HTML file drawn by its scripts (a Plotly export, for example) is blank in Preview. <strong>Open in Web view</strong> in the header opens it in the built-in web view, <strong>isolated</strong>, where its scripts run. The isolated view cannot read your other files (only scripts, styles, images and fonts in the same folder; in a broad folder such as your home or Downloads itself, only the HTML file), is kept apart from the sites you are logged in to, and its cookies and storage are gone when the app quits. It can still load from (a CDN, say) and send to the internet, so an untrusted HTML file can send its own contents out. Up to 64 MB; Reload reads the file again. The tab is not restored after a restart.</li>
   <li><kbd>⌘T</kbd> opens an empty viewer; type a URL or a file path (with a line, such as <code>main.ts:42</code>) into the address bar.</li>
   <li>http(s) links in answers open in the built-in <strong>web view</strong> (tabs, URL bar, history, favorites).</li>
+  <li>When a site in the web view (a video call such as Google Meet) asks for the microphone or camera, a band under the URL bar asks you. “Allow” and “Block” are remembered per site; the icon left of the URL bar (Site Settings) shows and changes them (reload the page after a change). Only https sites, and only the tab on screen, can ask. Location, notifications and screen sharing are not available. The first time you allow one, macOS asks too.</li>
   <li>In code: highlighting of the same word, <kbd>⌘D</kbd> and multiple cursors, folding, the symbol list (<kbd>⌘R</kbd>), go to declaration (<kbd>F12</kbd>) and the list of assignments and uses (<kbd>⇧F12</kbd>), within the open file only. There is no LSP, completion or diagnostics; use an external editor for heavy editing.</li>
 </ul>
 </div>
@@ -477,6 +481,7 @@ They do not time out while you are away.</p>
 <p>設定の「Skills」で、登録されている skill の一覧と中身を見て、ゴミ箱へ移す・新しく作ることができます。</p>
 <h3>更新</h3>
 <p>{{app.name}} はエージェント CLI 自身の更新を、何も動いていないときに呼びます (設定 &gt; 更新 &gt; エージェント CLI の自動更新)。</p>
+<p>{{app.name}} 自身の新しい版は、終了したとき・何も動いていない間・「再起動して更新」を押したときに切り替わります。「再起動して更新」は切り替えを待つ理由が出ていても待たずに再起動します (会話が動いていれば 1 回だけ確認し、動いているものは止まります)。取りやめたときや、再起動したのに前の版のまま起きたときは、設定 &gt; 更新 に理由が出ます。この再起動では、プロンプト欄の書きかけとビューアの未保存の編集を「保存しますか」と聞かずに運び、次の起動で同じファイルを開くと編集の続きが出ます (その間にファイルが外で変わっていたら衝突の帯が出ます)。大きすぎる編集など運べないものがあるときだけ、自動では切り替えずに待ち、「再起動して更新」では保存するか聞きます。</p>
 <p class="dim">費用の数字は画面に出しません。見たいときは CLI の <code>/cost</code> を使ってください。</p>
 </div>
 
@@ -498,6 +503,7 @@ Open the same folder and your existing memory keeps working. API keys for outsid
 <p>Settings &gt; Skills lists your installed skills, shows their content, moves them to the Trash and creates new ones.</p>
 <h3>Updates</h3>
 <p>{{app.name}} calls the agent CLI’s own update while nothing is running (Settings &gt; Update &gt; Agent CLI Auto Update).</p>
+<p>A new version of {{app.name}} itself takes over when it quits, while nothing is running, or when you press “Restart to Update”. That button does not wait for what holds the switch: it restarts now (if a conversation is running you are asked once, and it stops). If the restart is called off, or {{app.name}} comes back still on the old version, Settings &gt; Update says why. This restart keeps the text in your prompt boxes and the unsaved edits in a viewer without asking to save them: open the same file after the restart and the edits are still there (if the file changed on disk meanwhile, the conflict band shows). Only when something cannot be kept (a very large edit, for instance) does the automatic switch wait, and “Restart to Update” asks whether to save, as when quitting.</p>
 <p class="dim">{{app.name}} does not show cost figures. To see them, use the CLI’s <code>/cost</code>.</p>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>

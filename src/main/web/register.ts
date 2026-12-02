@@ -7,9 +7,14 @@
  *   the views are detached and closed.
  * - **One session for pages** (`persist:aios-web`, owner decision 2026-10-04: kept on disk = logins
  *   persist across restarts). It is separate from the app's own session (which has the `aios-res:` / `aios-plugin:` entry points).
- *   All permission requests (camera, microphone, location, notifications, ...) are refused, and downloads are stopped and handed to the OS browser.
+ *   Permission requests are refused (location, notifications, screen sharing, ...) except a page's own fullscreen (TODO 1221) and,
+ *   per site and asked first, the microphone / camera (TODO 1370, `permissions.ts` / `media-permissions.ts`). Downloads are
+ *   stopped and handed to the OS browser.
  * - View settings: `sandbox: true`, no preload, `nodeIntegration: false`, `contextIsolation: true`
  *   (the same shape as the third-party viewer in 7.8).
+ * - TODO 1367: **a second, in-memory session for isolated local HTML pages** (`LOCAL_HTML_PARTITION`, `localHtmlSession`). Only it serves
+ *   `aios-local:` (`protocol.handle` + `resolveLocalHtmlRequest`); its `onBeforeRequest` lets a page reach only its own token and the
+ *   outside (`localRequestDecision`); every permission and every download is refused. The decisions are in `local-html.ts`.
  */
 import {
   app,
@@ -19,7 +24,8 @@ import {
   session,
   shell,
   type IpcMainInvokeEvent,
-  type Session
+  type Session,
+  type WebContents
 } from 'electron'
 import { IpcChannel, IpcEvent } from '@shared/ipc.js'
 import { isFullscreenExitKey, plainUserAgent, webHostOf, type WebViewEvent } from '@shared/web-view.js'
@@ -51,10 +57,36 @@ import { faviconHop, faviconResolve } from './favicon-hop.js'
 import { WebTabs, WebTabsMemory } from './tabs.js'
 import { chromeBookmarksBaseDir, importChromeBookmarks, listChromeProfiles } from './chrome-import.js'
 import { chromeAppBundlePath, loadChromeAppIcon } from './chrome-bookmarks.js'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
+import {
+  LOCAL_HTML_SCHEME,
+  isLocalHtmlUrl,
+  localHtmlFileName,
+  localHtmlTokenOf,
+  type LocalHtmlOpenResult
+} from '@shared/local-html.js'
+import { isWebPageUrl } from '@shared/web-tabs.js'
+import {
+  LOCAL_HTML_PARTITION,
+  LocalHtmlGrants,
+  checkLocalHtmlOpen,
+  isBroadFolder,
+  localRequestDecision,
+  openForServe,
+  resolveLocalHtmlRequest,
+  type LocalHtmlFs
+} from './local-html.js'
 import type { Locale } from '@shared/locale.js'
 import { nativeText } from '../i18n-native.js'
 import { fullscreenHintBounds, fullscreenHintUrl } from './fullscreen-hint.js'
+import { WEB_MEDIA_PERMISSIONS } from '../../common/settings-keys.js'
+import { EMPTY_WEB_MEDIA_STATE, type StoredWebMediaSite } from '@shared/web-media.js'
+import { WebMediaGate, WebMediaSites } from './media-permissions.js'
+import { installWebPermissions, pageFacts, refuseAllPermissions } from './permissions.js'
+import { ensureMediaAccess } from '../os/electron.js'
 
 /** The name of the page session. It is `persist:`, so it stays under userData (under the copy for a duplicated `--user-data-dir`). */
 export const WEB_PARTITION = 'persist:aios-web'
@@ -65,20 +97,12 @@ let configured: Session | null = null
 function webSession(productName: string): Session {
   if (configured !== null) return configured
   const ses = session.fromPartition(WEB_PARTITION)
-  ses.setPermissionRequestHandler((contents, permission, callback) => {
-    // TODO 1221: let through only the fullscreen the page asks for (a video's fullscreen button, `requestFullscreen()`). The window is not
-    // left to electron (`disableHtmlFullscreenWindowResize`); `WebViewHost` decides the rectangles of the window and view. A request
-    // from a view that is not being shown is refused by the host (it leaves fullscreen immediately).
-    if (permission === 'fullscreen') {
-      callback(true)
-      return
-    }
-    log.warn('web.permission.denied', { permission, host: webHostOf(contents.getURL()) })
-    callback(false)
-  })
-  // TODO 1221: answer "allowed" for fullscreen only on the query (check) as well (so it does not disagree with the request).
-  ses.setPermissionCheckHandler((_contents, permission) => permission === 'fullscreen')
-  ses.setDevicePermissionHandler(() => false)
+  // TODO 1221: let through only the fullscreen the page asks for (a video's fullscreen button, `requestFullscreen()`). The window is not
+  // left to electron (`disableHtmlFullscreenWindowResize`); `WebViewHost` decides the rectangles of the window and view. A request
+  // from a view that is not being shown is refused by the host (it leaves fullscreen immediately).
+  // TODO 1370: everything else is refused until `registerWebViewHandlers` installs the microphone / camera gate on this session
+  // (`installWebPermissions`). The page fetch (`webPageSession`) needs no permission at all.
+  refuseAllPermissions(ses, { fullscreen: true })
   ses.on('will-download', (event, item) => {
     event.preventDefault()
     const url = item.getURL()
@@ -142,6 +166,23 @@ export interface WebViewStores {
    * Read when a window's host is made, so a host made while the viewer is off the screen starts silent. Shown if absent.
    */
   readonly viewerShown?: (viewId: number) => boolean
+  /**
+   * TODO 1367: what opening a local HTML file needs - main's choke point (`FsAccess.assertAllowed(uri, false)`, returns the path or
+   * throws) and whether a plugin is bundled (PluginHost). Absent = local pages are refused.
+   */
+  readonly localHtml?: {
+    readonly assertAllowed: (uri: string) => string
+    readonly isBundledPlugin: (pluginId: string) => boolean
+  }
+}
+
+/** The real path of a folder, or the folder itself if it cannot be resolved. */
+function realOr(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path
+  }
 }
 
 /** An entry point to call in `before-quit`, before the DB is closed (12.9). */
@@ -154,6 +195,7 @@ export interface WebViewHandle {
   shutdown(): Promise<void>
   /**
    * TODO 1052: the labels of a window's web tabs (renderer `webContents.id`), only http(s) ones. Empty if there is no window or no tab yet.
+   * TODO 1367: a local HTML tab is listed too, under its `file://` URI (the token of its page URL never leaves main).
    * Used by the gateway's `listOpenFiles` / `getOpenUrlText`.
    */
   listTabs(viewId: number): readonly ReadableWebTab[]
@@ -310,6 +352,131 @@ export function registerWebViewHandlers(
           write: (sets) => settings.writeTyped(WEB_TABS, sets)
         })
   let stopped = false
+
+  // ---- TODO 1367: isolated local HTML pages (their own in-memory session) ----
+  const localAccess = stores.localHtml
+  const localFs: LocalHtmlFs | null =
+    localAccess === undefined
+      ? null
+      : {
+          assertAllowed: (uri) => localAccess.assertAllowed(uri),
+          realpath: (path) => realpathSync.native(path),
+          lstat: (path) => lstatSync(path)
+        }
+  const home = homedir()
+  const broadHomes = [home, realOr(home)]
+  const broadExtra = [tmpdir(), realOr(tmpdir())]
+  const localGrants = new LocalHtmlGrants({
+    newToken: () => randomBytes(16).toString('hex'),
+    servesFolder: (dir) => !isBroadFolder(dir, broadHomes, broadExtra)
+  })
+  /** The token of each local page view (`webContents.id` -> token): which token a request of that view may reach. */
+  const localViewTokens = new Map<number, string>()
+  let localSes: Session | null = null
+  /** The local pages' session, set up once on first use (after the app is ready). */
+  const localHtmlSession = (): Session => {
+    if (localSes !== null) return localSes
+    const ses = session.fromPartition(LOCAL_HTML_PARTITION)
+    // No permission at all (not even fullscreen), and no microphone / camera question (TODO 1370's gate is not installed here).
+    refuseAllPermissions(ses)
+    ses.on('will-download', (event) => {
+      event.preventDefault()
+      log.warn('web.local.download.refused', {})
+    })
+    ses.setUserAgent(plainUserAgent(ses.getUserAgent(), productName))
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      let frameOrigin: string | null = null
+      try {
+        frameOrigin = details.frame?.origin ?? null
+      } catch {
+        frameOrigin = null
+      }
+      const viewToken = details.webContentsId === undefined ? null : (localViewTokens.get(details.webContentsId) ?? null)
+      const decision = localRequestDecision({ url: details.url, resourceType: details.resourceType, frameOrigin, viewToken })
+      if (decision === 'cancel') log.warn('web.local.request.refused', { type: details.resourceType })
+      callback({ cancel: decision === 'cancel' })
+    })
+    ses.protocol.handle(LOCAL_HTML_SCHEME, async (request) => {
+      const grant = localGrants.forUrl(request.url)
+      const target = localFs === null ? null : resolveLocalHtmlRequest(grant, request.url, localFs)
+      if (target === null || !target.ok) {
+        const status = target === null ? 404 : target.status
+        log.warn('web.local.refused', { status })
+        return new Response(null, { status })
+      }
+      let served: Awaited<ReturnType<typeof openForServe>>
+      try {
+        served = await openForServe(target.path)
+      } catch (err) {
+        const status = (err as { status?: unknown }).status
+        log.warn('web.local.refused', { path: target.path, status: typeof status === 'number' ? status : null })
+        return new Response(null, { status: typeof status === 'number' ? status : 404 })
+      }
+      const headers = {
+        'content-type': target.contentType,
+        'content-length': String(served.size),
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store'
+      }
+      if (served.size === 0) {
+        await served.handle.close().catch(() => undefined)
+        return new Response(null, { status: 200, headers })
+      }
+      // Streamed from the opened fd (the 26 MB example is never read whole on main's thread). The stream closes it.
+      const stream = served.handle.createReadStream({ start: 0, end: served.size - 1 })
+      return new Response(Readable.toWeb(stream) as ReadableStream, { status: 200, headers })
+    })
+    localSes = ses
+    return ses
+  }
+
+  // ---- TODO 1370: microphone / camera per site (only the Web view's session) ----
+  /** The Web view's views by `webContents.id` (which window owns a permission request). */
+  const pageOwners = new Map<number, { readonly windowId: number; readonly contents: WebContents }>()
+  const windowsById = new Map<number, BrowserWindow>()
+  const mediaSites = new WebMediaSites({
+    read: () => settings?.readTyped(WEB_MEDIA_PERMISSIONS) ?? [],
+    write: (sites: readonly StoredWebMediaSite[]) => {
+      // After quit (after the DB is closed) nothing is written (12.9). What changed stays only in memory.
+      if (stopped || settings === null) return
+      settings.writeTyped(WEB_MEDIA_PERMISSIONS, sites)
+    }
+  })
+  const hostOfPage = (contentsId: number): WebViewHost | null => {
+    const owner = pageOwners.get(contentsId)
+    return owner === undefined ? null : (hosts.get(owner.windowId) ?? null)
+  }
+  /** Sends the media state of the window's current page (empty when there is none). */
+  const sendMediaState = (windowId: number): void => {
+    const window = windowsById.get(windowId)
+    const host = hosts.get(windowId)
+    if (window === undefined || window.isDestroyed()) return
+    const page = host?.currentPageId() ?? null
+    const event: WebViewEvent = { kind: 'media', state: page === null ? EMPTY_WEB_MEDIA_STATE : media.state(page) }
+    window.webContents.send(IpcEvent.webEvent, event)
+  }
+  const media = new WebMediaGate({
+    sites: mediaSites,
+    windowOf: (contentsId) => pageOwners.get(contentsId)?.windowId ?? null,
+    current: (contentsId) => hostOfPage(contentsId)?.currentPageId() === contentsId,
+    visible: (contentsId) => hostOfPage(contentsId)?.isPageVisible(contentsId) ?? false,
+    osAccess: (kind) => ensureMediaAccess(kind),
+    publish: (contentsId) => {
+      const owner = pageOwners.get(contentsId)
+      if (owner !== undefined && hosts.get(owner.windowId)?.currentPageId() === contentsId) sendMediaState(owner.windowId)
+    }
+  })
+  installWebPermissions(webSession(productName), media)
+  /** The window's current page as main reads it (for the page info). Null if none. */
+  const currentPageOf = (event: IpcMainInvokeEvent): ReturnType<typeof pageFacts> | null => {
+    const window = windowOf(event)
+    const page = window === null ? null : (hosts.get(window.id)?.currentPageId() ?? null)
+    const owner = page === null ? undefined : pageOwners.get(page)
+    if (owner === undefined || window === null || owner.windowId !== window.id) return null
+    const facts = pageFacts(owner.contents)
+    return facts.id === page ? facts : null
+  }
+
   if (data !== null) {
     try {
       data.prune()
@@ -424,7 +591,28 @@ export function registerWebViewHandlers(
     const tabs = tabsFor(window)
     const hint = fullscreenHintFor(window, currentLocale)
     const host = new WebViewHost({
-      createView: () => {
+      createView: (local) => {
+        if (local !== undefined) {
+          // TODO 1367: an isolated local HTML page. Its own session; no chrome shim, no microphone / camera owner.
+          const view = new WebContentsView({
+            webPreferences: {
+              session: localHtmlSession(),
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+              spellcheck: false,
+              disableHtmlFullscreenWindowResize: true
+            }
+          })
+          const contentsId = view.webContents.id
+          const token = localHtmlTokenOf(local.url)
+          if (token !== null) localViewTokens.set(contentsId, token)
+          view.webContents.once('destroyed', () => localViewTokens.delete(contentsId))
+          view.setVisible(false)
+          window.contentView.addChildView(view)
+          return view as unknown as WebViewLike
+        }
         const view = new WebContentsView({
           webPreferences: {
             session: webSession(productName),
@@ -438,6 +626,15 @@ export function registerWebViewHandlers(
           }
         })
         const ready = installChromeShim(view.webContents)
+        // TODO 1370: which window owns this view's permission requests; a new document drops its question and its mark.
+        const contents = view.webContents
+        const contentsId = contents.id
+        pageOwners.set(contentsId, { windowId, contents })
+        contents.on('did-navigate', () => media.navigated(contentsId))
+        contents.once('destroyed', () => {
+          media.destroyed(contentsId)
+          pageOwners.delete(contentsId)
+        })
         view.setVisible(false)
         window.contentView.addChildView(view)
         return Object.assign(view, { ready }) as unknown as WebViewLike
@@ -445,6 +642,7 @@ export function registerWebViewHandlers(
       removeView: (view) => {
         if (!window.isDestroyed()) window.contentView.removeChildView(view as unknown as WebContentsView)
       },
+      isLocalPage: (url) => localGrants.forUrl(url) !== null,
       openExternal: (url) => {
         void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
       },
@@ -465,20 +663,21 @@ export function registerWebViewHandlers(
       // TODO 530: views are per tab. Notifications are attached to that view's tab (`tabId`), including those of hidden views.
       onNavigated: (url, full, tabId) => {
         tabs.navigated(url, full, tabId)
-        if (!full) return
+        // TODO 1367: a local page is not history (nor a title / favicon of it).
+        if (!full || isLocalHtmlUrl(url)) return
         const title = (tabId === null ? tabs.viewTab : tabs.tab(tabId))?.title ?? ''
         if (guarded('visit', () => data?.recordVisit(url, title) ?? false, false)) broadcast('history')
       },
       onTitle: (title, tabId) => {
         tabs.titled(title, tabId)
         const url = (tabId === null ? tabs.viewTab : tabs.tab(tabId))?.url
-        if (url !== undefined && guarded('title', () => data?.updateTitle(url, title) ?? false, false)) {
+        if (url !== undefined && !isLocalHtmlUrl(url) && guarded('title', () => data?.updateTitle(url, title) ?? false, false)) {
           broadcast('history')
         }
       },
       onFavicon: (urls, tabId) => {
         const tab = tabId === null ? tabs.viewTab : tabs.tab(tabId)
-        if (tab === null) return
+        if (tab === null || isLocalHtmlUrl(tab.url)) return
         const forUrl = tab.url
         void fetchFavicon(productName, forUrl, urls).then((image) => {
           tabs.favicon(tab.id, forUrl, image)
@@ -501,14 +700,19 @@ export function registerWebViewHandlers(
       setWindowFullScreen: (on) => {
         if (!window.isDestroyed()) window.setFullScreen(on)
       },
-      fullscreenHint: (show) => (show ? hint.show() : hint.hide())
+      fullscreenHint: (show) => (show ? hint.show() : hint.hide()),
+      // TODO 1370: the window's current page changed: send that page's microphone / camera state (the band and the mark).
+      onCurrentPageChanged: () => sendMediaState(windowId)
     })
     if (stores.viewerShown?.(window.webContents.id) === false) host.setViewerShown(false)
     hosts.set(windowId, host)
+    windowsById.set(windowId, window)
     window.once('closed', () => {
+      media.windowClosed(windowId)
       host.dispose()
       hint.dispose()
       hosts.delete(windowId)
+      windowsById.delete(windowId)
     })
     // The renderer was reloaded: the previous ViewerPane is gone.
     window.webContents.on('did-navigate', () => host.close())
@@ -528,9 +732,11 @@ export function registerWebViewHandlers(
   }
 
   ipcMain.handle(IpcChannel.webLoad, (event, url: unknown) => {
+    // TODO 1367: a local page URL only if this launch issued it (checked before it is copied into a tab).
+    if (isLocalHtmlUrl(url) && localGrants.forUrl(url) === null) return false
     const host = hostFor(event, true)
     const window = windowOf(event)
-    if (host === null || window === null || !isWebViewerUrl(url)) return host?.load(url) ?? false
+    if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
     // has the same URL, swap the view in without reloading (TODO 530).
     const tabId = tabsFor(window).willLoad(url)
@@ -552,6 +758,38 @@ export function registerWebViewHandlers(
   // to close every view, so there is no reason argument any more (arguments are ignored). Muting while the viewer is off the
   // screen is not tied to this (TODO 1327): it follows the window layout report (`setViewerShown`).
   ipcMain.handle(IpcChannel.webClose, (event) => hostFor(event, false)?.hide())
+
+  // ---- TODO 1367: open a local HTML file in the Web view (the HTML viewer's heading button) ----
+  ipcMain.handle(IpcChannel.webOpenLocal, (_event, uri: unknown, pluginId: unknown): LocalHtmlOpenResult => {
+    if (stopped || localAccess === undefined || localFs === null) return { ok: false, reason: 'not-allowed' }
+    const checked = checkLocalHtmlOpen({ ...localFs, isBundledPlugin: localAccess.isBundledPlugin }, uri, pluginId)
+    if (!checked.ok) {
+      log.warn('web.local.openRefused', { reason: checked.reason })
+      return checked
+    }
+    const grant = localGrants.issue(checked.path, checked.fileUri)
+    log.info('web.local.open', { path: checked.path, resources: grant.resources })
+    return { ok: true, url: grant.url }
+  })
+  ipcMain.handle(IpcChannel.webLocalFile, (_event, url: unknown) => localGrants.forUrl(url)?.fileUri ?? null)
+
+  // ---- TODO 1370: the band's answer and the page info. Everything is re-validated against main's own view of the page ----
+  ipcMain.handle(IpcChannel.webMediaAnswer, (event, id: unknown, answer: unknown) => {
+    const window = windowOf(event)
+    return window === null ? false : media.answer(window.id, id, answer)
+  })
+  ipcMain.handle(IpcChannel.webMediaDismissNotice, (event) => {
+    const page = hostFor(event, false)?.currentPageId() ?? null
+    if (page !== null) media.dismissOsNotice(page)
+  })
+  ipcMain.handle(IpcChannel.webMediaSite, (event) => {
+    const page = currentPageOf(event)
+    return page === null ? null : media.siteInfo(page.topUrl, page.frameOrigin)
+  })
+  ipcMain.handle(IpcChannel.webMediaSetSite, (event, origin: unknown, kind: unknown, setting: unknown) => {
+    const page = currentPageOf(event)
+    return page === null ? null : media.setSite(page.topUrl, page.frameOrigin, origin, kind, setting)
+  })
 
   // ---- wave 26 bundle A: tabs, history, Favorites, 3 windows (TODO 522) ----
   const tabsState = (event: IpcMainInvokeEvent): WebTabsState => {
@@ -675,9 +913,14 @@ export function registerWebViewHandlers(
       const tabs = window === null ? undefined : tabsByWindow.get(window.id)
       if (tabs === undefined) return []
       const state = tabs.current
-      return state.tabs
-        .filter((tab) => isWebViewerUrl(tab.url))
-        .map((tab) => ({ tabId: tab.id, url: tab.url, title: tab.title, active: tab.id === state.activeId }))
+      return state.tabs.flatMap((tab) => {
+        const active = tab.id === state.activeId
+        if (isWebViewerUrl(tab.url)) return [{ tabId: tab.id, url: tab.url, title: tab.title, active }]
+        // TODO 1367: a local page is listed by its `file:` URI (the token URL is never shown to the AI).
+        const grant = localGrants.forUrl(tab.url)
+        if (grant === null) return []
+        return [{ tabId: tab.id, url: grant.fileUri, title: tab.title || localHtmlFileName(tab.url), active }]
+      })
     },
     readTab: async (viewId, tabId) => {
       if (stopped) return { ok: false, reason: 'closed' }
@@ -686,7 +929,10 @@ export function registerWebViewHandlers(
       if (window === null || tab === null) return { ok: false, reason: 'closed' }
       const host = hostForWindow(window, true)
       if (host === null) return { ok: false, reason: 'closed' }
-      return host.readTabText(tab.id, tab.url)
+      const outcome = await host.readTabText(tab.id, tab.url)
+      // TODO 1367: a local page answers with its `file:` URI, not the token URL.
+      const local = isLocalHtmlUrl(tab.url) ? localGrants.forUrl(tab.url) : null
+      return outcome.ok && local !== null ? { ...outcome, url: local.fileUri } : outcome
     },
     captureTab: async (viewId, tabId) => {
       if (stopped) return { ok: false, reason: 'closed' }
@@ -700,7 +946,8 @@ export function registerWebViewHandlers(
         const encoded = encodeScreenshot(image)
         if (encoded === null) return { ok: false, reason: 'empty' }
         const url = shown.contents.getURL()
-        return { ok: true, ...encoded, ...(isWebViewerUrl(url) ? { url } : {}) }
+        const local = isWebViewerUrl(url) ? null : localGrants.forUrl(url)
+        return { ok: true, ...encoded, ...(isWebViewerUrl(url) ? { url } : local !== null ? { url: local.fileUri } : {}) }
       } catch {
         return { ok: false, reason: 'failed' }
       }
@@ -717,6 +964,7 @@ export function registerWebViewHandlers(
       // Before closing the DB (12.9). From here on neither history nor the tab memory is written (including the `closed` of windows that `app.quit()` closes).
       memory?.shutdown()
       stopped = true
+      media.shutdown()
       // Wait for the running favicon backfill. If we returned without waiting, the caller's next write would
       // go to a closed DB (12.9) - since `stopped` is set, the while inside `backfillTask` does not go around again
       // and ends with just the one round now running.

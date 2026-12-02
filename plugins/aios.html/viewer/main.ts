@@ -13,6 +13,9 @@
  *   `highlightQuery`, jumping to a line (item 273) and drop `insert-text` (TODO 366 / 407) behave the same as `aios.text`.
  *
  * The body changed in Source is redrawn when switching to Preview (so you see it as a draft).
+ *
+ * TODO 1367: a page drawn by its scripts (a Plotly export) is blank in Preview, so the viewer offers the host's "Open in Web view"
+ * (`reportOpensInWebView`): the host opens the file it is displaying in the Web view's isolated local session. Preview itself is unchanged.
  */
 import '@pluginshared/viewer.css'
 import './html.css'
@@ -95,7 +98,7 @@ bridge.onFind(() => {
 })
 
 function relabel(): void {
-  if (banner !== null) banner.textContent = vt('truncated')
+  if (banner !== null) banner.textContent = vt('htmlTruncated')
 }
 
 function readOnly(): boolean {
@@ -107,8 +110,9 @@ function message(text: string): void {
   editor?.destroy()
   editor = null
   banner = null
-  // When it cannot be opened or is not text, the heading shows no switch (TODO 969).
+  // When it cannot be opened or is not text, the heading shows no switch (TODO 969) and no "Open in Web view" (TODO 1367).
   bridge.reportViewModes(uri, [], mode)
+  if (uri !== '') bridge.reportOpensInWebView(uri, false)
   if (root === null) return
   root.textContent = ''
   const div = document.createElement('div')
@@ -152,11 +156,13 @@ function render(): void {
 
   // The host's heading draws the Preview / Source switch (TODO 969, 7.4.12). Here we only report the current view.
   bridge.reportViewModes(uri, VIEW_MODES, mode)
+  // TODO 1367: next to it the host draws "Open in Web view" (the scripts run there, isolated). Only an offer: the host opens its own file.
+  if (uri !== '') bridge.reportOpensInWebView(uri, true)
 
   if (truncated) {
     banner = document.createElement('div')
     banner.className = 'banner'
-    banner.textContent = vt('truncated')
+    banner.textContent = vt('htmlTruncated')
     root.append(banner)
   }
 

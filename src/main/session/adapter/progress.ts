@@ -105,6 +105,7 @@ export function toolProgressHint(name: string, rawInput: unknown): ToolProgressH
   }
 
   // other: only tools for which the table has a fixed phrase become a row (for example, a subagent launch).
+  if (entry?.phrase !== undefined) return { kind: 'other', label: '', phrase: entry.phrase }
   return { kind: 'other', label: entry?.label === undefined ? '' : clip(entry.label) }
 }
 

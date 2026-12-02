@@ -582,6 +582,9 @@ export interface UserReplayPayload {
  */
 export type ToolProgressKind = 'search' | 'fetch' | 'file' | 'other'
 
+/** Fixed phrases for `other` rows. A key, not a sentence: the renderer translates it (main does not know the display language, TODO 66). */
+export type ToolProgressPhrase = 'subagent'
+
 /**
  * One line of "what is being looked at now". main (the adapter) builds it from `tool_use` and passes it.
  * The renderer only lines them up and does not infer a kind from the tool name.
@@ -599,6 +602,8 @@ export interface ToolProgressHint {
    * Not set when the target is uncertain (only things actually read can be clicked).
    */
   readonly href?: string
+  /** A fixed phrase of an `other` row, as a key (`label` is then empty). Takes precedence over `label` when shown. */
+  readonly phrase?: ToolProgressPhrase
 }
 
 /**

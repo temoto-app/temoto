@@ -197,7 +197,7 @@ describe('Hardened Runtime and entitlements (TODO 951)', () => {
     expect(old.find((s) => s.path === 'Contents/MacOS/aios-bin')?.entitlements).toBe(hardened.app)
   })
 
-  it("the entitlements plist is Electron's default (JIT, unsigned executable memory, library validation disabled) + microphone", () => {
+  it("the entitlements plist is Electron's default (JIT, unsigned executable memory, library validation disabled) + microphone and camera", () => {
     const app = readFileSync(join(root, ENTITLEMENTS.app as string), 'utf8')
     const helper = readFileSync(join(root, ENTITLEMENTS.helper as string), 'utf8')
     const keys = (xml: string): string[] => [...xml.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1] as string).sort()
@@ -206,7 +206,8 @@ describe('Hardened Runtime and entitlements (TODO 951)', () => {
       'com.apple.security.cs.allow-jit',
       'com.apple.security.cs.allow-unsigned-executable-memory',
       'com.apple.security.cs.disable-library-validation',
-      'com.apple.security.device.audio-input'
+      'com.apple.security.device.audio-input',
+      'com.apple.security.device.camera'
     ])
     expect(keys(helper)).toEqual([
       'com.apple.security.cs.allow-jit',
@@ -220,6 +221,8 @@ describe('Hardened Runtime and entitlements (TODO 951)', () => {
     }
     // The microphone usage sentence (paired with Hardened Runtime's audio-input) is in Info.plist
     expect(infoPlistOps({ version: '1.0.0' }).some((o: PlistOp) => o.key === 'NSMicrophoneUsageDescription')).toBe(true)
+    // TODO 1370: the camera sentence is paired with device.camera
+    expect(infoPlistOps({ version: '1.0.0' }).some((o: PlistOp) => o.key === 'NSCameraUsageDescription')).toBe(true)
   })
 })
 

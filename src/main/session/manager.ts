@@ -46,6 +46,7 @@ import {
 } from '@shared/attachment-mark.js'
 import { shellCommandOf } from '@shared/shell-input.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
+import { isLocalHtmlUrl } from '@shared/local-html.js'
 import { isThreadLinkId, type ThreadLinkLocation } from '@shared/thread-link.js'
 import type {
   ApprovalDecision,
@@ -2534,8 +2535,9 @@ export class SessionManager {
    *
    * TODO 1333: the **Composer draft is no longer here**: `CarriedDraftsService` carries it over the restart (it comes back on the next launch); the update
    * service asks `hasDrafts()` and carries it right before restarting, and a draft that cannot be carried keeps the restart waiting (`update-wait-draft`).
-   * **The viewer's unsaved drafts still block** ('viewer-draft': item 97 and the table of files switched away from, TODO 312 - they are not carried, owner decision
-   * 2026-11-26). `ignoreBackgroundShells` (set once the installed version is an hour old, owner decision 2026-11-26) stops background shells from blocking;
+   * TODO 1337 item 3: **the viewer's unsaved drafts are no longer here either** (item 97 and the table of files switched away from, TODO 312): they are carried on
+   * the same round trip (`hasDrafts()` counts them), and only drafts that cannot be carried keep the restart waiting (`update-wait-viewer-draft`, from the carry).
+   * `ignoreBackgroundShells` (set once the installed version is an hour old, owner decision 2026-11-26) stops background shells from blocking;
    * mid-send, a running `!` and responses always block.
    * TODO 1337: **stopped reservations that can be carried no longer block** (`CarriedReservationsService` carries them over the restart, owner decision
    * 2026-11-26) - at once, not after an hour. A queue that moves by itself (`queue`) and a stopped one that cannot be carried (`queue-uncarriable`:
@@ -2545,10 +2547,8 @@ export class SessionManager {
   restartBlocker(
     now = Date.now(),
     options: { readonly ignoreBackgroundShells?: boolean } = {}
-  ): 'session' | 'queue' | 'queue-uncarriable' | 'shell' | 'viewer-draft' | null {
-    const activity = this.activityBlockerWith(now, options.ignoreBackgroundShells === true, true)
-    if (activity !== null) return activity
-    return this.draftConflicts.hasAny() ? 'viewer-draft' : null
+  ): 'session' | 'queue' | 'queue-uncarriable' | 'shell' | null {
+    return this.activityBlockerWith(now, options.ignoreBackgroundShells === true, true)
   }
 
   /**
@@ -2617,17 +2617,18 @@ export class SessionManager {
     this.reservationsListener = listener
   }
 
-  /** TODO 1333: whether any window holds a Composer draft (what an idle restart has to carry over). */
+  /** TODO 1333 / 1337 item 3: whether any window holds a Composer draft or an unsaved viewer draft (what a restart for an update has to carry over). */
   hasDrafts(): boolean {
-    return this.composerDrafts.hasAny()
+    return this.composerDrafts.hasAny() || this.draftConflicts.hasAny()
   }
 
   /**
-   * TODO 1333: cross-check for carrying the drafts of window `viewId`: the threads main was told have a draft or attachment (`reportComposerDrafts`).
-   * A window's reply is checked against them, so a draft it does not contain is never dropped silently.
+   * TODO 1333: cross-check for carrying the drafts of window `viewId`: the threads main was told have a draft or attachment (`reportComposerDrafts`), and
+   * (TODO 1337 item 3) the files with an unsaved viewer draft (`reportDraft` / `reportStoredDrafts`, folded). A window's reply is checked against them, so a
+   * draft it does not contain is never dropped silently.
    */
-  draftsOfView(viewId: number): { readonly composerThreads: ReadonlySet<string> } {
-    return { composerThreads: this.composerDrafts.threadsOf(viewId) }
+  draftsOfView(viewId: number): { readonly composerThreads: ReadonlySet<string>; readonly viewerUris: ReadonlySet<string> } {
+    return { composerThreads: this.composerDrafts.threadsOf(viewId), viewerUris: this.draftConflicts.foldedUrisOf(viewId) }
   }
 
   /**
@@ -4276,6 +4277,8 @@ export class SessionManager {
     const thread = this.store.getThread(threadId)
     if (thread === null) return
     let normalized: string | null = null
+    // TODO 1367: an isolated local HTML page is not remembered (its token lives for one launch). The memory stays as it was.
+    if (uri !== null && isLocalHtmlUrl(uri)) return
     if (uri !== null && isWebViewerUrl(uri)) {
       // A web page (TODO 400). Remember the URL (it is not fetched at startup; the renderer shows only the heading).
       // If a secret (token etc.) is visible in the URL, do not remember it (same table as the redaction of constraint 10).

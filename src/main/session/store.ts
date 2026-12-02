@@ -2014,6 +2014,7 @@ export class ThreadStore {
                   progress: {
                     kind: progress.kind,
                     label: redactText(progress.label).text,
+                    ...(progress.phrase === undefined ? {} : { phrase: progress.phrase }),
                     ...(progress.href === undefined
                       ? {}
                       : { href: redactText(progress.href).text })
@@ -2231,6 +2232,7 @@ export class ThreadStore {
               progress: {
                 kind: progress.kind,
                 label: redactText(progress.label).text,
+                ...(progress.phrase === undefined ? {} : { phrase: progress.phrase }),
                 ...(progress.href === undefined ? {} : { href: redactText(progress.href).text })
               }
             })

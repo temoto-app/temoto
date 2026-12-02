@@ -322,8 +322,16 @@ describe('manifest', () => {
     const manifest = parseManifest(JSON.parse(readFileSync(join(__dirname, '../plugins/aios.gmail/manifest.json'), 'utf8')))
     const trigger = manifest.triggers?.find((t) => t.id === 'new-mail')
     expect(trigger).toBeDefined()
-    expect(trigger?.defaultPrompt).toContain('getDocumentText')
-    expect(trigger?.defaultPrompt).toContain('送信')
+    // TODO 1372: the Temoto-specific procedure is in `procedure`, not in the default instructions the user sees.
+    const procedure = trigger?.procedure as Record<string, string>
+    expect(procedure.ja).toContain('getDocumentText')
+    expect(procedure.en).toContain('getDocumentText')
+    expect(JSON.stringify(trigger?.defaultPrompt)).not.toContain('getDocumentText')
+    expect(JSON.stringify(trigger?.defaultPrompt)).not.toContain('source_id')
+    // TODO 1371: the English default keeps "reply in the language of the mail".
+    expect((trigger?.defaultPrompt as Record<string, string>).en).toContain('same language')
+    // TODO 1373: the four bundled presets.
+    expect(trigger?.presets?.map((p) => p.id)).toEqual(['summary-and-reply', 'summary-only', 'action-needed', 'dates-and-deadlines'])
     expect(manifest.capabilities).not.toHaveProperty('triggers')
   })
 })

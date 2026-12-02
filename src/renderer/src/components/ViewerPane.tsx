@@ -18,6 +18,7 @@ import { isOpenDefaultAllowed } from '@shared/open-default.js'
 import { displayPath, uriBasename } from '@shared/uri.js'
 import { isOpenableExternally } from '@shared/open-external.js'
 import { isWebPaneUri } from '@shared/web-tabs.js'
+import { acceptWebViewOffer, type LocalHtmlRefusal } from '@shared/local-html.js'
 import { MAX_LINK_HREF } from '@shared/link.js'
 import { openExternalLink, openLinkHref } from '../markdown-link.js'
 import { useStore } from '../store.js'
@@ -42,6 +43,8 @@ import { followShownFile, watchFrameFocusEnter } from '../files-follow-viewer.js
 import { ViewerBackIcon } from '../icons/ViewerBackIcon.js'
 import { ViewerForwardIcon } from '../icons/ViewerForwardIcon.js'
 import { SymbolsIcon } from '../icons/SymbolsIcon.js'
+import { WebIcon } from '../icons/WebIcon.js'
+import { openLocalHtmlInWebView } from '../webStore.js'
 import { ReopenWithIcon } from '../icons/ReopenWithIcon.js'
 import { reopenDecision, reopenMenuEntries, showReopenWith } from '../viewer-reopen.js'
 import {
@@ -79,6 +82,7 @@ import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesRep
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
 import { draftBaseOf, restoreDraft, syncDraft } from '../viewer-drafts.js'
+import { whenCarriedDraftsRestored } from '../carried-drafts.js'
 import { reselectDecision, shownViewer, type ShownViewer } from '../viewer-reselect.js'
 import { acceptAcceptsEdits, dropInsertable, useViewerDrop, type AcceptsEditsReport } from '../viewer-drop.js'
 import { openDroppedUris } from '../drop-open.js'
@@ -102,6 +106,15 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
   locked: 'viewer.save.locked',
   unsupported: 'viewer.save.unsupported',
   io: 'viewer.save.io'
+}
+
+/** Why main refused "Open in Web view" (TODO 1367) -> dictionary key. */
+const WEB_OPEN_REFUSAL_KEYS: Record<LocalHtmlRefusal, MessageKey> = {
+  'not-allowed': 'viewer.openInWebView.notAllowed',
+  'not-html': 'viewer.openInWebView.notHtml',
+  'not-file': 'viewer.openInWebView.notFile',
+  'too-large': 'viewer.openInWebView.tooLarge',
+  missing: 'viewer.openInWebView.missing'
 }
 
 /** From `ViewerResource` to the shape passed to the viewer. **Paths are not passed** (the rule of chapter 7). */
@@ -253,6 +266,10 @@ function FileViewerPane(): React.JSX.Element {
   const [dropDenied, setDropDenied] = useState<readonly DropLinkDenial[]>([])
   /** The URI of a file that has a symbol list (the viewer reported it with `symbols`) (TODO 468). Shows the heading button. */
   const [symbolsUri, setSymbolsUri] = useState<string | null>(null)
+  /** The file the viewer offered to open in the Web view (TODO 1367, `web-view-offer`). Shows the heading's "Open in Web view". */
+  const [webOfferUri, setWebOfferUri] = useState<string | null>(null)
+  /** Why main refused "Open in Web view" (TODO 1367). Shown in a band until dismissed or another file is shown. */
+  const [webOpenError, setWebOpenError] = useState<{ readonly uri: string; readonly reason: LocalHtmlRefusal } | null>(null)
   /** What the viewer reported as "whether the current view accepts edits" (TODO 587, Source / Preview). Used to decide whether a drop inserts or opens. */
   const [acceptsEdits, setAcceptsEdits] = useState<AcceptsEditsReport | null>(null)
   /**
@@ -312,6 +329,10 @@ function FileViewerPane(): React.JSX.Element {
         return
       }
       const next = await window.aios.viewer.read(resolved.pluginId, uri)
+      if (cancelled) return
+      // TODO 1337 item 3: the drafts carried over an update restart go into the table first; overlaying before that would show the file without its
+      // draft, and the next keystroke would replace the carried draft in the table.
+      await whenCarriedDraftsRestored()
       if (cancelled) return
       // Overlay the remembered draft (TODO 312). The content and the draft go in the same render - if a render with
       // "no draft" came in between, 1b would see it and remove the draft from the table.
@@ -461,6 +482,7 @@ function FileViewerPane(): React.JSX.Element {
     pushedUri.current = null
     lastPush.current = null
     setSymbolsUri(null)
+    setWebOfferUri(null)
     setAcceptsEdits(null)
     setViewModes(null)
   }, [viewer?.url])
@@ -912,6 +934,14 @@ function FileViewerPane(): React.JSX.Element {
         }
         return
       }
+      if (message.type === 'web-view-offer') {
+        // "This file can be opened in the Web view" (TODO 1367). Only for the drawn file and a viewer in the table; the click sends the
+        // host's own URI, never one from the viewer.
+        if (typeof message.uri === 'string' && message.uri === pushedUri.current) {
+          setWebOfferUri(acceptWebViewOffer(message, pushedUri.current, pluginId))
+        }
+        return
+      }
       if (message.type === 'accepts-edits') {
         // Whether the current view accepts edits (TODO 587). Accepted only for the file the viewer is drawing (a mismatch during a switch).
         const report = acceptAcceptsEdits(message, pushedUri.current)
@@ -1300,6 +1330,27 @@ function FileViewerPane(): React.JSX.Element {
           </span>
         )}
         {showsViewModes(viewModes, uri) ? <ViewerModeSwitch report={viewModes} onChange={changeViewMode} /> : null}
+        {webOfferUri !== null && webOfferUri === uri ? (
+          // TODO 1367: next to Preview / Source, open this HTML in the Web view (its scripts run there, isolated). main re-validates.
+          <Tooltip content={t('viewer.openInWebView.hint')}>
+            <button
+              type="button"
+              className="viewer-open-web"
+              onClick={() => {
+                const asked = uri
+                const plugin = viewer.pluginId
+                setWebOpenError(null)
+                void openLocalHtmlInWebView(asked, plugin).then(
+                  (reason) => setWebOpenError(reason === null ? null : { uri: asked, reason }),
+                  () => setWebOpenError({ uri: asked, reason: 'not-allowed' })
+                )
+              }}
+            >
+              <WebIcon size={14} />
+              <span>{t('viewer.openInWebView')}</span>
+            </button>
+          </Tooltip>
+        ) : null}
         {indicator === 'save' ? (
           // TODO 969: the save button, shown only when there is a change. The condition for being pressable is as before (`shouldSaveByKey`).
           <button
@@ -1412,6 +1463,14 @@ function FileViewerPane(): React.JSX.Element {
         </div>
       ) : null}
       {save.kind === 'error' ? <div className="viewer-banner error">{t(save.message)}</div> : null}
+      {webOpenError !== null && webOpenError.uri === uri ? (
+        <div className="viewer-banner error viewer-open-web-failed" role="alert">
+          <span>{t(WEB_OPEN_REFUSAL_KEYS[webOpenError.reason])}</span>
+          <button type="button" onClick={() => setWebOpenError(null)}>
+            {t('common.close')}
+          </button>
+        </div>
+      ) : null}
       {reopenBlocked && dirty ? (
         <div className="viewer-banner error viewer-reopen-blocked" role="alert">
           <span>{t('viewer.reopenWith.blocked')}</span>

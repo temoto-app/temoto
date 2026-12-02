@@ -14,6 +14,8 @@
  */
 import { createHash } from 'node:crypto'
 import {
+  accessSync,
+  constants as fsConstants,
   createReadStream,
   existsSync,
   lstatSync,
@@ -28,9 +30,10 @@ import {
   statSync,
   symlinkSync
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { log } from '../../common/logger.js'
 import { OS_TOOLS } from '../../common/os/tools.js'
-import { reasonError } from '@shared/reason.js'
+import { reasonError, type ReasonCode } from '@shared/reason.js'
 import { compareVersions } from '@shared/update.js'
 import {
   APP_BUNDLE_NAME,
@@ -241,9 +244,103 @@ export async function stageRelease(
   }
 }
 
+/** The errno code of a failed fs call (`EACCES`), or null. Only the code is kept for the log, never the message. */
+function errnoOf(err: unknown): string | null {
+  const code = (err as NodeJS.ErrnoException | null)?.code
+  return typeof code === 'string' ? code : null
+}
+
+/**
+ * TODO 1374: the reason code for a swap that failed with `errno`. A denied rename (the .app or its folder is not writable, or macOS refused to move
+ * an app: `EACCES` / `EPERM`) and a rename across volumes (`EXDEV`) get their own codes, so the settings screen can say what to fix.
+ */
+export function swapFailureCode(errno: string | null): ReasonCode {
+  if (errno === 'EACCES' || errno === 'EPERM') return 'update-swap-denied'
+  if (errno === 'EXDEV') return 'update-swap-cross-volume'
+  return 'update-install-failed'
+}
+
+/** The fs entry point of `swapPreflight` (replaced in tests). Each returns the errno code of the failure, or null. */
+export interface SwapProbe {
+  /** Whether `path` can be written by this process (`access(W_OK)`). */
+  writable(path: string): string | null
+  /** The device of `path` (`stat().dev`), or null if it cannot be read. */
+  device(path: string): number | null
+  /** `lstat`: what is at `path`. */
+  kind(path: string): 'symlink' | 'directory' | 'other' | 'missing'
+}
+
+export const nodeSwapProbe: SwapProbe = {
+  writable(path) {
+    try {
+      accessSync(path, fsConstants.W_OK)
+      return null
+    } catch (err) {
+      return errnoOf(err) ?? 'EACCES'
+    }
+  },
+  device(path) {
+    try {
+      return statSync(path).dev
+    } catch {
+      return null
+    }
+  },
+  kind(path) {
+    try {
+      const stat = lstatSync(path)
+      if (stat.isSymbolicLink()) return 'symlink'
+      return stat.isDirectory() ? 'directory' : 'other'
+    } catch {
+      return 'missing'
+    }
+  }
+}
+
+/** Why `swapPreflight` refused: the reason code shown, and what was checked (for the log only: a step name, an errno code and a path). */
+export interface SwapPreflightFailure {
+  readonly code: ReasonCode
+  readonly step: string
+  readonly errno: string | null
+  readonly path: string
+}
+
+/**
+ * TODO 1374: check, before quitting, that the renames of `swapApp` can succeed, so a restart is not set up to come back on the old version.
+ * In the real-copy form the swap happens inside the shutdown (`applyAtQuit`), after the relaunch was registered: a rename that fails there only
+ * logs and the old version starts again. This catches the failures that can be seen beforehand (a folder or the .app that cannot be written —
+ * moving a directory to another parent needs write access to the directory itself — and the version folder on another volume). It cannot see
+ * a refusal by macOS's own protection of apps (that `EPERM` only shows at the rename, and is logged there). Null if nothing is in the way.
+ */
+export function swapPreflight(layout: InstallLayout, version: string, probe: SwapProbe = nodeSwapProbe): SwapPreflightFailure | null {
+  const { link, versionsDir } = layout
+  const incoming = bundlePathOf(layout, version)
+  const refuse = (step: string, errno: string | null, path: string): SwapPreflightFailure => {
+    const failure = { code: errno === null ? 'update-install-failed' : swapFailureCode(errno), step, errno, path } as const
+    log.warn('update.swap.preflight', { step, errno, path })
+    return failure
+  }
+  if (probe.kind(incoming) !== 'directory') return refuse('incoming', 'ENOENT', incoming)
+  const linkParent = dirname(link)
+  const linkKind = probe.kind(link)
+  // Every rename below writes into the folder holding `link`, and moves `incoming` out of its version folder to another parent.
+  const writableNeeded = [linkParent, incoming, dirname(incoming)]
+  // The real copy is set aside to `<versions>/<current version>/` (a new parent: the .app itself must be writable, and so must versions/).
+  if (linkKind === 'directory') writableNeeded.push(link, versionsDir)
+  for (const path of writableNeeded) {
+    const errno = probe.writable(path)
+    if (errno !== null) return refuse('writable', errno, path)
+  }
+  const linkDevice = probe.device(linkParent)
+  const versionsDevice = probe.device(versionsDir)
+  if (linkDevice !== null && versionsDevice !== null && linkDevice !== versionsDevice) return refuse('volume', 'EXDEV', versionsDir)
+  return null
+}
+
 /**
  * Swap `~/Applications/Temoto.app` (`layout.link`) to the version at `<versions>/<version>/Temoto.app` (TODO 1050).
- * **Renames only** (same volume; otherwise `update-install-failed`):
+ * **Renames only** (same volume; otherwise `update-swap-cross-volume`. TODO 1374: a failed rename throws the code of its errno, `swapFailureCode`,
+ * and logs the step, the errno and the paths as `update.swap.failed`):
  * - `link` is a real .app: set the current real copy aside to `<versions>/<current version>/Temoto.app` (so it can be restored) and rename the new version to `link`.
  *   If the second rename fails, undo the first. **Never call it while running** (the caller waits until quit — Helper and
  *   plugin-host are launched later from the running .app).
@@ -254,14 +351,17 @@ export async function stageRelease(
 export function swapApp(layout: InstallLayout, version: string): void {
   const { link, versionsDir } = layout
   const incoming = bundlePathOf(layout, version)
-  const fail = (): never => {
-    throw reasonError('update-install-failed')
+  const fail = (step: string, errno: string | null = null): never => {
+    log.warn('update.swap.failed', { step, errno, link, incoming })
+    throw reasonError(swapFailureCode(errno))
   }
+  let incomingIsDirectory = false
   try {
-    if (!statSync(incoming).isDirectory()) fail()
+    incomingIsDirectory = statSync(incoming).isDirectory()
   } catch {
-    return fail()
+    // Not there: refused just below.
   }
+  if (!incomingIsDirectory) return fail('incoming', 'ENOENT')
   let kind: 'symlink' | 'bundle' | 'missing'
   try {
     kind = lstatSync(link).isSymbolicLink() ? 'symlink' : 'bundle'
@@ -272,14 +372,16 @@ export function swapApp(layout: InstallLayout, version: string): void {
   let retiredTo: string | null = null
   let trash: string | null = null
   let undoLink: string | null = null
+  // Something whose version cannot be read (something else the user put there, or a broken .app) is not moved. There would be no copy to restore even if set aside.
+  const current = kind === 'bundle' ? bundleVersion(link) : null
+  if (kind === 'bundle' && current === null) return fail('unreadable-version')
+  // Which step was running when it failed (the log names it).
+  let step = kind === 'symlink' ? 'unlink' : 'set-aside'
   try {
     if (kind === 'symlink') {
       undoLink = readlinkSync(link)
       rmSync(link, { force: true })
-    } else if (kind === 'bundle') {
-      const current = bundleVersion(link)
-      // Something whose version cannot be read (something else the user put there, or a broken .app) is not moved. There would be no copy to restore even if set aside.
-      if (current === null) return fail()
+    } else if (current !== null) {
       if (current !== version) {
         const dir = join(versionsDir, current)
         // If the same version was already set aside earlier (a copy with the same signature), replace it.
@@ -293,8 +395,9 @@ export function swapApp(layout: InstallLayout, version: string): void {
         renameSync(link, trash)
       }
     }
+    step = 'place'
     renameSync(incoming, link)
-  } catch {
+  } catch (err) {
     // Restore: the real copy that was set aside / the symlink that was removed.
     try {
       if (!existsSync(link)) {
@@ -302,10 +405,11 @@ export function swapApp(layout: InstallLayout, version: string): void {
         else if (trash !== null && existsSync(trash)) renameSync(trash, link)
         else if (undoLink !== null) symlinkSync(undoLink, link)
       }
-    } catch {
+    } catch (restoreErr) {
       // Could not restore: install-aios.sh can reinstall (if `link` is missing it is clear that aios cannot run).
+      log.error('update.swap.restoreFailed', { errno: errnoOf(restoreErr), link })
     }
-    return fail()
+    return fail(step, errnoOf(err))
   }
   if (trash !== null) rmSync(trash, { recursive: true, force: true })
   // The version directory after placing is empty. Delete it only when empty.

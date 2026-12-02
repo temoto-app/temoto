@@ -53,6 +53,7 @@ import {
 } from '@shared/os-sandbox.js'
 import { sanitizeSlackTeams, type SlackTeamMap } from '@shared/slack-link.js'
 import { sanitizeTrustedCertificates, type TrustedCertificate } from '@shared/web-certs.js'
+import { sanitizeWebMediaSites, type StoredWebMediaSite } from '@shared/web-media.js'
 import {
   DEFAULT_AUTO_SAVE_DELAY_MS,
   DEFAULT_AUTO_SAVE_MODE,
@@ -77,7 +78,7 @@ import { DEFAULT_GMAIL_DRAFT_FONT, isGmailDraftFont, type GmailDraftFont } from 
 import { DEFAULT_FILE_SORT_ORDER, isFileSortOrder, type FileSortOrder } from '@shared/file-sort.js'
 import type { AgentUpdateRecord } from '@shared/agent-update.js'
 import { isAssociationExt, PLUGIN_ID_RE } from '@shared/plugin.js'
-import { PLAIN_VERSION_RE } from '@shared/update.js'
+import { PLAIN_VERSION_RE, type UpdateRestartRequest } from '@shared/update.js'
 import { BACKUP_FAILURES, type BackupFailure } from '@shared/backup.js'
 
 export type SettingOwner = 'main' | 'index'
@@ -921,6 +922,20 @@ export const WEB_TRUSTED_CERTIFICATES = defineKey<readonly TrustedCertificate[]>
   (v) => JSON.stringify(v)
 )
 
+/**
+ * Microphone / camera permission per site of the web view (TODO 1370, ARCHITECTURE 5.2.1). A list of `https:` origin + allow / block
+ * per kind (at most 200, the oldest dropped). One for the whole app (a site's permission belongs to the user, not to a window). It
+ * applies only to the web view's session (`persist:aios-web`). Not classified for the agent's settings tool, so it is neither shown
+ * to the AI nor exported (the same as the certificate exceptions). The owner is main (`WebMediaSites` in
+ * `src/main/web/media-permissions.ts` is the only writer, passed in by `web/register.ts`).
+ */
+export const WEB_MEDIA_PERMISSIONS = defineKey<readonly StoredWebMediaSite[]>(
+  'web.mediaPermissions',
+  'main',
+  (raw) => sanitizeWebMediaSites(parseJsonRaw(raw)),
+  (v) => JSON.stringify(v)
+)
+
 // ---------------------------------------------------------------------------
 // Wave 28 bundle D (TODO 555, 2026-10-10)
 // ---------------------------------------------------------------------------
@@ -1027,6 +1042,28 @@ export const UPDATE_STAGED_AT = defineKey<UpdateStagedAt | null>(
 )
 
 /**
+ * TODO 1374: a restart into a new version was asked for (`UpdateRestartRequest`: target version, the version it was asked from, when, and by what).
+ * Written right before the quit of that restart, removed when the quit is called off, and read once (then removed) by the next launch, which says so
+ * in the Update section if it still runs an older version. Kept the same way as the carried drafts (`app_settings`, encrypted DB). Versions and a time
+ * only. The owner is main (`UpdateService`).
+ */
+export const UPDATE_RESTART_REQUESTED = defineKey<UpdateRestartRequest | null>(
+  'update.restartRequested',
+  'main',
+  (raw) => {
+    const parsed = parseJsonRaw(raw)
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const { version, from, at, trigger } = parsed as Record<string, unknown>
+    if (typeof version !== 'string' || !PLAIN_VERSION_RE.test(version)) return null
+    if (typeof from !== 'string' || !PLAIN_VERSION_RE.test(from)) return null
+    if (typeof at !== 'number' || !Number.isFinite(at)) return null
+    if (trigger !== 'idle' && trigger !== 'manual' && trigger !== 'relaunch') return null
+    return { version, from, at, trigger }
+  },
+  (v) => (v === null ? '' : JSON.stringify(v))
+)
+
+/**
  * TODO 1333: unsaved text carried over an idle restart for an update (`CarriedDrafts` in `@shared/update.js`, wrapped with the time it was saved).
  * **Held only between the moment right before the restart and the first window that asks for it on the next launch**, then removed (it is also removed
  * when the restart is called off). It stays inside the encrypted DB and is never logged. The raw value is `''` when absent. The owner is main (`CarriedDraftsService`).
@@ -1043,6 +1080,36 @@ export const UPDATE_CARRIED_DRAFTS = defineKey<StoredCarriedDrafts | null>(
     if (typeof parsed !== 'object' || parsed === null) return null
     const { savedAt, drafts } = parsed as Record<string, unknown>
     return typeof savedAt === 'number' && Number.isFinite(savedAt) ? { savedAt, drafts } : null
+  },
+  (v) => (v === null ? '' : JSON.stringify(v))
+)
+
+/**
+ * TODO 1337 item 3: the viewer's unsaved drafts carried over a restart for an update (idle or "Restart to Update"). **A separate key from the Composer text**:
+ * an older build (`hold`) removes `update.carriedDrafts` as a whole when it hands it to a window, and would drop these silently; it does not know this key
+ * and leaves it alone. Written right before the quit, removed once a window of the next launch says the drafts are in its table, and dropped 7 days after
+ * `savedAt` if no build took them. Shape (version 1): `{ v: 1, savedAt, files: CarriedViewerDrafts, unread?: unknown[] }`; a value this build cannot read is
+ * kept whole in `unread`. Inside the encrypted DB only, never logged, never exported (not a settings-editor value). The raw value is `''` when absent.
+ * The owner is main (`CarriedViewerDraftsStore`).
+ */
+export interface StoredCarriedViewerDrafts {
+  readonly v: unknown
+  readonly savedAt: unknown
+  readonly files: unknown
+  readonly unread?: readonly unknown[]
+}
+export const UPDATE_CARRIED_VIEWER_DRAFTS = defineKey<StoredCarriedViewerDrafts | null>(
+  'update.carriedViewerDrafts',
+  'main',
+  (raw) => {
+    if (raw === null || raw === '') return null
+    const parsed = parseJsonRaw(raw)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const { v, savedAt, files, unread } = parsed as Record<string, unknown>
+      return { v, savedAt, files, ...(Array.isArray(unread) ? { unread: unread as unknown[] } : {}) }
+    }
+    // Not even the outer shape: kept whole as an unread value (never read as "nothing stored").
+    return { v: undefined, savedAt: undefined, files: undefined, unread: [parsed === undefined ? raw : parsed] }
   },
   (v) => (v === null ? '' : JSON.stringify(v))
 )

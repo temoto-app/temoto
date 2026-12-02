@@ -493,7 +493,15 @@ const api: AiosApi = {
     // Wave 33 bundle B (TODO 697)
     loginSites: () => ipcRenderer.invoke(IpcChannel.webLoginSitesList),
     clearLoginSite: (domain) => ipcRenderer.invoke(IpcChannel.webLoginSitesClear, domain),
-    clearAllLoginSites: () => ipcRenderer.invoke(IpcChannel.webLoginSitesClearAll)
+    clearAllLoginSites: () => ipcRenderer.invoke(IpcChannel.webLoginSitesClearAll),
+    // Wave 114 bundle B (TODO 1370)
+    answerMedia: (id, answer) => ipcRenderer.invoke(IpcChannel.webMediaAnswer, id, answer),
+    dismissMediaNotice: () => ipcRenderer.invoke(IpcChannel.webMediaDismissNotice),
+    mediaSite: () => ipcRenderer.invoke(IpcChannel.webMediaSite),
+    setMediaSite: (origin, kind, setting) => ipcRenderer.invoke(IpcChannel.webMediaSetSite, origin, kind, setting),
+    // TODO 1367: a local HTML file in the Web view, isolated
+    openLocal: (uri, pluginId) => ipcRenderer.invoke(IpcChannel.webOpenLocal, uri, pluginId),
+    localFile: (url) => ipcRenderer.invoke(IpcChannel.webLocalFile, url)
   },
   // Wave 23 bundle C: Latin-letter input in the search box (TODO 463)
   input: {
@@ -550,7 +558,9 @@ const api: AiosApi = {
     onChanged: (listener) => subscribe<UpdateStatus>(IpcEvent.updateChanged, listener),
     onCollectDrafts: (listener) => subscribe<CarriedDraftsRequest>(IpcEvent.updateCollectDrafts, listener),
     submitDrafts: (requestId, reply) => ipcRenderer.invoke(IpcChannel.updateSubmitDrafts, requestId, reply),
-    takeCarriedDrafts: () => ipcRenderer.invoke(IpcChannel.updateTakeCarriedDrafts)
+    takeCarriedDrafts: () => ipcRenderer.invoke(IpcChannel.updateTakeCarriedDrafts),
+    takeCarriedViewerDrafts: () => ipcRenderer.invoke(IpcChannel.updateTakeCarriedViewerDrafts),
+    ackCarriedViewerDrafts: (token) => ipcRenderer.invoke(IpcChannel.updateAckCarriedViewerDrafts, token)
   },
   // Wave 36 bundle D: the CLI's own update (TODO 774)
   agentUpdate: {

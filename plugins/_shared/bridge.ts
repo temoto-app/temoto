@@ -385,6 +385,11 @@ export interface ViewerBridge {
    */
   reportSymbols(uri: string, available: boolean): void
   /**
+   * Tells the host whether the displayed file can be opened in the Web view with its scripts running (TODO 1367, `aios.html`). The host shows
+   * a button in its heading and, when pressed, opens **the file it is displaying** (no path is passed from here). The same value is not re-sent.
+   */
+  reportOpensInWebView(uri: string, available: boolean): void
+  /**
    * Tells the host whether the current view accepts edits (drop insertion) (TODO 587). A viewer that switches between Source / Preview
    * calls this on every redraw. While it is `false`, the host turns a drop onto the viewer into "open". The same value is not re-sent.
    */
@@ -532,6 +537,8 @@ export function connect(pluginId: string): ViewerBridge {
   let shortcuts: readonly ViewerShortcut[] = []
   /** The last reported "accepts edits" (TODO 587). The same value is not re-sent. */
   let reportedAccepts: { readonly uri: string; readonly accepts: boolean } | null = null
+  /** The last reported "can open in the Web view" (TODO 1367). The same value is not re-sent. */
+  let reportedWebOffer: { readonly uri: string; readonly available: boolean } | null = null
   /** Turns the file contents of a temporary view into a `blob:` URL (TODO 905). */
   const toViewerPayload = createBlobPayloads()
 
@@ -817,6 +824,11 @@ export function connect(pluginId: string): ViewerBridge {
     },
     reportSymbols(uri, available) {
       send({ type: 'symbols', uri, available })
+    },
+    reportOpensInWebView(uri, available) {
+      if (reportedWebOffer !== null && reportedWebOffer.uri === uri && reportedWebOffer.available === available) return
+      reportedWebOffer = { uri, available }
+      send({ type: 'web-view-offer', uri, available })
     },
     onCodeNav(next) {
       codeNavHandler = next

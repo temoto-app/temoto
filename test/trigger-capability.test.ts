@@ -45,6 +45,34 @@ describe('manifest triggers', () => {
   })
 })
 
+describe('TODO 1371 / 1372 / 1373: manifest shapes for default instructions, the implicit procedure and presets', () => {
+  const withTrigger = (trigger: Record<string, unknown>) => parseManifest({ ...MANIFEST, triggers: [{ id: 'new-mail', name: 'New mail', ...trigger }] })
+
+  it('reads a plain string (old shape) and a per-language object for defaultPrompt, procedure and preset text', () => {
+    expect(withTrigger({ defaultPrompt: 'plain' }).triggers?.[0]?.defaultPrompt).toBe('plain')
+    const manifest = withTrigger({
+      defaultPrompt: { en: 'e', ja: 'j' },
+      procedure: { ja: 'only ja' },
+      presets: [{ id: 'a', name: { en: 'A' }, prompt: 'p' }]
+    })
+    expect(manifest.triggers?.[0]).toMatchObject({ defaultPrompt: { en: 'e', ja: 'j' }, procedure: { ja: 'only ja' } })
+    expect(manifest.triggers?.[0]?.presets?.[0]).toEqual({ id: 'a', name: { en: 'A' }, prompt: 'p' })
+    // The old shape (no new fields) still loads.
+    expect(parseManifest(MANIFEST).triggers?.[0]?.procedure).toBeUndefined()
+  })
+
+  it('refuses an empty object, an unknown language, unknown preset keys, duplicate preset ids and too many presets', () => {
+    expect(() => withTrigger({ defaultPrompt: {} })).toThrow(ManifestError)
+    expect(() => withTrigger({ defaultPrompt: { fr: 'x' } })).toThrow(ManifestError)
+    expect(() => withTrigger({ procedure: { en: '' } })).toThrow(ManifestError)
+    expect(() => withTrigger({ presets: [{ id: 'a', name: 'A', prompt: 'p', run: 'sh' }] })).toThrow(ManifestError)
+    expect(() => withTrigger({ presets: [{ id: 'a', name: 'A', prompt: 'p' }, { id: 'a', name: 'B', prompt: 'q' }] })).toThrow(ManifestError)
+    expect(() => withTrigger({ presets: [] })).toThrow(ManifestError)
+    const many = Array.from({ length: 9 }, (_, i) => ({ id: `p${i}`, name: 'N', prompt: 'p' }))
+    expect(() => withTrigger({ presets: many })).toThrow(ManifestError)
+  })
+})
+
 describe('api.triggers.emit of plugin-host', () => {
   it("turns the event as is into a request to the Broker (the decision is main's)", async () => {
     const calls: BrokerRequest[] = []

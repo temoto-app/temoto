@@ -6,6 +6,8 @@
  * It depends on neither the DOM nor electron (tests can build plain objects).
  */
 import { rowKeyMatches } from './keybindings.js'
+import type { WebMediaState } from './web-media.js'
+import { LOCAL_HTML_LOG_HOST, LOCAL_HTML_PROTOCOL } from './local-html.js'
 
 /** The rectangle the page overlays (the renderer's CSS px, with the origin at the top-left of the window's content area). */
 export interface WebViewBounds {
@@ -59,6 +61,11 @@ export type WebViewEvent =
    * the renderer makes the cover decision over the whole window (wherever a cover appears the view is hidden = main leaves fullscreen).
    */
   | { readonly kind: 'fullscreen'; readonly mode: WebFullscreenMode | null }
+  /**
+   * TODO 1370: the microphone / camera state of the page the window shows now (the band's question, the System Settings notice,
+   * the mark of what was granted). Sent whenever it changes and whenever the shown page changes.
+   */
+  | { readonly kind: 'media'; readonly state: WebMediaState }
 
 /**
  * TODO 1221: the kinds of fullscreen of the Web contents. `page` is a fullscreen the page requested (the Fullscreen API, a video's fullscreen button), and
@@ -223,7 +230,10 @@ export function plainUserAgent(userAgent: string, productName: string): string {
 /** The URL's host name (for logs and headings). null if unreadable. The whole URL is not logged (5.1.1). */
 export function webHostOf(url: string): string | null {
   try {
-    const host = new URL(url).host
+    const parsed = new URL(url)
+    // TODO 1367: the host of a local HTML page is its token (a capability); logs and headings get a fixed word instead.
+    if (parsed.protocol === LOCAL_HTML_PROTOCOL) return LOCAL_HTML_LOG_HOST
+    const host = parsed.host
     return host === '' ? null : host
   } catch {
     return null

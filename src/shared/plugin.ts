@@ -998,6 +998,12 @@ export type ViewerGuestMessage =
    */
   | { readonly type: 'symbols'; readonly uri: string; readonly available: boolean }
   /**
+   * Whether the displayed file can be opened in the Web view, isolated, with its scripts running (TODO 1367, `aios.html`). The host accepts
+   * it only when `uri` equals what it is displaying and the viewer is in `OPEN_IN_WEB_VIEW_EXTENSIONS_BY_PLUGIN`, and then shows a button
+   * in its heading. **A notification only**: on click the host sends its own displayed URI to main, so a viewer cannot name another file.
+   */
+  | { readonly type: 'web-view-offer'; readonly uri: string; readonly available: boolean }
+  /**
    * Whether the current view accepts edits (a drop's insertion = `insert-text`) (TODO 587, wave 28 bundle D). Sent by a viewer that switches views
    * (the Source / Preview of `aios.markdown` / `aios.html`) each time it redraws. The host accepts it only when `uri` equals what it is displaying, and while
    * `accepts: false`, a drop on the viewer is turned into "open" instead of insertion (the same as the non-editing viewer of 563). **A notification only**: a viewer that does not send it

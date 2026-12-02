@@ -4,6 +4,7 @@
  * Math inside GFM table cells (TODO 1357): a `|` inside `$…$` / `\(…\)` must not split the cell.
  */
 import { describe, expect, it } from 'vitest'
+import { MAX_MATH_LENGTH, mathScanWork } from '../src/shared/markdown/math.js'
 import { renderMarkdown } from '../src/shared/markdown/render.js'
 
 const math = (src: string): string => renderMarkdown(src, { math: true }).html
@@ -70,20 +71,24 @@ describe('math inside table cells (TODO 1357)', () => {
     expect(count(html)).toBe(1)
     expect(tags(html, 'td')).toBe(3)
   })
-  // A generous wall-clock bound instead of a tight one (load makes tight timings flaky): the quadratic version took about 2.5 s for this row, the linear one 0.15 s.
-  it('handles a very long row of formulas in linear time', () => {
+  // Counts scanned characters (mathScanWork) instead of reading a clock, so machine load cannot make it flaky. The quadratic version scanned
+  // about n^2 / 2 characters for the long row (billions); the linear one a small multiple of the row length.
+  it('handles a very long row of formulas in linear work', () => {
     const row = `| ${'$a|b$ '.repeat(16_000)}| z |`
-    const started = Date.now()
+    mathScanWork(true)
     const html = math(`| a | b |\n|---|---|\n${row}\n`)
-    expect(Date.now() - started).toBeLessThan(1500)
+    expect(mathScanWork(true)).toBeLessThan(row.length * 10)
     expect(tags(html, 'td')).toBe(2)
   })
-  it('handles long rows of unmatched openers in linear time', () => {
+  it('handles long rows of unmatched openers in linear work', () => {
     for (const piece of ['$a|', '\\(a|', '`a|', '$$a|']) {
       const row = `| ${piece.repeat(15_000)} | z |`
-      const started = Date.now()
+      mathScanWork(true)
       math(`| a | b |\n|---|---|\n${row}\n`)
-      expect(Date.now() - started, piece).toBeLessThan(3000)
+      // Each `\(` opener may scan a bounded window (MAX_MATH_LENGTH) before giving up, so that case is linear in the opener count; the rest
+      // are a few characters per character. Dropping the window or the no-closer memo would push either well past its bound.
+      const bound = piece.startsWith('\\(') ? 15_000 * (MAX_MATH_LENGTH + 100) : row.length * 10
+      expect(mathScanWork(true), piece).toBeLessThan(bound)
     }
   })
   it('does not throw while a table row or formula is still being written', () => {

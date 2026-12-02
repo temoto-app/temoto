@@ -39,6 +39,7 @@ const ja = {
   htmlExternalScripts: '外部の資源 (スクリプト・スタイル・画像など) は読み込まれません。ブラウザで開くと表示される可能性があります',
   htmlOpenInBrowser: 'ブラウザで開く',
   htmlDismiss: '閉じる',
+  htmlTruncated: '大きいファイルのため先頭のみ表示しています (編集は無効)。ここではスクリプトは実行されません。描画するには見出しの「Web 表示で開く」を使います',
   // aios.office (TODO 405 (4), wave 21 bundle H)
   officeLoading: '読み込み中…',
   findInDocument: '文書内を検索',
@@ -220,6 +221,7 @@ const en: Record<ViewerMessageKey, string> = {
   htmlExternalScripts: 'External resources (scripts, styles, images, etc.) are not loaded here. Opening the file in a browser may show it fully',
   htmlOpenInBrowser: 'Open in browser',
   htmlDismiss: 'Dismiss',
+  htmlTruncated: 'Large file: showing the beginning only (editing disabled). Scripts are not run here; use "Open in Web view" in the heading to render it',
   officeLoading: 'Loading…',
   findInDocument: 'Find in document',
   findClose: 'Close',

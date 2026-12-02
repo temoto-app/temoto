@@ -104,8 +104,8 @@
       "Edit": { "kind": "file", "write": true, "preview": "edit" },
       "Write": { "kind": "file", "write": true, "preview": "write" },
       "NotebookEdit": { "kind": "file", "write": true, "preview": "notebook" },
-      "Task": { "kind": "other", "label": "サブエージェントが作業中" },
-      "Agent": { "kind": "other", "label": "サブエージェントが作業中" }
+      "Task": { "kind": "other", "phrase": "subagent" },
+      "Agent": { "kind": "other", "phrase": "subagent" }
     }
   },
   "builtinCommands": {

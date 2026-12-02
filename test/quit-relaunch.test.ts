@@ -75,7 +75,16 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function world(options: { readonly timeoutMs?: number } = {}) {
+function world(
+  options: {
+    readonly timeoutMs?: number
+    /**
+     * TODO 1337 item 3: wire the drafts carrying as index.ts does (`carryDrafts` of the service, the gate's `updateCarry`, and "restart and update" confirming
+     * only a running conversation - `confirmUpdateRestart`). Each call is one carry attempt.
+     */
+    readonly carry?: () => Promise<boolean | 'viewer'>
+  } = {}
+) {
   const app = new FakeElectron()
   const intent = new RelaunchIntent({ register: (spec) => app.relaunch(spec) })
   const state = {
@@ -144,6 +153,19 @@ function world(options: { readonly timeoutMs?: number } = {}) {
       return job
     },
     relaunch: intent,
+    ...(options.carry === undefined
+      ? {}
+      : {
+          // index.ts `updateCarry`.
+          updateCarry: {
+            pending: () => !state.quitApproved && intent.source === 'update' && updates.carriesDraftsAtQuit(),
+            carry: async () => {
+              const ok = await updates.carryDraftsAtQuit()
+              if (ok) state.quitApproved = true
+              return ok
+            }
+          }
+        }),
     quit: () => app.quit(),
     beginShutdown: () => {
       state.quitApproved = true
@@ -191,15 +213,28 @@ function world(options: { readonly timeoutMs?: number } = {}) {
       confirm.disarmIdleRestart()
     },
     discardCarried,
-    // index.ts `settleDraftsForRestart`: drafts there are settled (saved) and approved, and the running conversation is confirmed.
-    confirmRestart: async () => {
-      if (state.draftsDirty) {
-        state.draftsDirty = false
-        state.quitApproved = true
-      }
-      confirm.markConfirmed()
-      return true
-    },
+    ...(options.carry === undefined
+      ? {
+          // index.ts `settleDraftsForRestart`: drafts there are settled (saved) and approved, and the running conversation is confirmed.
+          confirmRestart: async () => {
+            if (state.draftsDirty) {
+              state.draftsDirty = false
+              state.quitApproved = true
+            }
+            confirm.markConfirmed()
+            return true
+          }
+        }
+      : {
+          carryDrafts: options.carry,
+          hasDrafts: () => state.draftsDirty,
+          // index.ts `confirmUpdateRestart`: only a running conversation is confirmed; the drafts are left to the quit.
+          confirmRestart: async () => {
+            const ok = await confirm.confirmForRestart()
+            if (ok) confirm.markConfirmed()
+            return ok
+          }
+        }),
     // index.ts `restartAborted`.
     restartAborted: () => {
       if (!gate.quitting) {
@@ -678,11 +713,149 @@ describe('wave 110 fix X: the review of bundle B', () => {
   it('X2: the restore marker goes on every unregistered end except the OS shutting down, and when the request is refused', () => {
     const unscheduled: string[] = []
     const hooks = restoreRelaunchHooks((reason) => unscheduled.push(reason))
-    hooks.onCancel?.()
+    hooks.onCancel?.('drafts-cancelled')
     hooks.onNotRegistered?.('shutdown-timeout')
     hooks.onNotRegistered?.('register-failed')
     hooks.onNotRegistered?.('system-shutdown')
     hooks.onRefused?.()
     expect(unscheduled).toEqual(['quit-abandoned', 'shutdown-timeout', 'register-failed', 'quit-decided'])
+  })
+})
+
+describe('TODO 1337 item 3: the quit of an update restart carries the drafts instead of asking "save?"', () => {
+  /** A carry that answers from a list (the last answer repeats), counting the attempts. */
+  function carrier(...answers: Array<boolean | 'viewer'>) {
+    let calls = 0
+    return vi.fn(async () => answers[Math.min(calls++, answers.length - 1)] ?? true)
+  }
+
+  it('idle restart with unsaved viewer drafts: carried before the decision and again at the quit, no "save?" sheet, registered once', async () => {
+    const carry = carrier(true)
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    w.state.idleSeconds = IDLE_RESTART_SECONDS
+    w.tick()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(2)
+    expect(w.counts.settles).toBe(0)
+    expect(w.app.registrations).toEqual([UPDATE_SPEC])
+    expect(w.app.exited).toEqual({ code: 0, startedAgain: 1 })
+    expect(w.discardCarried).not.toHaveBeenCalled()
+  })
+
+  it('idle restart whose drafts are gone by the quit: the quit still collects again, so the copy of the idle tick is replaced (review of 1337 item 3)', async () => {
+    const holder: { w?: ReturnType<typeof world> } = {}
+    const carry = vi.fn(async () => {
+      // The text the idle tick collected is sent / cleared right after it.
+      if (holder.w !== undefined) holder.w.state.draftsDirty = false
+      return true
+    })
+    const w = world({ carry })
+    holder.w = w
+    await w.staged()
+    w.state.draftsDirty = true
+    w.state.idleSeconds = IDLE_RESTART_SECONDS
+    w.tick()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(2)
+    expect(w.counts.settles).toBe(0)
+    expect(w.app.registrations).toEqual([UPDATE_SPEC])
+  })
+
+  it('idle restart: drafts that cannot be carried at the quit call the quit off without asking; what was written goes, and the approval is taken back', async () => {
+    const carry = carrier(true, 'viewer')
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    w.state.idleSeconds = IDLE_RESTART_SECONDS
+    w.tick()
+    await settle()
+    expect(w.counts.settles).toBe(0)
+    expect(w.app.registrations).toHaveLength(0)
+    expect(w.app.exited).toBeNull()
+    expect(w.intent.source).toBeNull()
+    expect(w.ticking).toBe(true)
+    expect(w.discardCarried).toHaveBeenCalled()
+    expect(w.state.quitApproved).toBe(false)
+    // A later Cmd+Q asks about the drafts as always.
+    w.state.idleSeconds = 0
+    w.cmdQ()
+    expect(w.counts.settles).toBe(1)
+  })
+
+  it('"Restart to Update" with drafts that can be carried: no "save?" sheet, the restart happens', async () => {
+    const carry = carrier(true)
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    await w.updates.restartNow()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(1)
+    expect(w.counts.settles).toBe(0)
+    expect(w.app.registrations).toEqual([UPDATE_SPEC])
+    expect(w.app.exited).toEqual({ code: 0, startedAgain: 1 })
+  })
+
+  it('"Restart to Update" with drafts that cannot be carried falls back to the "save?" sheet; its cancel calls the restart off and drops what was written', async () => {
+    const carry = carrier('viewer')
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    await w.updates.restartNow()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(1)
+    expect(w.counts.settles).toBe(1)
+    w.answerDrafts(false)
+    await settle()
+    expect(w.app.registrations).toHaveLength(0)
+    expect(w.app.exited).toBeNull()
+    expect(w.intent.source).toBeNull()
+    expect(w.discardCarried).toHaveBeenCalled()
+    expect(w.state.quitApproved).toBe(false)
+    expect(w.updates.status().restartCancelled).toBe('update-restart-cancelled-quit')
+    // Pressed again and saved this time: the step runs again for the new restart, then the sheet, then the restart.
+    await w.updates.restartNow()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(2)
+    expect(w.counts.settles).toBe(2)
+    w.answerDrafts(true)
+    await settle()
+    expect(w.app.registrations).toEqual([UPDATE_SPEC])
+  })
+
+  it('Cmd+Q, and a relaunch for 967, never carry: the drafts are asked about as before', async () => {
+    const carry = carrier(true)
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    w.cmdQ()
+    expect(carry).not.toHaveBeenCalled()
+    expect(w.counts.settles).toBe(1)
+    w.answerDrafts(false)
+    await settle()
+    expect(w.updates.carriesDraftsAtQuit()).toBe(false)
+    expect(w.updates.relaunchIntoStaged()).toBe(true)
+    expect(w.updates.carriesDraftsAtQuit()).toBe(false)
+    expect(carry).not.toHaveBeenCalled()
+    expect(w.counts.settles).toBe(2)
+  })
+
+  it('a Cmd+Q while the drafts are being carried is held; the carrying quits by itself', async () => {
+    const gate: { finish: ((value: boolean) => void) | null } = { finish: null }
+    const carry = vi.fn(() => new Promise<boolean | 'viewer'>((resolve) => (gate.finish = resolve)))
+    const w = world({ carry })
+    await w.staged()
+    w.state.draftsDirty = true
+    void w.updates.restartNow()
+    await settle()
+    expect(carry).toHaveBeenCalledTimes(1)
+    w.cmdQ()
+    expect(w.counts.settles).toBe(0)
+    gate.finish?.(true)
+    await settle()
+    expect(w.counts.settles).toBe(0)
+    expect(w.app.registrations).toEqual([UPDATE_SPEC])
+    expect(w.app.exited).toEqual({ code: 0, startedAgain: 1 })
   })
 })

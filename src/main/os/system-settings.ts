@@ -10,9 +10,11 @@ import { log, errorFields } from '../../common/logger.js'
 import { hostPlatform, isMac } from '../../common/os/platform.js'
 import type { SystemSettingsKind as Kind } from '@shared/ipc.js'
 
-/** For now only screen recording (owner decision of TODO 967). Microphone etc. get one line in the table when added. */
+/** Screen recording (owner decision of TODO 967), and the microphone / camera for the Web view (TODO 1370). */
 const SETTINGS_URLS = {
-  'screen-recording': 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+  'screen-recording': 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+  microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+  camera: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera'
 } as const satisfies Record<Kind, string>
 
 export type SystemSettingsKind = Kind

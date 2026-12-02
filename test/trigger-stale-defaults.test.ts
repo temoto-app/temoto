@@ -16,7 +16,10 @@ let store: TriggerStore
 const P = 'aios.gmail'
 const T = 'new-mail'
 const stale = STALE_DEFAULT_INSTRUCTIONS[0]!.texts
-const current = manifest.triggers.find((t) => t.id === T)!.defaultPrompt
+const currentRaw = manifest.triggers.find((t) => t.id === T)!.defaultPrompt
+// TODO 1371: the default is per language now; the retired ones are Japanese-only, so each language of the current default must differ from every retired text.
+const currentTexts = Object.values(currentRaw)
+const current = currentRaw.ja
 
 const instructionsOf = (trigger: string): string | null =>
   (db.prepare('SELECT instructions FROM trigger_rules WHERE plugin_id = ? AND trigger_id = ?').get(P, trigger) as { instructions: string | null })
@@ -29,10 +32,18 @@ beforeEach(() => {
 })
 
 describe('stale default instructions (1260)', () => {
-  it('keeps the three retired defaults and never the current one', () => {
-    expect(stale).toHaveLength(3)
-    expect(new Set(stale).size).toBe(3)
-    expect(stale).not.toContain(current)
+  it('keeps the four retired defaults and never a current one (in either language)', () => {
+    expect(stale).toHaveLength(4)
+    expect(new Set(stale).size).toBe(4)
+    for (const text of currentTexts) expect(stale).not.toContain(text)
+  })
+
+  it('also retires the previous Bitbucket default (TODO 1372)', () => {
+    const bb = STALE_DEFAULT_INSTRUCTIONS.find((d) => d.pluginId === 'aios.bitbucket' && d.triggerId === 'review-requested')
+    expect(bb?.texts).toHaveLength(1)
+    expect(bb!.texts[0]).toContain('getPullRequestDiff')
+    store.setRule('aios.bitbucket', 'review-requested', { ...DEFAULT_TRIGGER_RULE, instructions: bb!.texts[0]! })
+    expect(store.resetStaleInstructions('aios.bitbucket', 'review-requested', bb!.texts)).toBe(1)
   })
 
   it('resets each retired default, once, idempotently', () => {

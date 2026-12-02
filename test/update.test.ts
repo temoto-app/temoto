@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { UpdateWiring } from '../src/main/update/ipc.js'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
 import { RELEASE_BUNDLE_ID as SCRIPT_RELEASE_BUNDLE_ID } from '../scripts/app-shell.mjs'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
@@ -30,6 +31,7 @@ import {
   DEFAULT_RELEASE_REPO,
   bundleOfExecutable,
   defaultInstallRoot,
+  describeInstallForLog,
   detectInstall,
   linkedVersion,
   parseInstallManifest,
@@ -54,7 +56,11 @@ import {
   removeStaleStaging,
   signerOf,
   stageRelease,
-  swapApp
+  swapApp,
+  swapFailureCode,
+  swapPreflight,
+  nodeSwapProbe,
+  type SwapProbe
 } from '../src/main/update/stage.js'
 import { ghReleaseSource, type CommandRunner } from '../src/main/update/release-source.js'
 import {
@@ -67,7 +73,13 @@ import {
   UpdateService,
   type UpdateServiceDeps
 } from '../src/main/update/service.js'
-import { UPDATE_AUTO, UPDATE_LAST_RUN_VERSION, UPDATE_STAGED_AT, type SettingKey } from '../src/common/settings-keys.js'
+import {
+  UPDATE_AUTO,
+  UPDATE_LAST_RUN_VERSION,
+  UPDATE_RESTART_REQUESTED,
+  UPDATE_STAGED_AT,
+  type SettingKey
+} from '../src/common/settings-keys.js'
 import { log } from '../src/common/logger.js'
 import type { UpdateStatus } from '../src/shared/update.js'
 
@@ -558,6 +570,80 @@ describe('placing into the version directory (stageRelease)', () => {
     expect(readFileSync(join(layout.link, 'mine'), 'utf8')).toBe('user')
     expect(markOf(join(layout.versionsDir, version, 'Temoto.app'))).toBe('new')
     expect(readdirSync(join(dir, 'Applications'))).toEqual(['Temoto.app'])
+  })
+
+  it('TODO 1374: a rename refused for lack of write access throws update-swap-denied, logs the step and errno, and leaves the real copy', () => {
+    // root ignores the permission bits, so the refusal cannot be built there.
+    if (process.getuid?.() === 0) return
+    putApp(layout.link, '0.28.0', 'old')
+    putApp(join(layout.versionsDir, version, 'Temoto.app'), version, 'new')
+    // Moving a directory to another parent needs write access to that directory itself (measured on APFS 2026-12-02; a rename in the same folder still works).
+    chmodSync(layout.link, 0o555)
+    const warn = vi.spyOn(log, 'warn')
+    let code: string | undefined
+    try {
+      expect(swapPreflight(layout, version)).toMatchObject({ code: 'update-swap-denied', step: 'writable', errno: 'EACCES', path: layout.link })
+      try {
+        swapApp(layout, version)
+      } catch (err) {
+        code = parseReason((err as Error).message)?.code
+      }
+      expect(warn).toHaveBeenCalledWith('update.swap.failed', expect.objectContaining({ step: 'set-aside', errno: 'EACCES', link: layout.link }))
+    } finally {
+      chmodSync(layout.link, 0o755)
+      warn.mockRestore()
+    }
+    expect(code).toBe('update-swap-denied')
+    expect(markOf(layout.link)).toBe('old')
+    expect(markOf(join(layout.versionsDir, version, 'Temoto.app'))).toBe('new')
+  })
+
+  it('TODO 1374: swapPreflight passes a writable layout on one volume and names a missing version, another volume and an unwritable folder', () => {
+    putApp(layout.link, '0.28.0', 'old')
+    putApp(join(layout.versionsDir, version, 'Temoto.app'), version, 'new')
+    expect(swapPreflight(layout, version)).toBeNull()
+    expect(swapPreflight(layout, '0.31.0')).toMatchObject({ code: 'update-install-failed', step: 'incoming' })
+    const probe = (over: Partial<SwapProbe>): SwapProbe => ({ ...nodeSwapProbe, ...over })
+    expect(swapPreflight(layout, version, probe({ device: (path) => (path === layout.versionsDir ? 2 : 1) }))).toMatchObject({
+      code: 'update-swap-cross-volume',
+      step: 'volume',
+      errno: 'EXDEV'
+    })
+    expect(swapPreflight(layout, version, probe({ writable: (path) => (path === dirname(layout.link) ? 'EPERM' : null) }))).toMatchObject({
+      code: 'update-swap-denied',
+      path: dirname(layout.link)
+    })
+    expect(swapPreflight(layout, version, probe({ writable: (path) => (path === layout.versionsDir ? 'EACCES' : null) }))).toMatchObject({
+      code: 'update-swap-denied',
+      path: layout.versionsDir
+    })
+    // The 103 symlink form moves no real copy: the symlink itself need not be writable.
+    rmSync(layout.link, { recursive: true, force: true })
+    symlinkSync(join(layout.versionsDir, '0.28.0', 'Temoto.app'), layout.link)
+    expect(swapPreflight(layout, version, probe({ writable: (path) => (path === layout.link ? 'EACCES' : null) }))).toBeNull()
+  })
+
+  it('TODO 1374: the errno of a failed rename picks the reason code', () => {
+    expect(swapFailureCode('EACCES')).toBe('update-swap-denied')
+    expect(swapFailureCode('EPERM')).toBe('update-swap-denied')
+    expect(swapFailureCode('EXDEV')).toBe('update-swap-cross-volume')
+    expect(swapFailureCode('ENOENT')).toBe('update-install-failed')
+    expect(swapFailureCode(null)).toBe('update-install-failed')
+  })
+
+  it('TODO 1374: the log of a restart that came back on the old version names the running copy, the install location and what the relaunch starts', () => {
+    putApp(layout.link, '0.28.0', 'old')
+    const execPath = join(layout.versionsDir, '0.28.0', 'Temoto.app', 'Contents', 'MacOS', 'Temoto')
+    expect(describeInstallForLog(layout, execPath)).toEqual({
+      execPath,
+      runningBundle: join(layout.versionsDir, '0.28.0', 'Temoto.app'),
+      link: layout.link,
+      linkKind: 'bundle',
+      linkTarget: layout.link,
+      linkBundleVersion: '0.28.0',
+      relaunchExecPath: join(layout.link, 'Contents', 'MacOS', 'Temoto')
+    })
+    expect(describeInstallForLog(null, execPath)).toEqual({ execPath, runningBundle: join(layout.versionsDir, '0.28.0', 'Temoto.app') })
   })
 
   it('keeps up to KEEP_VERSIONS (2) versions, newest first, and always keeps a version told to be kept', () => {
@@ -1816,5 +1902,248 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
     expect(h.relaunch).not.toHaveBeenCalled()
     expect(discardCarried).toHaveBeenCalledTimes(1)
     expect(h.service.status().waiting).toBe('update-wait-queue-uncarriable')
+  })
+})
+
+describe('TODO 1374: a restart that comes back on the old version is never silent', () => {
+  it('a restart keeps its target across the quit; the next launch on that version forgets it quietly', async () => {
+    const settings = new MemorySettings()
+    const h = harness({ deferSwap: () => true }, settings)
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(settings.readTyped(UPDATE_RESTART_REQUESTED)).toMatchObject({ version: '0.29.0', from: '0.28.0', trigger: 'manual' })
+    const next = harness({ currentVersion: '0.29.0' }, settings)
+    next.service.start()
+    expect(next.service.status().restartUnchanged).toBeNull()
+    expect(settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+  })
+
+  it('the next launch still on the old version says so, with the install location still holding it (not swapped), and logs where it runs', async () => {
+    const settings = new MemorySettings()
+    const first = harness({ deferSwap: () => true }, settings)
+    first.service.start()
+    await first.service.check()
+    await first.service.restartNow()
+    const warn = vi.spyOn(log, 'warn')
+    const describeInstall = vi.fn(() => ({ execPath: '/A/Temoto.app/Contents/MacOS/Temoto', link: '/A/Temoto.app', linkKind: 'bundle' }))
+    try {
+      const next = harness({ describeInstall }, settings)
+      next.service.start()
+      expect(next.service.status().restartUnchanged).toMatchObject({ target: '0.29.0', reason: 'update-restart-not-swapped' })
+      expect(warn).toHaveBeenCalledWith(
+        'update.restart.unchanged',
+        expect.objectContaining({ target: '0.29.0', running: '0.28.0', trigger: 'manual', linkKind: 'bundle', linkedVersion: '0.28.0' })
+      )
+    } finally {
+      warn.mockRestore()
+    }
+    // Read once: the launch after that does not say it again.
+    expect(settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+    const third = harness({}, settings)
+    third.service.start()
+    expect(third.service.status().restartUnchanged).toBeNull()
+  })
+
+  it('when the install location holds the new version, or this copy is not the installed one, an older copy was started', () => {
+    const request = { version: '0.29.0', from: '0.28.0', at: 5, trigger: 'idle' as const }
+    const settings = new MemorySettings()
+    settings.writeTyped(UPDATE_RESTART_REQUESTED, request)
+    const h = harness({}, settings)
+    h.setLinked('0.29.0')
+    h.service.start()
+    expect(h.service.status().restartUnchanged).toEqual({ target: '0.29.0', requestedAt: 5, reason: 'update-restart-other-copy' })
+
+    settings.writeTyped(UPDATE_RESTART_REQUESTED, request)
+    const elsewhere = harness({ detection: { kind: 'unsupported', reason: 'not-installed' } }, settings)
+    elsewhere.service.start()
+    expect(elsewhere.service.status()).toMatchObject({ supported: false, restartUnchanged: { reason: 'update-restart-other-copy' } })
+
+    // A development form may share the data folder with the distributed build: it leaves the record for that build.
+    settings.writeTyped(UPDATE_RESTART_REQUESTED, request)
+    const shell = harness({ detection: { kind: 'unsupported', reason: 'dev-shell' } }, settings)
+    shell.service.start()
+    expect(shell.service.status().restartUnchanged).toBeNull()
+    expect(settings.readTyped(UPDATE_RESTART_REQUESTED)).toEqual(request)
+  })
+
+  it('a press called off by the confirmation says so, and pressing again clears it', async () => {
+    let answer = false
+    const h = harness({ confirmRestart: async () => answer })
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    expect(h.service.status().restartCancelled).toBe('update-restart-cancelled')
+    expect(h.statuses.at(-1)?.restartCancelled).toBe('update-restart-cancelled')
+    expect(h.settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+    answer = true
+    await h.service.restartNow()
+    expect(h.service.status().restartCancelled).toBeNull()
+    expect(h.relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it('a quit called off after the press says so and forgets the target; an idle restart called off shows nothing', async () => {
+    const h = harness({ deferSwap: () => true })
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    expect(h.settings.readTyped(UPDATE_RESTART_REQUESTED)).not.toBeNull()
+    h.service.cancelRestart('reload-settling')
+    expect(h.service.status().restartCancelled).toBe('update-restart-cancelled-quit')
+    expect(h.settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+
+    const idle = harness({ deferSwap: () => true })
+    idle.service.start()
+    await idle.service.check()
+    idle.setIdle(IDLE_RESTART_SECONDS)
+    idle.tick()
+    expect(idle.relaunch).toHaveBeenCalledTimes(1)
+    idle.service.cancelRestart('idle-restart-lost')
+    expect(idle.service.status().restartCancelled).toBeNull()
+    expect(idle.settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+  })
+
+  it('a swap left to the shutdown that cannot succeed stops the restart before quitting, with its reason (button and idle)', async () => {
+    const restartAborted = vi.fn()
+    const swapPreflight = vi.fn(() => 'update-swap-denied' as const)
+    const h = harness({ deferSwap: () => true, swapPreflight, restartAborted })
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    expect(swapPreflight).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(restartAborted).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ phase: 'failed', failure: 'update-swap-denied', staged: '0.29.0' })
+    expect(h.settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+
+    const idle = harness({ deferSwap: () => true, swapPreflight })
+    idle.service.start()
+    await idle.service.check()
+    idle.setIdle(IDLE_RESTART_SECONDS)
+    idle.tick()
+    expect(idle.relaunch).not.toHaveBeenCalled()
+    idle.tick()
+    expect(idle.service.status().waiting).toBe('update-wait-apply-failed')
+
+    // The symlink form swaps before the restart and is not asked.
+    const symlinkForm = harness({ swapPreflight })
+    symlinkForm.service.start()
+    await symlinkForm.service.check()
+    await symlinkForm.service.restartNow()
+    expect(symlinkForm.relaunch).toHaveBeenCalledWith('0.29.0')
+  })
+
+  it('review: the preflight skips what applyLink skips (the install location already holds the version or a newer one), even with no version folder', async () => {
+    // A real install location with no `versions/<version>/` at all: the real preflight alone would refuse with ENOENT.
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'aios-update-preflight-')))
+    try {
+      const layout: InstallLayout = {
+        root: join(dir, 'root'),
+        versionsDir: join(dir, 'root', 'versions'),
+        link: join(dir, 'Applications', 'Temoto.app'),
+        repo: 'o/r',
+        runningVersion: '0.28.0'
+      }
+      mkdirSync(layout.link, { recursive: true })
+      const preflight = vi.fn((version: string) => swapPreflight(layout, version)?.code ?? null)
+      const run = async (linkedNow: string) => {
+        const h = harness({ deferSwap: () => true, swapPreflight: preflight })
+        h.service.start()
+        await h.service.check()
+        // Reinstalled by hand (install-temoto.sh) while this 0.28.0 process kept running.
+        h.setLinked(linkedNow)
+        await h.service.restartNow()
+        return h
+      }
+      // The same version: restarts (as before 1374), and the shutdown's swap is the no-op of applyLink.
+      const same = await run('0.29.0')
+      expect(preflight).not.toHaveBeenCalled()
+      expect(same.relaunch).toHaveBeenCalledWith('0.29.0')
+      expect(same.service.status().phase).toBe('staged')
+      same.service.applyAtQuit()
+      expect(same.swap).not.toHaveBeenCalled()
+      // A newer version at the install location: restarts too, nothing to swap.
+      const newer = await run('0.30.0')
+      expect(preflight).not.toHaveBeenCalled()
+      expect(newer.relaunch).toHaveBeenCalledWith('0.29.0')
+      // An older version and no version folder: the preflight runs and stops the restart before quitting.
+      const older = await run('0.28.0')
+      expect(preflight).toHaveBeenCalledWith('0.29.0')
+      expect(older.relaunch).not.toHaveBeenCalled()
+      expect(older.service.status()).toMatchObject({ phase: 'failed', failure: 'update-install-failed' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('TODO 1337 item 3: the viewer\'s unsaved drafts are carried, not waited for', () => {
+  it('viewer drafts that cannot be carried hold the idle restart with the viewer reason; what was written goes', async () => {
+    const carryDrafts = vi.fn(async () => 'viewer' as const)
+    const discardCarried = vi.fn()
+    const h = harness({ carryDrafts, discardCarried, hasDrafts: () => true })
+    h.service.start()
+    await h.service.check()
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    await h.settle()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(discardCarried).toHaveBeenCalledTimes(1)
+    expect(h.service.status().waiting).toBe('update-wait-viewer-draft')
+    // The reason stays while drafts are held, and a Composer failure has its own reason.
+    h.tick()
+    expect(h.service.status().waiting).toBe('update-wait-viewer-draft')
+  })
+
+  it('the drafts are carried again at the quit only for an idle restart or "restart and update", once per restart', async () => {
+    const carryDrafts = vi.fn(async () => true)
+    const restartAborted = vi.fn()
+    const discardCarried = vi.fn()
+    const h = harness({ carryDrafts, hasDrafts: () => true, restartAborted, discardCarried, deferSwap: () => true })
+    h.service.start()
+    await h.service.check()
+    expect(h.service.carriesDraftsAtQuit()).toBe(false)
+    await h.service.restartNow()
+    expect(h.service.carriesDraftsAtQuit()).toBe(true)
+    await expect(h.service.carryDraftsAtQuit()).resolves.toBe(true)
+    expect(h.service.carriesDraftsAtQuit()).toBe(false)
+    await expect(h.service.carryDraftsAtQuit()).resolves.toBe(false)
+    expect(carryDrafts).toHaveBeenCalledTimes(1)
+    // Called off after the quit carried: what was written goes and the approval of the drafts is taken back.
+    h.service.cancelRestart('drafts-cancelled')
+    expect(discardCarried).toHaveBeenCalledTimes(1)
+    expect(restartAborted).toHaveBeenCalledTimes(1)
+    // 967's relaunch into the installed version settles its drafts itself (asked), never carried.
+    expect(h.service.relaunchIntoStaged()).toBe(true)
+    expect(h.service.carriesDraftsAtQuit()).toBe(false)
+  })
+
+  it('an idle restart called off after its quit carried takes the approval back too (before, only "restart and update" did)', async () => {
+    const carryDrafts = vi.fn(async () => true)
+    const restartAborted = vi.fn()
+    const discardCarried = vi.fn()
+    const h = harness({ carryDrafts, hasDrafts: () => true, restartAborted, discardCarried, deferSwap: () => true })
+    h.service.start()
+    await h.service.check()
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    await h.settle()
+    expect(h.relaunch).toHaveBeenCalledTimes(1)
+    await h.service.carryDraftsAtQuit()
+    h.service.cancelRestart('idle-restart-lost')
+    expect(discardCarried).toHaveBeenCalledTimes(1)
+    expect(restartAborted).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed carry at the quit drops what it wrote and records the reason', async () => {
+    const carryDrafts = vi.fn(async () => 'viewer' as const)
+    const discardCarried = vi.fn()
+    const h = harness({ carryDrafts, hasDrafts: () => true, discardCarried, deferSwap: () => true })
+    h.service.start()
+    await h.service.check()
+    await h.service.restartNow()
+    await expect(h.service.carryDraftsAtQuit()).resolves.toBe(false)
+    expect(discardCarried).toHaveBeenCalledTimes(1)
   })
 })

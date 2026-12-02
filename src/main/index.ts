@@ -192,6 +192,7 @@ import { registerKeybindingsHandlers } from './keybindings-ipc.js'
 import { registerUpdateHandlers, UPDATE_RELAUNCH_ARG } from './update/ipc.js'
 import { CarriedDraftsService } from './update/carried-drafts.js'
 import { CarriedReservationsService } from './update/carried-reservations.js'
+import { CarriedViewerDraftsStore } from './update/carried-viewer-drafts.js'
 import { PluginReleaseCatalog } from './update/plugin-versions.js'
 import { UpdatedPluginStore } from './plugin/updated-store.js'
 import { registerAgentUpdateHandlers } from './agent-update/ipc.js'
@@ -605,6 +606,8 @@ let updates: UpdateService | null = null
 let carriedDrafts: CarriedDraftsService | null = null
 /** TODO 1337: stopped send reservations carried over an idle restart for an update. */
 let carriedReservations: CarriedReservationsService | null = null
+/** TODO 1337 item 3: the viewer's unsaved drafts carried over a restart for an update (kept and handed back here; collected by `carriedDrafts`). */
+let carriedViewerDrafts: CarriedViewerDraftsStore | null = null
 /** Update of the backend itself (TODO 774). Stopped on `before-quit` (nothing runs afterwards, and settings are not written). */
 let agentUpdates: AgentUpdateService | null = null
 let db: Database | null = null
@@ -641,7 +644,7 @@ let quitApproved = false
 let quitSettling: Promise<boolean> | null = null
 
 /**
- * Choke point before a restart ("restart to update" and TODO 967's "restart"). Not started while a window's close settling (a sheet) is in progress
+ * Choke point before a restart (TODO 967's "restart" and a backup restore; "restart to update" uses `confirmUpdateRestart` since TODO 1337 item 3). Not started while a window's close settling (a sheet) is in progress
  * (TODO 933, same as Cmd+Q; no second sheet on the same window). Otherwise `settleDraftsForQuit`.
  */
 function settleDraftsForRestart(): Promise<boolean> {
@@ -654,6 +657,19 @@ function settleDraftsForRestart(): Promise<boolean> {
     if (ok) quitConfirm.markConfirmed()
     else quitConfirm.reset()
     return ok
+  })
+}
+
+/**
+ * TODO 1337 item 3: the choke point before "restart to update". Like `settleDraftsForRestart` but **without the "save?" settling of the viewer drafts**:
+ * the quit of an update restart carries them over the restart instead (`quitGate`'s update-carry step) and falls back to that settling only when they cannot
+ * be carried. A running conversation is still confirmed once (1004), and nothing starts while a window's close settling is showing (933).
+ */
+function confirmUpdateRestart(): Promise<boolean> {
+  if (windows.list().some((window) => closeSettling.has(window))) return Promise.resolve(false)
+  return quitConfirm.confirmForRestart().then((confirmed) => {
+    if (confirmed) quitConfirm.markConfirmed()
+    return confirmed
   })
 }
 
@@ -722,6 +738,7 @@ const quitConfirm = new QuitConfirm({
 /**
  * Before quitting, settle the unsaved viewer drafts of all windows (TODO 606). Cmd+Q, "restart to update", and the OS quitting when the last window closes
  * all go through here. If autosave is ON, write everything out; if OFF, ask "save?". If some remain unwritten, ask. false if the user backs out.
+ * TODO 1337 item 3: "restart to update" comes here only when its drafts could not be carried over the restart (`quitGate`'s update-carry step).
  */
 function settleDraftsForQuit(): Promise<boolean> {
   if (quitApproved) return Promise.resolve(true)
@@ -894,12 +911,15 @@ function openWindow(placement?: WindowBounds, maximized = false, look?: { readon
     windowLayouts.forget(viewId)
     draftsCloser?.forget(viewId)
     viewerFileWatcher?.untrack(viewId)
+    // TODO 1337 item 3: carried viewer drafts handed to this window but not acknowledged go to the next window that asks.
+    carriedViewerDrafts?.windowGone(viewId)
   })
   // After a reload the renderer starts with no thread open.
   window.webContents.on('did-navigate', () => {
     sessions?.closeView(viewId)
     draftsCloser?.forget(viewId)
     viewerFileWatcher?.untrack(viewId)
+    carriedViewerDrafts?.windowGone(viewId)
   })
   // An unread that arose on the displayed thread while in the background is cleared when the window comes back to the front.
   window.on('focus', () => sessions?.focusView(viewId))
@@ -2011,8 +2031,12 @@ async function bootstrap(): Promise<void> {
   })
   // Wave 28 bundle G: auto-update (stage 1 of TODO 103, ARCHITECTURE 8.5). Only the distributed build that runs on install-temoto.sh's per-version directory
   // (`supported: false` for the development shell, npm run dev and copies). The symlink is switched at quit or at an idle restart.
+  // TODO 1337 item 3: the viewer's carried drafts. Read before the windows are restored (the first window that asks gets them).
+  carriedViewerDrafts = new CarriedViewerDraftsStore({ settings })
+  carriedViewerDrafts.start()
   carriedDrafts = new CarriedDraftsService({
     settings,
+    viewer: carriedViewerDrafts,
     targets: () =>
       windows
         .list()
@@ -2022,7 +2046,7 @@ async function bootstrap(): Promise<void> {
           send: (request) => window.webContents.send(IpcEvent.updateCollectDrafts, request)
         })),
     hasDrafts: () => sessions?.hasDrafts() ?? false,
-    inspect: (viewId) => sessions?.draftsOfView(viewId) ?? { composerThreads: new Set() },
+    inspect: (viewId) => sessions?.draftsOfView(viewId) ?? { composerThreads: new Set(), viewerUris: new Set() },
     holdThreads: (threadIds) => sessions?.holdCarriedComposerDrafts(threadIds) ?? (() => undefined)
   })
   carriedDrafts.start()
@@ -2043,6 +2067,7 @@ async function bootstrap(): Promise<void> {
   const updateService = registerUpdateHandlers({
     settings,
     carriedDrafts,
+    carriedViewerDrafts,
     carriedReservations,
     hasDrafts: () => sessions?.hasDrafts() ?? false,
     viewerDrafts: () => sessions?.viewerDraftUris() ?? [],
@@ -2054,9 +2079,10 @@ async function bootstrap(): Promise<void> {
     restartBlocker: (options) => sessions?.restartBlocker(Date.now(), options) ?? 'session',
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
     closing: () => closingDown,
-    // TODO 606: settle unsaved viewer drafts before "restart to update" (if the user backs out, neither the switch nor the restart happens).
-    // TODO 933: do not start while a window's close settling (a sheet) is in progress (same as Cmd+Q; no second sheet on the same window).
-    confirmRestart: settleDraftsForRestart,
+    // TODO 1004 / 933: confirm a running conversation before "restart to update" (not while a window's close settling - a sheet - is in progress).
+    // TODO 1337 item 3: the unsaved viewer drafts are no longer settled here: the quit carries them over the restart (`quitGate`'s update-carry step) and
+    // asks "save?" (606) only when they cannot be carried.
+    confirmRestart: confirmUpdateRestart,
     armIdleRestart: () => quitConfirm.armIdleRestart(),
     disarmIdleRestart: () => {
       quitConfirm.disarmIdleRestart()
@@ -2402,9 +2428,9 @@ async function bootstrap(): Promise<void> {
     relaunch: (hooks) => {
       const accepted = relaunchIntent.request('backup-restore', {}, {
         ...hooks,
-        onCancel: () => {
+        onCancel: (reason) => {
           takeBackQuitApproval()
-          hooks.onCancel?.()
+          hooks.onCancel?.(reason)
         }
       })
       app.quit()
@@ -2441,7 +2467,12 @@ async function bootstrap(): Promise<void> {
     // TODO 1221: the wording of the full-screen bubble.
     locale: () => localeController?.locale ?? localeFromTag(app.getLocale()),
     // TODO 1327: a window's host made while its viewer is off the screen starts silent.
-    viewerShown: (viewId) => windowLayouts.viewerShown(viewId)
+    viewerShown: (viewId) => windowLayouts.viewerShown(viewId),
+    // TODO 1367: opening a local HTML file in the Web view re-validates with the same choke point and asks whether the viewer is bundled.
+    localHtml: {
+      assertAllowed: (uri) => access.assertAllowed(uri, false),
+      isBundledPlugin: (id) => pluginHost.isBundled(id)
+    }
   })
   // Wave 27 bundle B: rewriting Slack links (TODO 553) and the certificate exception for internal https (TODO 547).
   // TODO 697: when deleting only one site, the history's URLs are also used as the target for clearing storage (read-only, main's DB).
@@ -2608,6 +2639,8 @@ async function bootstrap(): Promise<void> {
     },
     {
       autoRun: scheduleAutoRun,
+      // TODO 1371: triggers run with no window, so the language comes from the setting (the same value the windows are drawn in).
+      locale: () => localeController?.locale ?? localeFromTag(app.getLocale()),
       cwdAllowed: (path) => {
         try {
           access.assertAllowed(pathToUri(path), true)
@@ -2946,6 +2979,22 @@ const quitGate = new QuitGate({
   needsDraftSettle: () => !quitApproved && draftsCloser?.needsSettle(windows.list()) === true,
   draftSettleBusy: () => quitSettling !== null || windows.list().some((window) => closeSettling.has(window)),
   settleDrafts: settleDraftsForQuit,
+  // TODO 1337 item 3: the quit of an update restart (idle or "restart to update") carries the drafts instead of asking "save?". Only while the restart
+  // intent waiting for this quit is the update's (a later 967 / backup-restore request replaces it and is asked about as before).
+  updateCarry: {
+    pending: () =>
+      !quitApproved &&
+      relaunchIntent.source === 'update' &&
+      // Not only when a window still holds a draft: with none left, the step removes what an earlier collect of this restart wrote (review of 1337 item 3 -
+      // text sent or cleared since the idle tick must not come back after the restart).
+      updates?.carriesDraftsAtQuit() === true,
+    carry: async () => {
+      const ok = (await updates?.carryDraftsAtQuit()) === true
+      // Everything is stored: the drafts count as settled for this quit (taken back with the quit if it is called off - `takeBackQuitApproval`).
+      if (ok) quitApproved = true
+      return ok
+    }
+  },
   systemShutdown: () => systemShuttingDown,
   relaunch: relaunchIntent,
   quit: () => app.quit(),
@@ -3031,6 +3080,7 @@ function runShutdown(): void {
       { name: 'audit.dispose', run: () => audit?.dispose() },
       // TODO 1333: no more writes of the carried drafts (its expiry timer) once the DB is closed.
       { name: 'carriedDrafts.stop', run: () => carriedDrafts?.stop() },
+      { name: 'carriedViewerDrafts.stop', run: () => carriedViewerDrafts?.stop() },
       // TODO 1337: likewise for the carried reservations (a copy written for the restart stays in the DB).
       { name: 'carriedReservations.stop', run: () => carriedReservations?.stop() },
       { name: 'db.close', run: () => db?.close() },

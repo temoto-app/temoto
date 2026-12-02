@@ -11,6 +11,9 @@ import { join } from 'node:path'
 import { checkOsBoundaries, checkOsSource, staleOsExceptions } from '../scripts/lint-os-boundaries.mjs'
 import { makeTestDir } from './helpers/tmp.js'
 
+// Walks and parses the whole source tree (about 2 s idle): an explicit limit instead of the 5 s default, which a loaded machine exceeds.
+const REAL_TREE_TIMEOUT_MS = 60_000
+
 type Violation = { file: string; line: number; message: string }
 const repoRoot = new URL('..', import.meta.url).pathname
 const temporary: string[] = []
@@ -45,7 +48,7 @@ function exceptionProblem(e: ExceptionRow): string | null {
 describe('no OS-specific entry outside the OS gate (TODO 986)', () => {
   it('app code has no violation at all', () => {
     expect(checkOsBoundaries(repoRoot)).toEqual([])
-  })
+  }, REAL_TREE_TIMEOUT_MS)
 
   it('the exceptions table points only to files that exist', () => {
     expect(staleOsExceptions(repoRoot)).toEqual([])

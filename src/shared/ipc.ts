@@ -23,7 +23,13 @@ import type { GlobalHotkeyStatuses, KeybindingOverrides } from './keybindings.js
 import type { AutoSaveSettings } from './auto-save.js'
 import type { FileSortOrder } from './file-sort.js'
 import type { ViewerDraftsReply, ViewerDraftsRequest } from './viewer-drafts-close.js'
-import type { CarriedDrafts, CarriedDraftsReply, CarriedDraftsRequest, UpdateStatus } from './update.js'
+import type {
+  CarriedDrafts,
+  CarriedDraftsReply,
+  CarriedDraftsRequest,
+  CarriedViewerDraftsHandout,
+  UpdateStatus
+} from './update.js'
 import type { SearchHistoryEntry, SearchHistoryMode } from './search-history.js'
 import type { ViewerHistorySnapshot } from './viewer-history.js'
 import type { ViewerShownReport } from './viewer-shown.js'
@@ -95,6 +101,8 @@ import type {
   WebViewShortcut
 } from './web-view.js'
 import type { TrustedCertificate, WebCertificateStatus } from './web-certs.js'
+import type { WebMediaAnswer, WebMediaKind, WebMediaSetting, WebSiteMediaInfo } from './web-media.js'
+import type { LocalHtmlOpenResult } from './local-html.js'
 import type { LoginSite } from './web-login-sites.js'
 import type {
   ChromeImportProfile,
@@ -143,8 +151,8 @@ import type { RecentFile, RecentListOptions } from './recent-files.js'
 import type { WindowLayout } from './window-layout.js'
 
 /** Channel names for invoke-style calls. */
-/** TODO 967: the kinds of `app.openSystemSettings`. For now only screen recording. */
-export type SystemSettingsKind = 'screen-recording'
+/** TODO 967: the kinds of `app.openSystemSettings`. Screen recording, and the microphone / camera (TODO 1370, the Web view's band). */
+export type SystemSettingsKind = 'screen-recording' | 'microphone' | 'camera'
 
 /** The result of `threads.openInTerminal` (TODO 908). A reason code when it could not open. */
 export type OpenInTerminalResult =
@@ -633,6 +641,14 @@ export const IpcChannel = {
   webLoginSitesList: 'aios:web/login/list',
   webLoginSitesClear: 'aios:web/login/clear',
   webLoginSitesClearAll: 'aios:web/login/clearAll',
+  // Wave 114 bundle B: microphone / camera per site of the Web view (TODO 1370).
+  webMediaAnswer: 'aios:web/media/answer',
+  webMediaDismissNotice: 'aios:web/media/dismissNotice',
+  webMediaSite: 'aios:web/media/site',
+  webMediaSetSite: 'aios:web/media/setSite',
+  // TODO 1367: open a local HTML file in the Web view, isolated (only from the HTML viewer's heading button)
+  webOpenLocal: 'aios:web/local/open',
+  webLocalFile: 'aios:web/local/file',
   // Wave 23 bundle C: ASCII input in search fields (TODO 463, 4.5.11). The focus notice is a send (no answer), the setting is get / set.
   inputAsciiForSearch: 'aios:input/asciiForSearch',
   inputAsciiGet: 'aios:input/ascii/get',
@@ -671,6 +687,9 @@ export const IpcChannel = {
   // TODO 1333: unsaved drafts carried over an idle restart (the window's answer to a collect request, and the hand-back at the next launch)
   updateSubmitDrafts: 'aios:update/submitDrafts',
   updateTakeCarriedDrafts: 'aios:update/takeCarriedDrafts',
+  // TODO 1337 item 3: the viewer's unsaved drafts carried over a restart for an update (handed to the first window; its acknowledgement removes the stored copy)
+  updateTakeCarriedViewerDrafts: 'aios:update/takeCarriedViewerDrafts',
+  updateAckCarriedViewerDrafts: 'aios:update/ackCarriedViewerDrafts',
   // Wave 36 bundle D: the update of the backend (agent CLI) itself (TODO 774, ARCHITECTURE 4.6.6). The writer is main (`AgentUpdateService`).
   agentUpdateStatus: 'aios:agentUpdate/status',
   agentUpdateRun: 'aios:agentUpdate/run',
@@ -1901,6 +1920,29 @@ export interface AiosApi {
     clearLoginSite(domain: string): Promise<readonly LoginSite[]>
     /** Deletes the login information of all sites. All open tabs are reloaded. */
     clearAllLoginSites(): Promise<readonly LoginSite[]>
+    // ---- Wave 114 bundle B (TODO 1370) ----
+    /**
+     * Answers the band's question (`WebMediaPrompt.id`). main accepts it only for a question of this window's current page that is
+     * still waiting. False if not accepted.
+     */
+    answerMedia(id: string, answer: WebMediaAnswer): Promise<boolean>
+    /** Closes the "allow the app in System Settings" band of this window's current page. */
+    dismissMediaNotice(): Promise<void>
+    /** The page info (microphone / camera of the site) of this window's current page. Null if no Web page is shown. */
+    mediaSite(): Promise<WebSiteMediaInfo | null>
+    /**
+     * Changes one kind for the site of this window's current page. `origin` is the one the page info showed; main refuses it if it
+     * is no longer the current page's origin. Returns the page info after the change (null if refused).
+     */
+    setMediaSite(origin: string, kind: WebMediaKind, setting: WebMediaSetting): Promise<WebSiteMediaInfo | null>
+    /**
+     * TODO 1367: open the local HTML file `uri` in the Web view, isolated (the HTML viewer's heading button; `pluginId` is the viewer
+     * that offered it). main re-validates everything (the plugin table, the choke point, a regular `.html` / `.htm` file, the size)
+     * and returns the page URL it issued (`aios-local://<token>/<name>`). Load it in a tab like any page.
+     */
+    openLocal(uri: string, pluginId: string): Promise<LocalHtmlOpenResult>
+    /** TODO 1367: the `file:` URI behind a local page URL main issued (for the address bar). null if it is not one. */
+    localFile(url: string): Promise<string | null>
   }
   /**
    * ASCII input in search fields (TODO 463, 4.5.11, wave 23 bundle C). The renderer only reports whether a search field of this window (including
@@ -1990,6 +2032,12 @@ export interface AiosApi {
     submitDrafts(requestId: string, reply: CarriedDraftsReply): Promise<void>
     /** TODO 1333: the drafts carried over the restart that started this launch (null if none). The first call deletes the stored copy. */
     takeCarriedDrafts(): Promise<CarriedDrafts | null>
+    /**
+     * TODO 1337 item 3: the viewer's unsaved drafts carried over the restart that started this launch (null if none, or another window has them). Put them
+     * into the draft table, then `ackCarriedViewerDrafts(token)`: only then is the stored copy removed.
+     */
+    takeCarriedViewerDrafts(): Promise<CarriedViewerDraftsHandout | null>
+    ackCarriedViewerDrafts(token: string): Promise<void>
   }
   /**
    * The update of the backend (agent CLI) itself (TODO 774, ARCHITECTURE 4.6.6, wave 36 bundle D). The entry point for "Update now" on the settings screen,

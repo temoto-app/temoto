@@ -700,7 +700,9 @@ describe('rendering the settings editor (item 187)', () => {
       keychainPromptExpected: false,
       stagedAt: null,
       waiting: null,
-      viewerDrafts: null
+      viewerDrafts: null,
+      restartCancelled: null,
+      restartUnchanged: null
     }
     const check = vi.fn(async () => ({ ...base, phase: 'up-to-date' as const, latest: '0.28.0', checkedAt: 1 }))
     ;(window as unknown as { aios: Record<string, unknown> }).aios['update'] = { check }
@@ -762,7 +764,9 @@ describe('rendering the settings editor (item 187)', () => {
       keychainPromptExpected: false,
       stagedAt: 1,
       waiting: 'update-wait-viewer-draft' as const,
-      viewerDrafts: { total: 5, uris: ['file:///home/me/notes/a.md', 'file:///home/me/b.txt', 'file:///tmp/c.txt'] }
+      viewerDrafts: { total: 5, uris: ['file:///home/me/notes/a.md', 'file:///home/me/b.txt', 'file:///tmp/c.txt'] },
+      restartCancelled: null,
+      restartUnchanged: null
     }
     const previous = useStore.getState()
     const select = vi.fn()
@@ -792,6 +796,67 @@ describe('rendering the settings editor (item 187)', () => {
       useStore.setState({ viewerDrafts: previous.viewerDrafts, select: previous.select })
       useUpdate.setState({ status: null })
     })
+  })
+
+  it('TODO 1374: says what "Restart to Update" does while the switch waits, why a press was called off, and a restart that came back on the old version', async () => {
+    const { useUpdate } = await import('../src/renderer/src/updateStore.js')
+    const status = {
+      supported: true,
+      unsupportedReason: null,
+      auto: true,
+      current: '0.112.1',
+      latest: '0.113.1',
+      staged: '0.113.1',
+      phase: 'staged' as const,
+      checkedAt: 1,
+      failure: null,
+      held: null,
+      justUpdated: null,
+      keychainPromptExpected: false,
+      stagedAt: 1,
+      waiting: 'update-wait-session' as const,
+      viewerDrafts: null,
+      restartCancelled: null,
+      restartUnchanged: null
+    }
+    const text = (): string => item('updateStatus').textContent ?? ''
+    const fill = (template: string): string => template.replaceAll('{app}', 'Temoto')
+    await act(async () => useUpdate.setState({ status }))
+    expect(text()).toContain(fill(en['update.restartNow']))
+    expect(text()).not.toContain(fill(en['reason.update-restart-cancelled']))
+    // Nothing holds the switch: the note about not waiting goes.
+    await act(async () => useUpdate.setState({ status: { ...status, waiting: null } }))
+    expect(text()).not.toContain(fill(en['update.restartNow']))
+    // A press that was called off says why, next to the button.
+    await act(async () => useUpdate.setState({ status: { ...status, restartCancelled: 'update-restart-cancelled-quit' as const } }))
+    expect(text()).toContain(fill(en['update.restartCancelled'].replace('{reason}', en['reason.update-restart-cancelled-quit'])))
+    // The next launch, still on the old version: said in red with the log folder, also in a copy that cannot update.
+    const unchanged = { target: '0.113.1', requestedAt: 1, reason: 'update-restart-not-swapped' as const }
+    await act(async () =>
+      useUpdate.setState({
+        status: { ...status, staged: null, phase: 'idle' as const, waiting: null, restartUnchanged: unchanged }
+      })
+    )
+    const line = item('updateStatus').querySelector('p.denied')
+    expect(line?.textContent).toContain('0.113.1')
+    expect(line?.textContent).toContain('0.112.1')
+    expect(line?.textContent).toContain(fill(en['reason.update-restart-not-swapped']))
+    expect([...item('updateStatus').querySelectorAll('button')].map((b) => b.textContent)).toContain(en['build.openLogs'])
+    await act(async () =>
+      useUpdate.setState({
+        status: {
+          ...status,
+          supported: false,
+          unsupportedReason: 'not-installed' as const,
+          staged: null,
+          phase: 'idle' as const,
+          waiting: null,
+          restartUnchanged: { ...unchanged, reason: 'update-restart-other-copy' as const }
+        }
+      })
+    )
+    expect(text()).toContain(fill(en['reason.update-restart-other-copy']))
+    await act(async () => useUpdate.setState({ status: null }))
   })
 
   it('TODO 774: the agent CLI version, unverified version and "Update now". "Roll back to the previous version" only when the check fails', async () => {

@@ -4,11 +4,14 @@
  * unless the allow file lists it. Quoted-only names (Japanese inside quotes) fail too, unless an allow entry
  * of category "quoted" names them (TODO 1351 part 3).
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+
+// Every test here spawns a node process (up to ~2 s idle for the real tree); the 5 s default is not enough on a loaded machine.
+vi.setConfig({ testTimeout: 60_000 })
 
 const ROOT = resolve(__dirname, '..')
 const CLI = resolve(ROOT, 'scripts/test-names-i18n.mjs')

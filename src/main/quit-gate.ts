@@ -8,6 +8,8 @@
  * viewer draft that appeared since the decision, drafts to settle), it is called off altogether — the app keeps running and the update service tries
  * again at a later idle. Waiting would leave a machine nobody is at either stuck on a dialog or, after a silent autosave, quit without coming back.
  * A restart a person asked for ("restart and update", 967, a restore) waits like a Cmd+Q and keeps its intent through the quit's own draft settling.
+ * TODO 1337 item 3: for an update restart (idle or "restart and update") that settling is first **carrying the drafts over the restart**, with no dialog;
+ * only what cannot be carried falls back to calling the quit off (idle) or to the "save?" sheet ("restart and update").
  *
  * Phases: `open` (nothing decided) -> `shutting-down` (the quit went through: the shutdown steps run, possibly for many seconds) -> `done` (the shutdown
  * finished and calls `app.quit()` one last time, which must pass). **A second Cmd+Q during the shutdown is held** (`preventDefault`): measured with
@@ -38,6 +40,13 @@ export interface QuitGateDeps {
   readonly draftSettleBusy: () => boolean
   /** Settle the drafts of all windows. true = go on quitting. */
   readonly settleDrafts: () => Promise<boolean>
+  /**
+   * TODO 1337 item 3: the quit of a restart for an update (idle or "Restart to Update") settles the drafts by **carrying them over the restart** instead of
+   * asking "save?" (606). `pending`: this quit is such a restart, a window holds a draft, and the step has not run for it yet. `carry` resolves true when
+   * everything is stored (the caller then counts the drafts as settled for this quit). Cmd+Q, closing a window, 967's relaunch and a backup restore never
+   * get here. If omitted, every quit settles as before.
+   */
+  readonly updateCarry?: { pending(): boolean; carry(): Promise<boolean> }
   /** The OS is logging out / restarting / shutting down (the `powerMonitor` 'shutdown' flag kept by `index.ts`). */
   readonly systemShutdown: () => boolean
   readonly relaunch: Pick<RelaunchIntent, 'cancel' | 'seal' | 'drop'>
@@ -52,6 +61,8 @@ export type QuitPhase = 'open' | 'shutting-down' | 'done'
 export class QuitGate {
   private phase: QuitPhase = 'open'
   private heldDuringShutdown = false
+  /** TODO 1337 item 3: the update restart's drafts are being carried (a quit that arrives meanwhile is dropped; the carrying quits by itself). */
+  private carrying = false
 
   constructor(private readonly deps: QuitGateDeps) {}
 
@@ -75,6 +86,11 @@ export class QuitGate {
       event.preventDefault()
       if (!this.heldDuringShutdown) log.info('app.quit.heldDuringShutdown', {})
       this.heldDuringShutdown = true
+      return
+    }
+    // TODO 1337 item 3: the drafts of an update restart are being carried; that step quits (or calls the quit off) by itself.
+    if (this.carrying) {
+      event.preventDefault()
       return
     }
     // Read before `check()`, which may drop the mark.
@@ -104,6 +120,27 @@ export class QuitGate {
     }
     if (verdict === 'hold') {
       event.preventDefault()
+      return
+    }
+    // TODO 1337 item 3: an update restart carries the drafts (Composer text and unsaved viewer drafts) over the restart instead of asking. Collected again
+    // here, so what is stored is what the windows hold now.
+    const updateCarry = deps.updateCarry
+    if (updateCarry !== undefined && updateCarry.pending()) {
+      event.preventDefault()
+      this.carrying = true
+      void updateCarry
+        .carry()
+        .catch(() => false)
+        .then((ok) => {
+          this.carrying = false
+          // Nobody is there to answer for an idle restart: what cannot be carried calls the quit off (fix X1). A person who pressed "Restart to Update" is
+          // asked as for Cmd+Q: the re-entered quit goes on to the settling below (the step does not run twice for one restart).
+          if (!ok && unattended) {
+            this.abandon('drafts-uncarriable')
+            return
+          }
+          deps.quit()
+        })
       return
     }
     // TODO 606: unsaved viewer drafts are settled first. A dialog waits for the user, so this stays outside the shutdown's time limit.

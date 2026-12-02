@@ -15,6 +15,7 @@ import {
   MAX_WEB_FAVORITES,
   WEB_BLANK_URL,
   isWebPaneUri,
+  isWebPageUrl,
   persistableWebUrl,
   type ChromeImportProfile,
   type ChromeImportResult,
@@ -26,6 +27,7 @@ import {
   type WebTabsState
 } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
+import type { LocalHtmlRefusal } from '@shared/local-html.js'
 import { parseReason } from '@shared/reason.js'
 import type { Translate } from './i18n/index.js'
 import { useStore } from './store.js'
@@ -88,7 +90,7 @@ function show(url: string): void {
   closedWebPages.forget(url)
   const state = useStore.getState()
   if (state.selectedUri === url) {
-    if (isWebViewerUrl(url) && !state.viewerDeferred) void window.aios.web.load(url)
+    if (isWebPageUrl(url) && !state.viewerDeferred) void window.aios.web.load(url)
     // Still a request to show: a folded viewer opens (TODO 1297 review).
     state.noteViewerOpen()
     return
@@ -247,6 +249,23 @@ export function openAgentWebUrl(url: string): void {
   const existing = findOpenWebTab(useWeb.getState().tabs, url)
   if (existing === null) openWebUrl(url, true)
   else openSavedWebUrl(url, false)
+}
+
+/**
+ * TODO 1367: the HTML viewer's "Open in Web view". main re-validates `fileUri` (the file the host is displaying) and issues the page URL of
+ * an isolated local page; it opens in a new tab, or the tab already showing that file comes to the front (no reload - the heading's
+ * reload reads the file again). Returns why main refused, or null.
+ */
+export async function openLocalHtmlInWebView(fileUri: string, pluginId: string): Promise<LocalHtmlRefusal | null> {
+  const result = await window.aios.web.openLocal(fileUri, pluginId)
+  if (!result.ok) return result.reason
+  const url = result.url
+  const existing = findOpenWebTab(useWeb.getState().tabs, url)
+  if (existing === null) {
+    void window.aios.web.newTab(url)
+    show(url)
+  } else showWebTab(existing)
+  return null
 }
 
 /** A blank new tab (the + in the heading). Puts focus in the URL field. */

@@ -86,11 +86,20 @@ export function infoPlistOps({ version, bundleId = SHELL_BUNDLE_ID }) {
     // with this app's own text (Electron's default is "This app needs access to the microphone"). The speech-recognition key is needed when
     // the helper falls back to SFSpeechRecognizer (before macOS 26): TCC checks the "responsible process", which is this .app's Info.plist,
     // and without the key it denies the request without showing a prompt, so the helper aborts (spike 28).
+    // TODO 1370: the Web view lets a site the user allowed (a video call such as Meet) use the microphone and the camera, so the
+    // microphone sentence names both uses and the camera gets its own (without NSCameraUsageDescription, TCC refuses the camera
+    // without a prompt).
     {
       op: 'set',
       key: 'NSMicrophoneUsageDescription',
       type: 'string',
-      value: `"${DISPLAY_NAME} uses the microphone for voice input in the prompt. The audio is transcribed on this Mac and is not saved."`,
+      value: `"${DISPLAY_NAME} uses the microphone for voice input in the prompt (transcribed on this Mac and not saved) and for web pages you allow, such as video calls."`,
+    },
+    {
+      op: 'set',
+      key: 'NSCameraUsageDescription',
+      type: 'string',
+      value: `"${DISPLAY_NAME} uses the camera only for web pages you allow, such as video calls."`,
     },
     {
       op: 'set',

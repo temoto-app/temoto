@@ -9,6 +9,7 @@
  * It depends on neither the DOM nor electron (tests can build plain objects).
  */
 import { isWebViewerUrl } from './open-external.js'
+import { isLocalHtmlUrl, localHtmlFileName } from './local-html.js'
 import { redactText } from './redact.js'
 
 /**
@@ -17,9 +18,17 @@ import { redactText } from './redact.js'
  */
 export const WEB_BLANK_URL = 'about:blank'
 
-/** Whether ViewerPane draws this URI with the web heading (an http(s) page or a blank tab). */
+/**
+ * Whether ViewerPane draws this URI with the web heading (an http(s) page, an isolated local HTML page of TODO 1367, or a blank tab).
+ * A local page URL is only a shape here; main loads it only if it issued its token.
+ */
 export function isWebPaneUri(uri: unknown): uri is string {
-  return uri === WEB_BLANK_URL || isWebViewerUrl(uri)
+  return uri === WEB_BLANK_URL || isWebViewerUrl(uri) || isLocalHtmlUrl(uri)
+}
+
+/** Whether a Web view tab can load this URL (an http(s) page or a local HTML page, TODO 1367). Not a blank tab. */
+export function isWebPageUrl(url: unknown): url is string {
+  return isWebViewerUrl(url) || isLocalHtmlUrl(url)
 }
 
 /** Upper bound on tabs per window. Past it no new tab is made (closing the oldest is the user's job). */
@@ -277,6 +286,8 @@ export function patchTab(state: WebTabsState, id: string, patch: Partial<Omit<We
 export function webTabLabel(tab: Pick<WebTab, 'url' | 'title'>): string {
   if (tab.title !== '') return tab.title
   if (tab.url === WEB_BLANK_URL) return ''
+  // TODO 1367: a local HTML page shows its file name (never the token).
+  if (isLocalHtmlUrl(tab.url)) return localHtmlFileName(tab.url)
   try {
     return new URL(tab.url).host
   } catch {

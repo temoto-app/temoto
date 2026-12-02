@@ -15,6 +15,7 @@ import type { AppSettingsStore } from '../../common/settings.js'
 import { guarded } from '../ipc/handlers.js'
 import {
   bundlePathOf,
+  describeInstallForLog,
   executableOf,
   heldVersion,
   linkIsBundle,
@@ -24,7 +25,7 @@ import {
 import { detectInstallWithRegistration } from './register.js'
 import { ghReleaseSource, runCommand } from './release-source.js'
 import { fallbackReleaseSource, publicReleaseSource } from './public-release-source.js'
-import { KEEP_VERSIONS, pruneVersions, stageRelease, swapApp } from './stage.js'
+import { KEEP_VERSIONS, pruneVersions, stageRelease, swapApp, swapPreflight } from './stage.js'
 import { detectKeychainPrompt } from './signer-change.js'
 import { fetchPluginVersionTable, type PluginReleaseCatalog } from './plugin-versions.js'
 import { installPluginRelease, type PluginReloader } from './plugin-install.js'
@@ -34,6 +35,7 @@ import { reasonError } from '@shared/reason.js'
 import { UpdateService } from './service.js'
 import type { CarriedDraftsService } from './carried-drafts.js'
 import type { CarriedReservationsService } from './carried-reservations.js'
+import type { CarriedViewerDraftsStore } from './carried-viewer-drafts.js'
 import { hostPlatform } from '../../common/os/platform.js'
 import type { RelaunchSpec } from '../relaunch-intent.js'
 
@@ -48,12 +50,15 @@ export interface UpdateWiring {
   readonly defaultUserData: boolean
   readonly getTargets: () => readonly WebContents[]
   /**
-   * TODO 1337 item 5: leave "the next quit is a restart" (`RelaunchIntent.request`). `onCancel` runs if that quit is called off. Never `app.relaunch` here.
+   * TODO 1337 item 5: leave "the next quit is a restart" (`RelaunchIntent.request`). `onCancel` runs if that quit is called off (TODO 1374: with the
+   * reason the quit gate gave, for the log). Never `app.relaunch` here.
    */
-  readonly requestRelaunch: (spec: RelaunchSpec, onCancel: () => void) => void
+  readonly requestRelaunch: (spec: RelaunchSpec, onCancel: (reason: string) => void) => void
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
   /** TODO 1333: carrying unsaved drafts over an idle restart (its own handlers are registered here). */
   readonly carriedDrafts: CarriedDraftsService
+  /** TODO 1337 item 3: the viewer's carried drafts, handed back to the first window of the next launch and removed once it acknowledges them. */
+  readonly carriedViewerDrafts?: Pick<CarriedViewerDraftsStore, 'take' | 'ack'>
   /**
    * TODO 1337: carrying stopped send reservations over an idle restart (main only, no handlers). Required (wave 106 review Z2): `restartBlocker` does not
    * hold the restart for carriable stopped reservations, so they would be lost without it.
@@ -124,6 +129,9 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     keychainPromptExpected: (version) =>
       layout === null ? Promise.resolve(false) : detectKeychainPrompt(layout.link, bundlePathOf(layout, version), runCommand),
     deferSwap: () => layout !== null && linkIsBundle(layout),
+    // TODO 1374: the swap left to the shutdown is checked before quitting (a failure there would only log and bring the old version back).
+    swapPreflight: (version) => (layout === null ? 'update-unsupported' : (swapPreflight(layout, version)?.code ?? null)),
+    describeInstall: () => describeInstallForLog(layout, process.execPath),
     // Only in the real-copy form: the running bundle's path is then the install location, which now holds the new version. In the legacy symlink form the
     // running process is the old version's directory, so registering from here would pin the old one; the next launch does it (index.ts).
     ...(wiring.afterSwap === undefined ? {} : { afterSwap: () => (launchedAsBundle ? wiring.afterSwap?.() : undefined) }),
@@ -153,7 +161,7 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     relaunch: () => {
       if (layout === null) return
       // TODO 1337 item 5: an intent only. If this quit is called off, the service goes back to normal and nothing is left registered.
-      wiring.requestRelaunch({ execPath: executableOf(layout), args: [UPDATE_RELAUNCH_ARG] }, () => service.cancelRestart())
+      wiring.requestRelaunch({ execPath: executableOf(layout), args: [UPDATE_RELAUNCH_ARG] }, (reason) => service.cancelRestart(reason))
       app.quit()
     },
     onChanged: (status) => {
@@ -193,6 +201,18 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     })
   )
   ipcMain.handle(IpcChannel.updateTakeCarriedDrafts, guarded(IpcChannel.updateTakeCarriedDrafts, () => wiring.carriedDrafts.take()))
+  // TODO 1337 item 3: the viewer's carried drafts go to the first window that asks; its acknowledgement (the token is untrusted: compared in the store)
+  // removes the stored copy.
+  ipcMain.handle(
+    IpcChannel.updateTakeCarriedViewerDrafts,
+    guarded(IpcChannel.updateTakeCarriedViewerDrafts, (event: { sender: WebContents }) => wiring.carriedViewerDrafts?.take(event.sender.id) ?? null)
+  )
+  ipcMain.handle(
+    IpcChannel.updateAckCarriedViewerDrafts,
+    guarded(IpcChannel.updateAckCarriedViewerDrafts, (event: { sender: WebContents }, token: unknown) => {
+      wiring.carriedViewerDrafts?.ack(event.sender.id, token)
+    })
+  )
   // TODO 1144 stage 2: update one extension. The renderer's id is accepted only if it is a bundled one in main's list (the loaded manifests).
   const pluginInstall = wiring.pluginInstall
   ipcMain.handle(

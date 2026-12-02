@@ -65,5 +65,15 @@ describe('bridge: connect ignores a port from anything other than the parent (wi
       { type: 'accepts-edits', uri: 'file:///w/a.md', accepts: true },
       { type: 'accepts-edits', uri: 'file:///w/b.md', accepts: true }
     ])
+
+    // TODO 1367: the "open in the Web view" offer carries only the drawn URI and a flag (no other path), and is not re-sent unchanged
+    real.postMessage.mockClear()
+    bridge.reportOpensInWebView('file:///w/a.html', true)
+    bridge.reportOpensInWebView('file:///w/a.html', true)
+    bridge.reportOpensInWebView('file:///w/a.html', false)
+    expect(real.postMessage.mock.calls.map((call) => call[0])).toEqual([
+      { type: 'web-view-offer', uri: 'file:///w/a.html', available: true },
+      { type: 'web-view-offer', uri: 'file:///w/a.html', available: false }
+    ])
   })
 })

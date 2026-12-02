@@ -66,14 +66,16 @@ describe('table from tool name to kind (constraint 6: the table lives only in co
   it('a subagent is boilerplate (its speech does not stream in; measured in Phase 2)', () => {
     expect(toolProgressHint('Task', { subagent_type: 'explore' })).toEqual({
       kind: 'other',
-      label: 'サブエージェントが作業中'
+      label: '',
+      phrase: 'subagent'
     })
   })
 
   it('item 93: the new name of the child agent tool (Agent) also becomes the same boilerplate', () => {
     expect(toolProgressHint('Agent', { description: 'x', subagent_type: 'general-purpose' })).toEqual({
       kind: 'other',
-      label: 'サブエージェントが作業中'
+      label: '',
+      phrase: 'subagent'
     })
   })
 
@@ -163,12 +165,41 @@ describe('buildProgressTurns (5.1.3)', () => {
     expect(progressLineText(lines[1]!)).toBe('検索: cat')
   })
 
+  it('a subagent phrase follows the display language (the hint carries a key, not a sentence)', () => {
+    const events = [
+      ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
+      tool('Task', { kind: 'other', label: '', phrase: 'subagent' }, 't1')
+    ]
+    const en = (key: string, params?: Record<string, string | number>): string => translate('en', key, params)
+    expect(buildProgressTurnsRaw(events, en)[0]!.lines[0]!.label).toBe('Subagent is working')
+    expect(buildProgressTurns(events)[0]!.lines[0]!.label).toBe('サブエージェントが作業中')
+  })
+
+  it('a row saved before the phrase key (only the retired label) follows the display language too', () => {
+    const events = [
+      ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
+      tool('Task', { kind: 'other', label: 'サブエージェントが作業中' }, 't1')
+    ]
+    const en = (key: string, params?: Record<string, string | number>): string => translate('en', key, params)
+    expect(buildProgressTurnsRaw(events, en)[0]!.lines[0]!.label).toBe('Subagent is working')
+  })
+
+  it('a phrase this build does not know never reaches the translator', () => {
+    const unknown = 'compacting' as unknown as 'subagent'
+    const turns = buildProgressTurns([
+      ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
+      tool('X', { kind: 'other', label: '', phrase: unknown }, 't1'),
+      tool('Y', { kind: 'other', label: 'kept label', phrase: unknown }, 't2')
+    ])
+    expect(turns[0]!.lines.map((l) => l.label)).toEqual(['kept label', 'ほか 1 件の操作'])
+  })
+
   it('other without a display string is folded into the ja "N more operations" row', () => {
     const turns = buildProgressTurns([
       ev({ id: 'u1', kind: 'user_text', payload: { text: 'x' } }),
       tool('Bash', { kind: 'other', label: '' }, 't1'),
       tool('Bash', { kind: 'other', label: '' }, 't2'),
-      tool('Task', { kind: 'other', label: 'サブエージェントが作業中' }, 't3')
+      tool('Task', { kind: 'other', label: '', phrase: 'subagent' }, 't3')
     ])
     expect(turns[0]!.lines.map((l) => l.label)).toEqual([
       'サブエージェントが作業中',

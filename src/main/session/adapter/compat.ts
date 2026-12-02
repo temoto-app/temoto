@@ -29,7 +29,8 @@ import type {
   KnownThinkingLevel,
   ModelChoice,
   ThinkingLevel,
-  ToolProgressKind
+  ToolProgressKind,
+  ToolProgressPhrase
 } from '@shared/agent.js'
 import { AGENT_FEATURES, extraThinkingValue, isExtraThinkingLevel } from '@shared/agent.js'
 
@@ -43,6 +44,8 @@ export interface PermissionModeEntry {
 export interface ToolKindEntry {
   readonly kind: ToolProgressKind
   readonly label?: string
+  /** A language-neutral key of a fixed phrase (the renderer translates it; main does not know the display language). */
+  readonly phrase?: ToolProgressPhrase
   /**
    * Whether the tool writes to disk (second half of item 97). Only true ones are subject to the draft conflict notice
    * - read-only tools (such as `Read`) do not have `write` even with `kind: 'file'`.

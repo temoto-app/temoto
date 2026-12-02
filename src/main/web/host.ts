@@ -25,6 +25,12 @@
  *   - TODO 1221: fullscreen of the Web content (a fullscreen the page asked for / Ctrl+Cmd+F). Make the window fullscreen and spread the view over the whole window,
  *     and on exit restore the window and the view's rectangle. **The worst case is failing to exit and leaving the view over the whole window**, so
  *     it exits on any of: the shown view changes, the pane is hidden / closed, a cover appears, the view crashes, or the window's fullscreen is undone from outside.
+ *   - TODO 1370: which page is the window's current page (`currentPageId` / `isPageVisible`) for the microphone / camera decision
+ *     (`media-permissions.ts`), and a call (`onCurrentPageChanged`) whenever that changes.
+ *   - TODO 1367: a tab may instead show an **isolated local HTML page** (`aios-local://<token>/<name>`, `local-html.ts`). Only a URL main
+ *     issued passes (`isLocalPage`); its view is made in the local session (`createView({ url })`) and is never reused for a Web page or
+ *     another file (the kind is checked on every `load`). Its main frame stays on that one document (`localNavigationDecision`):
+ *     `http(s)` / `mailto:` go to the OS browser, and new windows are never made in it.
  *
  * It holds and keeps no body text (constraints 9 / 10). Logs go only as far as the host name (5.1.1).
  */
@@ -43,7 +49,9 @@ import {
   type WebViewInput,
   type WebViewShortcut
 } from '@shared/web-view.js'
+import { isLocalHtmlUrl, localHtmlTokenOf } from '@shared/local-html.js'
 import { log } from '../../common/logger.js'
+import { isActivationInput, localExternalOpenDecision, localGuardApplies, localNavigationDecision } from './local-html.js'
 import {
   PAGE_LOAD_WAIT_MS,
   PAGE_SETTLE_INTERVAL_MS,
@@ -58,6 +66,8 @@ import {
 
 /** The part of electron's `WebContents` that is used here. */
 export interface WebContentsLike {
+  /** TODO 1370: electron's `webContents.id` (which view a permission request came from). Absent in old test fakes. */
+  readonly id?: number
   loadURL(url: string): Promise<void>
   getURL(): string
   reload(): void
@@ -93,9 +103,19 @@ export interface WebViewLike {
   readonly ready?: Promise<void>
 }
 
+/** TODO 1367: what kind of view to make. Absent = a Web page (`persist:aios-web`); `local` = an isolated local HTML page. */
+export interface LocalViewSpec {
+  /** The page URL main issued (`aios-local://<token>/<name>`). */
+  readonly url: string
+}
+
 export interface WebViewHostDeps {
-  /** Create a view and layer it over the window (in the hidden state). */
-  createView(): WebViewLike
+  /** Create a view and layer it over the window (in the hidden state). `local` makes it in the local HTML session (TODO 1367). */
+  createView(local?: LocalViewSpec): WebViewLike
+  /**
+   * TODO 1367: whether `url` is a local HTML page main issued in this launch (`LocalHtmlGrants`). If absent, every local URL is refused.
+   */
+  isLocalPage?(url: string): boolean
   /** Remove it from the window. Closing the webContents is the job of this side (the host). */
   removeView(view: WebViewLike): void
   /** Open in the OS browser / mail client. `openExternalChecked` re-validates inside. */
@@ -139,6 +159,13 @@ export interface WebViewHostDeps {
   setWindowFullScreen?(on: boolean): void
   /** TODO 1221: show / hide the "Press Esc to exit fullscreen" bubble (layered over the page, as Chrome does). */
   fullscreenHint?(show: boolean): void
+  /**
+   * TODO 1370: the window's current page (`currentPageId`) changed - another tab, the pane hidden or closed, the viewer off / on
+   * the screen. The caller sends the new page's microphone / camera state to the renderer.
+   */
+  onCurrentPageChanged?(): void
+  /** Review of TODO 1367: the clock for a local page's user activation (`localExternalOpenDecision`). `Date.now` if absent. */
+  now?(): number
 }
 
 /** TODO 1221: the state of the Web content's fullscreen (which view is fullscreen, and through which entry). */
@@ -257,8 +284,40 @@ export class WebViewHost {
    * view is muted (`setViewerShown`). It belongs to the window, not to a view: views made meanwhile start muted, and it outlives `close`.
    */
   private silenced = false
+  /** TODO 1370: the last `currentPageId` reported through `onCurrentPageChanged`. */
+  private reportedPage: number | null = null
+  /** TODO 1367: the entry URL of each local HTML view (absent = a Web page view). */
+  private readonly localEntry = new WeakMap<WebViewLike, string>()
+  /** Review of TODO 1367: the time of a local view's last unused user input (the stand-in for a user gesture, `isActivationInput`). */
+  private readonly activatedAt = new WeakMap<WebViewLike, number>()
 
   constructor(private readonly deps: WebViewHostDeps) {}
+
+  /**
+   * TODO 1370: the `webContents.id` of the page the window shows now - the pane is on it and the window's viewer is on the screen.
+   * Covers (a menu, a dialog) do not change it. Null if none. Only this page may be asked about or keep its question answerable.
+   */
+  currentPageId(): number | null {
+    const view = this.view
+    if (this.closed || this.silenced || view === null || view.webContents.isDestroyed()) return null
+    return view.webContents.id ?? null
+  }
+
+  /**
+   * TODO 1370: `currentPageId` and visible right now (not covered, not a blank tab or a temporary view over the pane). A new
+   * microphone / camera request is let through or asked about only then.
+   */
+  isPageVisible(contentsId: number): boolean {
+    return this.wantVisible && this.currentPageId() === contentsId
+  }
+
+  /** TODO 1370: tells the caller when `currentPageId` changed (called at the end of every change of the shown view). */
+  private noteCurrentPage(): void {
+    const page = this.currentPageId()
+    if (page === this.reportedPage) return
+    this.reportedPage = page
+    this.deps.onCurrentPageChanged?.()
+  }
 
   /** Whether there is a view (for tests). */
   get hasView(): boolean {
@@ -327,7 +386,7 @@ export class WebViewHost {
    */
   load(url: unknown, tabId: string | null = null): boolean {
     if (this.closed) return false
-    if (!isWebViewerUrl(url)) {
+    if (!this.loadable(url)) {
       log.warn('web.load.rejected', { protocol: protocolOf(url) })
       return false
     }
@@ -337,6 +396,7 @@ export class WebViewHost {
     if (
       kept !== undefined &&
       !kept.webContents.isDestroyed() &&
+      this.kindMatches(kept, url) &&
       !this.failedLoad.has(kept) &&
       (this.pending.get(kept) ?? this.target.get(kept)) === url
     ) {
@@ -344,7 +404,7 @@ export class WebViewHost {
       log.info('web.load.kept', { host: webHostOf(url) })
       return true
     }
-    const view = this.ensureView(key)
+    const view = this.ensureView(key, url)
     this.pageInitiated.delete(view)
     this.failedLoad.delete(view)
     this.pending.delete(view)
@@ -388,9 +448,9 @@ export class WebViewHost {
    */
   async readTabText(tabId: string, url: string): Promise<TabTextOutcome> {
     if (this.closed || tabId === NO_TAB) return { ok: false, reason: 'closed' }
-    if (!isWebViewerUrl(url)) return { ok: false, reason: 'not-web' }
+    if (!this.loadable(url)) return { ok: false, reason: 'not-web' }
     let view = this.views.get(tabId)
-    if (view !== undefined && view.webContents.isDestroyed()) {
+    if (view !== undefined && (view.webContents.isDestroyed() || !this.kindMatches(view, url))) {
       this.discard(tabId, view)
       view = undefined
     }
@@ -499,7 +559,7 @@ export class WebViewHost {
     }
     let view: WebViewLike
     try {
-      view = this.deps.createView()
+      view = this.makeView(url)
     } catch {
       return null
     }
@@ -614,7 +674,10 @@ export class WebViewHost {
       if (hadFocus) this.deps.focusRenderer?.()
     }
     this.cancelHiddenTimer()
-    if (this.views.size === 0) return
+    if (this.views.size === 0) {
+      this.noteCurrentPage()
+      return
+    }
     const setTimer = this.deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms))
     this.hiddenTimer = setTimer(() => {
       this.hiddenTimer = null
@@ -622,6 +685,7 @@ export class WebViewHost {
       this.close()
     }, WEB_HIDDEN_VIEWS_TTL_MS)
     log.info('web.hidden', { count: this.views.size })
+    this.noteCurrentPage()
   }
 
   /** The renderer was reloaded / the hidden views expired (the window's own end is `dispose`). Close all views, including those kept alive. */
@@ -633,12 +697,14 @@ export class WebViewHost {
     for (const [key, view] of [...this.views]) this.discard(key, view)
     this.view = null
     if (count > 0) log.info('web.closed', { count })
+    this.noteCurrentPage()
   }
 
   /** The window was closed. Nothing is created afterwards. */
   dispose(): void {
     this.close()
     this.closed = true
+    this.noteCurrentPage()
   }
 
   /**
@@ -653,6 +719,7 @@ export class WebViewHost {
     for (const view of this.views.values()) {
       if (!view.webContents.isDestroyed()) view.webContents.setAudioMuted?.(this.silenced)
     }
+    this.noteCurrentPage()
   }
 
   /** TODO 1327: a view made while the viewer is off the screen (a tab loaded meanwhile, a read for the AI) starts as silent as the others. */
@@ -782,6 +849,49 @@ export class WebViewHost {
     this.hintTimer = null
   }
 
+  /** TODO 1367: a Web page URL, or a local HTML page URL main issued. */
+  private loadable(url: unknown): url is string {
+    if (isWebViewerUrl(url)) return true
+    return isLocalHtmlUrl(url) && this.deps.isLocalPage?.(url) === true
+  }
+
+  /** TODO 1367: whether `view` can show `url` (a Web view for a Web page; the view of the same token for a local page). */
+  private kindMatches(view: WebViewLike, url: string): boolean {
+    const entry = this.localEntry.get(view)
+    if (entry === undefined) return !isLocalHtmlUrl(url)
+    return localHtmlTokenOf(entry) === localHtmlTokenOf(url)
+  }
+
+  /** TODO 1367: create the view for `url` (in the local session for a local page) and remember its kind. */
+  private makeView(url: string): WebViewLike {
+    if (!isLocalHtmlUrl(url)) return this.deps.createView()
+    const view = this.deps.createView({ url })
+    this.localEntry.set(view, url)
+    return view
+  }
+
+  /** How a navigation of `view`'s main frame to `url` is handled (TODO 1367: a local page stays on its document). */
+  private decide(view: WebViewLike, url: unknown): WebNavigationDecision {
+    const entry = this.localEntry.get(view)
+    return entry === undefined ? navigationDecision(url) : localNavigationDecision(entry, url)
+  }
+
+  /**
+   * Review of TODO 1367: a local page asks to hand `url` to the OS (a link, `location.href`, a redirect, `window.open`). Opened only for the
+   * shown view right after the user's own input there, and that input is used up (`localExternalOpenDecision`); otherwise logged and dropped.
+   */
+  private openLocalExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open'): void {
+    const now = this.deps.now?.() ?? Date.now()
+    const shown = this.view === view && this.wantVisible && !this.background.has(view)
+    const decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
+    if (decision !== 'open') {
+      log.warn('web.local.external.blocked', { via, reason: decision, protocol: protocolOf(url) })
+      return
+    }
+    this.activatedAt.delete(view)
+    this.deps.openExternal(url)
+  }
+
   private alive(): WebContentsLike | null {
     const contents = this.view?.webContents ?? null
     return contents === null || contents.isDestroyed() ? null : contents
@@ -802,6 +912,7 @@ export class WebViewHost {
     view.setVisible(this.wantVisible)
     // Align the renderer's "loading" with the swapped-in view (so the previous view's value does not remain).
     this.deps.send({ kind: 'loading', loading: view.webContents.isLoading?.() === true })
+    this.noteCurrentPage()
   }
 
   /** Remove the view and close it. */
@@ -815,11 +926,12 @@ export class WebViewHost {
       // If the window was destroyed first, there is nothing to remove.
     }
     if (!view.webContents.isDestroyed()) view.webContents.close()
+    this.noteCurrentPage()
   }
 
-  private ensureView(key: string): WebViewLike {
+  private ensureView(key: string, url: string): WebViewLike {
     const kept = this.views.get(key)
-    if (kept !== undefined && !kept.webContents.isDestroyed()) {
+    if (kept !== undefined && !kept.webContents.isDestroyed() && this.kindMatches(kept, url)) {
       this.showView(key, kept)
       return kept
     }
@@ -831,7 +943,7 @@ export class WebViewHost {
       log.info('web.view.evicted', {})
     }
     this.exitFullscreen('switch') // TODO 1221: the shown view changes
-    const view = this.deps.createView()
+    const view = this.makeView(url)
     this.views.set(key, view)
     this.muteIfSilenced(view)
     this.wire(view, key)
@@ -840,6 +952,7 @@ export class WebViewHost {
     previous?.setVisible(false)
     if (this.lastBounds !== null) this.setBounds(this.lastBounds)
     view.setVisible(this.wantVisible)
+    this.noteCurrentPage()
     return view
   }
 
@@ -853,9 +966,13 @@ export class WebViewHost {
     const live = (): boolean => this.views.get(key) === view
 
     // A navigation started from inside the page. Only http(s) passes (the same single decision as 5.1.1).
+    const local = this.localEntry.has(view)
     const guard = (kind: 'navigate' | 'redirect') => (event: NavigateEventLike, legacyUrl?: string) => {
       const url = event.url ?? legacyUrl
-      const decision = navigationDecision(url)
+      // Review of TODO 1367: a local page holds only its main frame to its document. A child frame (an embedded http(s) iframe and
+      // its redirects) passes; its requests are checked by the session's `localRequestDecision`. The Web view is unchanged.
+      if (local && !localGuardApplies(event.isMainFrame)) return
+      const decision = this.decide(view, url)
       if (decision === 'allow') {
         if (kind === 'navigate') {
           this.pageInitiated.add(view)
@@ -867,14 +984,31 @@ export class WebViewHost {
       }
       event.preventDefault()
       log.warn('web.navigate.blocked', { kind, protocol: protocolOf(url) })
-      if (decision === 'external' && typeof url === 'string') this.deps.openExternal(url)
+      if (decision !== 'external' || typeof url !== 'string') return
+      if (local) this.openLocalExternal(view, url, kind)
+      else this.deps.openExternal(url)
     }
     contents.on('will-navigate', guard('navigate') as never)
     contents.on('will-redirect', guard('redirect') as never)
+    // Review of TODO 1367: electron's navigation events carry no user-gesture flag, so a local view records its own presses and keys
+    // (`input-event`) as the gesture that lets one link go to the OS browser.
+    if (local) {
+      contents.on('input-event', ((_event: unknown, input: unknown) => {
+        if (isActivationInput(input)) this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
+      }) as never)
+    }
 
     // No new windows are created. A plain target=_blank goes to the same view, and Cmd / shift / window.open windows go to the OS browser.
+    // TODO 1367: a local page never opens a window or replaces itself: http(s) goes to the OS browser, everything else is stopped.
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      const decision = windowOpenDecision(navigationDecision(url), disposition)
+      const navigation = this.decide(view, url)
+      if (local) {
+        // Review of TODO 1367: the same rule as a link (the shown view, right after the user's input); everything else is stopped.
+        if (navigation === 'external') this.openLocalExternal(view, url, 'window-open')
+        else log.warn('web.windowOpen.blocked', { protocol: protocolOf(url) })
+        return { action: 'deny' }
+      }
+      const decision = windowOpenDecision(navigation, disposition)
       if (decision === 'same-view') {
         this.pageInitiated.add(view)
         this.pending.delete(view)

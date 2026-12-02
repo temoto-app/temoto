@@ -23,7 +23,9 @@ import { errorFields, log } from '../../common/logger.js'
 import {
   checkTriggerEvent,
   composeTriggerPrompt,
+  resolveLocalizedText,
   startOfLocalDay,
+  type LocalizedText,
   type PluginTriggerEvent,
   type TriggerAutoDisabled,
   type TriggerDeclaration,
@@ -33,6 +35,7 @@ import {
   type TriggerRule,
   type TriggerToolChoice
 } from '@shared/trigger.js'
+import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
 import { reasonError, parseReason } from '@shared/reason.js'
 import { hashTriggerKey, type PendingTriggerRow, type TriggerPayload, type TriggerStore } from './store.js'
 
@@ -143,6 +146,11 @@ export interface TriggerServiceOptions {
    */
   readonly realpath?: (path: string) => string | null
   readonly onChanged?: () => void
+  /**
+   * TODO 1371: the display language (a setting's value, not a window: triggers run with no window). Decides which language the default instructions,
+   * the implicit procedure and the presets come in. Omitted is `en` (tests).
+   */
+  readonly locale?: () => Locale
   /**
    * TODO 1227 fix X: whether the computation of extension identities (`PluginHost.identitiesReady`) has finished. While false, events are not accepted (`unavailable`),
    * and the owner match of rules is not done (so a null before computation is not misread as "swapped"). Omitted is true (tests).
@@ -422,6 +430,14 @@ export class TriggerService {
     this.launching = launching
   }
 
+  private locale(): Locale {
+    return this.options.locale?.() ?? DEFAULT_LOCALE
+  }
+
+  private localized(text: LocalizedText | undefined): string | null {
+    return text === undefined ? null : resolveLocalizedText(text, this.locale())
+  }
+
   private async launch(item: QueueItem): Promise<void> {
     const found = this.declaration(item.pluginId, item.triggerId)
     const rule = this.store.rule(item.pluginId, item.triggerId)
@@ -435,7 +451,9 @@ export class TriggerService {
     const prompt = composeTriggerPrompt({
       pluginName: found.entry.pluginName,
       triggerName: found.trigger.name,
-      instructions: rule.instructions ?? found.trigger.defaultPrompt ?? '',
+      instructions: rule.instructions ?? this.localized(found.trigger.defaultPrompt) ?? '',
+      procedure: this.localized(found.trigger.procedure) ?? undefined,
+      locale: this.locale(),
       event: item.event
     })
     item.attempts += 1
@@ -496,11 +514,12 @@ export class TriggerService {
     return fromRule
   }
 
-  /** The list (the "Triggers" section of the scheduled-runs view). All declarations of installed extensions. */
+  /** The list (the "Triggers" section of the scheduled-runs view). Declarations of enabled extensions only (a disabled extension's triggers are hidden; the stored rules are kept). */
   overview(): TriggerOverview {
     const now = this.now()
     const rows: TriggerRow[] = []
     for (const entry of this.source.entries()) {
+      if (!entry.enabled) continue
       for (const trigger of entry.triggers) {
         const stats = this.store.stats(entry.pluginId, trigger.id, now)
         rows.push({
@@ -509,7 +528,12 @@ export class TriggerService {
           pluginName: entry.pluginName,
           name: trigger.name,
           description: trigger.description ?? null,
-          defaultPrompt: trigger.defaultPrompt ?? null,
+          defaultPrompt: this.localized(trigger.defaultPrompt),
+          presets: (trigger.presets ?? []).map((preset) => ({
+            id: preset.id,
+            name: resolveLocalizedText(preset.name, this.locale()),
+            text: resolveLocalizedText(preset.prompt, this.locale())
+          })),
           pluginEnabled: entry.enabled,
           bundled: entry.bundled === true,
           toolChoices: triggerToolChoices(entry),

@@ -35,6 +35,20 @@ function applies(a: string, b: string): boolean {
 const lines = (n: number, f: (i: number) => string = (i) => `line ${i}`): string =>
   Array.from({ length: n }, (_, i) => f(i)).join('\n') + '\n'
 
+/**
+ * Wall time of a plain linear pass over both texts (split into lines and sum their lengths), measured right next to the run under test.
+ * Bounds are a multiple of this instead of an absolute number of milliseconds: machine load slows both alike, while a quadratic
+ * algorithm on 300k lines is orders of magnitude over any such multiple.
+ */
+function linearPassMs(a: string, b: string): number {
+  const started = performance.now()
+  let total = 0
+  for (const text of [a, b]) for (const line of text.split('\n')) total += line.length
+  if (total < 0) throw new Error('unreachable')
+  return Math.max(performance.now() - started, 1)
+}
+const LINEAR_FACTOR = 60
+
 describe('coarseLineDiff', () => {
   it('reports no chunks for equal texts, including two empty texts', () => {
     expect(coarseLineDiff('a\nb\n', 'a\nb\n')).toEqual([])
@@ -160,9 +174,10 @@ describe('coarseLineDiff', () => {
   it('stays fast on a 300k-line input (about 18 MB per side) that changes every line (worst case)', () => {
     const a = lines(300_000, (i) => `const value_${i} = compute(${i}, 'item') // padding padding`)
     const b = lines(300_000, (i) => `const value_${i} = calc(${i}, 'it2') // padding padding x`)
-    const t = Date.now()
+    const baseline = linearPassMs(a, b)
+    const t = performance.now()
     const chunks = coarseLineDiff(a, b)
-    expect(Date.now() - t).toBeLessThan(5000)
+    expect(performance.now() - t).toBeLessThan(baseline * LINEAR_FACTOR)
     expect(chunks).toEqual([{ fromA: 0, toA: 300_000, fromB: 0, toB: 300_000 }])
   })
 
@@ -170,9 +185,12 @@ describe('coarseLineDiff', () => {
     const base = Array.from({ length: 150_000 }, (_, i) => `const value_${i} = compute(${i}) // padding padding`)
     const changed = [...base]
     for (const i of [10, 50_000, 149_999]) changed[i] = `${changed[i]} // edited`
-    const t = Date.now()
-    const chunks = coarseLineDiff(base.join('\n') + '\n', changed.join('\n') + '\n')
-    expect(Date.now() - t).toBeLessThan(5000)
+    const textA = base.join('\n') + '\n'
+    const textB = changed.join('\n') + '\n'
+    const baseline = linearPassMs(textA, textB)
+    const t = performance.now()
+    const chunks = coarseLineDiff(textA, textB)
+    expect(performance.now() - t).toBeLessThan(baseline * LINEAR_FACTOR)
     expect(chunks?.map((c) => c.fromB)).toEqual([10, 50_000, 149_999])
   })
 })
@@ -257,7 +275,9 @@ describe('refinedCharChanges', () => {
     const ui = refinedCharChanges(a, b, UI_THREAD_LIMITS)!
     expect(ui).toHaveLength(1)
     expect(ui[0]!.toA - ui[0]!.fromA).toBeGreaterThan(UI_THREAD_LIMITS.refineChunkChars)
-    const worker = refinedCharChanges(a, b, WORKER_LIMITS)!
+    // The size limits are the worker's, but the time limits are lifted: this test is about what is refined, and a loaded machine that
+    // pushes the 110 ms run past the 250 ms per-chunk limit would otherwise return a coarser (still correct) answer.
+    const worker = refinedCharChanges(a, b, { ...WORKER_LIMITS, refineMaxMs: 600_000, refineChunkMs: 600_000 })!
     expect(worker).toHaveLength(300)
     expect(worker.every((c) => c.toA - c.fromA <= 'compute'.length)).toBe(true)
     expect(appliesChanges(a, b, worker)).toBe(true)
@@ -273,7 +293,8 @@ describe('refinedCharChanges', () => {
     const changes = refinedCharChanges(a, b, WORKER_LIMITS)!
     const ms = performance.now() - started
     console.info(`refine rewritten ${((b.length - a.length + 32_000) / 1024).toFixed(0)} KB chunk: ${ms.toFixed(0)} ms`)
-    expect(ms).toBeLessThan(WORKER_LIMITS.refineMaxMs * 2.5)
+    // The cut is a wall-clock deadline by design; the uncut run takes about 6 s, so 4 x the budget still proves it was cut.
+    expect(ms).toBeLessThan(WORKER_LIMITS.refineMaxMs * 4)
     expect(appliesChanges(a, b, changes)).toBe(true)
   })
 

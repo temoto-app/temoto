@@ -319,6 +319,10 @@ export const REASON_CODES = [
   'update-untrusted-signer',
   // Could not place it in the version directory / could not switch the ~/Applications/aios.app symlink
   'update-install-failed',
+  // TODO 1374: the swap was refused by a rename: Temoto.app or its folder (or the version folder) cannot be written, or macOS refused to move the app (EACCES / EPERM)
+  'update-swap-denied',
+  // TODO 1374: the version folder and Temoto.app are on different volumes, so they cannot be swapped by renaming (EXDEV)
+  'update-swap-cross-volume',
   // An update operation was called in a form where auto-update does not work (a development shell, npm run dev, a copy)
   'update-unsupported',
   // TODO 1333: why an installed version is not taking over yet (`UpdateStatus.waiting`, ARCHITECTURE 8.5). Not errors: they are shown as a hint in settings.
@@ -334,10 +338,19 @@ export const REASON_CODES = [
   'update-wait-draft',
   // The swap to the installed version failed during this launch, so no automatic restart is tried again until the next launch (the failure itself is shown separately)
   'update-wait-apply-failed',
-  // A viewer has unsaved edits (they are not carried over a restart, so the restart waits until they are saved or discarded)
+  // TODO 1337 item 3: a viewer's unsaved edits cannot be carried over the restart (over the limits, one file edited differently in two windows, a window that
+  // did not answer); the restart waits until they are saved or discarded (edits that can be carried no longer hold it)
   'update-wait-viewer-draft',
   // The Mac was used within the last 10 minutes
   'update-wait-input',
+  // TODO 1374: "Restart to Update" was pressed but called off before quitting (a confirmation was cancelled, or another one is still open)
+  'update-restart-cancelled',
+  // TODO 1374: the quit of "Restart to Update" was called off (a window was reloading or asking whether to save, or a confirmation was declined)
+  'update-restart-cancelled-quit',
+  // TODO 1374: the app came back after "Restart to Update" (or an idle restart) still on the old version, and the install location still holds it: the swap at quit did not happen
+  'update-restart-not-swapped',
+  // TODO 1374: the app came back on the old version although the install location holds the new one: another (older) copy was started
+  'update-restart-other-copy',
   // Wave 73 bundle C: per-extension update (TODO 1144 stage 2, `PluginUpdateInfo.failure`, ARCHITECTURE 8.5.1)
   // The latest version table has no asset for a newer version of that extension (no version table, a row without an asset, the installed version is newer, not bundled)
   'plugin-update-unavailable',

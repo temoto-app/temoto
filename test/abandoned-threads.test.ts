@@ -255,23 +255,29 @@ describe('SessionManager.purgeAbandonedThreads (TODO 526)', () => {
     expect(manager.purgeAbandonedThreads(later())).toBe(1)
   })
 
-  it('TODO 103 (code-review) / TODO 1333: a viewer draft for a file elsewhere (the URIs in the table) still stops the idle restart, and is not a draft to carry', () => {
+  it('TODO 1337 item 3: a viewer draft (the file on screen or one elsewhere in the table) no longer stops the idle restart; it is a draft to carry, checked per window', () => {
     expect(manager.restartBlocker()).toBeNull()
+    expect(manager.hasDrafts()).toBe(false)
     // The file on screen has no draft (reportDraft is null), but the table has two from other files.
     manager.reportDraft(3, null)
     manager.reportStoredViewerDrafts(3, ['file:///Work/B.md', 'file:///Work/C.md'])
-    expect(manager.restartBlocker()).toBe('viewer-draft')
-    expect(manager.hasDrafts()).toBe(false)
-    manager.reportStoredViewerDrafts(3, [])
     expect(manager.restartBlocker()).toBeNull()
+    expect(manager.hasDrafts()).toBe(true)
+    expect([...manager.draftsOfView(3).viewerUris].sort()).toEqual(['file:///work/b.md', 'file:///work/c.md'])
+    manager.reportStoredViewerDrafts(3, [])
+    expect(manager.hasDrafts()).toBe(false)
     // Forget it when the window closes or is reloaded.
     manager.reportStoredViewerDrafts(4, ['file:///Work/D.md'])
-    expect(manager.restartBlocker()).toBe('viewer-draft')
+    expect(manager.hasDrafts()).toBe(true)
     manager.closeView(4)
+    expect(manager.hasDrafts()).toBe(false)
+    expect(manager.draftsOfView(4).viewerUris.size).toBe(0)
+    // The file being edited counts too (folded with the table's URIs).
+    manager.reportDraft(3, 'file:///Work/A.md')
+    manager.reportStoredViewerDrafts(3, ['file:///work/a.md'])
+    expect(manager.hasDrafts()).toBe(true)
+    expect([...manager.draftsOfView(3).viewerUris]).toEqual(['file:///work/a.md'])
     expect(manager.restartBlocker()).toBeNull()
-    // The file being edited counts too
-    manager.reportDraft(3, '/Work/A.md')
-    expect(manager.restartBlocker()).toBe('viewer-draft')
     manager.reportDraft(3, null)
   })
 

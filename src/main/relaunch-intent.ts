@@ -23,8 +23,8 @@ export type RelaunchSource = 'update' | 'permission' | 'backup-restore'
 
 /** What a requester hears when its restart does not happen. */
 export interface RelaunchHooks {
-  /** The quit was called off: the app keeps running (the update service ticks again, a restore is unscheduled). */
-  readonly onCancel?: () => void
+  /** The quit was called off: the app keeps running (the update service ticks again, a restore is unscheduled). `reason` is the one given to `cancel`. */
+  readonly onCancel?: (reason: string) => void
   /**
    * Wave 110 fix X2: the app quits without coming back — the shutdown ran out of time (`shutdown-timeout`), the OS is logging out (`system-shutdown`), or
    * electron refused the registration (`register-failed`). Called right before `app.exit` on a timeout, so it must stay light and must not throw for long.
@@ -80,7 +80,7 @@ export class RelaunchIntent {
     if (pending === null) return false
     this.pending = null
     log.info('app.relaunch.cancelled', { source: pending.source, reason })
-    tell(pending, (hooks) => hooks.onCancel?.())
+    tell(pending, (hooks) => hooks.onCancel?.(reason))
     return true
   }
 
@@ -110,7 +110,8 @@ export class RelaunchIntent {
       tell(pending, (hooks) => hooks.onNotRegistered?.('register-failed'))
       return 'failed'
     }
-    log.info('app.relaunch.registered', { source: pending.source })
+    // TODO 1374: the executable that will be started (a path), so a restart that came back on the old version can be traced.
+    log.info('app.relaunch.registered', { source: pending.source, execPath: pending.spec.execPath ?? null })
     return 'registered'
   }
 

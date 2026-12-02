@@ -12,6 +12,9 @@
  * - **It also loads on memory restore** (TODO 812; the default of TODO 411, "do not load on restore", was removed). `viewerDeferred` (shows only the heading and "Load") is used only when `select` is passed `deferLoad`.
  * - **For stacking order, hide** (`web-cover.ts`): while overlay UI overlaps the page the view is hidden and a snapshot taken before hiding is placed.
  * - When the page has focus keys do not reach the renderer, so for Cmd+F and so on main sends them back with `before-input-event`.
+ * - TODO 1367: an isolated local HTML page (`aios-local://<token>/<name>`, opened from the HTML viewer's heading). The address shows the
+ *   file's path (main's `web.localFile`, never the token) with a "local file, isolated" mark; the star, the page info and "Open in
+ *   Browser" are not shown (it is not a site). Reload reads the file again.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WebViewEvent } from '@shared/web-view.js'
@@ -37,6 +40,10 @@ import { activeTabTitle, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, us
 import { StarIcon } from '../icons/StarIcon.js'
 import { useViewerLayout } from '../windowLayout.js'
 import { UNTRUSTABLE_CERTIFICATE, isCertificateError, type WebCertificateStatus } from '@shared/web-certs.js'
+import { EMPTY_WEB_MEDIA_STATE, type WebMediaState } from '@shared/web-media.js'
+import { WebMediaBand, WebSiteInfoButton } from './WebSiteMedia.js'
+import { isLocalHtmlUrl, localHtmlFileName } from '@shared/local-html.js'
+import { displayPath } from '@shared/uri.js'
 
 const PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
 
@@ -78,6 +85,11 @@ export function WebViewerPane({
   const transient = useStore((state) => state.transient)
   /** A blank tab (TODO 522). No page is loaded, the view is hidden, and only the URL field is shown. */
   const blank = uri === WEB_BLANK_URL
+  /** TODO 1367: an isolated local HTML page (not a site: no star, page info or "Open in Browser"). */
+  const local = isLocalHtmlUrl(uri)
+  /** TODO 1367: the `file:` URI behind the local page (main's answer; null until it arrives or if main does not know the token). */
+  const [localFile, setLocalFile] = useState<string | null>(null)
+  const homeUri = useStore((state) => state.appInfo?.homeUri ?? '')
   const favorite = useWeb((state) => isFavoriteUrl(state.favorites, uri))
   const activeTabId = useWeb((state) => state.tabs.activeId)
   const focusAddress = useWeb((state) => state.focusAddress)
@@ -97,6 +109,8 @@ export function WebViewerPane({
   const [certificate, setCertificate] = useState<WebCertificateStatus>(UNTRUSTABLE_CERTIFICATE)
   const [snapshot, setSnapshot] = useState<string | null>(null)
   const [find, setFind] = useState<FindState>(CLOSED_FIND)
+  /** TODO 1370: the microphone / camera state of the page the window shows (main's `media` notice). */
+  const [media, setMedia] = useState<WebMediaState>(EMPTY_WEB_MEDIA_STATE)
 
   // Sync of the rectangle and show / hide. The latest state is fetched with refs (the watcher's listener is not recreated).
   const lastRect = useRef<Rect | null>(null)
@@ -181,6 +195,22 @@ export function WebViewerPane({
   useEffect(() => {
     sync()
   }, [viewerMaximized, sync])
+
+  // TODO 1367: ask main which file a local page shows (for the address). Only main knows token -> file.
+  useEffect(() => {
+    setLocalFile(null)
+    if (!local) return
+    let live = true
+    void window.aios.web.localFile(uri).then(
+      (file) => {
+        if (live) setLocalFile(file)
+      },
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [uri, local])
 
   // When the URL changes, discard the half-typed URL field (TODO 522). But keep it while typing (the field has focus) -
   // so a redirect during loading or navigation inside the page does not wipe what was typed (TODO 554, same as a browser).
@@ -315,6 +345,10 @@ export function WebViewerPane({
             fullscreen.current = event.mode !== null
             sync()
             return
+          case 'media':
+            // TODO 1370: the band (question / System Settings notice) and the mark of the page shown now.
+            setMedia(event.state)
+            return
         }
       }),
     [openFind, sync]
@@ -379,7 +413,8 @@ export function WebViewerPane({
     })
   }, [failure])
 
-  const host = blank ? '' : (webHostOf(uri) ?? uri)
+  const host = blank || local ? '' : (webHostOf(uri) ?? uri)
+  const shownAddress = blank ? '' : local ? (localFile === null ? localHtmlFileName(uri) : displayPath(localFile, homeUri)) : uri
   const findLabel = `${t('web.find.placeholder')} (${webViewKeyLabel('webFind', PLATFORM)})`
   const starLabel = t(favorite ? 'web.favorites.remove' : 'web.favorites.add')
 
@@ -387,8 +422,16 @@ export function WebViewerPane({
     <div className="viewer-pane web-viewer-pane">
       <div className="viewer-header" style={accent}>
         {nav}
-        <span className="viewer-path web-viewer-address" title={blank ? undefined : uri}>
+        {/* TODO 1370: the page info (microphone / camera of this site), left of the address as in Chrome. */}
+        {blank || deferred || local ? null : <WebSiteInfoButton granted={media.granted} onReload={reload} />}
+        <span className="viewer-path web-viewer-address" title={blank ? undefined : local ? shownAddress : uri}>
           {host === '' ? null : <span className="web-viewer-host">{host}</span>}
+          {local ? (
+            // TODO 1367: the mark of an isolated local page (in place of the host name).
+            <Tooltip content={t('web.local.hint')}>
+              <span className="web-viewer-host web-viewer-local-badge">{t('web.local.badge')}</span>
+            </Tooltip>
+          ) : null}
           {/* TODO 522 / 554 / 691: the URL field. Type and press Enter to open in the current tab (main re-validates); Esc restores.
               In 691 words that are not URLs now go to a Google search, so the Latin-input marker of 556 was removed
               (it got in the way of searching in Japanese). */}
@@ -396,7 +439,7 @@ export function WebViewerPane({
             ref={addressInput}
             type="text"
             className={`web-viewer-url web-address-input${addressInvalid ? ' invalid' : ''}`}
-            value={address ?? (blank ? '' : uri)}
+            value={address ?? shownAddress}
             placeholder={t('web.address.placeholder')}
             aria-label={t('web.address.label')}
             aria-invalid={addressInvalid}
@@ -421,7 +464,7 @@ export function WebViewerPane({
           />
         </span>
         <span className="viewer-spacer" />
-        {blank ? null : (
+        {blank || local ? null : (
           // TODO 522: the Favorite star (to the right of the URL field, as in Chrome).
           <Tooltip content={starLabel}>
             <button
@@ -458,7 +501,7 @@ export function WebViewerPane({
             </button>
           </Tooltip>
         )}
-        {blank ? null : (
+        {blank || local ? null : (
           <Tooltip content={t('web.openInBrowser')}>
             <button
               type="button"
@@ -471,6 +514,8 @@ export function WebViewerPane({
           </Tooltip>
         )}
       </div>
+      {/* TODO 1370: the band under the address bar. A blank tab or a page not loaded yet has no question to show. */}
+      {blank || deferred ? null : <WebMediaBand state={media} />}
       {find.open ? (
         <div className="web-find-bar" role="search">
           <input
@@ -539,7 +584,7 @@ export function WebViewerPane({
               {t('web.cert.trust')}
             </button>
           ) : null}
-          {failure.kind === 'failed' ? (
+          {failure.kind === 'failed' && !local ? (
             <button
               type="button"
               className="web-failed-external"

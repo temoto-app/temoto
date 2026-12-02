@@ -16,7 +16,7 @@
  * - **Truncated to the latest N rows. What disappears is the older side**, so the last row (= where the spinner is)
  *   is never removed by the truncation.
  */
-import type { AiosEvent, HookRunPayload, ToolProgressKind } from '@shared/agent.js'
+import type { AiosEvent, HookRunPayload, ToolProgressHint, ToolProgressKind, ToolProgressPhrase } from '@shared/agent.js'
 import type { ApiRetry } from '@shared/thread.js'
 import type { Translate } from '../i18n/index.js'
 
@@ -52,6 +52,31 @@ export interface ProgressTurn {
   readonly omitted: number
   /** The N of "Referenced materials (N)". The number of search / fetch / file rows (after folding). */
   readonly referenced: number
+}
+
+/** i18n keys of the fixed phrases (`ToolProgressHint.phrase`). */
+const PHRASE_KEY: Readonly<Record<ToolProgressPhrase, 'progress.phrase.subagent'>> = {
+  subagent: 'progress.phrase.subagent'
+}
+
+/**
+ * The sentence the compat table carried as `label` before TODO 1351 stage 6. Rows saved by those builds have only this label and
+ * no `phrase`, so it is mapped to the `subagent` phrase here and follows the display language like new rows. Never remove it.
+ */
+const RETIRED_SUBAGENT_LABEL = '\u30b5\u30d6\u30a8\u30fc\u30b8\u30a7\u30f3\u30c8\u304c\u4f5c\u696d\u4e2d'
+
+/**
+ * The text of one progress row, or null when the row has nothing to show and belongs in "N other operations".
+ * `phrase` comes from stored rows as is, so a value this build does not know (written by a newer build, read after going back
+ * to an older one) must not reach the translator: it falls back to `label`, and to null when that is empty too.
+ */
+function progressLabel(t: Translate, hint: ToolProgressHint): string | null {
+  const key: (typeof PHRASE_KEY)[ToolProgressPhrase] | undefined =
+    hint.phrase === undefined ? undefined : (PHRASE_KEY as Readonly<Record<string, 'progress.phrase.subagent'>>)[hint.phrase]
+  if (key !== undefined) return t(key)
+  if (hint.kind === 'other' && hint.label === RETIRED_SUBAGENT_LABEL) return t(PHRASE_KEY.subagent)
+  if (hint.kind === 'other' && hint.label === '') return null
+  return hint.label
 }
 
 /** The kinds that `foldTimeline` makes into their own rows (folded ones cannot be used as a position). */
@@ -127,12 +152,13 @@ export function buildProgressTurns(
     const hint = event.payload.progress
     // Rows saved before this feature have no `progress`. Do not guess from the name;
     // fold into "N other operations" (the flip side of not deciding the kind in the renderer).
-    if (hint === undefined || (hint.kind === 'other' && hint.label === '')) {
+    const label = hint === undefined ? null : progressLabel(t, hint)
+    if (hint === undefined || label === null) {
       current.others += 1
       current.othersId ??= event.id
       continue
     }
-    addBucket(current, event.id, hint.kind, hint.label, hint.href ?? null)
+    addBucket(current, event.id, hint.kind, label, hint.href ?? null)
   }
 
   return turns.map((turn) => {

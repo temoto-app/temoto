@@ -107,6 +107,11 @@ describe('Info.plist additions (copied from the shell infoPlistOps)', () => {
     expect(info['NSSpeechRecognitionUsageDescription']).toMatch(/^Temoto transcribes/)
   })
 
+  it('holds the camera usage sentence for the Web view sites the user allows (TODO 1370)', () => {
+    expect(info['NSCameraUsageDescription']).toMatch(/^Temoto uses the camera only for web pages you allow/)
+    expect(info['NSMicrophoneUsageDescription']).toMatch(/web pages you allow/)
+  })
+
   it('a key to remove is null (electron-builder removes null keys)', () => {
     expect(info['NSHumanReadableCopyright']).toBeNull()
     expect(info['ElectronAsarIntegrity']).toBeNull()

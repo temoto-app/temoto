@@ -74,6 +74,18 @@ export class DraftConflictTracker {
   }
 
   /**
+   * TODO 1337 item 3: the files window `viewId` holds an unsaved draft for (the file being viewed and its draft table), folded with `foldPath`. A window's
+   * reply to "collect your drafts" must contain every one of them, so a draft it left out is never dropped silently.
+   */
+  foldedUrisOf(viewId: number): ReadonlySet<string> {
+    const out = new Set<string>()
+    const current = this.drafts.get(viewId)
+    if (current !== undefined) out.add(current.folded)
+    for (const uri of this.stored.get(viewId) ?? []) out.add(foldPath(uri))
+    return out
+  }
+
+  /**
    * Whether window `viewId` has an unsaved draft (TODO 606: decides, before closing the window or quitting, whether to ask that window's renderer).
    */
   hasIn(viewId: number): boolean {

@@ -3530,6 +3530,16 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
  */
 .viewer-header > .segmented { flex-shrink: 0; }
 .viewer-save-status { flex-shrink: 0; white-space: nowrap; color: var(--fg-dim); font-size: 12px; }
+/* TODO 1367: "Open in Web view" next to Preview / Source (aios.html). An icon and a short label, like the save button. */
+.viewer-open-web {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  max-height: calc(var(--pane-header-height) - 12px);
+}
 
 /*
  * Item 188: the maximum width of the timeline column (messages, tool rows, progress, boundaries, "read more", thinking,
@@ -4704,6 +4714,16 @@ label.schedule-field { align-items: stretch; }
    Only these go in the body: the "Load" for when it is not loaded yet, and the copy (`img`) shown while it is hidden by the overlay. */
 .web-viewer-address { display: flex; align-items: baseline; gap: 8px; }
 .web-viewer-host { flex: 0 0 auto; font-weight: 600; color: var(--fg-strong); }
+/* TODO 1367: the mark of an isolated local HTML page, in place of the host name. */
+.web-viewer-local-badge {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
 .web-viewer-url {
   flex: 1 1 auto;
   min-width: 0;
@@ -4748,6 +4768,35 @@ label.schedule-field { align-items: stretch; }
 /* TODO 547: the certificate-exception buttons line up, so the sentence shrinks and wraps if narrow. */
 .web-viewer-failed { flex-wrap: wrap; }
 .web-viewer-failed span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* TODO 1370: the microphone / camera band under the address bar and the page info left of the address. The band is not a cover
+   (`web-cover.ts`), the popover is (`role=dialog`: the page is hidden while it is open). */
+.web-media-band { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.web-media-band span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.web-media-band button { font-size: 11px; padding: 0 6px; }
+.web-media-band .web-media-allow { font-weight: 600; }
+.web-media-band .icon-button.web-media-dismiss { padding: 0 2px; color: inherit; }
+.web-site-info { flex: 0 0 auto; display: inline-flex; }
+.web-site-info-button.granted { color: var(--accent); }
+.web-site-popover {
+  position: fixed;
+  z-index: 30;
+  width: 260px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg);
+  white-space: normal;
+}
+.web-site-host { font-weight: 600; color: var(--fg-strong); overflow-wrap: anywhere; }
+.web-site-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.web-site-note { margin: 0; color: var(--fg-dim); }
+.web-site-reload { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--warn-fg); }
+.web-site-reload button { font-size: 11px; padding: 0 6px; }
 /* TODO 697: the settings list of "signed-in sites" (the same layout as trusted certificates). */
 .login-sites { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 2px; }
 .login-sites li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }

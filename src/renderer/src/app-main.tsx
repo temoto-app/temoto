@@ -36,14 +36,19 @@ installComposerDraftReport(useThreads, (ids) => window.aios.threads.reportCompos
 // TODO 103 (code-review): tell main the count of the viewer's draft table (so unsaved drafts of files that were navigated away from
 // are not discarded by the auto-update idle restart). Only the count.
 installViewerDraftReport(useStore, (uris) => window.aios.viewer.reportStoredDrafts(uris))
-// TODO 1333: carry the Composer text over an idle restart for an update: answer main's request to collect it, and put back what the previous run carried.
+// TODO 1333 / 1337 item 3: carry the Composer text and the viewer's unsaved drafts over a restart for an update: answer main's request to collect them,
+// and put back what the previous run carried. Installed before the first render, so a viewer opening a file waits for the restore.
 installCarriedDrafts(window.aios.update, {
   sources: () => ({
     drafts: useThreads.getState().drafts,
-    attachments: useThreads.getState().attachments
+    attachments: useThreads.getState().attachments,
+    viewerDrafts: useStore.getState().viewerDrafts
   }),
   apply: (merged) => {
     useThreads.setState({ drafts: merged.drafts })
+  },
+  applyViewer: (table) => {
+    if (table !== useStore.getState().viewerDrafts) useStore.setState({ viewerDrafts: table })
   }
 })
 // TODO 606: answer main's request, made before closing a window or quitting, to "list the unsaved drafts / write them all out".

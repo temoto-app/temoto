@@ -37,3 +37,20 @@ export function screenAccessStatus(): string {
 export function currentThermalState(): unknown {
   return typeof powerMonitor.getCurrentThermalState === 'function' ? powerMonitor.getCurrentThermalState() : null
 }
+
+/**
+ * TODO 1370: whether macOS lets the app use the microphone / camera (TCC), asking the OS the first time (`not-determined` -> the
+ * OS's own prompt, not ours). The Web view asks this before it grants a site. `denied` / `restricted` are false (the user changes
+ * it in System Settings). Other OSes have no such step here: true.
+ */
+export async function ensureMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean> {
+  if (!isMac()) return true
+  const status = systemPreferences.getMediaAccessStatus(kind)
+  if (status === 'granted') return true
+  if (status !== 'not-determined') return false
+  try {
+    return await systemPreferences.askForMediaAccess(kind)
+  } catch {
+    return false
+  }
+}

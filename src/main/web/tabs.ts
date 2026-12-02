@@ -16,6 +16,7 @@ import {
   WEB_BLANK_URL,
   cleanWebTitle,
   insertTab,
+  isWebPageUrl,
   patchTab,
   pickStoredTabSet,
   removeTab,
@@ -25,7 +26,6 @@ import {
   type WebTab,
   type WebTabsState
 } from '@shared/web-tabs.js'
-import { isWebViewerUrl } from '@shared/open-external.js'
 
 let nextTabSerial = 0
 
@@ -67,11 +67,14 @@ export class WebTabs {
     return this.state
   }
 
-  /** A new tab (to the right of the current tab, and it becomes the current tab). If `url` is not http(s), a blank tab. Null at the limit. */
+  /**
+   * A new tab (to the right of the current tab, and it becomes the current tab). If `url` is not http(s) or a local HTML page URL
+   * (TODO 1367, only a shape here; the view loads only one main issued), a blank tab. Null at the limit.
+   */
   open(url: unknown): WebTabsState | null {
     const tab: WebTab = {
       id: newTabId(),
-      url: isWebViewerUrl(url) ? url : WEB_BLANK_URL,
+      url: isWebPageUrl(url) ? url : WEB_BLANK_URL,
       title: '',
       favicon: null
     }

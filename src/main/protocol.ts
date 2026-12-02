@@ -16,6 +16,7 @@ import { Readable } from 'node:stream'
 import { app, protocol } from 'electron'
 import { RESOURCE_SCHEME, resourceTokenOf } from '@shared/uri.js'
 import { PLUGIN_REVISION_PREFIX, PLUGIN_SCHEME } from '@shared/plugin.js'
+import { LOCAL_HTML_SCHEME } from '@shared/local-html.js'
 import { log, errorFields } from '../common/logger.js'
 import { parseRange, resourceHeaders, type OpenedResource } from './capability/resource.js'
 import { VIEWER_CSP_CEILING } from './capability/viewer-csp.js'
@@ -54,6 +55,21 @@ export function registerResourceScheme(): void {
         supportFetchAPI: true,
         stream: true,
         corsEnabled: true
+      }
+    },
+    {
+      // TODO 1367: an isolated local HTML page in the Web view (`web/local-html.ts`). Handled **only** in its own in-memory session
+      // (`web/register.ts`); every other session (the app's, `persist:aios-web`) cannot load it.
+      // - `standard`: one token = one origin (`aios-local://<token>`), and relative URLs (`./plot_files/x.js`) resolve.
+      // - `secure`: a secure context, as an https page is, so scripts that need one run (an `http:` subresource is then treated
+      //   as mixed content, as on an https page).
+      // - **No `supportFetchAPI`, `corsEnabled`, `bypassCSP`, `stream`**: `fetch()` of the scheme is refused outright, no other origin
+      //   can be granted a CORS read of it, a page's own CSP is not bypassed, and no media range requests are served. (A same-origin
+      //   XHR still works - measured with Electron 44.4.3 - so what a page can read is limited by what the handler serves.)
+      scheme: LOCAL_HTML_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true
       }
     }
   ])
