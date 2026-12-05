@@ -30,7 +30,7 @@ import {
 import type { UpdateUnsupportedReason } from '@shared/update.js'
 import type { ReleaseSource } from './release-source.js'
 import { checksumFor, sha256OfFile } from './stage.js'
-import { checkSumsSignature, sumsAssetNames } from './sums-signature.js'
+import { checkSumsSignature, pluginUpdatesAllowed, sumsAssetNames } from './sums-signature.js'
 
 /** Result of the main app's check (`latestTag()`). */
 export type ReleaseCheckResult = { readonly tag: string } | { readonly failure: ReasonCode }
@@ -119,7 +119,23 @@ export class PluginReleaseCatalog {
   /** Stage 2: extensions whose last update failed (id -> that version and the reason). "Failed" is shown only while the same version is still "update available". */
   private readonly failures = new Map<string, { readonly latest: string; readonly failure: ReasonCode }>()
 
+  /**
+   * TODO 1379: the signing keys of a distributed build (set by `ipc.ts` when the install form is a distributed one). null = no gate (tests, and forms that are
+   * `unsupported` anyway). When set and empty, every update entry point (`update`, `updateAll`, the badge) refuses.
+   */
+  private signingKeys: readonly string[] | null = null
+
   constructor(private readonly onChanged: () => void) {}
+
+  /** Mark this catalog as belonging to a distributed build whose extension updates require `keys` (TODO 1379). */
+  requireSigningKeys(keys: readonly string[]): void {
+    this.signingKeys = keys
+  }
+
+  /** TODO 1379: a distributed build with no signing key refuses extension updates. The unsupported form is answered earlier by its own reason. */
+  private blockedByKeys(): boolean {
+    return this.signingKeys !== null && this.state.kind !== 'unsupported' && !pluginUpdatesAllowed(this.signingKeys)
+  }
 
   current(): PluginReleaseState {
     return this.state
@@ -127,6 +143,7 @@ export class PluginReleaseCatalog {
 
   /** The update state of one plugin (called by `PluginHost.summaryOf`). */
   updateOf(plugin: { readonly id: string; readonly version: string; readonly bundled: boolean }): PluginUpdateInfo {
+    if (plugin.bundled && this.blockedByKeys()) return { state: 'unknown', reason: 'unsigned-build', updateUnsupported: null, failure: null }
     const base = pluginUpdateOf(plugin, this.state)
     if (!plugin.bundled) return base
     const running = this.installing.get(plugin.id)
@@ -163,6 +180,7 @@ export class PluginReleaseCatalog {
   ): Promise<readonly PluginUpdateAllResult[]> {
     if (this.updatingAll !== null) return this.updatingAll
     if (this.state.kind === 'unsupported') return Promise.reject(reasonError('update-unsupported'))
+    if (this.blockedByKeys()) return Promise.reject(reasonError('plugin-update-no-signing-key'))
     const targets = plugins()
       // Include the ones where a single "update" is running (wait for it to finish and put it in the results).
       .filter((plugin) => plugin.bundled && (isUpdatable(this.updateOf(plugin)) || this.installing.has(plugin.id)))
@@ -218,6 +236,7 @@ export class PluginReleaseCatalog {
     const running = this.installing.get(plugin.id)
     if (running !== undefined) return running.done
     if (this.state.kind === 'unsupported') return Promise.reject(reasonError('update-unsupported'))
+    if (this.blockedByKeys()) return Promise.reject(reasonError('plugin-update-no-signing-key'))
     const base = pluginUpdateOf(plugin, this.state)
     if (this.state.kind !== 'table' || base.state !== 'available') return Promise.reject(reasonError('plugin-update-unavailable'))
     const { tag } = this.state

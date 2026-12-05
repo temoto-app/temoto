@@ -38,12 +38,13 @@ export function noticeActionsFor(code: ReasonCode | null, tr: Translate): readon
       }
     ]
   }
-  if (code === 'login-timeout' || code === 'login-check-failed') {
+  if (code === 'login-timeout' || code === 'login-check-failed' || code === 'agent-not-logged-in') {
     // TODO 1282: start the login once more. Only the shown conversation's id goes to main (main re-checks it).
+    // TODO 1377: the same button for a send refused because the agent is logged out (the text is back in the prompt).
     return [
       {
-        key: 'login-again',
-        label: tr('thread.auth.loginAgain'),
+        key: code === 'agent-not-logged-in' ? 'login' : 'login-again',
+        label: tr(code === 'agent-not-logged-in' ? 'thread.auth.login' : 'thread.auth.loginAgain'),
         run: () => {
           const threadId = useThreads.getState().activeThreadId
           void window.aios.agent

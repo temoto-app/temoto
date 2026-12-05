@@ -1482,7 +1482,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
   ipcMain.handle(
     IpcChannel.viewerWrite,
-    async (event, pluginId: unknown, uri: unknown, content: unknown, expectedMtimeMs: unknown) => {
+    async (event, pluginId: unknown, uri: unknown, content: unknown, expectedMtimeMs: unknown, create: unknown) => {
       const mtime =
         typeof expectedMtimeMs === 'number' && Number.isFinite(expectedMtimeMs)
           ? expectedMtimeMs
@@ -1492,7 +1492,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         asString(uri, 'uri'),
         asString(content, 'content'),
         mtime,
-        event.sender.id
+        event.sender.id,
+        // TODO 1376 item 1: only a literal `true` asks for "make the missing file" (anything else is the normal save).
+        create === true ? { create: true } : undefined
       )
     }
   )

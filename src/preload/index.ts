@@ -232,8 +232,8 @@ const api: AiosApi = {
     openTransientFile: (name) => ipcRenderer.invoke(IpcChannel.viewerOpenTransientFile, name),
     convertImageForDisplay: (name, data) => ipcRenderer.invoke(IpcChannel.viewerConvertImage, name, data),
     read: (pluginId, uri) => ipcRenderer.invoke(IpcChannel.viewerRead, pluginId, uri),
-    write: (pluginId, uri, content, expectedMtimeMs) =>
-      ipcRenderer.invoke(IpcChannel.viewerWrite, pluginId, uri, content, expectedMtimeMs),
+    write: (pluginId, uri, content, expectedMtimeMs, options) =>
+      ipcRenderer.invoke(IpcChannel.viewerWrite, pluginId, uri, content, expectedMtimeMs, options?.create === true),
     command: (pluginId, command, arg) =>
       ipcRenderer.invoke(IpcChannel.viewerCommand, pluginId, command, arg),
     // The gateway's openFile / closeFile and the notice of a draft conflict (item 97). Delivered only when this window is the destination.

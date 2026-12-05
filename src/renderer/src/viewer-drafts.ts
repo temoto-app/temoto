@@ -22,7 +22,8 @@
  *
  * Pure functions independent of electron and React, so `test/viewer-drafts.test.ts` tests them directly.
  */
-import type { ViewerResource } from '@shared/types.js'
+import type { ResolvedViewer } from '@shared/plugin.js'
+import type { TextWriteResult, ViewerResource } from '@shared/types.js'
 
 interface DraftTableSource {
   readonly viewerDrafts: DraftTable
@@ -153,4 +154,42 @@ export function withoutDraft(table: DraftTable, uri: string): DraftTable {
   const next: Record<string, StoredDraft> = { ...table }
   delete next[uri]
   return next
+}
+
+/**
+ * TODO 1376 item 1: a draft the table holds but the pane is not showing (`draft` is null), asked at the one place a file is closed (`requestClose`: the
+ * menu's Close, Cmd+W). Closing used to drop it silently, because `dirty` is false whenever the draft is not on screen: the file is gone (the resource
+ * is an error), is now truncated / read-only, or is still being read.
+ * Returns the stored draft to keep until the user chooses, or null when nothing would be lost.
+ */
+export function strandedDraft(stored: StoredDraft | undefined, draft: string | null): StoredDraft | null {
+  return stored !== undefined && draft === null ? stored : null
+}
+
+/**
+ * Whether "Save to the original location" is offered for a stranded draft: only a text draft whose file cannot be read now (`error`, which includes
+ * a file that is gone) and whose viewer is a plain text editor. A cell-value draft (`.xlsx`) is a list of edits, not file contents, so it is never written as a file.
+ */
+export function canRecreateStranded(resource: ViewerResource | null, viewer: ResolvedViewer | null): boolean {
+  return resource !== null && resource.kind === 'error' && viewer !== null && viewer.editable && viewer.cellEdits !== true
+}
+
+export interface StrandedSaveDeps {
+  /** `viewer.write` with `{ create: true }`: writes the body to the original path as a new file, never over an existing one. */
+  readonly create: (pluginId: string, uri: string, text: string) => Promise<TextWriteResult>
+  /** The table's current entry, to drop it only when it is still the text that was written. */
+  readonly current: (uri: string) => StoredDraft | undefined
+  readonly forget: (uri: string) => void
+}
+
+/** Writes a stranded draft back to its original path. The table entry is removed only on success, and only if it is still what was written. */
+export async function saveStrandedDraft(
+  deps: StrandedSaveDeps,
+  pluginId: string,
+  uri: string,
+  stored: StoredDraft
+): Promise<TextWriteResult> {
+  const result = await deps.create(pluginId, uri, stored.text)
+  if (result.ok && deps.current(uri)?.text === stored.text) deps.forget(uri)
+  return result
 }

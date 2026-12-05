@@ -9,6 +9,8 @@
  *     only `isWebViewerUrl` (`http:` / `https:`). `mailto:` goes to the OS mail client; everything else is stopped.
  *   - New windows: `setWindowOpenHandler` **always denies**. A plain `target=_blank` opens in the same view, and
  *     Cmd / shift (and `window.open` windows) open in the OS browser.
+ *   - TODO 1376 (15): every hand-off to the OS (an external scheme, `window.open`, a download) goes through `openGatedExternal`: only for
+ *     the shown view, right after the user's own input in it, one per input. The TODO 857 login hand-off is the one exception.
  *   - History: page navigation is reported to the renderer as `navigated`, and the renderer makes it one step of the viewer's history (TODO 369).
  *     The page side's `navigationHistory` is not used (the default of TODO 411).
  *   - Keys: when the page has focus nothing reaches the renderer's keydown, so `before-input-event` matches the key against the table
@@ -877,19 +879,34 @@ export class WebViewHost {
   }
 
   /**
-   * Review of TODO 1367: a local page asks to hand `url` to the OS (a link, `location.href`, a redirect, `window.open`). Opened only for the
-   * shown view right after the user's own input there, and that input is used up (`localExternalOpenDecision`); otherwise logged and dropped.
+   * Review of TODO 1367 / TODO 1376 (15): a page (a local page or a normal Web page) asks to hand `url` to the OS (a link, `location.href`,
+   * a redirect, `window.open`, a download). Opened only for the shown view right after the user's own input there, and that input is
+   * used up (`localExternalOpenDecision`, one shared decision); otherwise logged and dropped. The TODO 857 login hand-off is not here
+   * (one open per navigation, decided by the host rather than the page).
    */
-  private openLocalExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open'): void {
+  private openGatedExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open' | 'download'): void {
     const now = this.deps.now?.() ?? Date.now()
     const shown = this.view === view && this.wantVisible && !this.background.has(view)
     const decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
     if (decision !== 'open') {
-      log.warn('web.local.external.blocked', { via, reason: decision, protocol: protocolOf(url) })
+      log.warn('web.external.blocked', { via, reason: decision, protocol: protocolOf(url), local: this.localEntry.has(view) })
       return
     }
     this.activatedAt.delete(view)
     this.deps.openExternal(url)
+  }
+
+  /**
+   * TODO 1376 (15): the Web session's `will-download` hands the download's URL to the OS browser. The same gate as a link: only after
+   * the user's input in the page that started it. Returns false if no view of this host has `contentsId`.
+   */
+  openDownloadExternal(contentsId: number, url: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.webContents.isDestroyed() || view.webContents.id !== contentsId) continue
+      this.openGatedExternal(view, url, 'download')
+      return true
+    }
+    return false
   }
 
   private alive(): WebContentsLike | null {
@@ -985,18 +1002,15 @@ export class WebViewHost {
       event.preventDefault()
       log.warn('web.navigate.blocked', { kind, protocol: protocolOf(url) })
       if (decision !== 'external' || typeof url !== 'string') return
-      if (local) this.openLocalExternal(view, url, kind)
-      else this.deps.openExternal(url)
+      this.openGatedExternal(view, url, kind)
     }
     contents.on('will-navigate', guard('navigate') as never)
     contents.on('will-redirect', guard('redirect') as never)
-    // Review of TODO 1367: electron's navigation events carry no user-gesture flag, so a local view records its own presses and keys
-    // (`input-event`) as the gesture that lets one link go to the OS browser.
-    if (local) {
-      contents.on('input-event', ((_event: unknown, input: unknown) => {
-        if (isActivationInput(input)) this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
-      }) as never)
-    }
+    // Review of TODO 1367 / TODO 1376 (15): electron's navigation events carry no user-gesture flag, so every view records its own
+    // presses and keys (`input-event`) as the gesture that lets one link go to the OS.
+    contents.on('input-event', ((_event: unknown, input: unknown) => {
+      if (isActivationInput(input)) this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
+    }) as never)
 
     // No new windows are created. A plain target=_blank goes to the same view, and Cmd / shift / window.open windows go to the OS browser.
     // TODO 1367: a local page never opens a window or replaces itself: http(s) goes to the OS browser, everything else is stopped.
@@ -1004,7 +1018,7 @@ export class WebViewHost {
       const navigation = this.decide(view, url)
       if (local) {
         // Review of TODO 1367: the same rule as a link (the shown view, right after the user's input); everything else is stopped.
-        if (navigation === 'external') this.openLocalExternal(view, url, 'window-open')
+        if (navigation === 'external') this.openGatedExternal(view, url, 'window-open')
         else log.warn('web.windowOpen.blocked', { protocol: protocolOf(url) })
         return { action: 'deny' }
       }
@@ -1016,7 +1030,7 @@ export class WebViewHost {
         if (!isEmbedRefusedLogin(url)) this.started.set(view, url)
         this.startLoad(view, url).catch(() => undefined)
       } else if (decision === 'external') {
-        this.deps.openExternal(url)
+        this.openGatedExternal(view, url, 'window-open')
       } else {
         log.warn('web.windowOpen.blocked', { protocol: protocolOf(url) })
       }

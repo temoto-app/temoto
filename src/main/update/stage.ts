@@ -101,10 +101,31 @@ export function signerOf(detail: string): BundleSigner {
   return { kind: 'other', authority: leaf, teamId }
 }
 
-/** Whether it is an accepted signer: Developer ID (`DEVELOPER_ID_TEAMS`) or the self-signed `aios dev`. Ad-hoc and other signers are not accepted. */
-export function isAcceptedSigner(signer: BundleSigner): boolean {
+/** How strictly an update's signer is judged (TODO 1383). */
+export interface SignerPolicy {
+  /** Accept the self-signed `aios dev` (a name match only). Off when the running build is a Developer ID one: the signer must not go down. */
+  readonly allowSelfSigned: boolean
+}
+
+/** The policy of versions before 1383, and of dev / shell builds that are themselves self-signed. */
+export const LEGACY_SIGNER_POLICY: SignerPolicy = { allowSelfSigned: true }
+
+/**
+ * TODO 1383 (owner decision 2026-12-06): the policy for an update, from the signer of the running build. A running Developer ID build never accepts a
+ * self-signed update (the name `aios dev` is not a trust anchor). An unreadable signer (null) is on the refusing side too: this is only asked in a
+ * distributed install form. A self-signed, ad-hoc or other running build keeps the old behaviour, so shells and machines without a Developer ID are unchanged.
+ */
+export function signerPolicyFor(running: BundleSigner | null): SignerPolicy {
+  return { allowSelfSigned: running !== null && running.kind !== 'developer-id' }
+}
+
+/**
+ * Whether it is an accepted signer: Developer ID (`DEVELOPER_ID_TEAMS`) or, if the policy allows, the self-signed `aios dev`. Ad-hoc and other signers are not accepted.
+ * Without a policy the self-signed name is accepted (the behaviour before 1383).
+ */
+export function isAcceptedSigner(signer: BundleSigner, policy: SignerPolicy = LEGACY_SIGNER_POLICY): boolean {
   if (signer.kind === 'developer-id') return DEVELOPER_ID_TEAMS.includes(signer.teamId)
-  if (signer.kind === 'self-signed') return signer.name === SELF_SIGNED_NAME
+  if (signer.kind === 'self-signed') return policy.allowSelfSigned && signer.name === SELF_SIGNED_NAME
   return false
 }
 
@@ -124,7 +145,12 @@ export function developerIdRequirement(team: string): string {
  * The same check is applied when reusing an already placed version directory. The signer (TODO 951) is Developer ID (Team ID verified against Apple's
  * CA chain) or the self-signed `aios dev`.
  */
-export async function verifyBundle(bundle: string, version: string, run: CommandRunner): Promise<void> {
+export async function verifyBundle(
+  bundle: string,
+  version: string,
+  run: CommandRunner,
+  policy: SignerPolicy = LEGACY_SIGNER_POLICY
+): Promise<void> {
   if (!existsSync(join(bundle, 'Contents', 'Info.plist'))) throw reasonError('update-invalid-app')
   const verify = await run(OS_TOOLS.codesign, ['--verify', '--deep', '--strict', bundle], { timeoutMs: 120_000 })
   if (verify.code !== 0) throw reasonError('update-invalid-app')
@@ -134,7 +160,7 @@ export async function verifyBundle(bundle: string, version: string, run: Command
   const identifier = /^Identifier=(.*)$/m.exec(text)?.[1]
   if (identifier !== BUNDLE_ID) throw reasonError('update-invalid-app')
   const signer = signerOf(text)
-  if (!isAcceptedSigner(signer)) throw reasonError('update-untrusted-signer')
+  if (!isAcceptedSigner(signer, policy)) throw reasonError('update-untrusted-signer')
   if (signer.kind === 'developer-id') {
     const requirement = await run(OS_TOOLS.codesign, ['--verify', '--strict', '-R', developerIdRequirement(signer.teamId), bundle], {
       timeoutMs: 120_000
@@ -192,13 +218,14 @@ export async function stageRelease(
   tag: string,
   version: string,
   source: ReleaseSource,
-  run: CommandRunner
+  run: CommandRunner,
+  policy: SignerPolicy = LEGACY_SIGNER_POLICY
 ): Promise<StageResult> {
   if (!isVersionDirName(version)) throw reasonError('update-invalid-app')
   const target = bundlePathOf(layout, version)
   if (existsSync(target)) {
     try {
-      await verifyBundle(target, version, run)
+      await verifyBundle(target, version, run, policy)
       return { bundle: target, reused: true }
     } catch {
       // Broken (left over from a previous version, or touched by hand). Fetch again below and replace it.
@@ -223,7 +250,7 @@ export async function stageRelease(
     const ditto = await run(OS_TOOLS.ditto, ['-x', '-k', zipPath, extracted], { timeoutMs: 10 * 60_000 })
     if (ditto.code !== 0) throw reasonError('update-invalid-app')
     const app = join(extracted, APP_BUNDLE_NAME)
-    await verifyBundle(app, version, run)
+    await verifyBundle(app, version, run, policy)
     // gh does not set the quarantine mark, but if one is present it is removed (so no Gatekeeper prompt appears. Same as install-aios.sh).
     await run(OS_TOOLS.xattr, ['-dr', 'com.apple.quarantine', app], { timeoutMs: 60_000 }).catch(() => undefined)
 

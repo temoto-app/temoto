@@ -136,8 +136,10 @@ import {
 } from './windows.js'
 import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, FS_TCC_DEFER_UNTIL, type StoredWindowState } from '../common/settings-keys.js'
 import { log, errorFields } from '../common/logger.js'
+import { startLoopWatch, type LoopWatch } from '../common/loop-watch.js'
 import { startFileLogging, closeLogFile } from './log-file.js'
-import { shutdownWithin } from './shutdown.js'
+import { ShutdownRegistry } from './shutdown-registry.js'
+import { SHUTDOWN_PLAN } from './shutdown-plan.js'
 import { VoiceTranscriber } from './voice/transcriber.js'
 import { registerVoiceHandler } from './voice/register.js'
 import { registerDataTransferHandlers } from './data-transfer/ipc.js'
@@ -551,8 +553,17 @@ async function pickFolderForNewThread(): Promise<void> {
   await handleAppUrl(`${APP_URL_SCHEME}://new?cwd=${encodeURIComponent(picked)}`)
 }
 
+/**
+ * The shutdown (TODO 1382 stage 1, 12.9). The order is the table in `shutdown-plan.ts`; each service registers its own step by name right where
+ * it is created in `bootstrap`, and the app's own steps (`persistSession`, `closingDown`, `timers`, the restart, the log) are registered next to
+ * `runShutdown`. `runShutdown` runs it once.
+ */
+const shutdownSteps = new ShutdownRegistry(SHUTDOWN_PLAN)
+
 /** Timer that sends `powerMonitor` values to the index process. Stopped on shutdown. */
 let powerTimer: ReturnType<typeof setInterval> | null = null
+// TODO 1384: event-loop stall watch (log only; stopped in the `timers` step of the shutdown, registered next to `runShutdown`).
+let loopWatch: LoopWatch | null = null
 /** Timer waiting to start the index right after launch. Cancelled if shutdown comes first (12.9). */
 let indexStartTimer: ReturnType<typeof setTimeout> | null = null
 let sessions: SessionManager | null = null
@@ -1310,6 +1321,8 @@ function createWindow(
 }
 
 async function bootstrap(): Promise<void> {
+  // TODO 1384: not when a quit already began (the `timers` step may have passed; nobody would stop it).
+  if (!launchAbandoned()) loopWatch = startLoopWatch({ emit: (event, fields) => log.warn(event, fields) })
   const bootStarted = Date.now()
   // When launched from Finder / Dock / BetterTouchTool, PATH is only launchd's default,
   // and none of the commands the user installed can be found. Fix it before looking for the CLI.
@@ -1384,6 +1397,7 @@ async function bootstrap(): Promise<void> {
   }
   const databaseMs = Date.now() - databaseStarted
   db = opened.db
+  shutdownSteps.add('db.close', 'db', () => db?.close())
 
   // A push from main to the renderer **goes to all windows** (T21, chapter 3). No destination filtering:
   // missing an approval would leave the CLI stopped, and there are only a few windows.
@@ -1456,6 +1470,7 @@ async function bootstrap(): Promise<void> {
 
   // Git summary for the BottomBar (5.6, TODO 51). The URI gate is FsAccess's, used as is.
   gitStatus = new GitStatusReader({ assertAllowed: (uri) => access.assertAllowed(uri, true) })
+  shutdownSteps.add('gitStatus.dispose', 'no-db', () => gitStatus?.dispose())
 
   // Open in an external editor (item 115). The setting is one key of `settings` (the same table as theme / language),
   // and the URI gate is FsAccess's. `editor.open` stays `'write'` with no exception; only the "open in external editor" of the band on a link that could not be opened
@@ -1553,6 +1568,7 @@ async function bootstrap(): Promise<void> {
       onRules: (payload) => access.rebuildRules(payload.allowedVolumes, payload.volumesDir)
     }
   })
+  shutdownSteps.add('indexClient.stop', 'db', () => indexClient?.stop())
   const index = indexClient
 
   // ---- Phase 4: trust boundary (chapter 7) ----
@@ -1560,6 +1576,7 @@ async function bootstrap(): Promise<void> {
   // Plugin code is not run in main (constraint 8). Privileged operations are decided in one place by the
   // CapabilityBroker and written to the audit log (7.7 / chapter 8).
   audit = new AuditLog(opened.db)
+  shutdownSteps.add('audit.dispose', 'db', () => audit?.dispose())
   const auditLog = audit
   // D-2 (review 2026-09-21): once at launch, drop audit log entries past the retention period
   // (same treatment as `ThreadStore.applyRetention`). Default 90 days, no UI (chapter 8).
@@ -1592,6 +1609,7 @@ async function bootstrap(): Promise<void> {
     open: (sealed) => keychain.open(sealed)
   })
   credentialStore = credentials
+  shutdownSteps.add('credentials.stop', 'db', () => credentialStore?.stop())
 
   // TODO 907: the default viewer per extension (VS Code's `workbench.editorAssociations`). This is main's only writer.
   const viewerAssociations = new ViewerAssociations(settings)
@@ -1609,6 +1627,7 @@ async function bootstrap(): Promise<void> {
     onChange: (snapshot) => pusher.pluginSurfaces(snapshot)
   })
   pluginSurfacesRef = pluginSurfaces
+  shutdownSteps.add('pluginSurfaces.dispose', 'no-db', () => pluginSurfacesRef?.dispose())
   // TODO 1144 stage 1: the version table of extensions (`plugins.json` of the latest Release). The app's update check (registerUpdateHandlers below)
   // fetches it and re-sends the list when it changes (8.5.1).
   const pluginRelease = new PluginReleaseCatalog(() => {
@@ -1659,6 +1678,7 @@ async function bootstrap(): Promise<void> {
     updated: updatedPlugins
   })
   plugins = pluginHost
+  shutdownSteps.add('plugins.stop', 'db', () => plugins?.stop())
 
   // TODO 1225 (7.2.1): extension settings (`configuration` in the manifest). Values are `plugins.settings` in `app_settings`, and this is the only writer.
   const pluginSettings = new PluginSettingsStore({
@@ -1769,6 +1789,7 @@ async function bootstrap(): Promise<void> {
     if (sessions === null) throw new Error('aios not ready')
     return sessions.handleGatewayRequest(request)
   })
+  shutdownSteps.add('gateway.stop', 'db', () => gateway?.stop())
   await gateway.start()
   // TODO 807: a quit that came while the gateway started (the window is up now, so Cmd+Q can come this early) has begun closing
   // what exists; nothing more is created on a DB that is being closed (12.9).
@@ -1957,6 +1978,8 @@ async function bootstrap(): Promise<void> {
       onDrillChanged: (threadId) => pushDrillChanged(threadId, windows.list().map((window) => window.webContents))
     }
   })
+  shutdownSteps.add('sessions.beginStop', 'db', () => sessions?.beginStop())
+  shutdownSteps.add('sessions.stop', 'db', () => sessions?.stop())
 
   const appInfo: AppInfo = {
     productName: PRODUCT_NAME,
@@ -2033,6 +2056,7 @@ async function bootstrap(): Promise<void> {
   // (`supported: false` for the development shell, npm run dev and copies). The symlink is switched at quit or at an idle restart.
   // TODO 1337 item 3: the viewer's carried drafts. Read before the windows are restored (the first window that asks gets them).
   carriedViewerDrafts = new CarriedViewerDraftsStore({ settings })
+  shutdownSteps.add('carriedViewerDrafts.stop', 'db', () => carriedViewerDrafts?.stop())
   carriedViewerDrafts.start()
   carriedDrafts = new CarriedDraftsService({
     settings,
@@ -2049,6 +2073,7 @@ async function bootstrap(): Promise<void> {
     inspect: (viewId) => sessions?.draftsOfView(viewId) ?? { composerThreads: new Set(), viewerUris: new Set() },
     holdThreads: (threadIds) => sessions?.holdCarriedComposerDrafts(threadIds) ?? (() => undefined)
   })
+  shutdownSteps.add('carriedDrafts.stop', 'db', () => carriedDrafts?.stop())
   carriedDrafts.start()
   // TODO 1337: put back the stopped reservations an idle restart carried (stopped: nothing is sent by itself). Needs the DB open and `sessions` built;
   // before the windows are restored, so their first thread list already shows them.
@@ -2058,6 +2083,7 @@ async function bootstrap(): Promise<void> {
     carriableNow: () => sessions?.carriableReservationsNow() ?? {},
     restore: (threadId, items) => sessions?.restoreCarriedReservations(threadId, items) ?? null
   })
+  shutdownSteps.add('carriedReservations.stop', 'db', () => carriedReservations?.stop())
   carriedReservations.start()
   // TODO 1361 (review 2): a change of the reservations also drops "the last ones could not be carried" from the update's waiting reason.
   sessions.onReservationsChanged(() => {
@@ -2094,6 +2120,7 @@ async function bootstrap(): Promise<void> {
     pluginInstall: { store: updatedPlugins, host: pluginHost }
   })
   updates = updateService
+  shutdownSteps.add('update.applyAtQuit', 'no-db', () => updates?.applyAtQuit())
   updateService.start()
   // TODO 1361: a save / discard of a viewer draft (or a closed window) shows on the settings screen at once, not at the next tick.
   sessions.onViewerDraftsChanged(() => updateService.refreshWaiting())
@@ -2122,6 +2149,7 @@ async function bootstrap(): Promise<void> {
     closing: () => closingDown
   })
   agentUpdates = agentUpdateService
+  shutdownSteps.add('agentUpdates.stop', 'db', () => agentUpdates?.stop())
   agentUpdateService.start()
   // Wave 65 bundle A: install / remove CLI plugins from Settings Skills (TODO 1099, 4.5.3.3). In forms where it does not run (copy, dev, fake
   // backend) the decision is the same as 774: only the list is shown and install / remove return a reason. While a conversation is running, "after it finishes".
@@ -2148,6 +2176,7 @@ async function bootstrap(): Promise<void> {
     onScreenshotOfferChanged: () => pusher.settingsChanged()
   })
   recentFilesRegistration = recentFiles
+  shutdownSteps.add('recentFiles.dispose', 'db', () => recentFilesRegistration?.dispose())
   // Wave 15 bundle D: "show hidden files" in the file tree (TODO 261). One for the whole app, to all windows on change.
   // The menu's "Show Hidden Files" (Cmd+Shift+.) checkmark is also rebuilt (`menus` is created later. Moved before IPC in TODO 1060 stage 3 so it goes into the settings editor's table).
   const hiddenFiles = registerHiddenFilesHandlers(
@@ -2404,6 +2433,7 @@ async function bootstrap(): Promise<void> {
     locale: () => locale.locale,
     defaultDir: () => app.getPath('downloads')
   })
+  shutdownSteps.add('dataTransfer.stop', 'db', () => dataTransfer?.stop())
   // TODO 1318 review X: remove the hidden threads of imports that never finished (a failed cleanup, a quit or a crash midway). In the
   // background, a chunk at a time; an import or restore that starts meanwhile keeps its own rows.
   void dataTransfer.sweepPendingImports()
@@ -2437,6 +2467,7 @@ async function bootstrap(): Promise<void> {
       return accepted
     }
   })
+  shutdownSteps.add('backups.stop', 'db', () => backups?.stop())
   // Wave 14 bundle M: voice input (item 226, 4.5.10). The helper is an artifact of `npm run build:speech`, and
   // if it is missing, pressing only returns `voice-helper-missing` (launch is not stopped).
   // Wave 29 bundle D (TODO 626): the recognition language is a setting separate from the display language. The default `auto` is resolved from the first of macOS's preferred languages
@@ -2446,6 +2477,7 @@ async function bootstrap(): Promise<void> {
     helperPath: swiftHelperPath(app.getAppPath(), 'speech-helper'),
     speechLocale: () => resolveVoiceSpeechLocale(voiceLocale.get(), app.getPreferredSystemLanguages())
   })
+  shutdownSteps.add('voice.dispose', 'no-db', () => voiceTranscriber?.dispose())
   void voiceTranscriber.sweepStale()
   registerVoiceHandler(voiceTranscriber, voiceLocale, () => pusher.settingsChanged())
   registerGmailDraftFontHandlers(gmailDraftFont, () => pusher.settingsChanged())
@@ -2474,12 +2506,14 @@ async function bootstrap(): Promise<void> {
       isBundledPlugin: (id) => pluginHost.isBundled(id)
     }
   })
+  shutdownSteps.add('webViews.shutdown', 'db', () => webViews?.shutdown())
   // Wave 27 bundle B: rewriting Slack links (TODO 553) and the certificate exception for internal https (TODO 547).
   // TODO 697: when deleting only one site, the history's URLs are also used as the target for clearing storage (read-only, main's DB).
   const webDataForExtras = webData
   webExtras = registerWebExtras(settings, {
     historyUrls: () => (webDataForExtras === null ? [] : webDataForExtras.listHistory().map((entry) => entry.url))
   })
+  shutdownSteps.add('webExtras.shutdown', 'db', () => webExtras?.shutdown())
 
   // Wave 18 bundle A: scheduled runs (TODO 323, 6.2.4). **Only the real instance runs on schedule**:
   // the second instance has already quit above (SingletonLock), and a proxy-verification copy (`--user-data-dir` = a copy of the real
@@ -2545,6 +2579,7 @@ async function bootstrap(): Promise<void> {
     }
   )
   jobScheduler = scheduler
+  shutdownSteps.add('jobScheduler.stop', 'db', () => jobScheduler?.stop())
   syncMenuBarTray()
   // TODO 1265 (7.6.9): the gateway's reminder tools register notification-only one-shots through this gate (the kind is fixed in the store).
   manager.setAiReminders(
@@ -2660,6 +2695,7 @@ async function bootstrap(): Promise<void> {
     }
   )
   triggerService = triggers
+  shutdownSteps.add('triggers.stop', 'db', () => triggerService?.stop())
   // TODO 1227 fix X: after finishing computing the identity of external extensions (a hash of the whole directory, asynchronous), do the launch-time reconciliation (is it the same extension as when
   // the rule was written). Until then no events are accepted (`unavailable`; the extension carries them over). Launch itself does not wait.
   void pluginHost.identitiesReady().then(() => {
@@ -2745,7 +2781,9 @@ async function bootstrap(): Promise<void> {
     systemShuttingDown = true
   })
   // TODO 1120: `wake()` does not decide when `autoRun` is false (a copied instance) (same as `start()`).
+  powerMonitor.on('suspend', () => loopWatch?.noteSuspend())
   powerMonitor.on('resume', () => {
+    loopWatch?.noteResume()
     if (!closingDown) scheduler.wake()
   })
   // Flush here what was dropped on the Dock before launch (item 98 (c)). One window was opened above,
@@ -3003,6 +3041,37 @@ const quitGate = new QuitGate({
 
 app.on('before-quit', (event) => quitGate.onBeforeQuit(event))
 
+/**
+ * The app's own steps of the shutdown (TODO 1382 stage 1). The services register theirs where `bootstrap` creates them; the order of all of them
+ * is `shutdown-plan.ts`, not the place of these lines.
+ */
+shutdownSteps.add('persistSession', 'db', () => persistSession())
+shutdownSteps.add('closingDown', 'db', () => {
+  closingDown = true
+  openFileBatcher.dispose()
+  appUrlInbox.dispose()
+  if (hotkeyRetryTimer !== null) clearInterval(hotkeyRetryTimer)
+  globalHotkey?.dispose()
+  dictateHotkey?.dispose()
+  // TODO 1269: remove the menu bar icon (nothing may be pushed to it afterwards).
+  menuBarTray?.dispose()
+  // TODO 1270: always release the sleep blocker on quit.
+  osSettingsHandle?.dispose()
+})
+shutdownSteps.add('timers', 'db', () => {
+  // TODO 1384: the event-loop stall watch logs what is left in its window and stops.
+  loopWatch?.stop()
+  loopWatch = null
+  if (powerTimer !== null) clearInterval(powerTimer)
+  powerTimer = null
+  if (indexStartTimer !== null) clearTimeout(indexStartTimer)
+  indexStartTimer = null
+})
+// TODO 1337 item 5: the one place a restart is registered with electron (`app.relaunch`). Not while the OS logs out.
+shutdownSteps.add('relaunch.commit', 'no-db', () => relaunchIntent.commit(systemShuttingDown ? 'system-shutdown' : null))
+shutdownSteps.add('log', 'no-db', () => log.info('app.quit', {}))
+shutdownSteps.add('closeLogFile', 'no-db', () => closeLogFile())
+
 /** The shutdown after `before-quit` let the quit through (`QuitGate.beginShutdown`). It ends with `quitGate.finish()` (the last `app.quit()`). */
 function runShutdown(): void {
   quitApproved = true
@@ -3012,100 +3081,17 @@ function runShutdown(): void {
   bootGate.abort()
   // Each step is caught individually, so whichever throws, the rest are not skipped, and `app.quit()` is always
   // reached at the end. The overall limit is 30 seconds, after which `app.exit(1)` (TODO 566, `shutdown.ts`).
-  void shutdownWithin(
-    [
-      // Write the positions of the open windows and the displayed threads (item 36) **before the DB is closed**.
-      // If not written here, it is missed: the `close` of the windows that app.quit() closes comes after the shutdown processing.
-      // After this `closingDown` is set, so the `close` handler does not write (12.9).
-      { name: 'persistSession', run: () => persistSession() },
-      // Finish writing the web tab memory (TODO 522); after that nothing is written (including for the windows `app.quit()` closes).
-      { name: 'pluginSurfaces.dispose', run: () => pluginSurfacesRef?.dispose() },
-      { name: 'webViews.shutdown', run: () => webViews?.shutdown() },
-      { name: 'webExtras.shutdown', run: () => webExtras?.shutdown() },
-      {
-        name: 'closingDown',
-        run: () => {
-          closingDown = true
-          openFileBatcher.dispose()
-          appUrlInbox.dispose()
-          if (hotkeyRetryTimer !== null) clearInterval(hotkeyRetryTimer)
-          globalHotkey?.dispose()
-          dictateHotkey?.dispose()
-          // TODO 1269: remove the menu bar icon (nothing may be pushed to it afterwards).
-          menuBarTray?.dispose()
-          // TODO 1270: always release the sleep blocker on quit.
-          osSettingsHandle?.dispose()
-        }
-      },
-      {
-        name: 'timers',
-        run: () => {
-          if (powerTimer !== null) clearInterval(powerTimer)
-          powerTimer = null
-          if (indexStartTimer !== null) clearTimeout(indexStartTimer)
-          indexStartTimer = null
-        }
-      },
-      // After this `git` is not called (12.9). Running child processes are also stopped.
-      { name: 'gitStatus.dispose', run: () => gitStatus?.dispose() },
-      // The git of "recent files" (TODO 999) is likewise not called afterwards.
-      { name: 'recentFiles.dispose', run: () => recentFilesRegistration?.dispose() },
-      // Kill the voice transcription child and delete the temporary directory of the recording WAVs (TODO 934).
-      { name: 'voice.dispose', run: () => voiceTranscriber?.dispose() },
-      // Stop scheduled runs before SessionManager: from then on do not tick, and wait until a run that is about to start
-      // (thread creation and send) has finished writing its result (12.9).
-      // TODO 1116: before that, set only SessionManager's "about to stop" flag. A run that fired during a CLI update
-      // is waiting for the update to end in `waitBackendUpdate`, and without the flag `jobScheduler.stop` would not return and, at the 30-second limit,
-      // would fall to `app.exit(1)`. With the flag set it leaves the wait and throws, and the run writes `failed` while the DB is still open.
-      { name: 'sessions.beginStop', run: () => sessions?.beginStop() },
-      // TODO 1117: stop export / import (import deletes the half-written thread and exits). So that the notification of threads that were finished being added
-      // (`afterImport` -> SessionManager) arrives, before `sessions.stop`, while the DB is open.
-      // TODO 1306: the automatic backup first (it waits for its running export / the import of a restore, which leave at a boundary).
-      { name: 'backups.stop', run: () => backups?.stop() },
-      // TODO 1344: the plugin credentials write nothing more (returns at once; never waits for a keychain dialog).
-      { name: 'credentials.stop', run: () => credentialStore?.stop() },
-      { name: 'dataTransfer.stop', run: () => dataTransfer?.stop() },
-      { name: 'jobScheduler.stop', run: () => jobScheduler?.stop() },
-      // TODO 1216: triggers also before SessionManager (from then on they are not accepted, and the one that is about to start is waited for).
-      { name: 'triggers.stop', run: () => triggerService?.stop() },
-      { name: 'agentUpdates.stop', run: () => agentUpdates?.stop() },
-      { name: 'sessions.stop', run: () => sessions?.stop() },
-      { name: 'plugins.stop', run: () => plugins?.stop() },
-      // Wait until the index process stops scanning / building, drains the queue, and **closes its own DB**
-      // (3.6 / 12.9). Main closes the DB after this.
-      { name: 'indexClient.stop', run: () => indexClient?.stop() },
-      { name: 'gateway.stop', run: () => gateway?.stop() },
-      // Finish writing the accumulated audit log and stop the batching before closing (chapter 8).
-      // With flush() alone, the next single entry would re-arm the 16 ms timer, and it would fire after the close.
-      { name: 'audit.dispose', run: () => audit?.dispose() },
-      // TODO 1333: no more writes of the carried drafts (its expiry timer) once the DB is closed.
-      { name: 'carriedDrafts.stop', run: () => carriedDrafts?.stop() },
-      { name: 'carriedViewerDrafts.stop', run: () => carriedViewerDrafts?.stop() },
-      // TODO 1337: likewise for the carried reservations (a copy written for the restart stays in the DB).
-      { name: 'carriedReservations.stop', run: () => carriedReservations?.stop() },
-      { name: 'db.close', run: () => db?.close() },
-      // TODO 1337 item 5: the one place a restart is registered with electron (`app.relaunch`), now that the quit can no longer be called off. Before the
-      // swap, as before (the relauncher starts from the running bundle and starts `execPath` once this process has ended). Not while the OS logs out.
-      { name: 'relaunch.commit', run: () => relaunchIntent.commit(systemShuttingDown ? 'system-shutdown' : null) },
-      // If a version was installed, switch the symlink of ~/Applications/aios.app (TODO 103). The new version from the next launch.
-      // It does not touch the DB. Placed after all child processes were stopped (after nothing is started from the running .app).
-      { name: 'update.applyAtQuit', run: () => updates?.applyAtQuit() },
-      { name: 'log', run: () => log.info('app.quit', {}) },
-      // Finish writing the log file (TODO 376). Later lines (index process lines that arrive late from the pipe) are written synchronously.
-      { name: 'closeLogFile', run: () => closeLogFile() }
-    ],
-    {
-      quit: () => quitGate.finish(),
-      // Past the limit: finish writing the log (without waiting too long) and then exit. The DB is not closed, but the WAL is recovered at the next launch.
-      // A restart not registered yet is dropped (TODO 1337 item 5): what is stuck may still hold the DB, so the app does not come back on its own.
-      onTimeout: () => {
-        relaunchIntent.drop('shutdown-timeout')
-        void Promise.race([closeLogFile(), new Promise((resolve) => setTimeout(resolve, 1_000))]).finally(() =>
-          app.exit(1)
-        )
-      }
+  void shutdownSteps.run({
+    quit: () => quitGate.finish(),
+    // Past the limit: finish writing the log (without waiting too long) and then exit. The DB is not closed, but the WAL is recovered at the next launch.
+    // A restart not registered yet is dropped (TODO 1337 item 5): what is stuck may still hold the DB, so the app does not come back on its own.
+    onTimeout: () => {
+      relaunchIntent.drop('shutdown-timeout')
+      void Promise.race([closeLogFile(), new Promise((resolve) => setTimeout(resolve, 1_000))]).finally(() =>
+        app.exit(1)
+      )
     }
-  )
+  })
 }
 
 // Handler for main's uncaught exceptions and rejections (TODO 566). Electron's default is to show a dialog (exception) or

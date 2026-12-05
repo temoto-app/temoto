@@ -317,6 +317,8 @@ export const REASON_CODES = [
   'update-invalid-app',
   // The signer is not accepted (ad-hoc, another Team ID, or a Developer ID that cannot be verified through Apple's CA chain. TODO 951, review 58-4)
   'update-untrusted-signer',
+  // TODO 1383 review: the running build's own signature could not be read, so this update round was skipped (nothing fetched, nothing removed; retried next round)
+  'update-running-signer-unreadable',
   // Could not place it in the version directory / could not switch the ~/Applications/aios.app symlink
   'update-install-failed',
   // TODO 1374: the swap was refused by a rename: Temoto.app or its folder (or the version folder) cannot be written, or macOS refused to move the app (EACCES / EPERM)
@@ -358,6 +360,8 @@ export const REASON_CODES = [
   'plugin-update-invalid',
   // TODO 1144 stage 4: the SHA256SUMS signature (SHA256SUMS.sig) is missing or does not verify with the embedded public key (only builds with a public key embedded)
   'plugin-update-unsigned',
+  // TODO 1379: a distributed build with no extension signing key embedded refuses every extension update (the only anchor would be the same Release's SHA256SUMS)
+  'plugin-update-no-signing-key',
   // TODO 1233: uninstalling an extension (ARCHITECTURE 7.2). A bundled (built-in) extension cannot be removed (it can only be disabled)
   'plugin-uninstall-bundled',
   // Could not be removed from its storage location (cannot move to the trash, outside the storage location, in the middle of shutdown, etc.). The extension stays disabled

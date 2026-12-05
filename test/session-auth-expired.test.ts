@@ -105,8 +105,10 @@ class FakeAdapter implements AgentAdapter {
   async listModels(): Promise<readonly { id: string; label: string }[]> {
     return []
   }
+  /** TODO 1377: what detection (not the re-check) says. */
+  detectedLoggedIn = true
   async getStatus(): Promise<AgentStatus> {
-    return status(true)
+    return status(this.detectedLoggedIn)
   }
   supports(): boolean {
     return true
@@ -261,6 +263,13 @@ describe('SessionManager after authentication expires (TODO 893)', () => {
     session.emit({ threadId: thread.id, kind: 'result', payload: OK })
     await settle()
     expect(textsOf(session)).toEqual(['first', 'first'])
+  })
+
+  it('a send while logged out is refused with the reason code and starts nothing (TODO 1377)', async () => {
+    adapter.detectedLoggedIn = false
+    const thread = await manager.createThread({})
+    await expect(manager.send(thread.id, { text: 'hello' })).rejects.toThrow(/aios-reason:agent-not-logged-in/)
+    expect(adapter.spawn).not.toHaveBeenCalled()
   })
 
   it('rejects with resend-unavailable if nothing has been sent yet in this launch', async () => {

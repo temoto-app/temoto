@@ -565,9 +565,10 @@ describe('WebViewHost with a local page', () => {
     expect(external).toEqual([])
   })
 
-  it('review: a Web view keeps its behaviour (a child frame redirect is still judged, mailto goes out without a press)', () => {
+  it('review: a Web view keeps its behaviour (a child frame redirect is still judged; mailto needs a press, TODO 1376 15)', async () => {
     const { host, made, external } = hostSetup([entry])
     host.load('https://example.com/', 't1')
+    await host.setVisible(true, false)
     const contents = made[0]!.view.webContents
     const child = navEvent('https://other.example.com/', false)
     contents.emit('will-redirect', child)
@@ -575,6 +576,9 @@ describe('WebViewHost with a local page', () => {
     const childLocal = navEvent(entry, false)
     contents.emit('will-redirect', childLocal)
     expect(childLocal.prevented).toBe(true)
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+    press(contents)
     contents.emit('will-navigate', navEvent('mailto:a@example.com'))
     expect(external).toEqual(['mailto:a@example.com'])
   })

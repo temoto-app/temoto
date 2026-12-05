@@ -1383,9 +1383,13 @@ export class SessionManager {
       if (this.stopped || this.stopping) throw new Error('aios is shutting down')
       status = await adapter.getStatus()
     }
-    // The default wording is a reason code (7.4.4). The adapter's `message` is a remaining item (TODO 66 phase 2).
-    if (!status.available) throw new Error(status.message ?? formatReason('agent-unavailable'))
-    if (!status.loggedIn) throw new Error(status.message ?? formatReason('agent-not-logged-in'))
+    // Thrown as reason codes (7.4.4) so the screen can say what to do instead of the generic "could not complete" (TODO 1377).
+    // An unavailable backend keeps the adapter's own diagnostic (e.g. the stderr of a failed version check) when it has no code.
+    if (!status.available) {
+      if (status.message === null || status.messageCode === 'agent-unavailable') throw reasonError('agent-unavailable')
+      throw new Error(status.message)
+    }
+    if (!status.loggedIn) throw reasonError('agent-not-logged-in')
     return adapter
   }
 

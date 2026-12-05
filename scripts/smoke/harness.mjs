@@ -1,0 +1,413 @@
+/**
+ * The launch harness of `npm run smoke:full` (TODO 1381): starts the built app once (or again, for a restart) with a disposable
+ * profile and the fake backend, hands a driver object to the checks, and stops everything the run started.
+ *
+ * It follows the same rules as `run.mjs` (`npm run smoke`, TODO 1307) and reuses the pure helpers in `lib.mjs` and the CDP client
+ * in `cdp.mjs`: a fresh `mktemp -d` under /tmp as `--user-data-dir`, `HOME` untouched, `--use-mock-keychain`, the model never
+ * called (the CLI is the fake backend first on `PATH`), no OS-wide input (every action is CDP inside this app's own pages), and
+ * the processes are stopped by pid / process group, never by name. `run.mjs` itself is left as it is (the four-step smoke stays
+ * the quick one); this file is the same launch in a reusable form.
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import { CdpSession, listTargets } from './cdp.mjs'
+import {
+  QUIT_GRACE_MS,
+  WaitAbort,
+  appDirProblem,
+  devToolsPortOf,
+  electronArgs,
+  missingBuildFiles,
+  ownedProcesses,
+  pageTargetOf,
+  parsePs,
+  smokeEnv,
+  socketPathFits,
+  survivors,
+  viewerTargetOf,
+  waitFor
+} from './lib.mjs'
+
+export const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
+const FAKE_BIN_SRC = join(ROOT, 'spikes', '27-fake-backend', 'bin')
+const FIXTURES = join(ROOT, 'test', 'fixtures')
+
+function psRows() {
+  const res = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,command='], { encoding: 'utf8' })
+  return parsePs(res.stdout ?? '')
+}
+
+async function freePort() {
+  const { createServer } = await import('node:net')
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      server.close(() => resolve(typeof address === 'object' && address !== null ? address.port : 0))
+    })
+  })
+}
+
+/** Copy the fake backend next to a `{"type":"commonjs"}` package.json (it is CJS; spikes/ is an ESM package). */
+function installFakeBackend(binDir) {
+  mkdirSync(binDir, { recursive: true })
+  for (const name of readdirSync(FAKE_BIN_SRC)) {
+    const from = join(FAKE_BIN_SRC, name)
+    const to = join(binDir, name)
+    copyFileSync(from, to)
+    if (statSync(from).mode & 0o111) chmodSync(to, 0o755)
+  }
+  writeFileSync(join(binDir, 'package.json'), '{"type":"commonjs"}\n')
+}
+
+/** The checks that run before the app is started. Returns an error message, or null when the build and Electron are there. */
+export function preflight() {
+  if (process.platform !== 'darwin') return 'runs on macOS only (it relies on --use-mock-keychain and lsappinfo)'
+  const appProblem = appDirProblem(ROOT, existsSync)
+  if (appProblem !== null) return appProblem
+  const missing = missingBuildFiles((rel) => existsSync(join(ROOT, rel)))
+  if (missing.length > 0) return `build output not found (${missing.join(', ')}). Run npm run build first.`
+  return null
+}
+
+const PROFILE_QUIET = `(async () => {
+  await window.aios.input.setAsciiForSearch(false)
+  await window.aios.notifications.setEnabled(false)
+  return true
+})()`
+
+const composerFocus = `(() => {
+  const ta = document.querySelector('textarea.composer-input')
+  if (!ta || ta.disabled) return false
+  ta.focus()
+  return document.activeElement === ta
+})()`
+
+const composerText = `(() => document.querySelector('textarea.composer-input')?.value ?? null)()`
+
+/**
+ * Start the app and return the driver. `cleanup()` stops everything (and removes the disposable directory unless `keep`).
+ * The driver is the only thing a check sees: it never touches the child process or the temporary paths directly.
+ */
+export async function launch({ keep = false } = {}) {
+  const require = createRequire(import.meta.url)
+  const electronBin = require('electron')
+  if (typeof electronBin !== 'string' || !existsSync(electronBin)) throw new Error('Electron is missing (fetch it with node node_modules/electron/install.js)')
+
+  // A short path directly under /tmp (os.tmpdir() is under /var/folders and too long for the gateway socket).
+  const tmp = mkdtempSync('/tmp/aios-smoke-')
+  const userData = join(tmp, 'ud')
+  const work = join(tmp, 'work')
+  const fakeBin = join(tmp, 'bin')
+  const fakeLog = join(tmp, 'fake.log')
+  mkdirSync(userData)
+  mkdirSync(work)
+  installFakeBackend(fakeBin)
+  if (!socketPathFits(userData)) {
+    rmSync(tmp, { recursive: true, force: true })
+    throw new Error(`userData path is too long: ${userData}`)
+  }
+  const stdoutPath = join(tmp, 'electron.stdout.log')
+  const stderrPath = join(tmp, 'electron.stderr.log')
+  const outFd = openSync(stdoutPath, 'a')
+  const errFd = openSync(stderrPath, 'a')
+
+  const notes = []
+  let child = null
+  let port = 0
+  let page = null
+  let cleaned = false
+  let quitting = false
+  let lastSnapshot = []
+  let banner = null
+
+  const snapshot = () => {
+    if (child?.pid === undefined) return
+    const owned = ownedProcesses(psRows(), child.pid)
+    if (owned.length > 0) lastSnapshot = owned
+  }
+
+  async function stopChild() {
+    if (child?.pid === undefined) return null
+    snapshot()
+    const known = lastSnapshot
+    const exited = () => child.exitCode !== null || child.signalCode !== null
+    let quit = null
+    if (!exited()) {
+      const t0 = Date.now()
+      try {
+        process.kill(child.pid, 'SIGTERM')
+      } catch {
+        // Already gone.
+      }
+      const deadline = t0 + QUIT_GRACE_MS
+      while (!exited() && Date.now() < deadline) await delay(100)
+      quit = { ms: Date.now() - t0, forced: !exited() }
+      if (quit.forced) notes.push(`did not exit within ${QUIT_GRACE_MS / 1000} s of SIGTERM, so it was killed with SIGKILL`)
+    }
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // The group is already empty.
+    }
+    for (const row of survivors(known, psRows())) {
+      try {
+        process.kill(row.pid, 'SIGKILL')
+      } catch {
+        // Gone in between.
+      }
+    }
+    await delay(300)
+    const left = survivors(known, psRows())
+    if (left.length > 0) notes.push(`processes still alive after cleanup: ${left.map((r) => r.pid).join(', ')}`)
+    return quit
+  }
+
+  /** Spawn the app on a new DevTools port and connect to its main window page. */
+  async function start() {
+    port = await freePort()
+    quitting = false
+    child = spawn(electronBin, electronArgs({ appDir: ROOT, userDataDir: userData, port }), {
+      cwd: ROOT,
+      env: smokeEnv(process.env, { fakeBinDir: fakeBin, fixturesDir: FIXTURES, fakeLog }),
+      stdio: ['ignore', outFd, errFd],
+      // A process group of its own, so the cleanup can stop exactly this app and its helpers.
+      detached: true
+    })
+    const mine = child
+    mine.on('exit', (code, signal) => {
+      if (!cleaned && !quitting && child === mine) notes.push(`the app exited midway (code=${code}, signal=${signal})`)
+    })
+    await waitFor(
+      'DevToolsActivePort',
+      async () => {
+        if (mine.exitCode !== null || mine.signalCode !== null) throw new WaitAbort('the app exited right after launch (see electron.stderr.log)')
+        const file = join(userData, 'DevToolsActivePort')
+        if (!existsSync(file)) return { ok: false, seen: 'not yet' }
+        const got = devToolsPortOf(readFileSync(file, 'utf8'))
+        if (got !== port) return { ok: false, seen: `stale or different port: ${got}` }
+        return { ok: true, value: got }
+      },
+      { timeoutMs: 30_000 }
+    )
+    await connectPage()
+    snapshot()
+    const state = await waitFor(
+      'the screen renders (window.aios, the Activity Bar and the profile banner)',
+      async () => {
+        const v = await page.evaluate(`(() => ({
+          ready: document.readyState,
+          api: typeof window.aios,
+          activity: document.querySelectorAll('.activity-item').length,
+          banner: document.querySelector('.instance-banner')?.textContent ?? null
+        }))()`)
+        return v?.ready === 'complete' && v.api === 'object' && v.activity > 0 && v.banner !== null ? { ok: true, value: v } : { ok: false, seen: v }
+      },
+      { timeoutMs: 30_000 }
+    )
+    // Before anything gets focus: no OS-wide side effects from this profile (the input source helper and notifications).
+    await page.evaluate(PROFILE_QUIET)
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    banner = state.banner
+    if (!state.banner.includes(userData)) throw new Error(`the non-default profile banner shows a different path: ${JSON.stringify(state.banner)}`)
+  }
+
+  async function connectPage() {
+    page?.close()
+    const target = await waitFor(
+      'the main window page target',
+      async () => {
+        const found = pageTargetOf(await listTargets(port))
+        return found ? { ok: true, value: found } : { ok: false, seen: 'no page' }
+      },
+      { timeoutMs: 30_000 }
+    )
+    page = await CdpSession.connect(target.webSocketDebuggerUrl)
+    return target
+  }
+
+  const evaluate = (expr) => page.evaluate(expr)
+  const until = (what, expr, check, timeoutMs = 15_000) =>
+    waitFor(
+      what,
+      async () => {
+        const value = await evaluate(expr)
+        return check(value) ? { ok: true, value } : { ok: false, seen: value }
+      },
+      { timeoutMs }
+    )
+
+  const driver = {
+    userData,
+    work,
+    get port() {
+      return port
+    },
+    notes,
+    /** The text of the non-default profile band (it names this run's userData). */
+    get banner() {
+      return banner
+    },
+    /** Whether `pid` belongs to the processes this run started (the last snapshot). */
+    ownsPid: (pid) => lastSnapshot.some((row) => row.pid === pid),
+    /** Take a snapshot of the processes this run owns (for the cleanup, which kills by pid, never by name). */
+    snapshot,
+    /** The page-side `Runtime.evaluate`. Expressions are IIFEs (top-level `const` is kept between calls). */
+    evaluate,
+    until,
+    send: (method, params, opts) => page.send(method, params, opts),
+    async screenshot() {
+      return page === null ? null : page.screenshot()
+    },
+    /** A function that returns the DOM text of the whole page. */
+    bodyHas: (text) => evaluate(`(() => document.body.innerText.includes(${JSON.stringify(text)}))()`),
+    /** Click the first element matching `selector` whose text includes one of `texts`. Returns whether something was clicked. */
+    clickByText: (selector, texts) =>
+      evaluate(`(() => {
+        const wanted = ${JSON.stringify([].concat(texts))}
+        const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => wanted.some((t) => e.textContent.includes(t)))
+        if (!el) return false
+        el.click()
+        return true
+      })()`),
+    /** Select the row whose title includes `title` and wait for the Composer. */
+    async selectThread(title) {
+      await waitFor(
+        `the row "${title}" is selectable and the Composer appears`,
+        async () => {
+          const clicked = await driver.clickByText('.thread-row', title)
+          if (!clicked) return { ok: false, seen: 'no row' }
+          return (await evaluate(composerFocus)) ? { ok: true, value: true } : { ok: false, seen: 'no Composer' }
+        },
+        { timeoutMs: 15_000 }
+      )
+    },
+    /**
+     * Create a conversation (in the work folder by default; `{ scratch: true }` for one without a folder), select its row and wait
+     * for the Composer. Returns the id.
+     */
+    async newThread(title, { scratch = false } = {}) {
+      const input = scratch ? `{ scratch: true, title: ${JSON.stringify(title)} }` : `{ cwdUri: ${JSON.stringify(`file://${work}`)}, title: ${JSON.stringify(title)} }`
+      const created = await evaluate(`(async () => (await window.aios.threads.create(${input})).id)()`)
+      await driver.selectThread(title)
+      return created
+    },
+    /** Type into the focused Composer and press Enter (CDP key events inside this page only). */
+    async typeAndSend(text) {
+      await until('the Composer gets focus', composerFocus, (v) => v === true, 10_000)
+      await page.send('Input.insertText', { text })
+      await until('text goes into the Composer', composerText, (v) => v === text, 5000)
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+      await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
+      await page.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...key })
+      await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+    },
+    /** Run `fn(frameSession)` in the plugin viewer iframe of `pluginId` (a separate CDP target). */
+    async inViewer(pluginId, expr) {
+      const target = viewerTargetOf(await listTargets(port), pluginId)
+      if (target === null) return { ok: false, seen: 'no viewer target' }
+      const frame = await CdpSession.connect(target.webSocketDebuggerUrl)
+      try {
+        return { ok: true, value: await frame.evaluate(expr) }
+      } catch (err) {
+        return { ok: false, seen: err instanceof Error ? err.message : String(err) }
+      } finally {
+        frame.close()
+      }
+    },
+    /** Wait until `check(value)` holds for `expr` evaluated inside the viewer iframe of `pluginId`. */
+    untilViewer(what, pluginId, expr, check, timeoutMs = 15_000) {
+      return waitFor(
+        what,
+        async () => {
+          const r = await driver.inViewer(pluginId, expr)
+          if (!r.ok) return r
+          return check(r.value) ? { ok: true, value: r.value } : { ok: false, seen: r.value }
+        },
+        { timeoutMs }
+      )
+    },
+    /** The JSON rows of the app's own log files (`<userData>/logs/`), oldest first. */
+    appLog() {
+      const dir = join(userData, 'logs')
+      if (!existsSync(dir)) return []
+      const rows = []
+      for (const name of readdirSync(dir).sort()) {
+        for (const line of readFileSync(join(dir, name), 'utf8').split('\n')) {
+          if (!line.startsWith('{')) continue
+          try {
+            rows.push(JSON.parse(line))
+          } catch {
+            // Not a JSON line.
+          }
+        }
+      }
+      return rows
+    },
+    /** Quit the app (SIGTERM, as a normal quit) and start it again on the same userData. The page is reconnected. */
+    async restart() {
+      quitting = true
+      page?.close()
+      page = null
+      await stopChild()
+      await start()
+    },
+    /** Reconnect to the main window page (after a renderer crash the page target is a new one). */
+    reconnect: connectPage,
+    isChildAlive: () => child !== null && child.exitCode === null && child.signalCode === null
+  }
+
+  /** Stop the app and copy the logs next to the results. Safe to call twice. */
+  async function cleanup(runDir) {
+    if (cleaned) return null
+    cleaned = true
+    page?.close()
+    const quit = await stopChild()
+    closeSync(outFd)
+    closeSync(errFd)
+    for (const [from, name] of [
+      [stdoutPath, 'electron.stdout.log'],
+      [stderrPath, 'electron.stderr.log'],
+      [fakeLog, 'fake-backend.log']
+    ]) {
+      if (existsSync(from)) copyFileSync(from, join(runDir, name))
+    }
+    const logs = join(userData, 'logs')
+    if (existsSync(logs)) cpSync(logs, join(runDir, 'app-logs'), { recursive: true })
+    const stray = psRows().filter((row) => row.command.includes(tmp))
+    if (stray.length > 0) notes.push(`processes still referencing the temporary directory: ${stray.map((r) => r.pid).join(', ')}`)
+    if (keep) notes.push(`--keep: ${tmp} kept`)
+    else rmSync(tmp, { recursive: true, force: true })
+    return quit
+  }
+
+  try {
+    await start()
+  } catch (err) {
+    // Nothing owns the cleanup yet: stop what was started and remove the directory before the error goes up.
+    await stopChild()
+    cleaned = true
+    if (!keep) rmSync(tmp, { recursive: true, force: true })
+    throw err
+  }
+  return { driver, cleanup }
+}

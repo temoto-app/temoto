@@ -101,7 +101,9 @@ export const PLUGIN_UPDATE_UNKNOWN_REASONS = [
   /** Not in the version table (removed from the bundle in the latest version) */
   'not-listed',
   /** The installed version or the version table's version is not `x.y.z` */
-  'invalid-version'
+  'invalid-version',
+  /** TODO 1379: a distributed build with no extension signing key embedded (`PLUGIN_SIGNING_PUBLIC_KEYS` is empty) does not update extensions */
+  'unsigned-build'
 ] as const
 
 export type PluginUpdateUnknownReason = (typeof PLUGIN_UPDATE_UNKNOWN_REASONS)[number]

@@ -93,6 +93,9 @@ export const WEB_PARTITION = 'persist:aios-web'
 
 let configured: Session | null = null
 
+/** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host (true if a host owns the page). */
+let downloadHandoff: ((contentsId: number, url: string) => boolean) | null = null
+
 /** Sets up the page session exactly once. */
 function webSession(productName: string): Session {
   if (configured !== null) return configured
@@ -103,11 +106,13 @@ function webSession(productName: string): Session {
   // TODO 1370: everything else is refused until `registerWebViewHandlers` installs the microphone / camera gate on this session
   // (`installWebPermissions`). The page fetch (`webPageSession`) needs no permission at all.
   refuseAllPermissions(ses, { fullscreen: true })
-  ses.on('will-download', (event, item) => {
+  ses.on('will-download', (event, item, contents) => {
     event.preventDefault()
     const url = item.getURL()
-    log.warn('web.download.redirected', { host: webHostOf(url) })
-    void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
+    // TODO 1376 (15): the hand-off to the OS browser goes through the owning window's host, which allows it only right after the
+    // user's input in the page. Without an owner (or before `registerWebViewHandlers` sets the hook) the download is just dropped.
+    const handed = downloadHandoff !== null && !contents.isDestroyed() && downloadHandoff(contents.id, url)
+    log.warn(handed ? 'web.download.redirected' : 'web.download.refused', { host: webHostOf(url) })
   })
   const plainUa = plainUserAgent(ses.getUserAgent(), productName)
   ses.setUserAgent(plainUa)
@@ -466,6 +471,7 @@ export function registerWebViewHandlers(
       if (owner !== undefined && hosts.get(owner.windowId)?.currentPageId() === contentsId) sendMediaState(owner.windowId)
     }
   })
+  downloadHandoff = (contentsId, url) => hostOfPage(contentsId)?.openDownloadExternal(contentsId, url) ?? false
   installWebPermissions(webSession(productName), media)
   /** The window's current page as main reads it (for the page info). Null if none. */
   const currentPageOf = (event: IpcMainInvokeEvent): ReturnType<typeof pageFacts> | null => {

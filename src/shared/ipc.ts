@@ -1390,7 +1390,9 @@ export interface AiosApi {
       pluginId: string,
       uri: string,
       content: string,
-      expectedMtimeMs: number | null
+      expectedMtimeMs: number | null,
+      /** TODO 1376 item 1: `create` writes a draft whose file is gone back to its original path as a new file (never over an existing one). */
+      options?: { readonly create?: boolean }
     ): Promise<TextWriteResult>
     /**
      * Calls a plugin-host command. Execution is inside the isolated process (7.8). A failure is returned as

@@ -1,6 +1,6 @@
 /**
  * How the shutdown of `before-quit` is arranged (TODO 566, 12.9). Only the parts independent of electron are here, and
- * `src/main/index.ts` passes the steps (tests are in `test/shutdown.test.ts`).
+ * `ShutdownRegistry` (`shutdown-registry.ts`, TODO 1382) passes the steps of the app's plan (tests are in `test/shutdown.test.ts`).
  *
  * - **Each step is caught individually and the next one goes on.** Previously, when one `stop()` rejected, the
  *   IIFE became an unhandled rejection, and `quitting` stayed set without reaching `db.close()` or `app.quit()`,

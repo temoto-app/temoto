@@ -1,7 +1,7 @@
 {
   "name": "aios",
   "productName": "aios",
-  "version": "0.114.1",
+  "version": "0.114.2",
   "description": "AI ネイティブなデスクトップシェル",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -37,6 +37,7 @@
     "plugin-signing:keygen": "node scripts/plugin-signing-keygen.mjs",
     "dev:instance": "sh scripts/dev-instance.sh",
     "smoke": "node scripts/smoke/run.mjs",
+    "smoke:full": "node scripts/smoke/full.mjs",
     "promote": "sh scripts/promote-stable.sh",
     "reboot": "sh scripts/reboot-stable.sh",
     "verify:selfsign": "bash scripts/verify-selfsign.sh all",

@@ -14,6 +14,7 @@ import { IpcChannel, IpcEvent } from '@shared/ipc.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { guarded } from '../ipc/handlers.js'
 import {
+  bundleOfExecutable,
   bundlePathOf,
   describeInstallForLog,
   executableOf,
@@ -26,8 +27,9 @@ import { detectInstallWithRegistration } from './register.js'
 import { ghReleaseSource, runCommand } from './release-source.js'
 import { fallbackReleaseSource, publicReleaseSource } from './public-release-source.js'
 import { KEEP_VERSIONS, pruneVersions, stageRelease, swapApp, swapPreflight } from './stage.js'
-import { detectKeychainPrompt } from './signer-change.js'
+import { detectKeychainPrompt, readBundleSigner, rememberRunningSigner, withRunningSignerPolicy } from './signer-change.js'
 import { fetchPluginVersionTable, type PluginReleaseCatalog } from './plugin-versions.js'
+import { PLUGIN_SIGNING_PUBLIC_KEYS } from './sums-signature.js'
 import { installPluginRelease, type PluginReloader } from './plugin-install.js'
 import type { UpdatedPluginStore } from '../plugin/updated-store.js'
 import type { PluginSummary } from '@shared/plugin.js'
@@ -102,10 +104,14 @@ export function detectCurrentInstall(defaultUserData: boolean): InstallDetection
   })
 }
 
+/** The running .app (an empty path when it cannot be derived, which `readBundleSigner` reads as unreadable). */
+const runningBundle = (): string => bundleOfExecutable(process.execPath) ?? ''
+
 export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
   const detection = detectCurrentInstall(wiring.defaultUserData)
   const layout = detection.kind === 'versioned' ? detection.layout : null
   const source = layout === null ? null : fallbackReleaseSource(publicReleaseSource(layout.repo), ghReleaseSource(layout.repo))
+  const runningSigner = rememberRunningSigner(() => readBundleSigner(runningBundle(), runCommand))
   const notSupported = (): never => {
     throw new Error('update unsupported')
   }
@@ -113,13 +119,18 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
   const launchedAsBundle = layout !== null && linkIsBundle(layout)
   const pluginRelease = wiring.pluginRelease
   if (pluginRelease !== undefined && detection.kind === 'unsupported') pluginRelease.setUnsupported(detection.reason)
+  // TODO 1379: a distributed build refuses extension updates while no extension signing key is embedded (the gate lives in the catalog, which every update entry goes through).
+  else if (pluginRelease !== undefined) pluginRelease.requireSigningKeys(PLUGIN_SIGNING_PUBLIC_KEYS)
   const service = new UpdateService({
     settings: wiring.settings,
     currentVersion: app.getVersion(),
     detection,
     latestTag: () => (source === null ? notSupported() : source.latestTag()),
     stage: (tag, version) =>
-      layout === null || source === null ? notSupported() : stageRelease(layout, tag, version, source, runCommand),
+      layout === null || source === null
+        ? notSupported()
+        : // TODO 1383: the policy follows the signer of the running build. If it cannot be read, skip this round (nothing fetched or removed) instead of judging the update untrusted.
+          withRunningSignerPolicy(runningSigner, (policy) => stageRelease(layout, tag, version, source, runCommand, policy)),
     linkedVersion: () => (layout === null ? null : linkedVersion(layout)),
     heldVersion: () => (layout === null ? null : heldVersion(layout)),
     swapLink: (version) => (layout === null ? notSupported() : swapApp(layout, version)),

@@ -81,7 +81,7 @@ import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.j
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
-import { draftBaseOf, restoreDraft, syncDraft } from '../viewer-drafts.js'
+import { canRecreateStranded, draftBaseOf, restoreDraft, saveStrandedDraft, strandedDraft, syncDraft } from '../viewer-drafts.js'
 import { whenCarriedDraftsRestored } from '../carried-drafts.js'
 import { reselectDecision, shownViewer, type ShownViewer } from '../viewer-reselect.js'
 import { acceptAcceptsEdits, dropInsertable, useViewerDrop, type AcceptsEditsReport } from '../viewer-drop.js'
@@ -244,6 +244,8 @@ function FileViewerPane(): React.JSX.Element {
   const autoSaveFailed = useRef<string | null>(null)
   /** x was pressed while there are unsaved edits (item 70). Confirmed inline. */
   const [confirmClose, setConfirmClose] = useState(false)
+  /** TODO 1376 item 1: closing while the table holds a draft this pane is not showing (a file that is gone). Asked inline, the draft stays until a choice. */
+  const [confirmStranded, setConfirmStranded] = useState(false)
   const frame = useRef<HTMLIFrameElement | null>(null)
   /** Focus key of the search field inside the viewer (TODO 463). Released when the pane disappears. */
   const searchFocusKey = useId()
@@ -296,6 +298,7 @@ function FileViewerPane(): React.JSX.Element {
     setSave({ kind: 'idle' })
     setSavedFlash(null)
     setConfirmClose(false)
+    setConfirmStranded(false)
     setDropDenied([])
     setReopenBlocked(false)
     setReopenFailed(false)
@@ -1182,9 +1185,15 @@ function FileViewerPane(): React.JSX.Element {
       setConfirmClose(true)
       return
     }
+    // TODO 1376 item 1: the table may hold a draft the pane is not showing (the file is gone, now read-only, ...). Do not drop it silently:
+    // ask once (Save to the original location / Discard / Cancel). The draft stays in the table until a choice.
+    if (uri !== null && strandedDraft(useStore.getState().viewerDrafts[uri], draft) !== null) {
+      setConfirmStranded(true)
+      return
+    }
     if (uri !== null) forgetDraft(uri)
     closeShownView()
-  }, [dirty, uri, forgetDraft, autoSaveMode, editable, draftConflict, save.kind, doSave])
+  }, [dirty, draft, uri, forgetDraft, autoSaveMode, editable, draftConflict, save.kind, doSave])
 
   // TODO 843: Cmd+W / Ctrl+W calls requestClose (the reference changes every render, so go through a ref).
   const latestRequestClose = useRef(requestClose)
@@ -1196,6 +1205,33 @@ function FileViewerPane(): React.JSX.Element {
     if (uri !== null) forgetDraft(uri)
     closeShownView()
   }, [uri, forgetDraft])
+
+  /** "Save to the original location" for a stranded draft (TODO 1376 item 1): makes the missing file again; on failure the draft stays and the reason shows. */
+  const saveStrandedAndClose = useCallback(async () => {
+    if (uri === null || viewer === null) return
+    const stored = strandedDraft(useStore.getState().viewerDrafts[uri], draftNow.current)
+    if (stored === null) return
+    setSave({ kind: 'saving' })
+    const result = await trackSave(
+      saveStrandedDraft(
+        {
+          create: (pluginId, target, text) => window.aios.viewer.write(pluginId, target, text, null, { create: true }),
+          current: (target) => useStore.getState().viewerDrafts[target],
+          forget: (target) => useStore.getState().forgetDraft(target)
+        },
+        viewer.pluginId,
+        uri,
+        stored
+      )
+    )
+    if (uriNow.current !== uri) return
+    if (!result.ok) {
+      setSave({ kind: 'error', message: SAVE_ERRORS[result.reason ?? 'io'] ?? 'viewer.save.io' })
+      return
+    }
+    setSave({ kind: 'idle' })
+    closeShownView()
+  }, [uri, viewer])
 
   const saveAndClose = useCallback(async () => {
     setConfirmClose(false)
@@ -1458,6 +1494,22 @@ function FileViewerPane(): React.JSX.Element {
             {t('viewer.saveAndClose')}
           </button>
           <button type="button" onClick={() => setConfirmClose(false)}>
+            {t('common.cancel')}
+          </button>
+        </div>
+      ) : null}
+      {confirmStranded && draft === null ? (
+        <div className="viewer-banner viewer-confirm viewer-stranded" role="alert">
+          <span>{t('viewer.stranded')}</span>
+          {canRecreateStranded(resource, viewer) ? (
+            <button type="button" onClick={() => void saveStrandedAndClose()}>
+              {t('viewer.stranded.save')}
+            </button>
+          ) : null}
+          <button type="button" className="danger" onClick={discardAndClose}>
+            {t('viewer.stranded.discard')}
+          </button>
+          <button type="button" onClick={() => setConfirmStranded(false)}>
             {t('common.cancel')}
           </button>
         </div>

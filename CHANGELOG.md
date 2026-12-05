@@ -3,6 +3,16 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.114.2] - 2026-12-06
+
+### Changed
+
+- Unsaved drafts of files that disappeared from disk are no longer lost silently: closing one now asks whether to save it to the original location or discard it.
+- Sending a message while logged out is now refused with a clear "Log in" prompt and button.
+- Extension updates are declined in distributed builds while the signing key is empty, and a Developer ID build no longer accepts a self-signed update.
+- Ordinary web views now open external links only right after a user action.
+- Added a periodic log line that measures main-process responsiveness.
+
 ## [0.114.1] - 2026-12-03
 
 ### Changed

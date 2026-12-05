@@ -252,9 +252,10 @@ describe('WebViewHost (fake electron)', () => {
     expect(navigationDecision('file:///x')).toBe('deny')
   })
 
-  it('will-navigate / will-redirect: stops anything but http(s); mailto goes to the OS', () => {
+  it('will-navigate / will-redirect: stops anything but http(s); mailto goes to the OS after a user press', async () => {
     const { host, views, external } = setup()
     host.load('https://example.com/')
+    await host.setVisible(true, false)
     const contents = views[0]!.webContents
     for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'aios-plugin://aios.text/index.html', 'data:text/html,x']) {
       const event = navEvent(url)
@@ -265,6 +266,7 @@ describe('WebViewHost (fake electron)', () => {
     contents.emit('will-redirect', redirect)
     expect(redirect.prevented).toBe(true)
     const mail = navEvent('mailto:a@example.com')
+    contents.emit('input-event', {}, { type: 'mouseDown' })
     contents.emit('will-navigate', mail)
     expect(mail.prevented).toBe(true)
     expect(external).toEqual(['mailto:a@example.com'])
@@ -322,9 +324,10 @@ describe('WebViewHost (fake electron)', () => {
     expect(external).toEqual([draft])
   })
 
-  it('new windows are always denied; a plain _blank loads in the same view (a new step), and ⌘ / shift go to the OS browser', () => {
+  it('new windows are always denied; a plain _blank loads in the same view (a new step), and ⌘ / shift go to the OS browser', async () => {
     const { host, views, external, events } = setup()
     host.load('https://example.com/')
+    await host.setVisible(true, false)
     const contents = views[0]!.webContents
     expect(contents.openHandler?.({ url: 'https://other.example/', disposition: 'foreground-tab' })).toEqual({
       action: 'deny'
@@ -332,6 +335,7 @@ describe('WebViewHost (fake electron)', () => {
     expect(contents.loaded.at(-1)).toBe('https://other.example/')
     contents.emit('did-navigate', {}, 'https://other.example/', 200, 'OK')
     expect(events.at(-1)).toEqual({ kind: 'navigated', url: 'https://other.example/', replace: false })
+    contents.emit('input-event', {}, { type: 'mouseDown' })
     expect(contents.openHandler?.({ url: 'https://third.example/', disposition: 'background-tab' })).toEqual({
       action: 'deny'
     })
@@ -589,5 +593,119 @@ describe('webViewShortcuts', () => {
     expect(ids).not.toContain('save')
     const find = webViewShortcuts('other').find((row) => row.id === 'webFind')
     expect(find).toMatchObject({ key: 'f', ctrlKey: true, metaKey: false })
+  })
+})
+
+describe('TODO 1376 (15): a normal Web view hands a URL to the OS only right after the user input', () => {
+  const clock = { now: 5_000_000 }
+  function gated(): { host: WebViewHost; views: FakeView[]; external: string[] } {
+    const views: FakeView[] = []
+    const external: string[] = []
+    const host = new WebViewHost({
+      now: () => clock.now,
+      createView: () => {
+        const view = new FakeView()
+        Object.assign(view.webContents, { id: 40 + views.length })
+        views.push(view)
+        return view as unknown as WebViewLike
+      },
+      removeView: () => undefined,
+      openExternal: (url) => external.push(url),
+      send: () => undefined,
+      zoom: () => 1,
+      contentSize: () => ({ width: 1200, height: 800 })
+    })
+    return { host, views, external }
+  }
+  const press = (contents: FakeContents): boolean => contents.emit('input-event', {}, { type: 'mouseDown' })
+  const idOf = (view: FakeView): number => (view.webContents as unknown as { id: number }).id
+
+  it('no input: every external scheme, window.open and redirect is refused (a page that loops cannot open the OS app)', async () => {
+    const { host, views, external } = gated()
+    host.load('https://example.com/')
+    await host.setVisible(true, false)
+    const contents = views[0]!.webContents
+    for (let i = 0; i < 5; i += 1) {
+      const event = navEvent('mailto:a@example.com')
+      contents.emit('will-navigate', event)
+      expect(event.prevented).toBe(true)
+      contents.emit('will-redirect', navEvent('zoommtg://zoom.us/join'))
+      contents.openHandler?.({ url: 'https://other.example/', disposition: 'new-window' })
+    }
+    contents.emit('input-event', {}, { type: 'mouseMove' })
+    contents.emit('input-event', {}, { type: 'keyDown', key: 'Escape' })
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+  })
+
+  it('a press lets exactly one URL through (a click that redirects to the mail client), the second needs another press', async () => {
+    const { host, views, external } = gated()
+    host.load('https://example.com/')
+    await host.setVisible(true, false)
+    const contents = views[0]!.webContents
+    press(contents)
+    // click -> the link (allowed navigation) -> redirect -> mail client
+    contents.emit('will-navigate', navEvent('https://zoom.us/j/1'))
+    contents.emit('will-redirect', navEvent('mailto:b@example.com'))
+    contents.emit('will-redirect', navEvent('mailto:c@example.com'))
+    expect(external).toEqual(['mailto:b@example.com'])
+    press(contents)
+    contents.openHandler?.({ url: 'https://other.example/', disposition: 'new-window' })
+    expect(external).toEqual(['mailto:b@example.com', 'https://other.example/'])
+  })
+
+  it('a press that is too old and a pane that is not shown do not count; the edge of the window does', async () => {
+    const { host, views, external } = gated()
+    host.load('https://example.com/', 't1')
+    const contents = views[0]!.webContents
+    press(contents)
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([]) // never shown
+    await host.setVisible(true, false)
+    press(contents)
+    clock.now += 5_001
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+    press(contents)
+    clock.now += 5_000
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual(['mailto:a@example.com'])
+  })
+
+  it('the TODO 857 login hand-off is not gated (once, without input)', () => {
+    const { host, views, external } = gated()
+    const draft = 'https://mail.google.com/mail/?authuser=a@example.com#all?compose=thread-a:r-1'
+    host.load(draft)
+    views[0]!.webContents.emit('did-navigate', {}, 'https://accounts.google.com/v3/signin/identifier?continue=x', 200, 'OK')
+    views[0]!.webContents.emit('did-navigate', {}, 'https://accounts.google.com/v3/signin/rejected?continue=x', 200, 'OK')
+    expect(external).toEqual([draft])
+  })
+
+  it('a child frame redirect is not the destination: it passes without using up the press', async () => {
+    const { host, views, external } = gated()
+    host.load('https://example.com/')
+    await host.setVisible(true, false)
+    const contents = views[0]!.webContents
+    press(contents)
+    const child = navEvent('https://ads.example/x')
+    Object.assign(child, { isMainFrame: false })
+    contents.emit('will-redirect', child)
+    expect(child.prevented).toBe(false)
+    expect(external).toEqual([])
+    contents.emit('will-navigate', navEvent('mailto:a@example.com'))
+    expect(external).toEqual(['mailto:a@example.com'])
+  })
+
+  it('a download is handed to the OS browser through the same gate, found by webContents id', async () => {
+    const { host, views, external } = gated()
+    host.load('https://example.com/')
+    await host.setVisible(true, false)
+    const id = idOf(views[0]!)
+    expect(host.openDownloadExternal(999, 'https://example.com/a.zip')).toBe(false)
+    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe(true)
+    expect(external).toEqual([]) // no input
+    press(views[0]!.webContents)
+    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe(true)
+    expect(external).toEqual(['https://example.com/a.zip'])
   })
 })

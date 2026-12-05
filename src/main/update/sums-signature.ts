@@ -58,6 +58,14 @@ export function checkSumsSignature(dir: string, keys: readonly string[] = PLUGIN
   if (!verifySumsSignature(readFileSync(sumsPath), signature.toString('utf8'), keys)) throw reasonError('plugin-update-unsigned')
 }
 
+/**
+ * TODO 1379: whether a distributed build may update extensions at all. With no embedded key the only anchor is the `SHA256SUMS` of the same Release
+ * (writable by whoever can write the Release), so updates are refused until a key is embedded. This is the one judgement; it looks only at the key array.
+ */
+export function pluginUpdatesAllowed(keys: readonly string[] = PLUGIN_SIGNING_PUBLIC_KEYS): boolean {
+  return keys.length > 0
+}
+
 /** The names of the assets to fetch: if the keys are not empty, ask for the signature too. */
 export function sumsAssetNames(keys: readonly string[] = PLUGIN_SIGNING_PUBLIC_KEYS): string[] {
   return keys.length === 0 ? ['SHA256SUMS'] : ['SHA256SUMS', SUMS_SIGNATURE_ASSET]

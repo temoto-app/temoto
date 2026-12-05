@@ -60,7 +60,8 @@ const UPDATE_REASON_LABELS: Readonly<Record<PluginUpdateUnknownReason, MessageKe
   'check-failed': 'extensions.update.reason.check-failed',
   'no-table': 'extensions.update.reason.no-table',
   'not-listed': 'extensions.update.reason.not-listed',
-  'invalid-version': 'extensions.update.reason.invalid-version'
+  'invalid-version': 'extensions.update.reason.invalid-version',
+  'unsigned-build': 'extensions.update.reason.unsigned-build'
 }
 
 /** TODO 1144 stage 1: the short badge for update state in list rows and the detail (latest / update available / cannot check; stage 2 adds updating / failed). */

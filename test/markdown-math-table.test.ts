@@ -91,6 +91,20 @@ describe('math inside table cells (TODO 1357)', () => {
       expect(mathScanWork(true), piece).toBeLessThan(bound)
     }
   })
+  // TODO 1376 (22): the only input where a code span run has no closer again and again is a row of strictly shorter runs (a run of n backticks
+  // is a closer for any earlier run of at most n, so an equal-length repeat always finds one). That worst case is bounded by the number of
+  // distinct run lengths (about sqrt(2 * length)) times the row length. Note: the `noCloser` memo in `skipCodeSpan` can never be hit
+  // (checked by differential fuzzing: the scan count is identical with the memo removed), so no input can tell it apart; this pins the bound.
+  it('handles a row of strictly shorter backtick runs (no closer for each) within the distinct-length bound', () => {
+    let body = '$x|y$ ' // a formula, so the row is scanned at all (the scan needs a `$` and a `|`)
+    for (let n = 200; n >= 1; n--) body += `${'`'.repeat(n)}a| `
+    const row = `| ${body}| z |`
+    mathScanWork(true)
+    math(`| a | b |\n|---|---|\n${row}\n`)
+    const work = mathScanWork(true)
+    expect(work).toBeGreaterThan(row.length)
+    expect(work).toBeLessThan(row.length * 2 * 200)
+  })
   it('does not throw while a table row or formula is still being written', () => {
     const rows = ['| 3 | $\\sum_{d|n', '| 3 | $\\sum_{d|n}\\mu(d)', '| 3 | $\\sum_{d|n}\\mu(d)$', '| 3 | $\\sum_{d|n}\\mu(d)$ |']
     const out = rows.map((r) => math(`| n | v |\n|---|---|\n| 1 | $1$ |\n${r}`))

@@ -13,8 +13,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { ViewerResource } from '../src/shared/types.js'
 import type { ViewerHostMessage } from '../src/shared/plugin.js'
 import {
+  canRecreateStranded,
   installViewerDraftReport,
   restoreDraft,
+  strandedDraft,
   syncDraft,
   withDraft,
   withoutDraft
@@ -146,6 +148,25 @@ describe('syncDraft / table operations', () => {
   })
 })
 
+describe('stranded drafts (TODO 1376 item 1)', () => {
+  const stored = { text: 'x', baseMtimeMs: 1 }
+  it('is a stored draft the pane is not showing, and nothing otherwise', () => {
+    expect(strandedDraft(stored, null)).toBe(stored)
+    expect(strandedDraft(stored, 'x')).toBeNull()
+    expect(strandedDraft(undefined, null)).toBeNull()
+  })
+  it('offers the original location only for a text draft of an unreadable file with a plain text editor', () => {
+    const error: ViewerResource = { kind: 'error', message: 'path-not-found' }
+    const viewer = { pluginId: 'aios.text', name: 'Text', url: 'u', editable: true }
+    expect(canRecreateStranded(error, viewer)).toBe(true)
+    expect(canRecreateStranded(error, { ...viewer, cellEdits: true })).toBe(false)
+    expect(canRecreateStranded(error, { ...viewer, editable: false })).toBe(false)
+    expect(canRecreateStranded(error, null)).toBe(false)
+    expect(canRecreateStranded({ kind: 'text', text: '', truncated: true, size: 0, mtimeMs: 1 }, viewer)).toBe(false)
+    expect(canRecreateStranded(null, viewer)).toBe(false)
+  })
+})
+
 // ---- ViewerPane (jsdom) ----
 
 const A = 'file:///work/a.ts'
@@ -162,6 +183,7 @@ let root: Root
 let guestPort: MessagePort | null
 let received: ViewerHostMessage[]
 const write = vi.fn()
+const createFile = vi.fn()
 
 /** A fake `window.aios`. Only what ViewerPane and the store touch is made realistic; everything else is a no-op function. */
 function fakeAios(): unknown {
@@ -173,7 +195,14 @@ function fakeAios(): unknown {
     },
     close: async () => undefined,
     untrackWatch: () => undefined,
-    write: async (_pluginId: string, uri: string, body: string, expected: number | null) => {
+    write: async (_pluginId: string, uri: string, body: string, expected: number | null, options?: { create?: boolean }) => {
+      if (options?.create === true) {
+        // TODO 1376 item 1: make the missing file again; refuse when something is there (the real main answers `conflict`).
+        createFile(uri, body)
+        if (disk[uri] !== undefined) return { ok: false, mtimeMs: 0, size: 0, reason: 'conflict' }
+        disk[uri] = { text: body, mtimeMs: 1 }
+        return { ok: true, mtimeMs: 1, size: body.length, reason: null }
+      }
       write(uri, body, expected)
       const file = disk[uri]
       if (file === undefined) return { ok: false, mtimeMs: 0, size: 0, reason: 'not-found' }
@@ -263,6 +292,7 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     guestPort = null
     received = []
     write.mockClear()
+    createFile.mockClear()
     ;(window as unknown as { aios: unknown }).aios = fakeAios()
     useLocale.setState({ resolved: 'en' })
     useStore.setState({
@@ -416,6 +446,86 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     expect(useStore.getState().viewerDrafts).toEqual({})
     expect(lastResource()?.resource).toMatchObject({ text: 'const a = 1 // edited\n' })
     expect(lastResource()?.draft).toBeUndefined()
+  })
+
+  // ---- TODO 1376 item 1: a draft whose file is gone is not dropped silently by closing ----
+
+  /** Types a draft on A, goes to B, deletes A from the disk, and comes back to A (an error resource; the draft is only in the table). */
+  async function strandA(): Promise<void> {
+    await typeDraft('const a = 77\n')
+    await open(B)
+    delete disk[A]
+    await act(async () => {
+      useStore.getState().select(A)
+    })
+    await until(() => useStore.getState().selectedUri === A && container.querySelector('.viewer-header') !== null, 'back on A')
+    for (let i = 0; i < 3; i += 1) await flush()
+  }
+  const closeFront = async (): Promise<void> => {
+    const { closeTabOrWindow } = await import('../src/renderer/src/shortcut-actions.js')
+    await act(async () => closeTabOrWindow())
+  }
+  const strandedButton = (label: string): HTMLButtonElement | undefined =>
+    [...container.querySelectorAll<HTMLButtonElement>('.viewer-stranded button')].find((button) => button.textContent === label)
+
+  it('TODO 1376: closing a file that is gone while its draft is kept shows the band and keeps the draft', async () => {
+    await strandA()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+    await closeFront()
+    expect(container.querySelector('.viewer-stranded')).not.toBeNull()
+    expect(useStore.getState().selectedUri).toBe(A)
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+    expect(strandedButton(en['viewer.stranded.save'])).toBeDefined()
+  })
+
+  it('TODO 1376: "Save to the original location" makes the file again, removes the draft, and closes', async () => {
+    await strandA()
+    await closeFront()
+    await act(async () => strandedButton(en['viewer.stranded.save'])?.click())
+    await until(() => useStore.getState().selectedUri !== A, 'closed')
+    expect(createFile).toHaveBeenCalledWith(A, 'const a = 77\n')
+    expect(disk[A]?.text).toBe('const a = 77\n')
+    expect(useStore.getState().viewerDrafts).toEqual({})
+  })
+
+  it('TODO 1376: "Discard" removes the draft and closes', async () => {
+    await strandA()
+    await closeFront()
+    await act(async () => strandedButton(en['viewer.stranded.discard'])?.click())
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(useStore.getState().viewerDrafts).toEqual({})
+    expect(createFile).not.toHaveBeenCalled()
+  })
+
+  it('TODO 1376: a failed save (the file came back) keeps the band, the draft and the view', async () => {
+    await strandA()
+    await closeFront()
+    disk[A] = { text: 'restored by git\n', mtimeMs: 500 }
+    await act(async () => strandedButton(en['viewer.stranded.save'])?.click())
+    await until(() => container.querySelector('.viewer-banner.error') !== null, 'save error')
+    expect(container.querySelector('.viewer-stranded')).not.toBeNull()
+    expect(useStore.getState().selectedUri).toBe(A)
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+    expect(disk[A]?.text).toBe('restored by git\n')
+  })
+
+  it('TODO 1376: Cancel, or leaving the band up and opening another file, keeps the draft', async () => {
+    await strandA()
+    await closeFront()
+    await act(async () => container.querySelector<HTMLButtonElement>('.viewer-stranded button:last-child')?.click())
+    expect(container.querySelector('.viewer-stranded')).toBeNull()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+    await closeFront()
+    expect(container.querySelector('.viewer-stranded')).not.toBeNull()
+    await open(B)
+    expect(container.querySelector('.viewer-stranded')).toBeNull()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+  })
+
+  it('TODO 1376: a file that is still there with no draft closes at once, as before', async () => {
+    await closeFront()
+    expect(container.querySelector('.viewer-stranded')).toBeNull()
+    expect(useStore.getState().selectedUri).toBeNull()
   })
 
   it('closing the viewer (selection dropped, not ✕, e.g. switching threads) keeps the draft', async () => {

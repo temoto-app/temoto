@@ -26,6 +26,7 @@ import {
   lstatSync,
   readSync,
   realpathSync,
+  unlinkSync,
   writeSync
 } from 'node:fs'
 import type { ResolvedViewer, ViewerImageConversion } from '@shared/plugin.js'
@@ -41,6 +42,7 @@ import type { AuditLog } from './audit.js'
 import { applyCellEdits, XlsxCellsError } from './xlsx-cells-write.js'
 import type { CapabilityBroker } from './broker.js'
 import type { ViewerFileWatcher } from './viewer-watch.js'
+import { UnsafeOpenError, openNoFollowSync } from '../../common/os/open-flags.js'
 import {
   PathDenied,
   openChecked,
@@ -362,13 +364,18 @@ export class ViewerBroker {
   /**
    * Saving text. **Only the ViewerPane (host) calls this**, and it is not part of the viewer contract
    * (5.2). Writes go through the same choke point as reads (realpath + O_NOFOLLOW + fstat).
+   *
+   * `options.create` (TODO 1376 item 1) is for a draft whose file is gone: it writes the body to the **original path as a new file**
+   * (`O_CREAT | O_EXCL | O_NOFOLLOW`, never an existing file or a link, no folder is made, same grant + exclusion check as an overwrite).
+   * If something is there by now it refuses with `conflict`; the normal mtime-checked save is untouched.
    */
   async write(
     pluginId: string,
     uri: string,
     content: string,
     expectedMtimeMs: number | null,
-    viewId?: number
+    viewId?: number,
+    options?: { readonly create?: boolean }
   ): Promise<TextWriteResult> {
     const started = Date.now()
     const fail = (reason: TextWriteResult['reason'], mtimeMs = 0, size = 0): TextWriteResult => {
@@ -398,15 +405,20 @@ export class ViewerBroker {
     } catch {
       return fail('denied')
     }
-    if (!resolved.exists) return fail('not-found')
+    const create = options?.create === true
+    if (create && resolved.exists) return fail('conflict')
+    if (!resolved.exists && !create) return fail('not-found')
 
     let fd: number
     try {
-      // Apply the same check as reads (O_NOFOLLOW + fstat) to writes too.
-      fd = openChecked(resolved, constants.O_WRONLY)
+      // Apply the same check as reads (O_NOFOLLOW + fstat) to writes too. A new file is made by the O_EXCL open of the same gate.
+      fd = create
+        ? openNoFollowSync(resolved.canonical, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, { mode: 0o644 })
+        : openChecked(resolved, constants.O_WRONLY)
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
-      if (err instanceof PathDenied) return fail('denied')
+      if (err instanceof PathDenied || err instanceof UnsafeOpenError) return fail('denied')
+      if (code === 'EEXIST') return fail('conflict')
       if (code === 'ENOENT') return fail('not-found')
       if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') return fail('denied')
       return fail('io')
@@ -416,7 +428,7 @@ export class ViewerBroker {
     let after: ReturnType<typeof fstatSync>
     try {
       const before = fstatSync(fd)
-      if (expectedMtimeMs !== null && Math.round(before.mtimeMs) !== Math.round(expectedMtimeMs)) {
+      if (!create && expectedMtimeMs !== null && Math.round(before.mtimeMs) !== Math.round(expectedMtimeMs)) {
         return fail('conflict', before.mtimeMs, Number(before.size))
       }
       const buffer = Buffer.from(content, 'utf8')
@@ -435,6 +447,14 @@ export class ViewerBroker {
       after = fstatSync(fd)
     } catch (err) {
       log.warn('viewer.write.failed', { pluginId, ...errorFields(err) })
+      // A half-written new file is not left behind (the draft is still in the window's table).
+      if (create) {
+        try {
+          unlinkSync(resolved.canonical)
+        } catch {
+          // Already gone, or not ours to remove.
+        }
+      }
       return fail('io')
     } finally {
       closeSync(fd)
