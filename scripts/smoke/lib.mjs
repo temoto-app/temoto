@@ -63,13 +63,17 @@ export function socketPathFits(userDataDir) {
  * - asks the windows to appear without taking focus (`AIOS_SHOW_INACTIVE`, honoured only off the default userData).
  * `HOME` is never changed (a changed `HOME` makes the keychain ask on the owner's screen; `docs/notes/parallel-work-and-verification.md`).
  */
-export function smokeEnv(base, { fakeBinDir, fixturesDir, fakeLog }) {
+export function smokeEnv(base, { fakeBinDir, fixturesDir, fakeLog, indexRoot }) {
   const env = { ...base }
   delete env.ELECTRON_RUN_AS_NODE
   env.PATH = base.PATH ? `${fakeBinDir}:${base.PATH}` : fakeBinDir
   env.AIOS_FIXTURES = fixturesDir
   env.AIOS_FAKE_LOG = fakeLog
   env.AIOS_SHOW_INACTIVE = '1'
+  // TODO 1391: lets a check press a menu accelerator (Cmd+W) by writing a file in the disposable userData.
+  env.AIOS_SMOKE_MENU = '1'
+  // TODO 1391: the index process scans only this folder (the work folder), so the file name search can find the run's own files.
+  if (indexRoot) env.AIOS_SMOKE_INDEX_ROOT = indexRoot
   return env
 }
 

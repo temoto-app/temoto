@@ -69,6 +69,7 @@ import type { EditorLauncher } from '../editor/launcher.js'
 import { reportProblem } from '../problem-report.js'
 import { revealInFolder, revealLogFile, withHandoffFallback } from '../editor/reveal.js'
 import { openTerminalWithCli } from '../editor/terminal.js'
+import { getSmokeSeams } from '../smoke-seams.js'
 import { openInDefaultAppForHost, openWithDefaultApp } from '../editor/open-default.js'
 import { currentLogDirectory, currentLogFilePath } from '../log-file.js'
 import type { EditorPreference } from '../editor/preference.js'
@@ -1028,7 +1029,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // TODO 908: "Open in terminal" on the authentication-expired badge. main decides the cwd and the CLI name from the conversation (the renderer sends only the id).
   ipcMain.handle(IpcChannel.threadOpenInTerminal, (_event, threadId: unknown) =>
     openTerminalWithCli(
-      { assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read') },
+      { assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read'), openInTerminal: getSmokeSeams()?.openInTerminal },
       sessions.terminalTarget(asString(threadId, 'threadId'))
     )
   )
@@ -1373,7 +1374,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   const loginRecovery = new LoginRecovery({
     openLogin: (threadId) =>
       openTerminalWithCli(
-        { assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read') },
+        { assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read'), openInTerminal: getSmokeSeams()?.openInTerminal },
         sessions.loginTarget(threadId)
       ),
     isLoggedIn: async () => (await sessions.recheckLogin()).loggedIn,

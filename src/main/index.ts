@@ -105,6 +105,8 @@ import { navFromAppCommand, navFromSwipe, type ViewerNavCommand } from './naviga
 import { shouldForwardViewerFind } from './viewer-find-key.js'
 import { installMenus, type InstalledMenus } from './menu.js'
 import { dispatchMenuCommand } from './menu-model.js'
+import { smokeMenuEnabled, watchSmokeMenuCommands } from './smoke-menu.js'
+import { getSmokeSeams, installSmokeSeams, smokeIndexRoot } from './smoke-seams.js'
 import { OpenFileBatcher, OpenRequests, createThreadFromDrop, kindOfPath } from './drop.js'
 import { APP_URL_SCHEME, APP_URL_SCHEMES_ACCEPTED, findAppUrlInArgv, parseAppUrl } from '../common/app-url.js'
 import { AppUrlInbox, openFromAppUrl } from './app-url.js'
@@ -1415,6 +1417,19 @@ async function bootstrap(): Promise<void> {
   // Resolving `system` is nativeTheme's job; if the OS changes, it is pushed to the renderer.
   const settings = new AppSettingsStore(opened.db)
   windowSettings = settings
+  // TODO 1391: the smoke test's way to press a menu accelerator (only off the default userData, only with AIOS_SMOKE_MENU=1).
+  if (smokeMenuEnabled(process.env, isDefaultUserData(app.getPath('userData')))) {
+    const stopSmokeMenu = watchSmokeMenuCommands(app.getPath('userData'), (action) => {
+      if (action.kind === 'newWindow') {
+        openWindow()
+        return
+      }
+      const target = menuCommandTarget()
+      if (target !== undefined) dispatchMenuCommand(target, action.command)
+    })
+    app.once('before-quit', stopSmokeMenu)
+    installSmokeSeams(app.getPath('userData'))
+  }
   // TODO 1352: the protected-folder deferral as seen by the backend's launch scope. main only reads the index-owned deadline (one key).
   const tccDeferral = new TccDeferralGate({ home: access.homePath, readUntil: () => settings.readTyped(FS_TCC_DEFER_UNTIL) })
   const theme = new ThemeController({
@@ -1533,14 +1548,18 @@ async function bootstrap(): Promise<void> {
 
   // Index process (P1, chapter 3). Scanning, watching, building the index, full-text search and file-name search
   // all run on the other side of this. **The key is passed after the fork in an `open` message** (3.3).
+  const smokeIndexRootNow = smokeMenuEnabled(process.env, isDefaultUserData(app.getPath('userData')))
+    ? smokeIndexRoot(process.env, app.getPath('userData'))
+    : null
   indexClient = new IndexClient({
     entry: join(import.meta.dirname, 'index-host.js'),
     open: {
       file: opened.file,
       key: opened.key,
       userVersion: opened.version,
-      home: homedir(),
-      roots: null,
+      // TODO 1391: a smoke run scans only its own work folder (see `smokeIndexRoot`); normally the whole PC.
+      home: smokeIndexRootNow ?? homedir(),
+      roots: smokeIndexRootNow === null ? null : [smokeIndexRootNow],
       // Extracting the body of PDFs (TODO 1009). Without it, the index process handles PDFs without body text.
       pdfHelperPath: swiftHelperPath(app.getAppPath(), 'pdf-helper'),
       // Finding images by content (TODO 998). Without it, the index process handles images by file name only.
@@ -1649,7 +1668,7 @@ async function bootstrap(): Promise<void> {
     // TODO 1227 fix X: the contents of an external extension changed (reload, or recomputed just before waking) -> if it differs from when the trigger's rule was written, set it back to disabled.
     onIdentityChanged: () => triggerService?.reconcileOwners(),
     // TODO 1233 (7.2): uninstalling an external extension. The folder goes to the trash (recoverable, so no confirmation dialog is shown).
-    removeDirectory: (path) => shell.trashItem(path),
+    removeDirectory: (path) => (getSmokeSeams()?.trashItem ?? shell.trashItem)(path),
     // Inside the same DB transaction, delete the rules, pending events and setting values (DB rows only. `triggerStore` is created before `load()`; it is called
     // after IPC is opened). The in-memory queue and notifications come after the commit (`onPluginForgotten`, wave 86 fix Y).
     forgetPluginData: (pluginId) => {

@@ -135,6 +135,7 @@ export async function launch({ keep = false } = {}) {
   let child = null
   let port = 0
   let page = null
+  let mainWsUrl = null
   let cleaned = false
   let quitting = false
   let lastSnapshot = []
@@ -188,7 +189,7 @@ export async function launch({ keep = false } = {}) {
     quitting = false
     child = spawn(electronBin, electronArgs({ appDir: ROOT, userDataDir: userData, port }), {
       cwd: ROOT,
-      env: smokeEnv(process.env, { fakeBinDir: fakeBin, fixturesDir: FIXTURES, fakeLog }),
+      env: smokeEnv(process.env, { fakeBinDir: fakeBin, fixturesDir: FIXTURES, fakeLog, indexRoot: work }),
       stdio: ['ignore', outFd, errFd],
       // A process group of its own, so the cleanup can stop exactly this app and its helpers.
       detached: true
@@ -231,6 +232,36 @@ export async function launch({ keep = false } = {}) {
     if (!state.banner.includes(userData)) throw new Error(`the non-default profile banner shows a different path: ${JSON.stringify(state.banner)}`)
   }
 
+  async function attachWindow(target) {
+    const session = await CdpSession.connect(target.webSocketDebuggerUrl)
+    const evalIn = (expr) => session.evaluate(expr)
+    await waitFor('the window renderer is ready', async () => {
+      try {
+        const ok = await evalIn(`(() => typeof window.aios === 'object' && document.querySelectorAll('.activity-item').length > 0)()`)
+        return ok ? { ok: true, value: true } : { ok: false, seen: 'not ready' }
+      } catch (err) {
+        return { ok: false, seen: String(err) }
+      }
+    }, { timeoutMs: 20_000 })
+    return {
+      evaluate: evalIn,
+      send: (method, params, opts) => session.send(method, params, opts),
+      until: (what, expr, check, timeoutMs = 15_000) =>
+        waitFor(what, async () => { const value = await evalIn(expr); return check(value) ? { ok: true, value } : { ok: false, seen: value } }, { timeoutMs }),
+      close: () => session.close(),
+      /** Close this window (the smoke menu's Close goes to the newest window, which is expected to be this one) and wait until its page is gone. */
+      async closeWindow() {
+        // `window.close()` in this page closes this BrowserWindow only (the menu's Close would go to whichever window it picks).
+        await evalIn('(() => { setTimeout(() => window.close(), 0); return true })()')
+        await waitFor('the window is gone', async () => {
+          const alive = (await listTargets(port)).some((t) => t.id === target.id)
+          return alive ? { ok: false, seen: 'still open' } : { ok: true, value: true }
+        }, { timeoutMs: 10_000 })
+        session.close()
+      }
+    }
+  }
+
   async function connectPage() {
     page?.close()
     const target = await waitFor(
@@ -242,6 +273,7 @@ export async function launch({ keep = false } = {}) {
       { timeoutMs: 30_000 }
     )
     page = await CdpSession.connect(target.webSocketDebuggerUrl)
+    mainWsUrl = target.webSocketDebuggerUrl
     return target
   }
 
@@ -259,6 +291,8 @@ export async function launch({ keep = false } = {}) {
   const driver = {
     userData,
     work,
+    /** The run's temporary directory: the fake backend's log and its marker files (`authfail.done`, `loggedout`) sit here. */
+    tmpDir: tmp,
     get port() {
       return port
     },
@@ -269,6 +303,37 @@ export async function launch({ keep = false } = {}) {
     },
     /** Whether `pid` belongs to the processes this run started (the last snapshot). */
     ownsPid: (pid) => lastSnapshot.some((row) => row.pid === pid),
+    /** Press a menu accelerator the app's menu owns (only `closeTabOrWindow` is allowed by `src/main/smoke-menu.ts`). */
+    menuCommand(name) {
+      writeFileSync(join(userData, 'smoke-menu-command'), name)
+    },
+    /**
+     * Open a second window (File > New Window, through `src/main/smoke-menu.ts`) and return a small handle on its page:
+     * `evaluate(expr)`, `until(what, expr, check, timeoutMs)` and `close()` (drops only the connection; the window stays until the app quits).
+     * Menu commands the smoke menu sends go to the **newest** window (none is focused), so they act on this one.
+     */
+    async openSecondWindow() {
+      const before = new Set((await listTargets(port)).filter((t) => pageTargetOf([t]) !== null).map((t) => t.id))
+      writeFileSync(join(userData, 'smoke-menu-command'), 'newWindow')
+      const target = await waitFor(
+        'the second window page target',
+        async () => {
+          const found = (await listTargets(port)).find((t) => pageTargetOf([t]) !== null && !before.has(t.id))
+          return found ? { ok: true, value: found } : { ok: false, seen: 'no second page' }
+        },
+        { timeoutMs: 20_000 }
+      )
+      return attachWindow(target)
+    },
+    /**
+     * After a `restart()` that restored several windows: handles on every window page except the one the driver itself is on
+     * (`evaluate` / `until` / `close` / `closeWindow` as for `openSecondWindow`). Which window is "main" is not defined, so a check
+     * should tell windows apart by what they show.
+     */
+    async otherWindows() {
+      const targets = (await listTargets(port)).filter((t) => pageTargetOf([t]) !== null && t.webSocketDebuggerUrl !== mainWsUrl)
+      return Promise.all(targets.map((t) => attachWindow(t)))
+    },
     /** Take a snapshot of the processes this run owns (for the cleanup, which kills by pid, never by name). */
     snapshot,
     /** The page-side `Runtime.evaluate`. Expressions are IIFEs (top-level `const` is kept between calls). */
