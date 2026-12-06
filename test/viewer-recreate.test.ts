@@ -5,7 +5,7 @@
  * a link, makes no folder, and a refused or failed create leaves nothing behind. The normal save of a missing file is still `not-found`.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
@@ -32,6 +32,9 @@ let db: Db
 let audit: AuditLog
 let broker: CapabilityBroker
 let viewer: ViewerBroker
+let hooked: ViewerBroker
+let outside: string
+const hooks: { 'before-open'?: () => void; 'after-open'?: () => void } = {}
 
 function policy(id: string): PluginPolicy {
   return {
@@ -66,6 +69,8 @@ beforeAll(() => {
     notify: () => undefined
   })
   viewer = new ViewerBroker({ broker, audit, scope: { rules }, resolveViewer })
+  outside = makeTestDir('recreate-outside')
+  hooked = new ViewerBroker({ broker, audit, scope: { rules }, resolveViewer, createHook: (stage) => hooks[stage]?.() })
 })
 
 afterAll(() => {
@@ -74,6 +79,7 @@ afterAll(() => {
   db.close()
   removeTestDir(root)
   removeTestDir(dbDir)
+  removeTestDir(outside)
 })
 
 
@@ -131,5 +137,69 @@ describe.skipIf(!supported)('TODO 1376 item 1: recreating a file whose draft is 
     })
     expect(existsSync(path)).toBe(false)
     viewer.close(TEXT, uri)
+  })
+})
+
+describe.skipIf(!supported)('TODO 1376 review: a folder in the path cannot redirect a recreated file', () => {
+  const create = (b: ViewerBroker, path: string) => {
+    const uri = pathToUri(path)
+    b.open(uri)
+    return b.write(TEXT, uri, 'draft body\n', null, undefined, { create: true }).finally(() => b.close(TEXT, uri))
+  }
+  const swapForLink = (dir: string): void => {
+    renameSync(dir, `${dir}.bak`)
+    symlinkSync(outside, dir)
+  }
+
+  it('a folder in the path that is a link into an excluded folder is refused and nothing is made there', async () => {
+    // The folder `root/.ssh` is excluded when the rules are rooted at `root` (the real rules are rooted at the home folder).
+    mkdirSync(join(root, '.ssh'))
+    symlinkSync(join(root, '.ssh'), join(root, 'linkdir'))
+    const rooted = new ViewerBroker({ broker, audit, scope: { rules: testExclusions(root) }, resolveViewer })
+    const result = await create(rooted, join(root, 'linkdir', 'new.md'))
+    expect(result.ok).toBe(false)
+    expect(existsSync(join(root, '.ssh', 'new.md'))).toBe(false)
+  })
+
+  it('a folder in the path that is a plain link to an allowed place still works (the opened URI decides, as for reading)', async () => {
+    mkdirSync(join(outside, 'plain'))
+    symlinkSync(join(outside, 'plain'), join(root, 'okdir'))
+    const result = await create(viewer, join(root, 'okdir', 'ok.md'))
+    expect(result.ok).toBe(true)
+    expect(readFileSync(join(outside, 'plain', 'ok.md'), 'utf8')).toBe('draft body\n')
+  })
+
+  it('a folder swapped for a link after the check (before the open) leaves nothing in the target', async () => {
+    const dir = join(root, 'swap-before')
+    mkdirSync(dir)
+    hooks['before-open'] = () => swapForLink(dir)
+    const result = await create(hooked, join(dir, 'x.md'))
+    delete hooks['before-open']
+    expect(result).toMatchObject({ ok: false, reason: 'denied' })
+    expect(existsSync(join(outside, 'x.md'))).toBe(false)
+  })
+
+  it('a folder swapped for a link right after the open is caught before anything is written, and the empty file is removed', async () => {
+    const dir = join(root, 'swap-after')
+    mkdirSync(dir)
+    hooks['after-open'] = () => swapForLink(dir)
+    const result = await create(hooked, join(dir, 'y.md'))
+    delete hooks['after-open']
+    expect(result).toMatchObject({ ok: false, reason: 'denied' })
+    expect(existsSync(join(outside, 'y.md'))).toBe(false)
+  })
+
+  it('the clean-up never deletes a different file that now has the name', async () => {
+    const dir = join(root, 'swap-file')
+    mkdirSync(dir)
+    const path = join(dir, 'z.md')
+    hooks['after-open'] = () => {
+      unlinkSync(path)
+      writeFileSync(path, 'precious\n')
+    }
+    const result = await create(hooked, path)
+    delete hooks['after-open']
+    expect(result).toMatchObject({ ok: false, reason: 'denied' })
+    expect(readFileSync(path, 'utf8')).toBe('precious\n')
   })
 })

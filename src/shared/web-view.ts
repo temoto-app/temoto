@@ -66,6 +66,11 @@ export type WebViewEvent =
    * the mark of what was granted). Sent whenever it changes and whenever the shown page changes.
    */
   | { readonly kind: 'media'; readonly state: WebMediaState }
+  /**
+   * TODO 1376 (review): the page in front tried to open an app or a download outside while the person had done nothing, so it was refused.
+   * The tab shows a band with an "Open" button (the person's press is the gesture); cleared when the page moves.
+   */
+  | { readonly kind: 'external-blocked'; readonly url: string }
 
 /**
  * TODO 1221: the kinds of fullscreen of the Web contents. `page` is a fullscreen the page requested (the Fullscreen API, a video's fullscreen button), and

@@ -124,8 +124,8 @@ export function ViewerAddressBar({
     (suggestion: AddressSuggestion) => {
       reset()
       input.current?.blur()
-      if (suggestion.kind === 'google') openExternalLink(suggestion.url)
-      else if (suggestion.uri !== uri) openLinkHref(suggestion.uri, uri)
+      if (suggestion.kind === 'google') openExternalLink(suggestion.url, {}, true)
+      else if (suggestion.uri !== uri) openLinkHref(suggestion.uri, uri, {}, undefined, undefined, true)
     },
     [reset, uri]
   )
@@ -144,11 +144,11 @@ export function ViewerAddressBar({
     }
     reset()
     input.current?.blur()
-    if (target.kind === 'web') openExternalLink(target.url)
+    if (target.kind === 'web') openExternalLink(target.url, {}, true)
     else if (target.kind === 'hostOrPath') {
       // Try it as a path first (line and anchor are also the same as links in the body); if it does not exist, open it on the Web as a host name.
-      openLinkHref(target.href, uri, {}, () => openExternalLink(target.url))
-    } else if (target.href !== shown) openLinkHref(target.href, uri)
+      openLinkHref(target.href, uri, {}, () => openExternalLink(target.url, {}, true), undefined, true)
+    } else if (target.href !== shown) openLinkHref(target.href, uri, {}, undefined, undefined, true)
   }, [address, reset, shown, t, uri])
 
   const menuOpen = suggestions.length > 0

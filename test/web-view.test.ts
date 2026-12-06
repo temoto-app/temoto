@@ -598,9 +598,10 @@ describe('webViewShortcuts', () => {
 
 describe('TODO 1376 (15): a normal Web view hands a URL to the OS only right after the user input', () => {
   const clock = { now: 5_000_000 }
-  function gated(): { host: WebViewHost; views: FakeView[]; external: string[] } {
+  function gated(): { host: WebViewHost; views: FakeView[]; external: string[]; events: WebViewEvent[] } {
     const views: FakeView[] = []
     const external: string[] = []
+    const events: WebViewEvent[] = []
     const host = new WebViewHost({
       now: () => clock.now,
       createView: () => {
@@ -611,11 +612,11 @@ describe('TODO 1376 (15): a normal Web view hands a URL to the OS only right aft
       },
       removeView: () => undefined,
       openExternal: (url) => external.push(url),
-      send: () => undefined,
+      send: (event) => events.push(event),
       zoom: () => 1,
       contentSize: () => ({ width: 1200, height: 800 })
     })
-    return { host, views, external }
+    return { host, views, external, events }
   }
   const press = (contents: FakeContents): boolean => contents.emit('input-event', {}, { type: 'mouseDown' })
   const idOf = (view: FakeView): number => (view.webContents as unknown as { id: number }).id
@@ -701,11 +702,110 @@ describe('TODO 1376 (15): a normal Web view hands a URL to the OS only right aft
     host.load('https://example.com/')
     await host.setVisible(true, false)
     const id = idOf(views[0]!)
-    expect(host.openDownloadExternal(999, 'https://example.com/a.zip')).toBe(false)
-    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe(true)
+    expect(host.openDownloadExternal(999, 'https://example.com/a.zip')).toBe('no-view')
+    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe('blocked')
     expect(external).toEqual([]) // no input
     press(views[0]!.webContents)
-    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe(true)
+    expect(host.openDownloadExternal(id, 'https://example.com/a.zip')).toBe('opened')
     expect(external).toEqual(['https://example.com/a.zip'])
+  })
+})
+
+describe('TODO 1376 (review): which loads may lead to an external open', () => {
+  const clock = { now: 9_000_000 }
+  function setupUser(): { host: WebViewHost; views: FakeView[]; external: string[]; events: WebViewEvent[] } {
+    const views: FakeView[] = []
+    const external: string[] = []
+    const events: WebViewEvent[] = []
+    const host = new WebViewHost({
+      now: () => clock.now,
+      createView: () => {
+        const view = new FakeView()
+        Object.assign(view.webContents, { id: 70 + views.length })
+        views.push(view)
+        return view as unknown as WebViewLike
+      },
+      removeView: () => undefined,
+      openExternal: (url) => external.push(url),
+      send: (event) => events.push(event),
+      zoom: () => 1,
+      contentSize: () => ({ width: 1200, height: 800 })
+    })
+    return { host, views, external, events }
+  }
+
+  it('table: a person-started load passes one external open within the window; AI / restored loads (no `user`) never do; a late one does not', async () => {
+    // entry -> user flag -> delay -> number of external opens from two redirects
+    for (const [entry, user, delay, expected] of [
+      ['address bar / answer link / context menu', true, 1_000, 1],
+      ['the same, after the window (a slow server)', true, 30_000, 0],
+      ['AI openUrl', false, 1_000, 0],
+      ['restored tab', false, 1_000, 0]
+    ] as const) {
+      const { host, views, external } = setupUser()
+      host.load('https://example.com/start', 't1', { user })
+      await host.setVisible(true, false)
+      const contents = views[0]!.webContents
+      clock.now += delay
+      contents.emit('will-redirect', navEvent('mailto:a@example.com'))
+      contents.emit('will-redirect', navEvent('mailto:b@example.com'))
+      expect(external.length, entry).toBe(expected)
+    }
+  })
+
+  it('a refused open tells the tab (external-blocked) so the person can press Open; a hidden view does not', async () => {
+    const { host, views, external, events } = setupUser()
+    host.load('https://example.com/start', 't1')
+    await host.setVisible(true, false)
+    views[0]!.webContents.emit('will-redirect', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+    expect(events).toContainEqual({ kind: 'external-blocked', url: 'mailto:a@example.com' })
+  })
+
+  it('a direct download of a person-started load is handed to the OS browser; the allowance ends when the navigation settles', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/x.zip', 't1', { user: true })
+    await host.setVisible(true, false)
+    const id = (views[0]!.webContents as unknown as { id: number }).id
+    expect(host.openDownloadExternal(id, 'https://example.com/x.zip')).toBe('opened')
+    expect(external).toEqual(['https://example.com/x.zip'])
+    host.load('https://example.com/y', 't2', { user: true })
+    views[1]!.webContents.emit('did-stop-loading')
+    expect(host.openDownloadExternal(70 + 1, 'https://example.com/y.zip')).toBe('blocked')
+    expect(external).toHaveLength(1)
+  })
+
+  it('a link clicked in the page right after a press is tied to that navigation, once, and expires', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/', 't1')
+    await host.setVisible(true, false)
+    const contents = views[0]!.webContents
+    contents.emit('input-event', {}, { type: 'mouseDown' })
+    contents.emit('will-navigate', navEvent('https://example.com/export'))
+    clock.now += 4_000
+    expect(host.openDownloadExternal(70, 'https://example.com/export.csv')).toBe('opened')
+    expect(external).toEqual(['https://example.com/export.csv'])
+    expect(host.openDownloadExternal(70, 'https://example.com/second.csv')).toBe('blocked')
+    expect(external).toHaveLength(1)
+  })
+
+  it('a person-started load that outlives the window no longer grants (the slow-server limit)', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/x.zip', 't1', { user: true })
+    await host.setVisible(true, false)
+    clock.now += 60_000
+    expect(host.openDownloadExternal(70, 'https://example.com/x.zip')).toBe('blocked')
+    expect(external).toEqual([])
+    expect(views).toHaveLength(1)
+  })
+
+  it('a new load to another URL replaces the grant: an AI load right after a human one does not inherit it', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/human', 't1', { user: true })
+    host.load('https://example.com/ai', 't1', { user: false })
+    await host.setVisible(true, false)
+    clock.now += 500
+    views[0]!.webContents.emit('will-redirect', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
   })
 })

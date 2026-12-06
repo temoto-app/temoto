@@ -447,7 +447,7 @@ const api: AiosApi = {
   },
   // Wave 21 bundle A: the ViewerPane web view (TODO 400)
   web: {
-    load: (url) => ipcRenderer.invoke(IpcChannel.webLoad, url),
+    load: (url, options) => ipcRenderer.invoke(IpcChannel.webLoad, url, options?.user === true),
     setBounds: (bounds) => ipcRenderer.invoke(IpcChannel.webSetBounds, bounds),
     setVisible: (visible, snapshot) => ipcRenderer.invoke(IpcChannel.webSetVisible, visible, snapshot),
     setShortcuts: (table) => ipcRenderer.invoke(IpcChannel.webSetShortcuts, table),

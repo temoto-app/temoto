@@ -17,7 +17,9 @@
  * **The viewer itself does no I/O** (5.2), so viewer-side code is
  * unaffected by this move. That is where 5.2's aim pays off.
  */
+import { basename, dirname } from 'node:path'
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -129,6 +131,15 @@ export interface ViewerBrokerDeps {
   readonly watch?: Pick<ViewerFileWatcher, 'track' | 'settle' | 'untrack'>
   /** Temporary directory and the like for image conversion for display (TODO 1162). If omitted, `convertImageForDisplay` is always `failed`. */
   readonly imageConvert?: ConvertDeps
+  /** Tests only (TODO 1376 review): called around the O_EXCL create so a test can swap a folder in the gap. Never set in the app. */
+  readonly createHook?: (stage: 'before-open' | 'after-open') => void
+}
+
+/** A file this process just made with O_EXCL: the fd, what the fd is (dev / ino), and where it was made. */
+interface CreatedFile {
+  readonly fd: number
+  readonly identity: BigIntStats
+  readonly canonical: string
 }
 
 export class ViewerBroker {
@@ -410,11 +421,18 @@ export class ViewerBroker {
     if (!resolved.exists && !create) return fail('not-found')
 
     let fd: number
+    let created: CreatedFile | null = null
     try {
-      // Apply the same check as reads (O_NOFOLLOW + fstat) to writes too. A new file is made by the O_EXCL open of the same gate.
-      fd = create
-        ? openNoFollowSync(resolved.canonical, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, { mode: 0o644 })
-        : openChecked(resolved, constants.O_WRONLY)
+      // Apply the same check as reads (O_NOFOLLOW + fstat) to writes too. A new file goes through `openNewFile`, which checks the folder
+      // chain and the opened fd the way `openChecked` does for an existing file.
+      if (create) {
+        const made = this.openNewFile(resolved)
+        if ('reason' in made) return fail(made.reason)
+        created = made
+        fd = made.fd
+      } else {
+        fd = openChecked(resolved, constants.O_WRONLY)
+      }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (err instanceof PathDenied || err instanceof UnsafeOpenError) return fail('denied')
@@ -448,13 +466,7 @@ export class ViewerBroker {
     } catch (err) {
       log.warn('viewer.write.failed', { pluginId, ...errorFields(err) })
       // A half-written new file is not left behind (the draft is still in the window's table).
-      if (create) {
-        try {
-          unlinkSync(resolved.canonical)
-        } catch {
-          // Already gone, or not ours to remove.
-        }
-      }
+      if (created !== null) removeIfSame(created.canonical, created.identity)
       return fail('io')
     } finally {
       closeSync(fd)
@@ -480,6 +492,59 @@ export class ViewerBroker {
       log.warn('viewer.write.failed', { pluginId, ...errorFields(err) })
       return fail('io')
     }
+  }
+
+  /**
+   * Makes the file for a draft whose file is gone (TODO 1376 item 1). The same two guards `openChecked` gives an existing file, adapted to a new one:
+   * (1) the folder chain is resolved to real folders now and must be exactly what `resolvePath` checked (`canonical`), and (2) after the O_EXCL
+   * open, the folder is still the same one (dev / ino) and the name still leads to the fd just opened. Nothing is written before (2) passes, so a
+   * folder swapped for a link in between leaves at most an empty file that is removed again - and only if the name still is the file we made.
+   * A folder that does not exist is `not-found` only once its path could be resolved (a real "no such folder"); no folder is made.
+   */
+  private openNewFile(resolved: ReturnType<typeof resolvePath>): CreatedFile | { readonly reason: TextWriteResult['reason'] } {
+    const name = basename(resolved.logical)
+    let realParent: string
+    let parentIdentity: BigIntStats
+    try {
+      realParent = realpathSync.native(dirname(resolved.logical))
+      parentIdentity = lstatSync(realParent, { bigint: true })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      return { reason: code === 'ENOENT' || code === 'ENOTDIR' ? 'not-found' : 'denied' }
+    }
+    if (!parentIdentity.isDirectory()) return { reason: 'denied' }
+    const canonical = `${realParent === '/' ? '' : realParent}/${name}`
+    // `resolvePath` folded the same chain when it checked the path; a different answer now means a folder was swapped (or appeared) since.
+    if (canonical !== resolved.canonical) return { reason: 'denied' }
+    this.deps.createHook?.('before-open')
+    let fd: number
+    try {
+      fd = openNoFollowSync(canonical, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, { mode: 0o644 })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (err instanceof UnsafeOpenError) return { reason: 'denied' }
+      if (code === 'EEXIST') return { reason: 'conflict' }
+      if (code === 'ENOENT') return { reason: 'not-found' }
+      if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'EROFS') return { reason: 'denied' }
+      return { reason: 'io' }
+    }
+    let identity: BigIntStats | null = null
+    try {
+      identity = fstatSync(fd, { bigint: true })
+      this.deps.createHook?.('after-open')
+      const folder = lstatSync(realParent, { bigint: true })
+      const sameFolder =
+        realpathSync.native(dirname(canonical)) === realParent && folder.dev === parentIdentity.dev && folder.ino === parentIdentity.ino
+      const here = lstatSync(canonical, { bigint: true })
+      const sameFile = here.isFile() && here.dev === identity.dev && here.ino === identity.ino
+      if (!identity.isFile() || !sameFolder || !sameFile) throw new PathDenied('changed')
+    } catch {
+      closeSync(fd)
+      // The empty file we made may sit behind a swapped folder: remove it by the name only if the name still leads to it.
+      if (identity !== null) removeIfSame(canonical, identity)
+      return { reason: 'denied' }
+    }
+    return { fd, identity, canonical }
   }
 
   /** Resolution of the viewer used when opening with this plugin now (the same criterion as `read`). */
@@ -645,6 +710,16 @@ export class ViewerBroker {
     } catch {
       return false
     }
+  }
+}
+
+/** Removes `path` only if it still is the file with this identity (dev / ino), so a name that now leads somewhere else is never deleted. */
+function removeIfSame(path: string, identity: BigIntStats): void {
+  try {
+    const here = lstatSync(path, { bigint: true })
+    if (here.dev === identity.dev && here.ino === identity.ino) unlinkSync(path)
+  } catch {
+    // Already gone, or not ours to remove.
   }
 }
 

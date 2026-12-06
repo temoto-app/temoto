@@ -258,8 +258,8 @@ function openItems(
   extra: readonly ContextMenuItem[]
 ): readonly ContextMenuItem[] {
   return [
-    { key: 'open', label: t('web.open'), onSelect: () => openSavedWebUrl(url, false) },
-    { key: 'open-new-tab', label: t('web.openInNewTab'), onSelect: () => openWebUrl(url, true) },
+    { key: 'open', label: t('web.open'), onSelect: () => openSavedWebUrl(url, false, true) },
+    { key: 'open-new-tab', label: t('web.openInNewTab'), onSelect: () => openWebUrl(url, true, true) },
     ...extra
   ]
 }
@@ -279,7 +279,7 @@ function HistoryList({ openMenu }: { readonly openMenu: OpenMenu }): React.JSX.E
             key={entry.id}
             className={`web-row${entry.url === selectedUri ? ' selected' : ''}`}
             title={entry.url}
-            onClick={(event) => openSavedWebUrl(entry.url, wantsNewTab(event))}
+            onClick={(event) => openSavedWebUrl(entry.url, wantsNewTab(event), true)}
             onContextMenu={(event) =>
               openMenu(
                 event,
@@ -410,7 +410,7 @@ function FavoriteList({ openMenu }: { readonly openMenu: OpenMenu }): React.JSX.
             if (moved !== undefined && to !== null) void window.aios.web.moveFavorite(moved.id, to)
           }}
           onDragEnd={() => setOver(null)}
-          onClick={(event) => openSavedWebUrl(favorite.url, wantsNewTab(event))}
+          onClick={(event) => openSavedWebUrl(favorite.url, wantsNewTab(event), true)}
           onContextMenu={(event) =>
             openMenu(
               event,

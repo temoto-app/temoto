@@ -1961,6 +1961,8 @@ export const en: Messages = {
   'web.openInBrowser': 'Open in Browser',
   'web.deferred': 'This page has not been loaded yet.',
   'web.load': 'Load Page',
+  'web.externalBlocked': '{target} tried to open outside the app without you doing anything, so it was stopped',
+  'web.externalBlocked.open': 'Open',
   'web.failed': 'Could not load the page (error {code}).',
   'web.gone': 'The page stopped responding.',
   // Wave 27 bundle B: certificate exceptions for internal https (TODO 547)

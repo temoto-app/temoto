@@ -45,17 +45,17 @@ export function notify(reason: string): void {
  * shift / ⌘ (Ctrl) + click and `mailto:` go to the OS browser / mail client. In both cases main re-validates.
  * Links in the timeline, the `aios.markdown` preview, and the `fetch` tool rows all go through the same rule.
  */
-export function openExternalLink(url: string, modifiers: LinkClickModifiers = {}): void {
+export function openExternalLink(url: string, modifiers: LinkClickModifiers = {}, user = false): void {
   const target = webLinkTarget(url, modifiers)
   // TODO 522: a web page in the ViewerPane opens as a new tab (listed under "open tabs" in the Sidebar's web mode).
   if (target === 'viewer') {
     // TODO 553: a Slack message link is, if the workspace is a remembered one, rewritten into a form that skips the relay page
     // before opening (the table and the rewrite are main's, `@shared/slack-link.js`). Anything else opens in place as before.
-    if (slackMessageOf(url) === null) openWebUrl(url, true)
+    if (slackMessageOf(url) === null) openWebUrl(url, true, user)
     else {
       void window.aios.web.resolveLink(url).then(
-        (next) => openWebUrl(isWebViewerUrl(next) ? next : url, true),
-        () => openWebUrl(url, true)
+        (next) => openWebUrl(isWebViewerUrl(next) ? next : url, true, user),
+        () => openWebUrl(url, true, user)
       )
     }
   } else if (target === 'external') void window.aios.app.openExternal(url)
@@ -110,7 +110,9 @@ export function openLinkHref(
   /** Called instead of the band when it could not be resolved (`link-not-found`) (TODO 970: if it looks like a host name, open it in Web). */
   onNotFound?: () => void,
   /** TODO 995: position of the pressed link (viewport). If given, a bubble is shown next to it when unresolved (not found / excluded). */
-  anchor?: { x: number; y: number }
+  anchor?: { x: number; y: number },
+  /** TODO 1376 (review): true only from a human handler (a click in the timeline, the address bar). A viewer's iframe message leaves it false. */
+  user = false
 ): void {
   // TODO 1155: a link to a message in a past conversation. `linkAction` makes `thread:` 'none' (shared with the plugin viewer), so check this first.
   const threadTarget = parseThreadLink(href)
@@ -121,7 +123,7 @@ export function openLinkHref(
   const action = linkAction(href)
   if (href === null || action === 'none') return
   if (action === 'external') {
-    openExternalLink(href.trim(), modifiers)
+    openExternalLink(href.trim(), modifiers, user)
     return
   }
   const threadId = useThreads.getState().activeThreadId

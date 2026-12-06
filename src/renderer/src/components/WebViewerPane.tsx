@@ -38,6 +38,7 @@ import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress } from '@shared/web-tabs.js'
 import { activeTabTitle, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
+import { markUserLoad, takeUserLoad } from '../user-load.js'
 import { useViewerLayout } from '../windowLayout.js'
 import { UNTRUSTABLE_CERTIFICATE, isCertificateError, type WebCertificateStatus } from '@shared/web-certs.js'
 import { EMPTY_WEB_MEDIA_STATE, type WebMediaState } from '@shared/web-media.js'
@@ -55,6 +56,16 @@ interface FindState {
 }
 
 const CLOSED_FIND: FindState = { open: false, text: '', matches: null, active: 0 }
+
+/** What the blocked URL is, for the band (the host of a web URL, else the scheme such as `mailto:`). */
+function externalTargetLabel(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.host : parsed.protocol
+  } catch {
+    return ''
+  }
+}
 
 type Failure =
   | { readonly kind: 'failed'; readonly code: number; readonly url: string }
@@ -105,6 +116,8 @@ export function WebViewerPane({
   const viewTab = useRef<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
+  /** TODO 1376 (review): an external open / download the page asked for without the person doing anything (refused; the band offers "Open"). */
+  const [externalBlocked, setExternalBlocked] = useState<string | null>(null)
   /** TODO 547: if the failure is a certificate error, whether that host's certificate can be made an exception (whether main remembers the certificate it refused). */
   const [certificate, setCertificate] = useState<WebCertificateStatus>(UNTRUSTABLE_CERTIFICATE)
   const [snapshot, setSnapshot] = useState<string | null>(null)
@@ -267,7 +280,9 @@ export function WebViewerPane({
     viewTab.current = activeTabId
     setFailure(null)
     setFind(CLOSED_FIND)
-    void window.aios.web.load(uri)
+    setExternalBlocked(null)
+    // The mark comes only from a human handler (address bar, link, History / Favorite); a restored or AI selection finds none.
+    void window.aios.web.load(uri, takeUserLoad(uri))
   }, [uri, deferred, blank, activeTabId])
 
   /** Enter in the URL field: if it is a loadable URL, open it in the current tab (TODO 522). If the same URL, reload. */
@@ -278,7 +293,7 @@ export function WebViewerPane({
       setAddress(null)
       setAddressInvalid(false)
       addressInput.current?.blur()
-      openLinkHref(address.trim(), null)
+      openLinkHref(address.trim(), null, {}, undefined, undefined, true)
       return
     }
     const url = normalizeAddress(address)
@@ -292,10 +307,12 @@ export function WebViewerPane({
     if (url === uri) {
       if (viewUrl.current === null) {
         viewUrl.current = uri
-        void window.aios.web.load(uri)
+        markUserLoad(uri)
+        void window.aios.web.load(uri, takeUserLoad(uri))
       } else void window.aios.web.reload()
       return
     }
+    markUserLoad(url)
     useStore.getState().select(url)
   }, [address, uri])
 
@@ -319,6 +336,7 @@ export function WebViewerPane({
             if (isClosingShownWebTab()) return
             viewUrl.current = event.url
             setFailure(null)
+            setExternalBlocked(null)
             const state = useStore.getState()
             if (state.selectedUri !== event.url) state.select(event.url, { replace: event.replace })
             return
@@ -344,6 +362,9 @@ export function WebViewerPane({
             // TODO 1221: entering / leaving full screen. The range of the overlay decision changes, so re-sync.
             fullscreen.current = event.mode !== null
             sync()
+            return
+          case 'external-blocked':
+            setExternalBlocked(event.url)
             return
           case 'media':
             // TODO 1370: the band (question / System Settings notice) and the mark of the page shown now.
@@ -378,7 +399,8 @@ export function WebViewerPane({
     if (viewUrl.current === null) {
       // Not loaded yet (including right after a load failure) -> load the current URL.
       viewUrl.current = uri
-      void window.aios.web.load(uri)
+      markUserLoad(uri)
+      void window.aios.web.load(uri, takeUserLoad(uri))
     } else void window.aios.web.reload()
   }, [uri])
 
@@ -595,6 +617,24 @@ export function WebViewerPane({
           ) : null}
           <button type="button" onClick={reload}>
             {t('web.reload')}
+          </button>
+        </div>
+      ) : null}
+      {externalBlocked !== null ? (
+        <div className="viewer-banner web-viewer-external-blocked" role="alert">
+          <span>{t('web.externalBlocked', { target: externalTargetLabel(externalBlocked) })}</span>
+          <button
+            type="button"
+            className="web-external-open"
+            onClick={() => {
+              void window.aios.app.openExternal(externalBlocked)
+              setExternalBlocked(null)
+            }}
+          >
+            {t('web.externalBlocked.open')}
+          </button>
+          <button type="button" onClick={() => setExternalBlocked(null)}>
+            {t('common.close')}
           </button>
         </div>
       ) : null}

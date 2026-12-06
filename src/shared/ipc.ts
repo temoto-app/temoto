@@ -1841,7 +1841,7 @@ export interface AiosApi {
    */
   readonly web: {
     /** Loads (creating the view if there is none). Refuses anything other than http(s) and returns false. */
-    load(url: string): Promise<boolean>
+    load(url: string, options?: { readonly user?: boolean }): Promise<boolean>
     /** The rectangle to lay over (the renderer's CSS px). */
     setBounds(bounds: WebViewBounds): Promise<void>
     /** Show / hide. With `snapshot`, returns a copy from before hiding (a JPEG data URL). */

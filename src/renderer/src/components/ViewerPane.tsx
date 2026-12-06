@@ -512,6 +512,12 @@ function FileViewerPane(): React.JSX.Element {
     else if (sync.kind === 'forget') forgetDraft(uri)
   }, [uri, draft, resource, rememberDraft, forgetDraft])
 
+  // TODO 1376 review: the stranded-draft question is only about a draft the pane is not showing. Once the draft is on screen (the read finished and
+  // restored it) the question is moot, and it must not come back after a save clears the draft again. Setting the same value renders nothing.
+  useEffect(() => {
+    if (draft !== null) setConfirmStranded(false)
+  }, [draft])
+
   // Mirror to the store that there are unsaved edits (item 97). The "open / close" from main
   // (`viewerMemory.ts`) looks at it and does not discard the draft. Cleared when closed (detached).
   const setViewerDirty = useStore((state) => state.setViewerDirty)

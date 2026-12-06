@@ -330,7 +330,7 @@ export function Sidebar(): React.JSX.Element {
                       // TODO 721: 'external' is the default browser (it does not go to persist:aios-web).
                       // An escape hatch for sites that refuse a login from an embedded browser (Google etc.).
                       void window.aios.app.openExternal(item.openUrl)
-                    } else openSavedWebUrl(item.openUrl, false)
+                    } else openSavedWebUrl(item.openUrl, false, true)
                   }}
                 >
                   <PluginIcon url={item.iconUrl} size={24} />

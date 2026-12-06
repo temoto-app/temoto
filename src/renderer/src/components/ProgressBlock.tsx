@@ -39,7 +39,7 @@ function Line({ line }: { line: ProgressLine }): React.JSX.Element {
           if (href.startsWith('file:')) select(href)
           // Links in fetch results follow the same rule as the body (TODO 400): http(s) goes to the ViewerPane, shift / Cmd to the OS browser.
           else
-            openExternalLink(href, { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey })
+            openExternalLink(href, { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey }, true)
         }}
       >
         {text}

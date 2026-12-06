@@ -9,6 +9,7 @@
  * IPC arrives in the order called, so it is fine to `select` without awaiting the tab operation.
  */
 import { create } from 'zustand'
+import { clearUserLoad, markUserLoad, takeUserLoad } from './user-load.js'
 import {
   DEFAULT_WEB_SECTIONS,
   EMPTY_WEB_TABS,
@@ -90,7 +91,7 @@ function show(url: string): void {
   closedWebPages.forget(url)
   const state = useStore.getState()
   if (state.selectedUri === url) {
-    if (isWebPageUrl(url) && !state.viewerDeferred) void window.aios.web.load(url)
+    if (isWebPageUrl(url) && !state.viewerDeferred) void window.aios.web.load(url, takeUserLoad(url))
     // Still a request to show: a folded viewer opens (TODO 1297 review).
     state.noteViewerOpen()
     return
@@ -199,8 +200,12 @@ export function isClosingShownWebTab(): boolean {
  * Opens a URL. With `newTab`, in a new tab (a link in an answer, Cmd+click); if false, in the current tab (a plain click on a row of History / Favorite,
  * same as Chrome).
  */
-export function openWebUrl(url: string, newTab: boolean): void {
+export function openWebUrl(url: string, newTab: boolean, user = false): void {
   if (!isWebViewerUrl(url)) return
+  // The default is false: only a human handler passes `user` true (a viewer's iframe message, the AI's `openAgentWebUrl` and anything
+  // undecided stay false, and a false open drops any earlier mark for this URL).
+  if (user) markUserLoad(url)
+  else clearUserLoad(url)
   if (newTab) void window.aios.web.newTab(url)
   show(url)
 }
@@ -223,11 +228,11 @@ export function findOpenWebTab(tabs: WebTabsState, url: string): WebTab | null {
  * If not, as before (with `newTab` a new tab, otherwise the current tab). Cmd+click and "Open in new tab" are
  * an explicit new tab, so they open a new tab even if one is already open.
  */
-export function openSavedWebUrl(url: string, newTab: boolean): void {
+export function openSavedWebUrl(url: string, newTab: boolean, user = false): void {
   if (!isWebViewerUrl(url)) return
   const existing = newTab ? null : findOpenWebTab(useWeb.getState().tabs, url)
   if (existing === null) {
-    openWebUrl(url, newTab)
+    openWebUrl(url, newTab, user)
     return
   }
   const state = useStore.getState()
@@ -247,8 +252,8 @@ export function openSavedWebUrl(url: string, newTab: boolean): void {
 export function openAgentWebUrl(url: string): void {
   if (!isWebViewerUrl(url)) return
   const existing = findOpenWebTab(useWeb.getState().tabs, url)
-  if (existing === null) openWebUrl(url, true)
-  else openSavedWebUrl(url, false)
+  if (existing === null) openWebUrl(url, true, false)
+  else openSavedWebUrl(url, false, false)
 }
 
 /**

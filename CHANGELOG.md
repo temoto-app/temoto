@@ -3,6 +3,25 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.115.1] - 2026-12-06
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.115.0 as a build; there are no other user-visible changes.
+
+## [0.115.0] - 2026-12-06
+
+### Fixed
+
+- Links in an answer, or an address typed in the address bar, that lead straight to a download or to another app (a mail link, a meeting invite) open again. In 0.114.2 they were dropped without any message.
+- When a page in the built-in web view tries to open another app or start a download on its own, the tab now shows a bar with an "Open" button instead of doing nothing.
+- If the signature of the running app could not be read for a moment, an update was reported as having an untrusted signature. Temoto now skips that check and tries again next time.
+
+### Changed
+
+- Saving a draft of a file that disappeared from disk back to its original location now checks the folder again at the moment of writing, so the draft cannot end up somewhere else.
+- The log line that measures how long the app stopped responding now tells a real stall from the computer sleeping.
+
 ## [0.114.2] - 2026-12-06
 
 ### Changed

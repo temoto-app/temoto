@@ -459,7 +459,7 @@ export function SearchMode(): React.JSX.Element {
     // TODO 896: a plugin section's result is opened according to the section's `openWith` (staying on the search screen).
     if (row.kind === 'plugin') {
       openPluginResult(row.openWith, row.result.open, {
-        web: (url) => openSavedWebUrl(url, false),
+        web: (url) => openSavedWebUrl(url, false, true),
         external: (url) => void window.aios.app.openExternal(url),
         viewer: (uri) => select(uri)
       })

@@ -93,8 +93,8 @@ export const WEB_PARTITION = 'persist:aios-web'
 
 let configured: Session | null = null
 
-/** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host (true if a host owns the page). */
-let downloadHandoff: ((contentsId: number, url: string) => boolean) | null = null
+/** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host ('no-view' if no host owns the page). */
+let downloadHandoff: ((contentsId: number, url: string) => 'opened' | 'blocked' | 'no-view') | null = null
 
 /** Sets up the page session exactly once. */
 function webSession(productName: string): Session {
@@ -111,8 +111,19 @@ function webSession(productName: string): Session {
     const url = item.getURL()
     // TODO 1376 (15): the hand-off to the OS browser goes through the owning window's host, which allows it only right after the
     // user's input in the page. Without an owner (or before `registerWebViewHandlers` sets the hook) the download is just dropped.
-    const handed = downloadHandoff !== null && !contents.isDestroyed() && downloadHandoff(contents.id, url)
-    log.warn(handed ? 'web.download.redirected' : 'web.download.refused', { host: webHostOf(url) })
+    let outcome: 'opened' | 'blocked' | 'no-view' = 'no-view'
+    try {
+      // `contents` can be null or already destroyed (the page went away): then there is no owner and the download is dropped.
+      if (downloadHandoff !== null && contents !== null && contents !== undefined && !contents.isDestroyed()) {
+        outcome = downloadHandoff(contents.id, url)
+      }
+    } catch {
+      outcome = 'no-view'
+    }
+    // 'blocked' was already logged (and shown in the tab) by the host's gate; only a real hand-off is logged as redirected.
+    log.warn(outcome === 'opened' ? 'web.download.redirected' : outcome === 'blocked' ? 'web.download.blocked' : 'web.download.refused', {
+      host: webHostOf(url)
+    })
   })
   const plainUa = plainUserAgent(ses.getUserAgent(), productName)
   ses.setUserAgent(plainUa)
@@ -471,7 +482,7 @@ export function registerWebViewHandlers(
       if (owner !== undefined && hosts.get(owner.windowId)?.currentPageId() === contentsId) sendMediaState(owner.windowId)
     }
   })
-  downloadHandoff = (contentsId, url) => hostOfPage(contentsId)?.openDownloadExternal(contentsId, url) ?? false
+  downloadHandoff = (contentsId, url) => hostOfPage(contentsId)?.openDownloadExternal(contentsId, url) ?? 'no-view'
   installWebPermissions(webSession(productName), media)
   /** The window's current page as main reads it (for the page info). Null if none. */
   const currentPageOf = (event: IpcMainInvokeEvent): ReturnType<typeof pageFacts> | null => {
@@ -737,16 +748,16 @@ export function registerWebViewHandlers(
     return host
   }
 
-  ipcMain.handle(IpcChannel.webLoad, (event, url: unknown) => {
+  ipcMain.handle(IpcChannel.webLoad, (event, url: unknown, user: unknown) => {
     // TODO 1367: a local page URL only if this launch issued it (checked before it is copied into a tab).
     if (isLocalHtmlUrl(url) && localGrants.forUrl(url) === null) return false
     const host = hostFor(event, true)
     const window = windowOf(event)
-    if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url) ?? false
+    if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url, null, { user: user === true }) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
     // has the same URL, swap the view in without reloading (TODO 530).
     const tabId = tabsFor(window).willLoad(url)
-    return host.load(url, tabId)
+    return host.load(url, tabId, { user: user === true })
   })
   ipcMain.handle(IpcChannel.webSetBounds, (event, bounds: unknown) => hostFor(event, false)?.setBounds(bounds))
   ipcMain.handle(IpcChannel.webSetVisible, async (event, visible: unknown, snapshot: unknown) => {

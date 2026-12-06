@@ -53,7 +53,7 @@ import {
 } from '@shared/web-view.js'
 import { isLocalHtmlUrl, localHtmlTokenOf } from '@shared/local-html.js'
 import { log } from '../../common/logger.js'
-import { isActivationInput, localExternalOpenDecision, localGuardApplies, localNavigationDecision } from './local-html.js'
+import { LOCAL_EXTERNAL_ACTIVATION_MS, isActivationInput, localExternalOpenDecision, localGuardApplies, localNavigationDecision } from './local-html.js'
 import {
   PAGE_LOAD_WAIT_MS,
   PAGE_SETTLE_INTERVAL_MS,
@@ -292,6 +292,11 @@ export class WebViewHost {
   private readonly localEntry = new WeakMap<WebViewLike, string>()
   /** Review of TODO 1367: the time of a local view's last unused user input (the stand-in for a user gesture, `isActivationInput`). */
   private readonly activatedAt = new WeakMap<WebViewLike, number>()
+  /**
+   * TODO 1376 (review): a view whose navigation in flight was started by the user (`load` with `user`, or a link clicked in the page right after
+   * an input). Lets the one external open that navigation leads to pass whatever the server's delay; dropped when the navigation settles.
+   */
+  private readonly userNavigation = new WeakMap<WebViewLike, number>()
 
   constructor(private readonly deps: WebViewHostDeps) {}
 
@@ -386,7 +391,7 @@ export class WebViewHost {
    * Load `url`. Returns false if refused (the renderer's value is not trusted). Show the view of `tabId` (TODO 530), creating it if absent
    * (if over the number kept alive, close the oldest view). If that view is alive and already showing `url`, it is not reloaded.
    */
-  load(url: unknown, tabId: string | null = null): boolean {
+  load(url: unknown, tabId: string | null = null, options?: { readonly user?: boolean }): boolean {
     if (this.closed) return false
     if (!this.loadable(url)) {
       log.warn('web.load.rejected', { protocol: protocolOf(url) })
@@ -407,6 +412,11 @@ export class WebViewHost {
       return true
     }
     const view = this.ensureView(key, url)
+    // TODO 1376 (review): only a load the person started (the renderer saw a real input, `navigator.userActivation`) may lead to an external open.
+    // The AI's `openUrl`, a restored tab and the AI's background reads do not pass `user`.
+    // Never for a local page (its rule stays "one open per input in the view") and never for a background view (the AI's reading).
+    this.userNavigation.delete(view)
+    if (options?.user === true && !this.localEntry.has(view) && !this.background.has(view)) this.userNavigation.set(view, this.deps.now?.() ?? Date.now())
     this.pageInitiated.delete(view)
     this.failedLoad.delete(view)
     this.pending.delete(view)
@@ -884,29 +894,44 @@ export class WebViewHost {
    * used up (`localExternalOpenDecision`, one shared decision); otherwise logged and dropped. The TODO 857 login hand-off is not here
    * (one open per navigation, decided by the host rather than the page).
    */
-  private openGatedExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open' | 'download'): void {
+  private openGatedExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open' | 'download'): boolean {
     const now = this.deps.now?.() ?? Date.now()
     const shown = this.view === view && this.wantVisible && !this.background.has(view)
-    const decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
+    let decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
+    // TODO 1376 (review): a navigation the user started (a typed address, a link in an answer, a click in the page) is tied to that navigation, not to
+    // a clock: the one open it leads to (a redirect to an app, a download) passes until the navigation settles, however slow the server is.
+    // Web pages only (a local page keeps "one open per input in the view"), and only within the same window of time as an input.
+    const startedAt = this.userNavigation.get(view)
+    const byNavigation =
+      decision === 'no-gesture' &&
+      !this.localEntry.has(view) &&
+      startedAt !== undefined &&
+      now - startedAt >= 0 &&
+      now - startedAt <= LOCAL_EXTERNAL_ACTIVATION_MS
+    if (byNavigation) decision = 'open'
     if (decision !== 'open') {
       log.warn('web.external.blocked', { via, reason: decision, protocol: protocolOf(url), local: this.localEntry.has(view) })
-      return
+      // The page is in front and the user did nothing: say so in the tab, with a button (the user's press is the gesture).
+      if (decision === 'no-gesture' && this.view === view) this.deps.send({ kind: 'external-blocked', url })
+      return false
     }
+    // One user action, one open: both the input and the navigation it started are used up.
+    this.userNavigation.delete(view)
     this.activatedAt.delete(view)
     this.deps.openExternal(url)
+    return true
   }
 
   /**
    * TODO 1376 (15): the Web session's `will-download` hands the download's URL to the OS browser. The same gate as a link: only after
    * the user's input in the page that started it. Returns false if no view of this host has `contentsId`.
    */
-  openDownloadExternal(contentsId: number, url: string): boolean {
+  openDownloadExternal(contentsId: number, url: string): 'opened' | 'blocked' | 'no-view' {
     for (const view of this.views.values()) {
       if (view.webContents.isDestroyed() || view.webContents.id !== contentsId) continue
-      this.openGatedExternal(view, url, 'download')
-      return true
+      return this.openGatedExternal(view, url, 'download') ? 'opened' : 'blocked'
     }
-    return false
+    return 'no-view'
   }
 
   private alive(): WebContentsLike | null {
@@ -992,6 +1017,10 @@ export class WebViewHost {
       const decision = this.decide(view, url)
       if (decision === 'allow') {
         if (kind === 'navigate') {
+          // A link clicked in the page right after the user's input is a user navigation (tied to it, not to the clock).
+          const stamp = this.activatedAt.get(view)
+          const at = this.deps.now?.() ?? Date.now()
+          if (!local && stamp !== undefined && at - stamp <= LOCAL_EXTERNAL_ACTIVATION_MS) this.userNavigation.set(view, at)
           this.pageInitiated.add(view)
           if (typeof url === 'string' && !isEmbedRefusedLogin(url)) this.started.set(view, url)
         }
@@ -1080,6 +1109,7 @@ export class WebViewHost {
     contents.on('did-stop-loading', (() => {
       // Drop the destination of a navigation that ended unsettled (a download, 204) (`target` stays as the settled page).
       this.pending.delete(view)
+      this.userNavigation.delete(view)
       send({ kind: 'loading', loading: false })
     }) as never)
     contents.on('did-fail-load', ((

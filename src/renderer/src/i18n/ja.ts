@@ -1964,6 +1964,8 @@ export const ja = {
   'web.openInBrowser': 'ブラウザで開く',
   'web.deferred': 'このページはまだ読み込んでいません。',
   'web.load': '読み込む',
+  'web.externalBlocked': '{target} が操作なしにアプリの外を開こうとしたので止めました',
+  'web.externalBlocked.open': '開く',
   'web.failed': 'ページを読み込めませんでした (エラー {code})。',
   'web.gone': 'ページの処理が止まりました。',
   // Wave 27 bundle B: certificate exceptions for internal https (TODO 547)

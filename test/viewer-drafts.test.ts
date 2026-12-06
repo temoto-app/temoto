@@ -184,12 +184,14 @@ let guestPort: MessagePort | null
 let received: ViewerHostMessage[]
 const write = vi.fn()
 const createFile = vi.fn()
+let readGate: Promise<void> | null = null
 
 /** A fake `window.aios`. Only what ViewerPane and the store touch is made realistic; everything else is a no-op function. */
 function fakeAios(): unknown {
   const viewer = {
     open: async () => PLUGIN,
     read: async (_pluginId: string, uri: string): Promise<ViewerResource> => {
+      if (readGate !== null) await readGate
       const file = disk[uri]
       return file === undefined ? { kind: 'error', message: 'not-found' } : text(file.text, file.mtimeMs)
     },
@@ -293,6 +295,7 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     received = []
     write.mockClear()
     createFile.mockClear()
+    readGate = null
     ;(window as unknown as { aios: unknown }).aios = fakeAios()
     useLocale.setState({ resolved: 'en' })
     useStore.setState({
@@ -520,6 +523,27 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     await open(B)
     expect(container.querySelector('.viewer-stranded')).toBeNull()
     expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+  })
+
+  it('TODO 1376 review: a band raised while the file was still loading does not come back after the restored draft is saved', async () => {
+    await typeDraft('const a = 5\n')
+    await open(B)
+    let release: () => void = () => undefined
+    readGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await act(async () => {
+      useStore.getState().select(A)
+    })
+    await closeFront() // while A is still being read: the draft is only in the table
+    expect(container.querySelector('.viewer-stranded')).not.toBeNull()
+    readGate = null
+    await act(async () => release())
+    await until(() => saveButton()?.textContent === en['viewer.save'], 'draft restored')
+    expect(container.querySelector('.viewer-stranded')).toBeNull()
+    await act(async () => saveButton()?.click())
+    await until(() => saveButton() === undefined, 'saved')
+    expect(container.querySelector('.viewer-stranded')).toBeNull()
   })
 
   it('TODO 1376: a file that is still there with no draft closes at once, as before', async () => {

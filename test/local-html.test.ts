@@ -537,6 +537,20 @@ describe('WebViewHost with a local page', () => {
     expect(external).toEqual(['https://plot.ly/'])
   })
 
+  it('review (TODO 1376 security): a `user` load never loosens a local page; it stays one open per input in the view', async () => {
+    const { host, made, external } = hostSetup([entry])
+    host.load(entry, 't1', { user: true })
+    await host.setVisible(true, false)
+    const contents = made[0]!.view.webContents
+    contents.emit('will-navigate', navEvent('https://example.com/spam'))
+    contents.emit('will-redirect', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+    press(contents)
+    contents.emit('will-navigate', navEvent('https://plot.ly/'))
+    contents.emit('will-navigate', navEvent('https://example.com/spam'))
+    expect(external).toEqual(['https://plot.ly/'])
+  })
+
   it('review: a hidden pane or a tab that is not in front (the AI reading a tab) never opens the OS browser', async () => {
     const { host, made, external } = hostSetup([entry])
     host.load(entry, 't1')

@@ -380,7 +380,7 @@ export function ThreadPane(): React.JSX.Element {
               className="icon-button thread-trigger-source"
               aria-label={t('trigger.openSource')}
               onClick={(event) =>
-                openExternalLink(thread.triggerOrigin?.url ?? '', { metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey })
+                openExternalLink(thread.triggerOrigin?.url ?? '', { metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey }, true)
               }
             >
               <TriggerIcon size={16} />
@@ -730,7 +730,8 @@ function onMarkdownLinkClick(event: React.MouseEvent<HTMLElement>): void {
     { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey },
     undefined,
     // TODO 995: when unresolved, the balloon is at the lower left of the link (the small offset is in one place in LinkPopover).
-    { x: rect.left, y: rect.bottom }
+    { x: rect.left, y: rect.bottom },
+    true
   )
 }
 
