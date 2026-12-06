@@ -799,6 +799,52 @@ describe('TODO 1376 (review): which loads may lead to an external open', () => {
     expect(views).toHaveLength(1)
   })
 
+  it('security review: the grant covers only the navigation itself - not window.open, a script navigation, another download or a child frame', async () => {
+    for (const [name, act] of [
+      ['window.open', (c: FakeView['webContents']) => c.openHandler?.({ url: 'mailto:a@example.com', disposition: 'new-window' })],
+      ['a script navigation', (c: FakeView['webContents']) => c.emit('will-navigate', navEvent('mailto:a@example.com'))],
+      ['a child frame redirect', (c: FakeView['webContents']) => c.emit('will-redirect', { ...navEvent('mailto:a@example.com'), isMainFrame: false })]
+    ] as const) {
+      const { host, views, external } = setupUser()
+      host.load('https://example.com/start', 't1', { user: true })
+      await host.setVisible(true, false)
+      clock.now += 500
+      act(views[0]!.webContents)
+      expect(external, name).toEqual([])
+    }
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/start', 't1', { user: true })
+    await host.setVisible(true, false)
+    expect(host.openDownloadExternal(70, 'https://example.com/other.zip')).toBe('blocked')
+    expect(external).toEqual([])
+    // The redirect chain of the navigation itself still passes: the destination follows the redirect.
+    views[0]!.webContents.emit('will-redirect', navEvent('https://cdn.example.com/start.zip'))
+    expect(host.openDownloadExternal(70, 'https://cdn.example.com/start.zip')).toBe('opened')
+  })
+
+  it('security review: once the navigation commits, the page cannot spend the grant', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/start', 't1', { user: true })
+    await host.setVisible(true, false)
+    views[0]!.webContents.emit('did-navigate', {}, 'https://example.com/start')
+    clock.now += 500
+    views[0]!.webContents.emit('will-redirect', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+  })
+
+  it('security review: a navigation after a press keeps the time of the press, so the window is not stretched', async () => {
+    const { host, views, external } = setupUser()
+    host.load('https://example.com/', 't1')
+    await host.setVisible(true, false)
+    const contents = views[0]!.webContents
+    contents.emit('input-event', {}, { type: 'mouseDown' })
+    clock.now += 4_000
+    contents.emit('will-navigate', navEvent('https://example.com/go'))
+    clock.now += 2_000 // 6 s after the press, 2 s after the navigation
+    contents.emit('will-redirect', navEvent('mailto:a@example.com'))
+    expect(external).toEqual([])
+  })
+
   it('a new load to another URL replaces the grant: an AI load right after a human one does not inherit it', async () => {
     const { host, views, external } = setupUser()
     host.load('https://example.com/human', 't1', { user: true })

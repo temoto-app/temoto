@@ -3,6 +3,12 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.115.2] - 2026-12-06
+
+### Changed
+
+- Tightened how web pages opened from a link in an answer are loaded: a user-initiated load is now allowed only for the main frame's redirects and downloads of the target itself, and the allowance is cleared once the load is confirmed.
+
 ## [0.115.1] - 2026-12-06
 
 ### Changed

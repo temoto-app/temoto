@@ -894,16 +894,27 @@ export class WebViewHost {
    * used up (`localExternalOpenDecision`, one shared decision); otherwise logged and dropped. The TODO 857 login hand-off is not here
    * (one open per navigation, decided by the host rather than the page).
    */
-  private openGatedExternal(view: WebViewLike, url: string, via: 'navigate' | 'redirect' | 'window-open' | 'download'): boolean {
+  private openGatedExternal(
+    view: WebViewLike,
+    url: string,
+    via: 'navigate' | 'redirect' | 'window-open' | 'download',
+    mainFrame = true
+  ): boolean {
     const now = this.deps.now?.() ?? Date.now()
     const shown = this.view === view && this.wantVisible && !this.background.has(view)
     let decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
     // TODO 1376 (review): a navigation the user started (a typed address, a link in an answer, a click in the page) is tied to that navigation, not to
     // a clock: the one open it leads to (a redirect to an app, a download) passes until the navigation settles, however slow the server is.
     // Web pages only (a local page keeps "one open per input in the view"), and only within the same window of time as an input.
+    // Security review: the grant covers only what that navigation itself leads to - a redirect of the main frame, or the download of
+    // the navigation's own destination. A `window.open`, a script's `location = 'mailto:…'` or a download of some other URL comes from
+    // the page, not from the person, and needs an input in the view like any other.
     const startedAt = this.userNavigation.get(view)
+    const ownResult =
+      (via === 'redirect' && mainFrame) || (via === 'download' && url === (this.pending.get(view) ?? this.target.get(view)))
     const byNavigation =
       decision === 'no-gesture' &&
+      ownResult &&
       !this.localEntry.has(view) &&
       startedAt !== undefined &&
       now - startedAt >= 0 &&
@@ -1020,7 +1031,10 @@ export class WebViewHost {
           // A link clicked in the page right after the user's input is a user navigation (tied to it, not to the clock).
           const stamp = this.activatedAt.get(view)
           const at = this.deps.now?.() ?? Date.now()
-          if (!local && stamp !== undefined && at - stamp <= LOCAL_EXTERNAL_ACTIVATION_MS) this.userNavigation.set(view, at)
+          // The grant keeps the time of the input itself (not of this navigation), so a late navigation cannot stretch the window;
+          // a navigation the page started on its own takes over the view and inherits nothing.
+          if (!local && stamp !== undefined && at - stamp >= 0 && at - stamp <= LOCAL_EXTERNAL_ACTIVATION_MS) this.userNavigation.set(view, stamp)
+          else this.userNavigation.delete(view)
           this.pageInitiated.add(view)
           if (typeof url === 'string' && !isEmbedRefusedLogin(url)) this.started.set(view, url)
         }
@@ -1031,7 +1045,7 @@ export class WebViewHost {
       event.preventDefault()
       log.warn('web.navigate.blocked', { kind, protocol: protocolOf(url) })
       if (decision !== 'external' || typeof url !== 'string') return
-      this.openGatedExternal(view, url, kind)
+      this.openGatedExternal(view, url, kind, event.isMainFrame !== false)
     }
     contents.on('will-navigate', guard('navigate') as never)
     contents.on('will-redirect', guard('redirect') as never)
@@ -1071,6 +1085,8 @@ export class WebViewHost {
       const replace = !this.pageInitiated.has(view)
       this.pageInitiated.delete(view)
       this.pending.delete(view)
+      // The navigation committed: from here the page's own scripts run, and they must not spend the person's grant.
+      this.userNavigation.delete(view)
       this.target.set(view, url)
       log.info('web.navigated', { host: webHostOf(url), replace })
       send({ kind: 'navigated', url, replace })
