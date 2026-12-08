@@ -184,12 +184,14 @@ export function selectionSearchMenuItems(
   text: string,
   t: Translate,
   run: (target: SearchTarget, query: string) => void,
-  keyLabel: (target: SearchTarget) => string | null = () => null
+  keyLabel: (target: SearchTarget) => string | null = () => null,
+  openWeb?: (url: string) => void
 ): readonly ContextMenuItem[] {
   const found = selectionSearchQueryOf(text)
   if (found === null) return []
   const shown = found.truncated ? `${found.query}…` : found.query
-  return (['files', 'names', 'conversation'] as const).map((target) => {
+  const google = openWeb === undefined ? null : selectionGoogleMenuItem(text, t, openWeb)
+  const local = (['files', 'names', 'conversation'] as const).map((target) => {
     const shortcut = keyLabel(target)
     return {
       key: `search-selection-${target}`,
@@ -198,6 +200,38 @@ export function selectionSearchMenuItems(
       ...(shortcut === null ? {} : { shortcut })
     }
   })
+  return google === null ? local : [...local, google]
+}
+
+/** Upper bound on the characters of a selection sent to Google (TODO 1389). Keeps the URL short; the menu label is still cut at `SELECTION_SEARCH_MAX`. */
+export const GOOGLE_QUERY_MAX = 200
+
+/**
+ * The Google search URL for a selection (TODO 1389, owner decision: Google is fixed, no setting). Every run of whitespace (newlines included)
+ * becomes one space, the term is cut at `GOOGLE_QUERY_MAX` characters, and it is URL-encoded. A whitespace-only selection gives null.
+ */
+export function googleSearchUrlOf(text: string): { readonly url: string; readonly shown: string } | null {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+  if (chars.length === 0) return null
+  const query = chars.slice(0, GOOGLE_QUERY_MAX).join('').trim()
+  const shown = chars.length > SELECTION_SEARCH_MAX ? `${chars.slice(0, SELECTION_SEARCH_MAX).join('')}…` : query
+  try {
+    return { url: `https://www.google.com/search?q=${encodeURIComponent(query)}`, shown }
+  } catch {
+    // A lone surrogate cannot be encoded (URIError): only this item is left out, the rest of the menu still shows.
+    return null
+  }
+}
+
+/** "Search Google for …" (TODO 1389): the 4th item after the 3 in-app searches, without a shortcut. `open` receives the URL. */
+export function selectionGoogleMenuItem(text: string, t: Translate, open: (url: string) => void): ContextMenuItem | null {
+  const found = googleSearchUrlOf(text)
+  if (found === null) return null
+  return {
+    key: 'search-selection-google',
+    label: t('viewer.contextMenu.searchGoogle', { query: found.shown }),
+    onSelect: () => open(found.url)
+  }
 }
 
 /**
@@ -210,9 +244,10 @@ export function threadSelectionMenuItems(
   t: Translate,
   copy: (text: string) => void,
   run: (target: SearchTarget, query: string) => void,
-  keyLabel?: (target: SearchTarget) => string | null
+  keyLabel?: (target: SearchTarget) => string | null,
+  openWeb?: (url: string) => void
 ): readonly ContextMenuItem[] {
-  const searches = selectionSearchMenuItems(text, t, run, keyLabel)
+  const searches = selectionSearchMenuItems(text, t, run, keyLabel, openWeb)
   if (searches.length === 0) return []
   return [{ key: 'copy-selection', label: t('contextMenu.copy'), onSelect: () => copy(text) }, ...searches]
 }
@@ -223,6 +258,14 @@ export function threadSelectionMenuItems(
  */
 export function renameMenuItem(t: Translate, start: () => void): ContextMenuItem {
   return { key: 'rename', label: t('files.rename'), onSelect: start, shortcut: 'F2' }
+}
+
+/**
+ * "Move to Trash" added only to the right-click on a file tree row (TODO 1394). No confirmation (owner decision 2026-12-08): the row goes to the OS Trash
+ * and a notice says it can be put back. `shortcut` is the key notation (⌘⌫ on macOS, Delete elsewhere; the key works while the tree has focus).
+ */
+export function trashMenuItem(t: Translate, run: () => void, shortcut: string): ContextMenuItem {
+  return { key: 'trash', label: t('files.trash'), onSelect: run, shortcut }
 }
 
 /**

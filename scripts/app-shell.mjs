@@ -50,7 +50,8 @@ export const DEVELOPER_ID_PREFIX = 'Developer ID Application:'
 /**
  * The Hardened Runtime entitlements (TODO 951, relative to the repo root). For the contents and for why they are needed, see the comments
  * in each plist and the section "Developer ID, Hardened Runtime and notarization" in docs/notes/app-shell.md.
- * - `app`: the shell's binary (`Contents/MacOS/aios`). The gateway runs the same binary with `ELECTRON_RUN_AS_NODE=1`, so it gets the same entitlements.
+ * - `app`: the shell's binary (`Contents/MacOS/aios`). (Until TODO 1378 the gateway ran this binary as Node; it is now the native relay,
+ *   which gets no entitlements, like the Swift helpers.)
  * - `helper`: the four `Electron Helper*.app` (renderer, GPU, plugin, and the utility processes = the index process and plugin-host).
  * - Not applied to native `.node` files, framework dylibs, the two Swift helpers, `chrome_crashpad_handler`, or `ShipIt`.
  *   (`.node` files and dylibs are libraries, to which entitlements do not apply. The Swift helpers do not touch the microphone: recording
@@ -60,6 +61,94 @@ export const DEVELOPER_ID_PREFIX = 'Developer ID Application:'
 export const ENTITLEMENTS = {
   app: 'build/entitlements.mac.plist',
   helper: 'build/entitlements.helper.plist',
+}
+
+/**
+ * TODO 1378 (wave 116 bundle E, ARCHITECTURE 8.4.1): the Electron fuses flipped on the shell and on the distributed build, **before signing**
+ * (the fuse wire is inside `Electron Framework`, which the signature covers). Keys are the indexes of `@electron/fuses`' `FuseV1Options`;
+ * fuses not listed keep Electron's default. Each choice and its reason is in the table of 8.4.1.
+ * - 0 `RunAsNode` off: nothing of aios runs the app's executable as Node since the gateway became the native relay; with it on, any process of
+ *   the same user could run JS under the app's signing identity (wave 115 bundle F).
+ * - 3 `EnableNodeCliInspectArguments` off: `--inspect` / SIGUSR1 would give the same thing in main itself (with `safeStorage`). Nothing uses it in the app.
+ * - 2 `EnableNodeOptionsEnvironmentVariable` stays on: plugin-host's Node permission model is passed only through NODE_OPTIONS (TODO 499).
+ *   It is listed so that the release check fails if a later change turns it off.
+ */
+export const APP_FUSES = Object.freeze({
+  0: false,
+  2: true,
+  3: false,
+})
+/** The names of the fuse indexes used above (for messages). */
+export const FUSE_NAMES = Object.freeze({ 0: 'RunAsNode', 2: 'EnableNodeOptionsEnvironmentVariable', 3: 'EnableNodeCliInspectArguments' })
+
+/** `@electron/fuses`' FuseState values (the byte in the wire): '0' disabled, '1' enabled. */
+const FUSE_DISABLED = 48
+const FUSE_ENABLED = 49
+
+/**
+ * Compares a fuse wire read from a built app with `APP_FUSES` (pure). Returns one line per fuse that differs (empty when all match).
+ * `wire` is what `getCurrentFuseWire` returns (index -> byte).
+ * @param {Record<string, number | string>} wire
+ * @returns {string[]}
+ */
+export function fuseProblems(wire) {
+  const problems = []
+  for (const [index, wanted] of Object.entries(APP_FUSES)) {
+    const actual = wire[index]
+    const expected = wanted ? FUSE_ENABLED : FUSE_DISABLED
+    if (actual !== expected) {
+      const shown = actual === FUSE_ENABLED ? 'enabled' : actual === FUSE_DISABLED ? 'disabled' : `missing (${String(actual)})`
+      problems.push(`${FUSE_NAMES[index]} is ${shown}, expected ${wanted ? 'enabled' : 'disabled'}`)
+    }
+  }
+  return problems
+}
+
+/**
+ * Flips `APP_FUSES` on the `.app` (TODO 1378). Call it before `signApp`: it rewrites `Electron Framework`, and the signature is made afterwards
+ * (`resetAdHocDarwinSignature` is off because signApp signs everything anyway). Throws if the wire cannot be written.
+ * @param {string} app the path of the `.app`
+ */
+export async function flipAppFuses(app) {
+  const { flipFuses, FuseVersion } = await import('@electron/fuses')
+  /** @type {Record<string, boolean>} */
+  const options = { ...APP_FUSES }
+  await flipFuses(app, { version: FuseVersion.V1, ...options })
+  const problems = fuseProblems(await readAppFuses(app))
+  if (problems.length > 0) throw new Error(`fuses not as configured after flipping: ${problems.join('; ')}`)
+}
+
+/**
+ * Reads the fuse wire of a `.app` (`getCurrentFuseWire` of `@electron/fuses`).
+ * @param {string} app
+ * @returns {Promise<Record<string, number>>}
+ */
+/**
+ * TODO 1378 (review): guidance when the dogfood shell's fuses do not match the code it points at (pure; null when they match).
+ * `npm run promote` / `reboot` do not remake the shell, and only remaking it (make-app.mjs) flips the fuses, so the two drift apart:
+ * - code from 1378 on with an unflipped shell: works, but the shell is not checking what the distributed build ships;
+ * - code from before 1378 with a flipped shell: that code starts the gateway as `ELECTRON_RUN_AS_NODE=1 <shell>`, which the fuse refuses,
+ *   so every conversation loses the gateway.
+ * `codeUsesRelay` = the code has `tools/mcp-gateway/` (1378 on).
+ * @param {Record<string, number>} wire
+ * @param {boolean} codeUsesRelay
+ * @returns {string | null}
+ */
+export function shellFuseAdvice(wire, codeUsesRelay) {
+  if (codeUsesRelay) {
+    const problems = fuseProblems(wire)
+    if (problems.length === 0) return null
+    return `aios.app's fuses are not the ones the distributed build ships (${problems.join('; ')}). Quit it and run again with --remake-app.`
+  }
+  if (wire[0] === FUSE_DISABLED) {
+    return 'aios.app has RunAsNode turned off, but the code it points at is from before TODO 1378 and starts the MCP gateway as Node: every conversation would lose the gateway. Quit it and run again with --remake-app, or move it forward.'
+  }
+  return null
+}
+
+export async function readAppFuses(app) {
+  const { getCurrentFuseWire } = await import('@electron/fuses')
+  return /** @type {Record<string, number>} */ (/** @type {unknown} */ (await getCurrentFuseWire(app)))
 }
 
 /**

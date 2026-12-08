@@ -14,6 +14,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { GatewayServer } from '../../src/main/approval/server.js'
@@ -28,6 +29,8 @@ let gateway: GatewayServer
 let adapter: ClaudeCodeAdapter
 
 beforeAll(async () => {
+  // TODO 1378: the gateway is the native relay; build it when missing or stale (it is not an electron-vite output).
+  execFileSync('sh', [join(import.meta.dirname, '../../tools/mcp-gateway/build.sh'), '--if-stale'], { stdio: 'inherit' })
   // Create a throwaway directory so that the places scan and index could target are not polluted.
   workDir = makeTestDir('contract')
   runtimeDir = makeTestDir('contract-run')
@@ -55,8 +58,7 @@ describe('contract with the backend CLI', () => {
     const gatewayFactory = (): SpawnOptions['gateway'] => ({
       socketPath: gateway.socketPath,
       token: gateway.issueToken(`contract-${Date.now()}`),
-      scriptPath: join(import.meta.dirname, '../../out/main/gateway.js'),
-      runtimePath: process.execPath,
+      command: join(import.meta.dirname, '../../out/mcp-gateway/aios-mcp-gateway'),
       configDir: join(runtimeDir, 'mcp')
     })
 
@@ -92,8 +94,7 @@ describe('contract with the backend CLI', () => {
         gateway: {
           socketPath: gateway.socketPath,
           token: gateway.issueToken(`contract-wait-${Date.now()}`),
-          scriptPath: join(import.meta.dirname, '../../out/main/gateway.js'),
-          runtimePath: process.execPath,
+          command: join(import.meta.dirname, '../../out/mcp-gateway/aios-mcp-gateway'),
           configDir: join(runtimeDir, 'mcp')
         }
       },
@@ -109,8 +110,15 @@ describe('contract with the backend CLI', () => {
       }
       expect(init).toBeDefined()
       const servers = (init?.payload as { mcpServers?: { gateway?: boolean; state: string }[] }).mcpServers ?? []
-      console.log(`[contract] until init: ${Date.now() - sentAt} ms`, servers.map((x) => x.state))
+      console.log(`[contract] until init: ${Date.now() - sentAt} ms`, servers.map((x) => x.state), 'relay connections', gateway.openConnections)
       expect(servers.filter((x) => x.gateway !== true && x.state === 'pending')).toEqual([])
+      // TODO 1378: the gateway is the native relay now. Being listed is not enough (a server that failed to start is listed too):
+      // it must be connected (the backend finished the MCP handshake through the relay) and main must hold the relay's authenticated
+      // connection. init's `tools` is not looked at: measured on 2026-12-08, it lists the built-in tools only (50 names, no MCP tool of
+      // any server), so the gateway's tools cannot be seen there. The tool call itself (`approve` through the relay) is covered by
+      // `npm run smoke`, whose fake backend goes through the same relay binary.
+      expect(servers.find((x) => x.gateway === true)?.state).toBe('connected')
+      expect(gateway.openConnections).toBeGreaterThanOrEqual(1)
     } finally {
       await session.stop()
     }
@@ -135,8 +143,7 @@ describe('contract with the backend CLI', () => {
         gateway: {
           socketPath: gateway.socketPath,
           token: gateway.issueToken(`contract-sandbox-${Date.now()}`),
-          scriptPath: join(import.meta.dirname, '../../out/main/gateway.js'),
-          runtimePath: process.execPath,
+          command: join(import.meta.dirname, '../../out/mcp-gateway/aios-mcp-gateway'),
           configDir: join(runtimeDir, 'mcp')
         }
       },

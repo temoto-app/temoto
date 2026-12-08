@@ -11,12 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ViewerResource } from '../src/shared/types.js'
-import type { ViewerHostMessage } from '../src/shared/plugin.js'
+import type { ResolvedViewer, ViewerHostMessage } from '../src/shared/plugin.js'
 import {
   canRecreateStranded,
   installViewerDraftReport,
   restoreDraft,
   strandedDraft,
+  canCopyStranded,
+  copyStrandedDraft,
   syncDraft,
   withDraft,
   withoutDraft
@@ -145,6 +147,24 @@ describe('syncDraft / table operations', () => {
     expect(withDraft(table, 'file:///a', { text: 'x', baseMtimeMs: 1 })).toBe(table)
     expect(withoutDraft(table, 'file:///b')).toBe(table)
     expect(withoutDraft(table, 'file:///a')).toEqual({})
+  })
+})
+
+describe('copying a stranded draft (TODO 1387 item 2)', () => {
+  const viewer = (patch: object): ResolvedViewer => ({ pluginId: 'aios.text', editable: true, ...patch }) as ResolvedViewer
+
+  it('is offered for a plain text editor only (not a cell-value draft, not an unresolved viewer)', () => {
+    expect(canCopyStranded(viewer({}))).toBe(true)
+    expect(canCopyStranded(viewer({ cellEdits: true }))).toBe(false)
+    expect(canCopyStranded(viewer({ editable: false }))).toBe(false)
+    expect(canCopyStranded(null)).toBe(false)
+  })
+
+  it('writes the text and reports whether the clipboard accepted it', async () => {
+    const written: string[] = []
+    expect(await copyStrandedDraft(async (text) => void written.push(text), { text: 'abc', baseMtimeMs: 1 })).toBe(true)
+    expect(written).toEqual(['abc'])
+    expect(await copyStrandedDraft(() => Promise.reject(new Error('no')), { text: 'abc', baseMtimeMs: 1 })).toBe(false)
   })
 })
 
@@ -489,6 +509,31 @@ describe('ViewerPane: per-file drafts (TODO 312)', () => {
     expect(createFile).toHaveBeenCalledWith(A, 'const a = 77\n')
     expect(disk[A]?.text).toBe('const a = 77\n')
     expect(useStore.getState().viewerDrafts).toEqual({})
+  })
+
+  it('TODO 1387: "Copy to the clipboard" copies the draft text and keeps the band, the draft and the view', async () => {
+    await strandA()
+    await closeFront()
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    await act(async () => strandedButton(en['viewer.stranded.copy'])?.click())
+    expect(writeText).toHaveBeenCalledWith('const a = 77\n')
+    expect(strandedButton(en['viewer.stranded.copied'])).toBeDefined()
+    expect(container.querySelector('.viewer-stranded')).not.toBeNull()
+    expect(useStore.getState().selectedUri).toBe(A)
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
+  })
+
+  it('TODO 1387: a refused copy says so and keeps everything', async () => {
+    await strandA()
+    await closeFront()
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn(async () => Promise.reject(new Error('denied'))) },
+      configurable: true
+    })
+    await act(async () => strandedButton(en['viewer.stranded.copy'])?.click())
+    expect(strandedButton(en['viewer.stranded.copyFailed'])).toBeDefined()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 77\n')
   })
 
   it('TODO 1376: "Discard" removes the draft and closes', async () => {

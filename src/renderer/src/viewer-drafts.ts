@@ -174,6 +174,25 @@ export function canRecreateStranded(resource: ViewerResource | null, viewer: Res
   return resource !== null && resource.kind === 'error' && viewer !== null && viewer.editable && viewer.cellEdits !== true
 }
 
+/**
+ * TODO 1387 item 2: whether "Copy to the clipboard" is offered for a stranded draft: only a text draft, i.e. a plain text editor whose viewer
+ * is known. Not for a cell-value draft (`.xlsx`, a list of edits rather than text) nor when the viewer is not resolved. Unlike the save, it does not
+ * depend on the file being gone: any stranded text draft (read-only now, still being read) can be copied out.
+ */
+export function canCopyStranded(viewer: ResolvedViewer | null): boolean {
+  return viewer !== null && viewer.editable && viewer.cellEdits !== true
+}
+
+/** Copies a stranded draft's text. The draft stays in the table (discarding it is a separate choice). False when the clipboard refused. */
+export async function copyStrandedDraft(write: (text: string) => Promise<void>, stored: StoredDraft): Promise<boolean> {
+  try {
+    await write(stored.text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface StrandedSaveDeps {
   /** `viewer.write` with `{ create: true }`: writes the body to the original path as a new file, never over an existing one. */
   readonly create: (pluginId: string, uri: string, text: string) => Promise<TextWriteResult>

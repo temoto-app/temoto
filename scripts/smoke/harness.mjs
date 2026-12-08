@@ -84,6 +84,10 @@ export function preflight() {
   if (process.platform !== 'darwin') return 'runs on macOS only (it relies on --use-mock-keychain and lsappinfo)'
   const appProblem = appDirProblem(ROOT, existsSync)
   if (appProblem !== null) return appProblem
+  // TODO 1378 (review): the relay is built by its own script, not electron-vite; (re)build it when missing or older than its source, so a
+  // smoke run after `npm run dev` or a relay change exercises the current relay. A failure (no C compiler) is reported as missing below.
+  const relayBuild = join(ROOT, 'tools', 'mcp-gateway', 'build.sh')
+  if (existsSync(relayBuild)) spawnSync('sh', [relayBuild, '--if-stale'], { cwd: ROOT, stdio: 'inherit' })
   const missing = missingBuildFiles((rel) => existsSync(join(ROOT, rel)))
   if (missing.length > 0) return `build output not found (${missing.join(', ')}). Run npm run build first.`
   return null

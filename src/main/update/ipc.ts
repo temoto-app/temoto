@@ -35,6 +35,8 @@ import type { UpdatedPluginStore } from '../plugin/updated-store.js'
 import type { PluginSummary } from '@shared/plugin.js'
 import { reasonError } from '@shared/reason.js'
 import { UpdateService } from './service.js'
+import { judgeInstallLocation, readInstallLocationFacts, type InstallLocationProbe } from './location.js'
+import { currentUid, fsEntryFacts } from '../../common/os/fs-entry.js'
 import type { CarriedDraftsService } from './carried-drafts.js'
 import type { CarriedReservationsService } from './carried-reservations.js'
 import type { CarriedViewerDraftsStore } from './carried-viewer-drafts.js'
@@ -104,6 +106,9 @@ export function detectCurrentInstall(defaultUserData: boolean): InstallDetection
   })
 }
 
+/** TODO 1397: the facts of the install location, read with stat and access only (no test file, no rename). */
+export const nodeInstallLocationProbe: InstallLocationProbe = { entry: fsEntryFacts, uid: currentUid }
+
 /** The running .app (an empty path when it cannot be derived, which `readBundleSigner` reads as unreadable). */
 const runningBundle = (): string => bundleOfExecutable(process.execPath) ?? ''
 
@@ -143,6 +148,11 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     // TODO 1374: the swap left to the shutdown is checked before quitting (a failure there would only log and bring the old version back).
     swapPreflight: (version) => (layout === null ? 'update-unsupported' : (swapPreflight(layout, version)?.code ?? null)),
     describeInstall: () => describeInstallForLog(layout, process.execPath),
+    // TODO 1397: before downloading, whether this user can swap the install location at all (another user's /Applications/Temoto.app cannot be).
+    checkLocation: () =>
+      layout === null
+        ? { kind: 'unknown', step: 'unsupported', errno: null }
+        : judgeInstallLocation(readInstallLocationFacts(layout.link, layout.versionsDir, nodeInstallLocationProbe)),
     // Only in the real-copy form: the running bundle's path is then the install location, which now holds the new version. In the legacy symlink form the
     // running process is the old version's directory, so registering from here would pin the old one; the next launch does it (index.ts).
     ...(wiring.afterSwap === undefined ? {} : { afterSwap: () => (launchedAsBundle ? wiring.afterSwap?.() : undefined) }),

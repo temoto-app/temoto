@@ -2147,3 +2147,204 @@ describe('TODO 1337 item 3: the viewer\'s unsaved drafts are carried, not waited
     expect(discardCarried).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('TODO 1397: an install location this user cannot swap is found before downloading', () => {
+  const blocked = { kind: 'blocked', code: 'update-location-unwritable', step: 'bundle', errno: 'EACCES', path: 'link', ownedByOther: true } as const
+  type Verdict = ReturnType<NonNullable<UpdateServiceDeps['checkLocation']>>
+
+  it('blocked: nothing is downloaded, the phase says why and the reason stays (no notification beyond the status)', async () => {
+    const checkLocation = vi.fn((): Verdict => blocked)
+    const h = harness({ checkLocation })
+    h.service.start()
+    // Said at launch, before the first check.
+    expect(h.service.status().locationBlocked).toBe('update-location-unwritable')
+    await h.service.check()
+    expect(h.stage).not.toHaveBeenCalled()
+    expect(h.service.status()).toMatchObject({
+      phase: 'blocked',
+      latest: '0.29.0',
+      staged: null,
+      failure: null,
+      locationBlocked: 'update-location-unwritable'
+    })
+    // "Install" refuses the same way.
+    await h.service.install()
+    expect(h.stage).not.toHaveBeenCalled()
+    expect(h.service.status().phase).toBe('blocked')
+  })
+
+  it('with auto-update OFF, no "available" (so no Install button) for a version that could never be swapped in', async () => {
+    const settings = new MemorySettings()
+    settings.writeTyped(UPDATE_AUTO, false)
+    const h = harness({ checkLocation: (): Verdict => blocked }, settings)
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status().phase).toBe('blocked')
+  })
+
+  it('logs once per change, not at every check', async () => {
+    const warn = vi.spyOn(log, 'warn')
+    try {
+      const h = harness({ checkLocation: (): Verdict => blocked })
+      h.service.start()
+      await h.service.check()
+      await h.service.check()
+      expect(warn.mock.calls.filter(([event]) => event === 'update.location.blocked')).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('fixed afterwards (or reinstalled elsewhere): the next check clears it and downloads', async () => {
+    let verdict: Verdict = blocked
+    const h = harness({ checkLocation: () => verdict })
+    h.service.start()
+    await h.service.check()
+    expect(h.stage).not.toHaveBeenCalled()
+    verdict = { kind: 'ok' }
+    await h.service.check()
+    expect(h.stage).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ phase: 'staged', staged: '0.29.0', locationBlocked: null })
+  })
+
+  it('ok, could not tell, or a check that throws: updating goes on as before (guidance, not a gate)', async () => {
+    const verdicts: ReadonlyArray<() => Verdict> = [
+      () => ({ kind: 'ok' }),
+      () => ({ kind: 'unknown', step: 'parent', errno: 'EIO' }),
+      () => {
+        throw new Error('stat failed')
+      }
+    ]
+    for (const checkLocation of verdicts) {
+      const h = harness({ checkLocation })
+      h.service.start()
+      await h.service.check()
+      expect(h.stage).toHaveBeenCalledTimes(1)
+      expect(h.service.status()).toMatchObject({ phase: 'staged', locationBlocked: null })
+    }
+  })
+
+  it('forms where updating does not run (dev, shell, duplicate, platform, not installed, unwritable /Applications) never ask', () => {
+    for (const reason of ['dev', 'dev-shell', 'instance', 'platform', 'not-installed', 'applications-readonly'] as const) {
+      const checkLocation = vi.fn((): Verdict => blocked)
+      const h = harness({ detection: { kind: 'unsupported', reason }, checkLocation })
+      h.service.start()
+      expect(checkLocation).not.toHaveBeenCalled()
+      expect(h.service.status().locationBlocked).toBeNull()
+    }
+  })
+
+  it('a hold still holds (the reason shows next to it); with the location fine, the restart preflight of 1374 still decides', async () => {
+    const held = harness({ checkLocation: (): Verdict => blocked, heldVersion: () => '0.29.0' })
+    held.service.start()
+    await held.service.check()
+    expect(held.service.status()).toMatchObject({ phase: 'held', held: '0.29.0', locationBlocked: 'update-location-unwritable' })
+
+    // Review fix: a version installed earlier at a location that became unswappable is covered by the next describe (refused before the preflight).
+    const swapPreflight = vi.fn(() => 'update-swap-denied' as const)
+    const h = harness({ checkLocation: (): Verdict => ({ kind: 'ok' }), deferSwap: () => true, swapPreflight })
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status().staged).toBe('0.29.0')
+    await h.service.restartNow()
+    expect(swapPreflight).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(h.service.status().failure).toBe('update-swap-denied')
+  })
+})
+
+describe('TODO 1397 review: a version installed earlier at a location that became unswappable', () => {
+  const blocked = { kind: 'blocked', code: 'update-location-unwritable', step: 'bundle', errno: 'EACCES', path: 'link', ownedByOther: true } as const
+  type Verdict = ReturnType<NonNullable<UpdateServiceDeps['checkLocation']>>
+
+  /** 0.29.0 installed while the location was fine; then the .app changes hands and 0.30.0 is released. */
+  async function stagedThenBlocked(extra: Partial<UpdateServiceDeps> = {}) {
+    let verdict: Verdict = { kind: 'ok' }
+    const swapPreflight = vi.fn(() => null)
+    const carryDrafts = vi.fn(async () => true as const)
+    const confirmRestart = vi.fn(async () => true)
+    const h = harness({ checkLocation: () => verdict, deferSwap: () => true, swapPreflight, carryDrafts, confirmRestart, ...extra })
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status().staged).toBe('0.29.0')
+    verdict = blocked
+    h.latestTag.mockResolvedValue('v0.30.0')
+    await h.service.check()
+    return {
+      h,
+      swapPreflight,
+      carryDrafts,
+      confirmRestart,
+      setVerdict(next: Verdict) {
+        verdict = next
+      }
+    }
+  }
+
+  // phase x staged x locationBlocked, and what each way of switching does.
+  it('stays "staged" with the location note: the newer version is not fetched, and no waiting reason is shown', async () => {
+    const { h } = await stagedThenBlocked()
+    expect(h.stage).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({
+      phase: 'staged',
+      staged: '0.29.0',
+      latest: '0.30.0',
+      locationBlocked: 'update-location-unwritable',
+      waiting: null
+    })
+    // "Install" (the same path as with auto-update OFF) keeps it that way.
+    await h.service.install()
+    expect(h.stage).toHaveBeenCalledTimes(1)
+    expect(h.service.status().phase).toBe('staged')
+  })
+
+  it('idle: no restart and nothing carried, at any tick (never a quit that comes back on the old version)', async () => {
+    const { h, carryDrafts, swapPreflight } = await stagedThenBlocked()
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    h.tick()
+    await h.settle()
+    expect(carryDrafts).not.toHaveBeenCalled()
+    expect(swapPreflight).not.toHaveBeenCalled()
+    expect(h.relaunch).not.toHaveBeenCalled()
+  })
+
+  it('"Restart to Update" fails at once with the location reason, before any confirmation; pressing again does the same', async () => {
+    const { h, confirmRestart } = await stagedThenBlocked()
+    await h.service.restartNow()
+    await h.service.restartNow()
+    expect(confirmRestart).not.toHaveBeenCalled()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(h.service.status()).toMatchObject({ phase: 'failed', failure: 'update-location-unwritable', staged: '0.29.0' })
+    expect(h.settings.readTyped(UPDATE_RESTART_REQUESTED)).toBeNull()
+  })
+
+  it('a relaunch for another reason (967) restarts on the current version; the quit does not try the swap', async () => {
+    const { h } = await stagedThenBlocked()
+    expect(h.service.relaunchIntoStaged()).toBe(false)
+    h.service.applyAtQuit()
+    expect(h.swap).not.toHaveBeenCalled()
+  })
+
+  it('found only at the moment of the restart (the location changed after the last check): refused there too', async () => {
+    let verdict: Verdict = { kind: 'ok' }
+    const confirmRestart = vi.fn(async () => true)
+    const h = harness({ checkLocation: () => verdict, deferSwap: () => true, swapPreflight: () => null, confirmRestart })
+    h.service.start()
+    await h.service.check()
+    verdict = blocked
+    await h.service.restartNow()
+    expect(confirmRestart).not.toHaveBeenCalled()
+    expect(h.relaunch).not.toHaveBeenCalled()
+    expect(h.service.status().failure).toBe('update-location-unwritable')
+  })
+
+  it('fixed again: the next check lifts it, and the installed version swaps at quit as before', async () => {
+    const { h, setVerdict } = await stagedThenBlocked()
+    setVerdict({ kind: 'ok' })
+    await h.service.check()
+    expect(h.service.status().locationBlocked).toBeNull()
+    h.service.applyAtQuit()
+    expect(h.swap).toHaveBeenCalled()
+  })
+})

@@ -33,6 +33,7 @@ import {
   type UpdateViewerDrafts
 } from '@shared/update.js'
 import type { InstallDetection } from './layout.js'
+import type { InstallLocationVerdict } from './location.js'
 
 /** From launch to the first query (so it does not overlap with the scan and indexing right after launch). */
 export const FIRST_CHECK_DELAY_MS = 2 * 60_000
@@ -90,6 +91,12 @@ export interface UpdateServiceDeps {
    * (`deferSwap`): a swap that fails there only logs, and the old version comes back. A reason code stops the restart (like a failed swap). If omitted, not asked.
    */
   readonly swapPreflight?: (version: string) => ReasonCode | null
+  /**
+   * TODO 1397: whether this user can swap the install location at all (`judgeInstallLocation` in `location.ts`). Asked at launch, at every check and right
+   * before a download; a `blocked` verdict means no download (phase `blocked`) and the reason stays in `UpdateStatus.locationBlocked`. `unknown`, `ok` and
+   * a thrown exception all go on as before. If omitted, not asked.
+   */
+  readonly checkLocation?: () => InstallLocationVerdict
   /**
    * TODO 1374: where this copy runs and what the install location is (paths, a kind and versions only), for the log line of a restart that came back on
    * the old version. If omitted, nothing is added.
@@ -234,6 +241,10 @@ export class UpdateService {
   private restartCancelled: ReasonCode | null = null
   /** TODO 1374: the restart asked for by the previous launch came back on an older version (`UpdateStatus.restartUnchanged`). */
   private restartUnchanged: UpdateRestartUnchanged | null = null
+  /** TODO 1397: the install location cannot be swapped by this user (`UpdateStatus.locationBlocked`). */
+  private locationBlocked: ReasonCode | null = null
+  /** TODO 1397: the last verdict logged (`kind` + code), so the log gets a line when it changes, not at every check. */
+  private locationLogged: string | null = null
 
   constructor(private readonly deps: UpdateServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -260,6 +271,8 @@ export class UpdateService {
       return
     }
     this.held = this.readHeld()
+    // TODO 1397: say at once (not only after the first check) when this user cannot swap the install location.
+    this.refreshLocation()
     // If a version was placed at the previous launch and not yet re-pointed (crashed or force-quit), or the target someone else (install-aios.sh)
     // re-pointed to is newer than the current one, treat it as "installed".
     const linked = this.deps.linkedVersion()
@@ -300,10 +313,12 @@ export class UpdateService {
       justUpdated: this.justUpdated,
       keychainPromptExpected: this.staged !== null && this.keychainPrompt,
       stagedAt: this.staged === null ? null : this.stagedAt,
-      waiting: this.staged === null || !this.auto ? null : this.waiting,
+      // TODO 1397 review: while the location cannot be swapped, nothing takes over whatever else holds it, so no waiting reason is shown.
+      waiting: this.staged === null || !this.auto || this.locationBlocked !== null ? null : this.waiting,
       viewerDrafts: this.staged === null || !this.auto ? null : this.viewerDraftsNow(),
       restartCancelled: this.restartCancelled,
-      restartUnchanged: this.restartUnchanged
+      restartUnchanged: this.restartUnchanged,
+      locationBlocked: this.supported ? this.locationBlocked : null
     }
   }
 
@@ -375,6 +390,8 @@ export class UpdateService {
   async restartNow(): Promise<void> {
     if (!this.supported || this.staged === null || this.stopped || this.restarting) return
     this.setRestartCancelled(null)
+    // TODO 1397 review: a location this user cannot swap fails at once, before the confirmations (no dialog for a restart that cannot happen).
+    if (this.refuseBlockedLocation()) return
     if (this.deps.confirmRestart !== undefined) {
       if (!(await this.deps.confirmRestart())) {
         // TODO 1374: any "no" of the confirmation (a running conversation, unsaved viewer edits, or another window still asking): until 1374 the log
@@ -410,6 +427,12 @@ export class UpdateService {
   applyAtQuit(): void {
     this.stop()
     if (!this.supported || this.staged === null) return
+    // TODO 1397 review: not attempted at every quit when this user cannot swap the location (it would only fail and log). Looked at afresh: it may have been fixed.
+    const blocked = this.refreshLocation()
+    if (blocked !== null) {
+      log.info('update.apply.skipped', { version: this.staged, reason: blocked })
+      return
+    }
     this.applyLink(this.staged)
   }
 
@@ -448,6 +471,8 @@ export class UpdateService {
   private async runCheck(install: boolean): Promise<void> {
     this.phase = 'checking'
     this.failure = null
+    // TODO 1397: looked at again on every check, so the note goes away once the location was fixed (or the app reinstalled elsewhere).
+    this.refreshLocation()
     this.emit()
     let tag: string
     try {
@@ -497,6 +522,13 @@ export class UpdateService {
       this.emit()
       return
     }
+    // TODO 1397: with auto-update OFF too — an "Install" button that can never work is not offered (`runStage` refuses the same way).
+    // Review fix: a version already installed stays shown as installed (`staged`); `locationBlocked` says next to it that it cannot be swapped in here.
+    if (this.locationBlocked !== null) {
+      this.phase = this.staged === null ? 'blocked' : 'staged'
+      this.emit()
+      return
+    }
     if (!this.auto && !install) {
       this.phase = 'available'
       this.emit()
@@ -506,6 +538,14 @@ export class UpdateService {
   }
 
   private async runStage(tag: string, version: string): Promise<void> {
+    // TODO 1397: a version this user could never swap in is not downloaded. `locationBlocked` already says why and how to reinstall.
+    const blocked = this.refreshLocation()
+    if (blocked !== null) {
+      log.info('update.stage.skipped', { version, code: blocked })
+      this.phase = this.staged === null ? 'blocked' : 'staged'
+      this.emit()
+      return
+    }
     this.phase = 'downloading'
     this.emit()
     const started = this.now()
@@ -686,6 +726,9 @@ export class UpdateService {
   /** If idle, re-point and restart. */
   private maybeRestart(): void {
     if (!this.auto || this.staged === null || this.restarting) return
+    // TODO 1397 review: the swap would be refused (a sticky folder is not even caught by `swapPreflight`, so the app would quit and come back on the old
+    // version at every launch). Nothing is carried or restarted; `locationBlocked` says why. The next check looks again.
+    if (this.locationBlocked !== null) return
     const { blocker, failedHere, idle, ignoreBackgroundShells } = this.evaluateWaiting()
     // TODO 1133: for a version whose re-point failed, do not try an idle restart during this launch (do not repeat the failure and the notice every 60 seconds). It is still left to `applyAtQuit` at quit.
     if (failedHere || this.busy !== null || this.carrying) return
@@ -849,6 +892,7 @@ export class UpdateService {
     idleSeconds?: number,
     ignoredShells?: boolean
   ): boolean {
+    if (this.refuseBlockedLocation()) return false
     if (this.deps.deferSwap?.() === true) {
       // TODO 1374: the swap happens inside the shutdown, after the relaunch is registered: check beforehand that it can succeed, so the app does not
       // quit only to come back on the old version.
@@ -864,6 +908,18 @@ export class UpdateService {
     // TODO 1374: kept across the restart, so the next launch can tell whether it landed on `version`.
     this.writeRestartRequest({ version, from: this.deps.currentVersion, at: this.now(), trigger })
     this.deps.relaunch(version)
+    return true
+  }
+
+  /**
+   * TODO 1397 review: the install location is looked at afresh; if this user cannot swap it, the restart fails like a refused swap (`phase: 'failed'`
+   * with the location's reason, so Settings shows the reinstall guidance) and true is returned. Nothing is written for the restart.
+   */
+  private refuseBlockedLocation(): boolean {
+    const blocked = this.refreshLocation()
+    if (blocked === null) return false
+    log.info('update.restart.refused', { version: this.staged, reason: blocked })
+    this.fail('apply', blocked)
     return true
   }
 
@@ -987,6 +1043,46 @@ export class UpdateService {
       log.warn('update.afterSwapFailed', { error: err instanceof Error ? err.message : String(err) })
     }
     return true
+  }
+
+  /**
+   * TODO 1397: ask whether this user can swap the install location, keep the reason, and log once per change. Anything but a definite `blocked`
+   * (ok, could not tell, the check threw) clears it: this is guidance, and a mistaken stop would be worse than the old behaviour. Returns the reason.
+   */
+  private refreshLocation(): ReasonCode | null {
+    const check = this.deps.checkLocation
+    if (check === undefined || !this.supported) return null
+    let verdict: InstallLocationVerdict
+    try {
+      verdict = check()
+    } catch (err) {
+      verdict = { kind: 'unknown', step: 'threw', errno: err instanceof Error ? err.name : null }
+    }
+    const next = verdict.kind === 'blocked' ? verdict.code : null
+    const key = verdict.kind === 'blocked' ? `blocked:${verdict.code}:${verdict.step}` : verdict.kind
+    if (key !== this.locationLogged) {
+      this.locationLogged = key
+      if (verdict.kind === 'blocked') {
+        log.warn('update.location.blocked', {
+          code: verdict.code,
+          step: verdict.step,
+          errno: verdict.errno,
+          path: verdict.path,
+          ownedByOther: verdict.ownedByOther
+        })
+      } else if (verdict.kind === 'unknown') {
+        log.info('update.location.unknown', { step: verdict.step, errno: verdict.errno })
+      } else if (this.locationBlocked !== null) {
+        log.info('update.location.ok', {})
+      }
+    }
+    if (next !== this.locationBlocked) {
+      this.locationBlocked = next
+      // A later check may still find a version to fetch; `blocked` only stays while the reason does.
+      if (next === null && this.phase === 'blocked') this.phase = 'idle'
+      this.emit()
+    }
+    return next
   }
 
   private readHeld(): string | null {

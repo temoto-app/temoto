@@ -535,6 +535,9 @@ export const en: Messages = {
   'viewer.saveAndClose': 'Save and close',
   'viewer.stranded': "This file can't be read now, but an unsaved draft of it is kept",
   'viewer.stranded.save': 'Save to the original location',
+  'viewer.stranded.copy': 'Copy to the clipboard',
+  'viewer.stranded.copied': 'Copied to the clipboard',
+  'viewer.stranded.copyFailed': 'Could not copy',
   'viewer.stranded.discard': 'Discard the draft and close',
   'viewer.save.conflict': 'Another process has changed the file. Reload it',
   'viewer.save.denied': 'Writing is not allowed',
@@ -556,6 +559,7 @@ export const en: Messages = {
   'viewer.contextMenu.searchFiles': 'Search files for "{query}"',
   'viewer.contextMenu.searchNames': 'Search file names for "{query}"',
   'viewer.contextMenu.searchConversations': 'Search conversations for "{query}"',
+  'viewer.contextMenu.searchGoogle': 'Search Google for "{query}"',
   'contextMenu.copy': 'Copy',
   'viewer.contextMenu.goToDeclaration': 'Go to Declaration',
   'viewer.contextMenu.listReferences': 'List Writes and Reads',
@@ -1532,6 +1536,7 @@ export const en: Messages = {
   'reason.schedule-name-empty': 'Give the job a name',
   'reason.schedule-prompt-empty': 'Enter the prompt to send',
   'reason.schedule-days-empty': 'Choose at least one day',
+  'reason.schedule-times-empty': 'Add at least one time',
   // TODO 629: "once only"
   'reason.schedule-once-invalid': 'Enter a valid date and time',
   'reason.schedule-once-past': 'Choose a date and time in the future',
@@ -1608,6 +1613,10 @@ export const en: Messages = {
   'schedule.field.namePlaceholder': 'e.g. Morning inbox check',
   'schedule.field.when': 'When',
   'schedule.field.time': 'Time',
+  // TODO 1395: several times a day
+  'schedule.field.addTime': 'Add time',
+  'schedule.field.removeTime': 'Remove {time}',
+  'schedule.timeSeparator': ', ',
   'schedule.field.minutes': 'Interval',
   // TODO 725: unit selector (minutes / hours). Saved value is always minutes.
   'schedule.field.intervalUnit': 'Interval unit',
@@ -1889,6 +1898,11 @@ export const en: Messages = {
   'files.openSourceControl': 'Open in Source Control',
   'files.rename': 'Rename…',
   'files.renameName': 'New name',
+  // TODO 1394: moving a Files tree row to the Trash (no confirmation; the notice says it can be put back)
+  'files.trash': 'Move to Trash',
+  'files.trash.done': 'Moved "{name}" to the Trash. You can put it back from the Trash.',
+  'files.trash.failed': 'Couldn\'t move "{name}" to the Trash: {reason}',
+  'files.trash.dismiss': 'Dismiss',
   'files.newFileName': 'New file name',
   'files.newFolderName': 'New folder name',
   // TODO 520: names of the shortcut roots at the top of the Files tree (same as Finder).
@@ -1913,6 +1927,9 @@ export const en: Messages = {
   'reason.create-not-directory': '{name} is not a folder',
   'reason.rename-name-slash': 'A name can\'t contain /. Rename only changes the name within the same folder',
   'reason.rename-failed': 'Couldn\'t rename it ({code})',
+  'reason.trash-protected': 'This item can\'t be moved to the Trash: it is the home folder, a volume, a system folder or the app\'s own data',
+  'reason.trash-working-folder': 'A conversation that is running uses this folder, so it was not moved to the Trash',
+  'reason.trash-failed': 'Couldn\'t move it to the Trash (this place may have no Trash, or you may lack permission). Nothing was deleted',
   'reason.create-failed': 'Couldn\'t create it ({code})',
   // wave 26 bundle B: why a response was interrupted (TODO 521). Also fills {reason} in the resume prompt
   'reason.interrupt-network': 'a network failure',
@@ -2101,6 +2118,8 @@ export const en: Messages = {
   // wave 28, bundle E: the timeline's error row (TODO 519). Was a fixed Japanese sentence in the adapter
   'reason.agent-exited-without-result': 'The CLI exited without sending a completion event',
   'reason.agent-probe-failed': "Couldn't confirm that the CLI starts ({detail}). Starting with the provisional feature table",
+  'reason.gateway-relay-missing':
+    'The MCP gateway relay cannot be started ({problem}: {path}). Approvals, search and the viewer tools will not work in conversations. Rebuild it (npm run build:gateway) or reinstall the app',
   // the attachment mark on the first line of your own message (TODO 519, `shared/attachment-mark.ts`)
   'timeline.user.attachmentMark': '(Attached: {name})',
   // wave 28, bundle G: auto update (TODO 103 stage 1, ARCHITECTURE 8.5)
@@ -2118,7 +2137,7 @@ export const en: Messages = {
   'settings.item.preventSleep.description': 'While an enabled scheduled job exists and the computer is plugged in, stop it from going to sleep when idle, so scheduled runs can happen. The display may still turn off, closing the lid still puts the computer to sleep, and on battery this does nothing.',
   'settings.item.preventSleep.active': 'Keeping the computer awake right now.',
   'settings.item.menuBar.title': 'Show in the Menu Bar',
-  'settings.item.menuBar.description': 'Show a small {app} icon in the macOS menu bar. Its menu can bring the window forward, start a new conversation, show how many approvals are waiting, and quit.',
+  'settings.item.menuBar.description': 'Show a small {app} icon in the macOS menu bar. Its menu can bring the window forward, start a new conversation, show the waiting approvals and your usage limits (5-hour and weekly), and quit. The number next to the icon is unread conversations plus waiting approvals (hover the icon for the breakdown).',
   'settings.item.menuBar.unsupported': 'Only available on macOS.',
   'settings.item.menuBar.unsupportedInstance': 'Not shown in this copy (a development or verification build, or a copied data folder), so it does not take over the real icon.',
   'settings.item.releaseNotesAuto.title': 'Show Release Notes After an Update',
@@ -2158,12 +2177,20 @@ export const en: Messages = {
   'update.phase.failed': 'Could not update: {reason}',
   // code-review: going back with install-temoto.sh --version puts updates on hold
   'update.phase.held': 'Version {version} is available, but updates are on hold.',
+  // TODO 1397: a new version exists, but this user cannot swap the installed app, so nothing was downloaded
+  'update.phase.stagedBlocked': 'Version {version} was downloaded earlier, but this copy of {app} cannot be replaced with it here, so it does not take over (see below).',
+  'update.phase.blocked': 'Version {version} is available, but this copy of {app} cannot update itself (see below). Nothing was downloaded.',
+  // TODO 1397: how to reinstall into ~/Applications (shown for update-location-unwritable, update-swap-denied and applications-readonly)
+  'update.reinstall.title': 'To keep {app} up to date for this account, install it in your own Applications folder (~/Applications). From then on it updates itself. Your conversations and settings stay: they belong to your account, not to the app.',
+  'update.reinstall.terminal': 'In Terminal (quit {app} first):',
+  'update.reinstall.dmg': 'Or download the DMG from the Releases page and drag {app}.app into the Applications folder of your home folder (in Finder: Go > Home; if there is no Applications folder there, create one).',
+  'update.reinstall.after': 'Then open {app} from ~/Applications. If the old icon is in the Dock, remove it and drag in the new one. If Open at Login is on, turn it off and on once. The copy in /Applications belongs to the user who installed it: leave it, or ask that user (or an administrator) to remove it if nobody uses it.',
   'update.held': 'Updates are on hold: versions up to {version} are not installed, because you went back to an older version with install-temoto.sh. Updating resumes when a release newer than {version} comes out (or run install-temoto.sh without --version).',
   'update.unsupported.dev': 'Auto update does not run in development (npm run dev).',
   'update.unsupported.dev-shell': 'Auto update does not run in the development aios.app that points at a repository (update it with npm run reboot / promote).',
   'update.unsupported.instance': 'Auto update does not run with a separate data folder (--user-data-dir).',
-  'update.unsupported.not-installed': 'Auto update does not run because {app} is not in /Applications or the install-temoto.sh location. Move it to /Applications, or reinstall with the command in the README (“Install”).',
-  'update.unsupported.applications-readonly': 'Auto update is off because {app} cannot write to /Applications (no permission, or another user installed it). Reinstall it from your own account or with install-temoto.sh.',
+  'update.unsupported.not-installed': 'Auto update does not run for this copy of {app}: it is not the one installed for this account (~/Applications, /Applications, or the install-temoto.sh location). Open the installed copy, or move this one to your ~/Applications folder, or reinstall with the command in the README (“Install”).',
+  'update.unsupported.applications-readonly': 'Auto update is off because this account cannot write where {app} is (/Applications without administrator rights, or a copy another user installed).',
   'update.unsupported.platform': 'Auto update does not run on this Mac (Apple Silicon macOS only).',
   // TODO 1090: shown before restarting, only when the signer changes with this update
   'update.keychain.intro': 'On the first launch after this update, macOS may ask whether {app} can use “{keychainItem}” in your keychain.',
@@ -2189,8 +2216,9 @@ export const en: Messages = {
   'reason.update-untrusted-signer': 'The downloaded version is signed by an unaccepted signer (ad-hoc, another team, or an unverifiable Developer ID). Not installed',
   'reason.update-invalid-app': 'The downloaded version is not a distributed {app} build (signature or version). Not installed',
   'reason.update-install-failed': 'Could not put the new version in place (the ~/Applications/{app}.app symlink or the version folder)',
-  'reason.update-swap-denied': 'Could not move {app}.app into place: this user cannot write to it or to its folder (it may have been installed by another user or with administrator rights), or macOS refused to move it. Reinstall it from your own account (README, “Install”)',
-  'reason.update-swap-cross-volume': 'Could not swap {app}.app: the folder holding the new version is on a different disk from {app}.app. Reinstall with install-temoto.sh, or keep both on the same disk',
+  'reason.update-swap-denied': 'Could not move {app}.app into place: this account cannot write to it or to its folder (it may have been installed by another user or with administrator rights), or macOS refused to move it',
+  'reason.update-location-unwritable': 'This {app} is in a shared folder and was installed by another user (or with rights this account does not have), so this account cannot replace it with a new version. Updates are not downloaded',
+  'reason.update-swap-cross-volume': '{app}.app and the folder that keeps its versions (~/.local/share, or where a symlink there points) are on different disks, so they cannot be swapped by renaming. Keep both on the same disk (for example, do not move that folder to another disk with a symlink); reinstalling alone does not change this',
   'reason.update-unsupported': 'Auto update does not run in this kind of {app}',
   'reason.update-wait-session': 'a conversation is responding, waiting for your approval, or running a subagent or background shell',
   'reason.update-wait-queue': 'a reserved message is about to be sent, or a message is being sent (a restart would lose it)',

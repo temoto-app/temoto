@@ -36,9 +36,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(root, 'src/main/index.ts'),
-          // aios-mcp-gateway (7.6). A separate process from main; the CLI starts it.
-          // Its output goes to out/main/gateway.js so that main can point at it with a relative path.
-          gateway: resolve(root, 'src/gateway/index.ts'),
+          // aios-mcp-gateway (7.6) is no longer an entry of its own (TODO 1378): its MCP server is bundled into main and the CLI
+          // starts the native relay out/mcp-gateway/aios-mcp-gateway (tools/mcp-gateway/, `npm run build:gateway`).
           // plugin-host (7.8). The entry point of the utility process. **Plugin code is dynamically imported
           // here. main never imports a plugin** (constraint 8).
           'plugin-host': resolve(root, 'src/plugin-host/index.ts'),

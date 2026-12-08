@@ -43,7 +43,7 @@ import { DEFAULT_THEME_PREFERENCE, isThemePreference, type ThemePreference } fro
 import { DEFAULT_EDITOR_ID, isEditorId, type EditorId } from '@shared/editor.js'
 import { parseUsageSnapshot, type UsageSnapshot } from '@shared/usage.js'
 import { normalizeRedmineBase } from '@shared/redmine-link.js'
-import { parsePaneRatio, parseSidebarWidth } from '@shared/window-layout.js'
+import { parsePaneRatio, parseRolesCollapsed, parseSidebarWidth } from '@shared/window-layout.js'
 import { sanitizeSshHosts } from '@shared/ssh-hosts.js'
 import {
   DEFAULT_SANDBOX_ALLOWED_DOMAINS,
@@ -356,6 +356,8 @@ export interface StoredWindowState extends StoredWindowBounds {
   /** TODO 1344 (4): the window's pane ratio / sidebar width (`WindowLayout`), on a `restore` element only. Absent = no value (old record). */
   readonly paneRatio?: number
   readonly sidebarWidth?: number
+  /** TODO 1350 (6): the folded role headings of the window (`WindowLayout.rolesCollapsed`, sorted ids), on a `restore` element only. */
+  readonly rolesCollapsed?: readonly string[]
 }
 
 function isStoredThreadId(value: unknown): value is string {
@@ -404,7 +406,10 @@ export function parseStoredBoundsList(value: unknown): readonly StoredWindowStat
       const paneRatio = parsePaneRatio(record['paneRatio'])
       const sidebarWidth = parseSidebarWidth(record['sidebarWidth'])
       const withRatio = paneRatio === undefined ? withViewer : { ...withViewer, paneRatio }
-      list.push(sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth })
+      const withWidth = sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth }
+      // TODO 1350 (6): a broken list is dropped (no value); an empty list is a real value and is kept.
+      const rolesCollapsed = parseRolesCollapsed(record['rolesCollapsed'])
+      list.push(rolesCollapsed === undefined ? withWidth : { ...withWidth, rolesCollapsed })
       restored += 1
     } else {
       list.push(bounds)

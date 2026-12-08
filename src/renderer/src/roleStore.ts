@@ -4,7 +4,8 @@
  * One subscription per window (`initRoles`, called by the Sidebar at startup). Opening and closing the editor lives in `scheduleStore.ts`
  * `editing.role` (the same place and exclusivity as editing a scheduled run).
  *
- * Also here: which role headings are folded in this window (`localStorage`, like the sidebar's collapse state - "how this window is used",
+ * Also here: which role headings are folded in this window. The value of a window is main's (`WindowLayout.rolesCollapsed`, TODO 1350 (6),
+ * `windowLayout.ts`); `localStorage` is the old shared list, now only the first value of a window main has none for, and a mirror ("how this window is used",
  * not a setting).
  */
 import { create } from 'zustand'

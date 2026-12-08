@@ -44,6 +44,11 @@ export type UpdatePhase =
   | 'held'
   /** A new version was installed. It takes over on the next quit (or an idle restart) */
   | 'staged'
+  /**
+   * TODO 1397: a new version exists, but this user cannot swap the installed .app (`locationBlocked`), so it was not downloaded. Settings > Update says
+   * how to reinstall into ~/Applications.
+   */
+  | 'blocked'
   /** The last check / fetch failed (the reason is in `failure`) */
   | 'failed'
 
@@ -99,6 +104,12 @@ export interface UpdateStatus {
    * Shown in the Update section for this launch (never silently on the old version). null when the restart landed, or none was asked for.
    */
   readonly restartUnchanged: UpdateRestartUnchanged | null
+  /**
+   * TODO 1397: the install location cannot be swapped by this user, found before downloading (`update-location-unwritable` /
+   * `update-swap-cross-volume`). Shown in Settings > Update for as long as it holds, with how to reinstall into ~/Applications; no notification.
+   * null when the location is fine or could not be told (then updating goes on as before).
+   */
+  readonly locationBlocked: ReasonCode | null
 }
 
 /** TODO 1374: a restart into a new version that came back on the old one. */

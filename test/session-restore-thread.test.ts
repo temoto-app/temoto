@@ -140,8 +140,7 @@ function build(adapter: FakeAdapter): SessionManager {
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-G-mcp',
     events: {
       onEvents: () => undefined,
@@ -336,8 +335,7 @@ describe('push of the deleted list (item 222, wave 14 bundle L)', () => {
       fs,
       index,
       gateway,
-      gatewayRuntimePath: '/bin/false',
-      gatewayScriptPath: '/dev/null',
+      gatewayCommand: '/bin/false',
       gatewayConfigDir: '/tmp/aios-test-G2-mcp',
       events: {
         onEvents: () => undefined,

@@ -672,9 +672,9 @@ export const POINTS = Object.freeze([
       await goBack(d)
       await PRESS_CLOSE(d)
       await d.until('the stranded band is shown', `(() => !!document.querySelector('.viewer-stranded'))()`, (v) => v === true, 8_000)
-      // The UI language is not fixed, so the buttons are found by place: save (only when it can be offered), discard (.danger), cancel.
-      const clicked = await d.evaluate(`(() => { const b = document.querySelectorAll('.viewer-stranded button'); if (b.length !== 3) return false; b[0].click(); return true })()`)
-      if (!clicked) throw new Error('the band does not offer the three buttons (save / discard / cancel)')
+      // The UI language is not fixed, so the buttons are found by place: save (only when it can be offered), copy (only for a text draft), discard (.danger), cancel.
+      const clicked = await d.evaluate(`(() => { const b = document.querySelectorAll('.viewer-stranded button'); if (b.length !== 4) return false; b[0].click(); return true })()`)
+      if (!clicked) throw new Error('the band does not offer the four buttons (save / copy / discard / cancel)')
       await eventually('the file is made again with the draft', async () => (existsSync(a) && readFileSync(a, 'utf8').includes('DRAFT-A') ? true : undefined), 8_000)
       // 2) the folder is deleted with the file: the save fails and the draft stays.
       await edit(c, 'DRAFT-C ')
@@ -682,7 +682,7 @@ export const POINTS = Object.freeze([
       await goBack(d)
       await PRESS_CLOSE(d)
       await d.until('the stranded band is shown', `(() => !!document.querySelector('.viewer-stranded'))()`, (v) => v === true, 8_000)
-      await d.evaluate(`(() => { const b = document.querySelectorAll('.viewer-stranded button'); if (b.length === 3) b[0].click(); return b.length })()`)
+      await d.evaluate(`(() => { const b = document.querySelectorAll('.viewer-stranded button'); if (b.length === 4) b[0].click(); return b.length })()`)
       await d.until('the band and an error stay', `(() => !!document.querySelector('.viewer-stranded') && !!document.querySelector('.viewer-banner.error'))()`, (v) => v === true, 5_000)
       if (existsSync(dir)) throw new Error('the folder was made again')
       await d.evaluate(`(() => { document.querySelector('.viewer-stranded button.danger')?.click(); return true })()`)

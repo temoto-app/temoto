@@ -190,13 +190,13 @@ describe('JobScheduler and plugin periodic tasks', () => {
     scheduler.update(id, {
       name: 'Renamed',
       enabled: true,
-      spec: { kind: 'daily', time: '09:00' },
+      spec: { kind: 'daily', times: ['09:00'] },
       action: { kind: 'plugin', pluginId: 'other.plugin', taskId: 'evil' }
     })
     expect(scheduler.overview().jobs[0]).toMatchObject({
       name: 'Fetch',
       enabled: true,
-      spec: { kind: 'daily', time: '09:00' },
+      spec: { kind: 'daily', times: ['09:00'] },
       action: { kind: 'plugin', pluginId: 'aios.mail', taskId: 'fetch' }
     })
     // An update that changes the kind is refused.
@@ -222,14 +222,14 @@ describe('JobScheduler and plugin periodic tasks', () => {
       ])
     )
     const fetch = scheduler.overview().jobs.find((j) => j.name === 'Fetch')!
-    scheduler.update(fetch.id, { ...fetch, enabled: true, spec: { kind: 'daily', time: '07:00' } })
+    scheduler.update(fetch.id, { ...fetch, enabled: true, spec: { kind: 'daily', times: ['07:00'] } })
     scheduler.syncPluginTasks(declared([{ id: 'fetch', name: 'Fetch mail', defaultInterval: 45 }]))
     expect(scheduler.overview().jobs).toEqual([
       expect.objectContaining({
         id: fetch.id,
         name: 'Fetch mail',
         enabled: true,
-        spec: { kind: 'daily', time: '07:00' }
+        spec: { kind: 'daily', times: ['07:00'] }
       })
     ])
     // When the whole plugin is gone, delete it. The rows of the scheduled prompt are not touched.
@@ -237,7 +237,7 @@ describe('JobScheduler and plugin periodic tasks', () => {
       {
         name: 'mine',
         enabled: true,
-        spec: { kind: 'daily', time: '08:00' },
+        spec: { kind: 'daily', times: ['08:00'] },
         action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
       },
       clock

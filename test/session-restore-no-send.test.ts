@@ -143,8 +143,7 @@ function build(adapter: FakeAdapter, options: { agentDisabled?: boolean } = {}):
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-N-mcp',
     ...(options.agentDisabled === true ? { agentDisabled: true } : {}),
     runShell: async (request) => {

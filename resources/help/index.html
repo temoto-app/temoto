@@ -176,7 +176,7 @@ td.key { white-space: nowrap; width: 1%; }
 CLI は同梱も改変もしません。スレッドごとの会話、承認の受け箱、Mac 全体のファイルの索引と検索、ファイルのビューアを 1 つの窓にまとめます。</p>
 <h3>画面の構成</h3>
 <ul>
-  <li><strong>左端のアイコンバー</strong>: 上から「新しいスレッド」、スレッド・ファイル・検索・定期実行・拡張機能などの切り替え、最下段にこのヘルプ (?) と設定 (歯車)。同じアイコンをもう一度押すとサイドバーを畳みます (<kbd>⌘B</kbd> でも)。</li>
+  <li><strong>左端のアイコンバー</strong>: 上から「新しいスレッド」、スレッド・ファイル・検索・定期実行・拡張機能などの切り替え、最下段にこのヘルプ (?) と設定 (歯車)。同じアイコンをもう一度押すとサイドバーを畳みます (<kbd>⌘B</kbd> でも)。 定期実行は「毎日」や曜日の指定で、1 日に複数の時刻 (例: 09:00 / 12:00 / 15:00) を「時刻を追加」で足せます (時刻どうしは 5 分以上あける)。</li>
   <li><strong>サイドバー</strong>: スレッドの一覧 (作業フォルダごと)、ファイルのツリー、検索の結果など。</li>
   <li><strong>中央</strong>: 選んだスレッドの会話と、その下のプロンプト欄。</li>
   <li><strong>右のビューア</strong>: ファイル・差分・Web ページ・このヘルプを表示します。</li>
@@ -199,7 +199,7 @@ It does not bundle or modify the CLI. It puts per-thread conversations, an inbox
 and file viewers into one window.</p>
 <h3>The window</h3>
 <ul>
-  <li><strong>Activity Bar (left edge)</strong>: “New Thread” at the top, then the modes (Threads, Files, Search, Schedule, Extensions and so on), and at the bottom this Help (?) and Settings (gear). Clicking the current mode again collapses the sidebar (<kbd>⌘B</kbd> does the same).</li>
+  <li><strong>Activity Bar (left edge)</strong>: “New Thread” at the top, then the modes (Threads, Files, Search, Schedule, Extensions and so on), and at the bottom this Help (?) and Settings (gear). Clicking the current mode again collapses the sidebar (<kbd>⌘B</kbd> does the same). A Schedule job set to every day or to chosen days can run at several times a day (for example 09:00, 12:00 and 15:00): use “Add time” (times must be at least 5 minutes apart).</li>
   <li><strong>Sidebar</strong>: the thread list (grouped by working folder), the file tree, search results and so on.</li>
   <li><strong>Center</strong>: the conversation of the selected thread, with the prompt box below it.</li>
   <li><strong>Viewer (right)</strong>: shows files, diffs, web pages and this Help.</li>
@@ -321,13 +321,15 @@ When a pane is shown, one side of its icon is filled; when it is hidden, only th
 <h2><span data-lang="ja">ビューア</span><span data-lang="en">Viewer</span></h2>
 
 <div data-lang="ja">
-<p>右のビューアは、ファイルの種類ごとの<strong>拡張機能</strong>で表示します: テキスト・Markdown・画像・PDF・動画・音声・Word / Excel (読み取り専用)・HTML・差分・zip など。
+<p>右のビューアは、ファイルの種類ごとの<strong>拡張機能</strong>で表示します: テキスト・Markdown・画像・PDF・動画・音声・Word (読み取り専用) / Excel・HTML・差分・zip など。
 拡張機能は隔離された環境で動き、ファイルには {{app.name}} の許可の窓口を通してしか届きません。</p>
 <ul>
   <li>表示中のファイルは<strong>スレッドごとに覚えていて</strong>、スレッドを替えると戻ります。</li>
   <li>ビューアの <strong>← →</strong> (<kbd>⌃-</kbd> / <kbd>⌃⇧-</kbd>) で前に見ていたファイルへ戻れます。タイトルバーの ← → (<kbd>⌘[</kbd> / <kbd>⌘]</kbd>) は、前に見ていたスレッドへ戻ります (サイドバーのモードはそのまま)。ファイルの見出しの ← → は、そのスレッドでファイルのツリーで選んだ項目を戻ります (ビューアは替えません)。</li>
   <li><kbd>⌘W</kbd> で前に出している表示を閉じると、その会話で直前に見ていたもの (まだ開いているもの) に戻ります。何も無ければビューアは空になります。Web のタブはサイドバーの Web の「開いているタブ」の ✕ でも閉じられます。ヘルプや差分のような<strong>一時的な表示</strong>は、見出しの ✕ (または ← / <kbd>⌘W</kbd>) で閉じると、その前に見ていたファイルに戻ります。</li>
   <li>Markdown と HTML は見出しで Preview / Source を切り替えます。編集したときだけ保存ボタンが出ます (<kbd>⌘S</kbd>)。自動保存は設定の「ファイルの表示」で選べます (既定は off)。</li>
+  <li>Excel (<code>.xlsx</code> / <code>.xlsm</code>) は表で開き、セルの値と数式を直して保存できます (計算はしません — Excel で開くと計算し直します)。範囲はドラッグ・<kbd>⇧</kbd>+クリック・<kbd>⇧</kbd>+矢印・列 / 行の見出しのクリック・<kbd>⌘A</kbd> で選びます。<kbd>⌘C</kbd> は表示している値をタブ区切りでコピーし (Excel・Numbers・Google スプレッドシートに貼れます)、<kbd>⌘V</kbd> は選んだセルの左上から貼ります (<code>=</code> で始まるものは手で打ったときと同じく数式として入ります)。書けないセル (結合の内側・共有数式・保護されたシートなど) が 1 つでもあると何も貼らず、理由を出します。貼り付けは <kbd>⌘Z</kbd> 1 回で戻ります。範囲を選んで <kbd>Delete</kbd> で消せます。</li>
+  <li>表の列の幅と行の高さは、見出しの境目をドラッグして変えます。Excel のファイルでは保存すると幅と高さもファイルに書き込みます (Excel で開いても同じ幅)。非表示・グループ化した列 / 行や保護されたシートは変えられません。CSV / TSV の表では表示だけで、ファイルには書きません。</li>
   <li>別のビューアで開き直す (「Reopen With…」) と、拡張子ごとに覚えます。</li>
   <li>HTML の Preview は、その HTML の中だけを描き、外部や他のファイルは読み込みません (script も動きません)。ページの中の <code>#…</code> のリンクだけが働きます。</li>
   <li>スクリプトで描く HTML (Plotly の書き出しなど) は Preview では空白になります。見出しの「<strong>Web 表示で開く</strong>」で、アプリ内の Web 表示に<strong>隔離して</strong>開くとスクリプトが動きます。隔離した表示は、ほかのファイルを読めず (読めるのは同じフォルダのスクリプト・スタイル・画像・フォントだけ。ホームや「ダウンロード」の直下のような広いフォルダでは HTML 自身だけ)、ログイン済みのサイトとも分かれ、cookie や保存領域はアプリを終えると消えます。インターネットからの読み込み (CDN など) と送信はできるので、信用できない HTML はその中身を外へ送れる点に注意してください。上限は 64 MB で、再読み込みでファイルを読み直します。起動し直すとこのタブは戻りません。</li>
@@ -339,13 +341,15 @@ When a pane is shown, one side of its icon is filled; when it is hidden, only th
 </div>
 
 <div data-lang="en">
-<p>The viewer on the right shows files through <strong>Extensions</strong>, one per kind of file: text, Markdown, images, PDF, video, audio, Word / Excel (read-only), HTML, diffs, zip and more.
+<p>The viewer on the right shows files through <strong>Extensions</strong>, one per kind of file: text, Markdown, images, PDF, video, audio, Word (read-only) / Excel, HTML, diffs, zip and more.
 Extensions run isolated and reach files only through {{app.name}}’s permission broker.</p>
 <ul>
   <li>The file you were viewing is <strong>remembered per thread</strong> and comes back when you switch threads.</li>
   <li>The viewer’s <strong>← →</strong> (<kbd>⌃-</kbd> / <kbd>⌃⇧-</kbd>) go back to files you viewed before. The ← → in the title bar (<kbd>⌘[</kbd> / <kbd>⌘]</kbd>) go back to threads you viewed before (the sidebar mode stays). The ← → in the Files heading go back to items you picked in the Files tree for that thread (the viewer does not change).</li>
   <li><kbd>⌘W</kbd> closes what the viewer shows and goes back to what you viewed just before in that thread (if it is still open); with nothing left the viewer is empty. Web tabs can also be closed with the ✕ in Open Tabs in the sidebar’s Web mode. <strong>Temporary views</strong> such as this Help or a diff go back to the file you were viewing when you close them with the ✕ in their header (or ← / <kbd>⌘W</kbd>).</li>
   <li>Markdown and HTML switch between Preview and Source in the header. The Save button appears only when there are edits (<kbd>⌘S</kbd>). Auto save is under Settings &gt; File Viewer (off by default).</li>
+  <li>Excel files (<code>.xlsx</code> / <code>.xlsm</code>) open as a table where you can edit cell values and formulas and save (nothing is recalculated here; Excel recalculates when it opens the file). Select a range by dragging, <kbd>⇧</kbd>-clicking, <kbd>⇧</kbd>+arrow keys, clicking a column or row heading, or <kbd>⌘A</kbd>. <kbd>⌘C</kbd> copies the shown values as tab-separated text (it pastes into Excel, Numbers or Google Sheets); <kbd>⌘V</kbd> pastes from the top-left selected cell (text starting with <code>=</code> goes in as a formula, as when you type it). If any cell cannot be written (inside a merge, a shared formula, a protected sheet, …) nothing is pasted and the reason is shown. One <kbd>⌘Z</kbd> undoes a paste. <kbd>Delete</kbd> clears a selected range.</li>
+  <li>Drag the edge of a column or row heading to change the column width or row height. In an Excel file the widths and heights are written on save (Excel shows the same widths). Hidden or grouped columns and rows and protected sheets cannot be resized. In a CSV / TSV table the change is only on screen and is not written to the file.</li>
   <li>Reopening a file with another viewer (“Reopen With…”) is remembered per file extension.</li>
   <li>The HTML Preview draws only that HTML file and loads nothing from outside or from other files (scripts do not run). Only links inside the page (<code>#…</code>) work.</li>
   <li>An HTML file drawn by its scripts (a Plotly export, for example) is blank in Preview. <strong>Open in Web view</strong> in the header opens it in the built-in web view, <strong>isolated</strong>, where its scripts run. The isolated view cannot read your other files (only scripts, styles, images and fonts in the same folder; in a broad folder such as your home or Downloads itself, only the HTML file), is kept apart from the sites you are logged in to, and its cookies and storage are gone when the app quits. It can still load from (a CDN, say) and send to the internet, so an untrusted HTML file can send its own contents out. Up to 64 MB; Reload reads the file again. The tab is not restored after a restart.</li>
@@ -482,6 +486,7 @@ They do not time out while you are away.</p>
 <h3>更新</h3>
 <p>{{app.name}} はエージェント CLI 自身の更新を、何も動いていないときに呼びます (設定 &gt; 更新 &gt; エージェント CLI の自動更新)。</p>
 <p>{{app.name}} 自身の新しい版は、終了したとき・何も動いていない間・「再起動して更新」を押したときに切り替わります。「再起動して更新」は切り替えを待つ理由が出ていても待たずに再起動します (会話が動いていれば 1 回だけ確認し、動いているものは止まります)。取りやめたときや、再起動したのに前の版のまま起きたときは、設定 &gt; 更新 に理由が出ます。この再起動では、プロンプト欄の書きかけとビューアの未保存の編集を「保存しますか」と聞かずに運び、次の起動で同じファイルを開くと編集の続きが出ます (その間にファイルが外で変わっていたら衝突の帯が出ます)。大きすぎる編集など運べないものがあるときだけ、自動では切り替えずに待ち、「再起動して更新」では保存するか聞きます。</p>
+<p><strong>入れる場所</strong>: {{app.name}} は利用者ごとに自分の <code>~/Applications</code> (ホームフォルダの中の「アプリケーション」) に入れ、そこで自分で更新します。<code>/Applications</code> の {{app.name}}.app は入れた利用者のもので、複数の利用者がいる Mac では別の利用者はそれを入れ替えられません。その場合 {{app.name}} は新しい版を取らずに、設定 &gt; 更新 に理由と入れ直し方 (ターミナルの 1 行、または DMG からホームの「アプリケーション」へドラッグ) を出し続けます。入れ直した後は <code>~/Applications</code> の方を開き、Dock のアイコンも入れ替えてください。「ログイン時に開く」を ON にしていたら一度 OFF にして ON に戻します。会話と設定はアカウントの側にあるのでそのまま残ります。自分だけが使う Mac で <code>/Applications</code> に入れたものは今までどおり更新されます。</p>
 <p class="dim">費用の数字は画面に出しません。見たいときは CLI の <code>/cost</code> を使ってください。</p>
 </div>
 
@@ -504,6 +509,7 @@ Open the same folder and your existing memory keeps working. API keys for outsid
 <h3>Updates</h3>
 <p>{{app.name}} calls the agent CLI’s own update while nothing is running (Settings &gt; Update &gt; Agent CLI Auto Update).</p>
 <p>A new version of {{app.name}} itself takes over when it quits, while nothing is running, or when you press “Restart to Update”. That button does not wait for what holds the switch: it restarts now (if a conversation is running you are asked once, and it stops). If the restart is called off, or {{app.name}} comes back still on the old version, Settings &gt; Update says why. This restart keeps the text in your prompt boxes and the unsaved edits in a viewer without asking to save them: open the same file after the restart and the edits are still there (if the file changed on disk meanwhile, the conflict band shows). Only when something cannot be kept (a very large edit, for instance) does the automatic switch wait, and “Restart to Update” asks whether to save, as when quitting.</p>
+<p><strong>Where it is installed</strong>: each user installs {{app.name}} into their own <code>~/Applications</code> (the Applications folder in the home folder), and it updates itself there. A {{app.name}}.app in <code>/Applications</code> belongs to the user who put it there; on a Mac with several users, another user cannot replace it. Then {{app.name}} does not download new versions and Settings &gt; Update keeps saying why and how to reinstall (one line in Terminal, or drag it from the DMG into the Applications folder of your home folder). After reinstalling, open the copy in <code>~/Applications</code> and replace the Dock icon. If Open at Login is on, turn it off and on once. Your conversations and settings belong to your account and stay. On a Mac only you use, a copy in <code>/Applications</code> keeps updating as before.</p>
 <p class="dim">{{app.name}} does not show cost figures. To see them, use the CLI’s <code>/cost</code>.</p>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
@@ -606,6 +612,7 @@ The bottom bar turns red while the network or the model cannot be reached.</p>
   <tr><td class="key"><kbd>⌘R</kbd></td><td>Web 表示では再読み込み、コードのビューアでは記号の一覧</td></tr>
   <tr><td class="key"><kbd>F12</kbd> / <kbd>⇧F12</kbd></td><td>宣言へ / 代入と使用の一覧 (開いているファイルの中)</td></tr>
   <tr><td class="key"><kbd>F2</kbd></td><td>ファイルツリー・スレッドの名前の変更</td></tr>
+  <tr><td class="key"><kbd>Delete</kbd> / <kbd>⌘⌫</kbd></td><td>ファイルツリーで選んだ行をゴミ箱へ移す (確認なし。ゴミ箱から戻せる。ツリーにフォーカスがあるときだけ)</td></tr>
 </table>
 </div>
 
@@ -639,6 +646,7 @@ The bottom bar turns red while the network or the model cannot be reached.</p>
   <tr><td class="key"><kbd>⌘R</kbd></td><td>Reload in the web view; symbol list in the code viewer</td></tr>
   <tr><td class="key"><kbd>F12</kbd> / <kbd>⇧F12</kbd></td><td>Go to declaration / assignments and uses (within the open file)</td></tr>
   <tr><td class="key"><kbd>F2</kbd></td><td>Rename in the file tree or the thread list</td></tr>
+  <tr><td class="key"><kbd>Delete</kbd> / <kbd>⌘⌫</kbd></td><td>Move the selected file tree row to the Trash (no confirmation; it can be put back from the Trash; only while the tree has focus)</td></tr>
 </table>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>

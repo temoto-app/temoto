@@ -30,8 +30,7 @@ const table = loadOpenCodeTable()
 const gateway: GatewayEndpoint = {
   socketPath: '/tmp/aios-test.sock',
   token: 'tok',
-  scriptPath: '/app/gateway.js',
-  runtimePath: '/app/electron',
+  command: '/app/aios-mcp-gateway',
   configDir: '/tmp/aios-test-config'
 }
 
@@ -225,9 +224,10 @@ describe('OpenCodeAdapter', () => {
     const config = serverConfigOf(table, gateway, 'aios-s1') as Record<string, Record<string, unknown>>
     const mcp = config['mcp']?.[table.mcp.serverName] as Record<string, unknown>
     expect(mcp['type']).toBe('local')
-    expect(mcp['command']).toEqual(['/app/electron', '/app/gateway.js'])
+    expect(mcp['command']).toEqual(['/app/aios-mcp-gateway'])
     expect((mcp['environment'] as Record<string, string>)['AIOS_TOKEN']).toBe('tok')
-    expect((mcp['environment'] as Record<string, string>)['ELECTRON_RUN_AS_NODE']).toBe('1')
+    // TODO 1378: the relay is not the app's executable, so nothing asks it to run as Node.
+    expect(Object.keys(mcp['environment'] as Record<string, string>).sort()).toEqual(['AIOS_SOCKET', 'AIOS_TOKEN'])
     expect(config['permission']?.['*']).toBe('ask')
     expect(config['permission']?.['read']).toBe('allow')
     // The ledger's serve does not get the gateway.

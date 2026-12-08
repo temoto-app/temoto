@@ -62,6 +62,8 @@ describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')('insta
         AIOS_APP: appLink,
         AIOS_INSTALL_ROOT: root,
         AIOS_REPO: 'owner/repo',
+        // TODO 1397: never the real /Applications (the end of the run mentions a copy there)
+        AIOS_SHARED_APP: join(dir, 'shared', 'Temoto.app'),
         FAKE_RELEASES: releases,
         FAKE_GH_LOG: ghLog,
         FAKE_CURL_LOG: join(dir, 'curl.log'),
@@ -214,12 +216,20 @@ describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')('insta
 
   it('puts the new version in place and keeps up to 2 versions including the installed one (1 in versions)', () => {
     publish('0.29.0')
-    expect(install().code).toBe(0)
+    const first = install()
+    expect(first.code).toBe(0)
+    // TODO 1397: no copy for every user: nothing is said about one
+    expect(first.out).not.toContain('にも Temoto.app がある')
     publish('0.30.0')
-    const result = install()
+    // TODO 1397: a copy in the shared folder (another user's DMG install) is only mentioned, never touched
+    const shared = join(dir, 'shared', 'Temoto.app')
+    mkdirSync(shared, { recursive: true })
+    const result = install({ AIOS_SHARED_APP: shared })
     expect(result.code, result.out).toBe(0)
     expect(versionOf(appLink)).toBe('0.30.0')
     expect(versionsOnDisk()).toEqual(['0.29.0'])
+    expect(result.out).toContain(`${shared} にも Temoto.app がある`)
+    expect(readdirSync(shared)).toEqual([])
   })
 
   it("when going back to a previous version with --version, uses the remaining version's directory and does not fetch the zip", () => {

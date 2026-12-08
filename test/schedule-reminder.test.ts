@@ -34,13 +34,13 @@ function mon(hour: number, minute = 0): number {
 }
 
 describe('validateScheduledJobInput (reminder)', () => {
-  const base = { name: '  Medicine  ', enabled: true, spec: { kind: 'daily', time: '08:00' } }
+  const base = { name: '  Medicine  ', enabled: true, spec: { kind: 'daily', times: ['08:00'] } }
 
   it('accepts only title and body (the body is optional, and surrounding whitespace is dropped)', () => {
     expect(validateScheduledJobInput({ ...base, action: { kind: 'reminder', body: ' after lunch ' } }, mon(0))).toEqual({
       name: 'Medicine',
       enabled: true,
-      spec: { kind: 'daily', time: '08:00' },
+      spec: { kind: 'daily', times: ['08:00'] },
       maxRuns: null,
       action: { kind: 'reminder', body: 'after lunch' }
     })
@@ -74,7 +74,7 @@ describe('migration 44 (scheduled_jobs.snooze_at)', () => {
       db.prepare(
         `INSERT INTO scheduled_jobs (id, name, enabled, kind, spec, action, anchor_at, created_at, updated_at)
          VALUES ('old', 'Old job', 1, 'prompt', ?, ?, 0, 0, 0)`
-      ).run(JSON.stringify({ kind: 'daily', time: '08:00' }), JSON.stringify({ kind: 'prompt', prompt: 'p', cwd: null }))
+      ).run(JSON.stringify({ kind: 'daily', times: ['08:00'] }), JSON.stringify({ kind: 'prompt', prompt: 'p', cwd: null }))
       const migration = MIGRATIONS.find((m) => m.version === 44)
       expect(migration?.name).toBe('scheduled-jobs-snooze')
       expect(migration?.skipIfColumn).toEqual({ table: 'scheduled_jobs', column: 'snooze_at' })
@@ -101,14 +101,14 @@ describe('JobScheduler: reminders (fake clock + in-memory DB)', () => {
   const reminder = (patch: Partial<ScheduledJobInput> = {}): ScheduledJobInput => ({
     name: 'Medicine',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'reminder', body: 'after breakfast' },
     ...patch
   })
   const prompt = (patch: Partial<ScheduledJobInput> = {}): ScheduledJobInput => ({
     name: 'job',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'prompt', prompt: 'hello', cwdUri: null, modelId: null, thinking: null, approvalStrict: false },
     ...patch
   })

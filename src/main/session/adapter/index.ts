@@ -1143,7 +1143,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    *
    * - The token is **put in the file's env, not in arguments**. argv can be
    *   read by other processes with `ps`, while on macOS env is not visible to anyone but the owner. The file is 0600.
-   * - `ELECTRON_RUN_AS_NODE=1` starts the Electron binary as Node (spike 10).
+   * - The command is the native relay `aios-mcp-gateway` (TODO 1378), with no arguments. Before that it was the Electron binary
+   *   started as Node with `ELECTRON_RUN_AS_NODE=1` (spike 10), which kept the `RunAsNode` fuse on in the distributed build.
    * - Makes the per-server `timeout` (TODO 632, 7.6.5) long, so that the CLI's MCP idle timeout (default 30 minutes) does not
    *   cut off an `approve` that is waiting for approval (spike 29: the idle period is also extended to this value).
    */
@@ -1155,14 +1156,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       mcpServers: {
         [this.table.mcp.serverName]: {
           type: 'stdio',
-          command: options.gateway.runtimePath,
-          args: [options.gateway.scriptPath],
+          command: options.gateway.command,
+          args: [],
           ...gatewayTimeout(this.table),
           env: {
-            ELECTRON_RUN_AS_NODE: '1',
             AIOS_SOCKET: options.gateway.socketPath,
-            AIOS_TOKEN: options.gateway.token,
-            AIOS_SESSION: options.sessionId
+            AIOS_TOKEN: options.gateway.token
           }
         }
       }

@@ -30,7 +30,7 @@ const at = (month: number, day: number, hour: number, minute = 0): number =>
 
 describe('weekday specification: next time', () => {
   // 2026-10-05 is a Monday.
-  const mwf = { kind: 'days', days: [1, 3, 5], time: '08:00' } as const
+  const mwf = { kind: 'days', days: [1, 3, 5], times: ['08:00'] } as const
 
   it('if before the schedule on the same day, today; if past, the next chosen weekday (crossing weekdays)', () => {
     expect(nextScheduleTime(mwf, at(10, 5, 7))).toBe(at(10, 5, 8))
@@ -40,26 +40,26 @@ describe('weekday specification: next time', () => {
 
   it('after Friday is the next Monday (crossing weeks); with Sunday only, the next Sunday', () => {
     expect(nextScheduleTime(mwf, at(10, 9, 8))).toBe(at(10, 12, 8))
-    expect(nextScheduleTime({ kind: 'days', days: [0], time: '21:30' }, at(10, 5, 9))).toBe(at(10, 11, 21, 30))
+    expect(nextScheduleTime({ kind: 'days', days: [0], times: ['21:30'] }, at(10, 5, 9))).toBe(at(10, 11, 21, 30))
     // After a Sunday run, the next is 7 days later.
-    expect(nextScheduleTime({ kind: 'days', days: [0], time: '21:30' }, at(10, 11, 21, 30))).toBe(at(10, 18, 21, 30))
+    expect(nextScheduleTime({ kind: 'days', days: [0], times: ['21:30'] }, at(10, 11, 21, 30))).toBe(at(10, 18, 21, 30))
     // Crosses the end of the month and the end of the year.
-    expect(nextScheduleTime({ kind: 'days', days: [4], time: '06:00' }, at(12, 31, 7))).toBe(
+    expect(nextScheduleTime({ kind: 'days', days: [4], times: ['06:00'] }, at(12, 31, 7))).toBe(
       new Date(2027, 0, 7, 6).getTime()
     )
   })
 
   it('conversion to a cron expression, the count per day, and a broken time', () => {
-    expect(specToCron({ kind: 'days', days: [5, 1, 3, 1], time: '9:05' })).toBe('5 9 * * 1,3,5')
-    expect(specToCron({ kind: 'days', days: [], time: '9:05' })).toBeNull()
+    expect(specToCron({ kind: 'days', days: [5, 1, 3, 1], times: ['9:05'] })).toBe('5 9 * * 1,3,5')
+    expect(specToCron({ kind: 'days', days: [], times: ['9:05'] })).toBeNull()
     expect(runsPerDay(mwf, at(10, 5, 12))).toBe(1)
     expect(checkScheduleSpec(mwf, at(10, 5, 0))).toBeNull()
-    expect(checkScheduleSpec({ kind: 'days', days: [1], time: '25:00' }, at(10, 5, 0))).toBe('schedule-time-invalid')
-    expect(nextScheduleTime({ kind: 'days', days: [1], time: 'x' }, at(10, 5, 0))).toBeNull()
+    expect(checkScheduleSpec({ kind: 'days', days: [1], times: ['25:00'] }, at(10, 5, 0))).toBe('schedule-time-invalid')
+    expect(nextScheduleTime({ kind: 'days', days: [1], times: ['x'] }, at(10, 5, 0))).toBeNull()
   })
 
   it('empty days is schedule-days-empty (no next time and no count)', () => {
-    const empty = { kind: 'days', days: [], time: '08:00' } as const
+    const empty = { kind: 'days', days: [], times: ['08:00'] } as const
     expect(checkScheduleSpec(empty, at(10, 5, 0))).toBe('schedule-days-empty')
     expect(nextScheduleTime(empty, at(10, 5, 0))).toBeNull()
     expect(runsPerDay(empty, at(10, 5, 0))).toBe(0)
@@ -82,7 +82,7 @@ describe('daylight saving transitions (America/New_York)', () => {
   })
 
   it('even across the day the clock moves forward (Sunday 2026-03-08), it lands on 08:00 local time of the chosen weekday', () => {
-    const spec = { kind: 'days', days: [6, 0], time: '08:00' } as const
+    const spec = { kind: 'days', days: [6, 0], times: ['08:00'] } as const
     const sat = nextScheduleTime(spec, new Date(2026, 2, 6, 9).getTime())
     expect(sat).toBe(new Date(2026, 2, 7, 8).getTime())
     const sun = nextScheduleTime(spec, sat!)
@@ -93,14 +93,14 @@ describe('daylight saving transitions (America/New_York)', () => {
   })
 
   it('01:30 on the day the clock moves back (Sunday 2026-11-01) happens only once (does not run at the second 01:30)', () => {
-    const spec = { kind: 'days', days: [0], time: '01:30' } as const
+    const spec = { kind: 'days', days: [0], times: ['01:30'] } as const
     const first = nextScheduleTime(spec, new Date(2026, 9, 31, 9).getTime())
     expect(first).toBe(new Date(2026, 10, 1, 1, 30).getTime())
     expect(nextScheduleTime(spec, first!)).toBe(new Date(2026, 10, 8, 1, 30).getTime())
   })
 
   it('a nonexistent 02:30 on the day the clock moves forward lands once at the first time after the jump (03:00) (same as Vixie cron, TODO 540)', () => {
-    const spec = { kind: 'days', days: [0], time: '02:30' } as const
+    const spec = { kind: 'days', days: [0], times: ['02:30'] } as const
     const first = nextScheduleTime(spec, new Date(2026, 2, 7, 9).getTime())
     expect(first).toBe(new Date(2026, 2, 8, 3, 0).getTime())
     // The next week is a normal 02:30 (it does not stick to the 03:00 makeup).
@@ -161,25 +161,25 @@ describe('daylight saving fall back and the day / weekday fields (TODO 842)', ()
 
 describe('conversion of the old weekdays to days and shape validation', () => {
   it('readScheduleSpec: weekdays is converted to Monday through Friday of days', () => {
-    expect(readScheduleSpec({ kind: 'weekdays', time: ' 8:00 ' })).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '8:00' })
+    expect(readScheduleSpec({ kind: 'weekdays', time: ' 8:00 ' })).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['08:00'] })
     expect(normalizeScheduleSpec({ kind: 'weekdays', time: '08:00' })).toEqual({
       kind: 'days',
       days: [1, 2, 3, 4, 5],
-      time: '08:00'
+      times: ['08:00']
     })
   })
 
   it('readScheduleSpec: days removes duplicates and is aligned to start on Monday; it cannot be read unless integers 0 to 6', () => {
-    expect(readScheduleSpec({ kind: 'days', days: [0, 5, 1, 5], time: '09:00' })).toEqual({
+    expect(readScheduleSpec({ kind: 'days', days: [0, 5, 1, 5], times: ['09:00'] })).toEqual({
       kind: 'days',
       days: [1, 5, 0],
-      time: '09:00'
+      times: ['09:00']
     })
-    expect(readScheduleSpec({ kind: 'days', days: [], time: '09:00' })).toEqual({ kind: 'days', days: [], time: '09:00' })
-    expect(readScheduleSpec({ kind: 'days', days: [7], time: '09:00' })).toBeNull()
-    expect(readScheduleSpec({ kind: 'days', days: [-1], time: '09:00' })).toBeNull()
-    expect(readScheduleSpec({ kind: 'days', days: [1.5], time: '09:00' })).toBeNull()
-    expect(readScheduleSpec({ kind: 'days', days: ['mon'], time: '09:00' })).toBeNull()
+    expect(readScheduleSpec({ kind: 'days', days: [], times: ['09:00'] })).toEqual({ kind: 'days', days: [], times: ['09:00'] })
+    expect(readScheduleSpec({ kind: 'days', days: [7], times: ['09:00'] })).toBeNull()
+    expect(readScheduleSpec({ kind: 'days', days: [-1], times: ['09:00'] })).toBeNull()
+    expect(readScheduleSpec({ kind: 'days', days: [1.5], times: ['09:00'] })).toBeNull()
+    expect(readScheduleSpec({ kind: 'days', days: ['mon'], times: ['09:00'] })).toBeNull()
     expect(readScheduleSpec({ kind: 'days', days: 1, time: '09:00' })).toBeNull()
     expect(readScheduleSpec({ kind: 'days', days: [1] })).toBeNull()
   })
@@ -190,13 +190,13 @@ describe('conversion of the old weekdays to days and shape validation', () => {
       enabled: true,
       action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
     }
-    expect(validateScheduledJobInput({ ...base, spec: { kind: 'days', days: [], time: '08:00' } }, at(10, 5, 0))).toBe(
+    expect(validateScheduledJobInput({ ...base, spec: { kind: 'days', days: [], times: ['08:00'] } }, at(10, 5, 0))).toBe(
       'schedule-days-empty'
     )
     const legacy = validateScheduledJobInput({ ...base, spec: { kind: 'weekdays', time: '08:00' } }, at(10, 5, 0))
-    expect((legacy as ScheduledJobInput).spec).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '08:00' })
-    const ok = validateScheduledJobInput({ ...base, spec: { kind: 'days', days: [6, 0], time: '10:00' } }, at(10, 5, 0))
-    expect((ok as ScheduledJobInput).spec).toEqual({ kind: 'days', days: [6, 0], time: '10:00' })
+    expect((legacy as ScheduledJobInput).spec).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['08:00'] })
+    const ok = validateScheduledJobInput({ ...base, spec: { kind: 'days', days: [6, 0], times: ['10:00'] } }, at(10, 5, 0))
+    expect((ok as ScheduledJobInput).spec).toEqual({ kind: 'days', days: [6, 0], times: ['10:00'] })
   })
 })
 
@@ -227,10 +227,10 @@ describe('table rows (no migration needed: spec is a JSON column)', () => {
       now - 3_600_000
     )
     const job = store.get('old')!
-    expect(job.spec).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '08:00' })
+    expect(job.spec).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['08:00'] })
     expect(rawSpec('old')).toEqual({ kind: 'weekdays', time: '08:00' })
     const updated = store.updateJob('old', { name: 'renamed', enabled: true, spec: job.spec, action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null, approvalStrict: false } }, now)
-    expect(rawSpec('old')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '08:00' })
+    expect(rawSpec('old')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['08:00'], time: '08:00' })
     expect(updated?.anchorAt).toBe(now - 3_600_000)
   })
 
@@ -242,10 +242,10 @@ describe('table rows (no migration needed: spec is a JSON column)', () => {
       action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
     } as const satisfies ScheduledJobInput
     const created = store.create(input, now)
-    expect(rawSpec(created.id)).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '08:00' })
+    expect(rawSpec(created.id)).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['08:00'], time: '08:00' })
     const later = now + 60_000
-    const changed = store.updateJob(created.id, { ...input, spec: { kind: 'days', days: [1, 3], time: '08:00' } }, later)
+    const changed = store.updateJob(created.id, { ...input, spec: { kind: 'days', days: [1, 3], times: ['08:00'] } }, later)
     expect(changed?.anchorAt).toBe(later)
-    expect(rawSpec(created.id)).toEqual({ kind: 'days', days: [1, 3], time: '08:00' })
+    expect(rawSpec(created.id)).toEqual({ kind: 'days', days: [1, 3], times: ['08:00'], time: '08:00' })
   })
 })

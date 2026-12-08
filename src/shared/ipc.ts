@@ -94,6 +94,7 @@ import type { TriggerAutoDisabled, TriggerOverview, TriggerRule } from './trigge
 import type { LinkResolution, LinkResolveInput } from './link.js'
 import type { DropLinkCheck, DropTrace } from './drop-link.js'
 import type { CreateEntryResult, RenameEntryResult } from './new-entry.js'
+import type { TrashEntriesResult } from './trash.js'
 import type {
   WebFindRequest,
   WebViewBounds,
@@ -207,6 +208,8 @@ export const IpcChannel = {
   fsCreateFile: 'aios:fs/createFile',
   fsCreateFolder: 'aios:fs/createFolder',
   fsRename: 'aios:fs/rename',
+  /** Moves Files tree rows to the OS Trash (TODO 1394). Never a permanent delete; main re-validates every URI. */
+  fsTrash: 'aios:fs/trash',
   /**
    * The icon of a `.app` row in the Files tree (TODO 562). main gets it with `app.getFileIcon` and returns a PNG data URL
    * (cached by path + mtime). **It does not throw**: null if it cannot be obtained, is not an `.app`, or is refused by the choke point.
@@ -1008,6 +1011,12 @@ export interface AiosApi {
      * **It does not throw**: when refused, a reason code in `reason`.
      */
     rename(uri: string, name: string): Promise<RenameEntryResult>
+    /**
+     * Moves Files tree rows to the OS Trash (TODO 1394). **Never a permanent delete**: where the OS cannot move it to a Trash the row stays and the outcome has
+     * `trash-failed`. main re-validates every URI (`assertAllowed`), refuses the protected places (`trashProtection`) and the working folder of a running conversation, and moves
+     * a symlink as the link itself. **It does not throw**: one outcome per URI. The index and an open viewer follow via the watcher.
+     */
+    trash(uris: readonly string[]): Promise<TrashEntriesResult>
     /**
      * The icon of a `.app` (a macOS app bundle) as a PNG data URL (TODO 562). Called only for rows that are
      * visible. main re-validates the name, the choke point (read) and existence, and caches by path + mtime. **It does not throw**:

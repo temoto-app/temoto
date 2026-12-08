@@ -48,10 +48,11 @@ export interface AgentInput {
 export interface GatewayEndpoint {
   readonly socketPath: string
   readonly token: string
-  /** The gateway script. */
-  readonly scriptPath: string
-  /** The runtime that runs the gateway (uses the Electron binary as Node). */
-  readonly runtimePath: string
+  /**
+   * The executable the backend starts as its MCP server: the native relay `aios-mcp-gateway` (TODO 1378, 7.6). It takes no
+   * arguments and reads the socket and token from the environment written into the config. Never the app's own executable.
+   */
+  readonly command: string
   /** Where the generated settings files are placed (written with 0600). */
   readonly configDir: string
 }

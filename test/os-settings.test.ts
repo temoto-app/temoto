@@ -323,7 +323,7 @@ describe('JobScheduler.hasUpcomingWork (TODO 1270)', () => {
   const input = (patch: Partial<ScheduledJobInput> = {}): ScheduledJobInput => ({
     name: 'job',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'prompt', prompt: 'hello', cwdUri: 'file:///tmp/work', modelId: null, thinking: null, approvalStrict: false },
     ...patch
   })

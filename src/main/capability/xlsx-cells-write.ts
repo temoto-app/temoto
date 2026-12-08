@@ -35,6 +35,18 @@ import {
   type CellRange,
   type CellValue
 } from '@shared/xlsx-cells.js'
+import {
+  colSpecOf,
+  colsInOrder,
+  isOutlined,
+  isValidSize,
+  sizeLockOf,
+  xmlFlag,
+  type ColSpec,
+  type RowSpec,
+  type SheetLayout,
+  type SizeEdit
+} from '@shared/xlsx-sizes.js'
 
 /** Upper bound on unpacking one part (the same as the viewer's `MAX_PART_BYTES`). */
 export const MAX_XLSX_PART_BYTES = 128 * 1024 * 1024
@@ -448,18 +460,30 @@ function newCellAttrs(row: number, col: number, style: string | null): string {
   return ` r="${formatRef(row, col)}"${style === null ? '' : ` s="${escapeAttr(style)}"`}`
 }
 
-/** Attributes of a start tag with `spans="1:4"` widened to the new column. As is if there is no `spans`. */
-function widenSpans(attrs: readonly XmlAttr[], cols: readonly number[]): string {
-  return attrs
+/**
+ * The attributes of a `<row>` start tag: `spans="1:4"` widened to the added columns (as is if there is no `spans`), and — for a height change
+ * (TODO 1396) — `ht` / `customHeight="1"` replaced or appended. Every other attribute (`x14ac:dyDescent`, `s`, ...) keeps its raw text.
+ */
+function rowAttrsText(attrs: readonly XmlAttr[], cols: readonly number[], height: number | null): string {
+  let text = attrs
     .map((a) => {
-      if (a.name !== 'spans' || cols.length === 0) return a.raw
-      const match = /^(\d+):(\d+)$/.exec(a.value)
-      if (match === null) return a.raw
-      const lo = Math.min(Number(match[1]), ...cols.map((c) => c + 1))
-      const hi = Math.max(Number(match[2]), ...cols.map((c) => c + 1))
-      return ` spans="${lo}:${hi}"`
+      if (a.name === 'spans' && cols.length > 0) {
+        const match = /^(\d+):(\d+)$/.exec(a.value)
+        if (match === null) return a.raw
+        const lo = Math.min(Number(match[1]), ...cols.map((c) => c + 1))
+        const hi = Math.max(Number(match[2]), ...cols.map((c) => c + 1))
+        return ` spans="${lo}:${hi}"`
+      }
+      if (height !== null && a.name === 'ht') return ` ht="${numberText(height)}"`
+      if (height !== null && a.name === 'customHeight') return ' customHeight="1"'
+      return a.raw
     })
     .join('')
+  if (height !== null) {
+    if (!attrs.some((a) => a.name === 'ht')) text += ` ht="${numberText(height)}"`
+    if (!attrs.some((a) => a.name === 'customHeight')) text += ' customHeight="1"'
+  }
+  return text
 }
 
 interface Splice {
@@ -491,20 +515,162 @@ function rangeText(range: CellRange): string {
   return a === b ? a : `${a}:${b}`
 }
 
+// ---- Column widths and row heights (TODO 1396) ----
+
+/** The `<cols>` before `<sheetData>`, read for a width change. */
+interface ColumnsRead {
+  /** The single `<cols>` (null if there is none). */
+  readonly tag: XmlTag | null
+  /** End of the `<cols>` contents (the start of `</cols>`); unused when `tag` is null or self-closing. */
+  readonly innerEnd: number
+  readonly cols: readonly { readonly spec: ColSpec; readonly tag: XmlTag }[]
+  /** A shape the writer does not rewrite (several `<cols>`, a `<col>` with children or bad numbers, ranges out of order or overlapping). */
+  readonly problem: boolean
+}
+
+function attrMap(attrs: readonly XmlAttr[]): Map<string, string> {
+  return new Map(attrs.map((a) => [a.name, a.value]))
+}
+
+function readColumns(xml: string, sheetDataStart: number): ColumnsRead {
+  const tags = findTags(xml, 'cols', 0, sheetDataStart)
+  if (tags.length > 1) return { tag: null, innerEnd: 0, cols: [], problem: true }
+  const tag = tags[0] ?? null
+  if (tag === null || tag.selfClosing) return { tag, innerEnd: tag?.end ?? 0, cols: [], problem: false }
+  const close = findClose(xml, tag, 'cols')
+  const cols: { spec: ColSpec; tag: XmlTag }[] = []
+  let problem = false
+  for (const colTag of findTags(xml, 'col', tag.end, close.start)) {
+    const spec = colSpecOf(attrMap(parseAttrs(colTag.attrsText)))
+    if (spec === null || !colTag.selfClosing) problem = true
+    else cols.push({ spec, tag: colTag })
+  }
+  if (!colsInOrder(cols.map((c) => c.spec))) problem = true
+  return { tag, innerEnd: close.start, cols, problem }
+}
+
+/** The layout facts main needs to judge size changes with the shared rule (`sizeLockOf`). Only the rows being resized are looked at. */
+function sheetLayoutOf(
+  xml: string,
+  sheetDataStart: number,
+  locks: SheetLocks,
+  columns: ColumnsRead | null,
+  rowByIndex: ReadonlyMap<number, RowInfo>,
+  heights: ReadonlyMap<number, number>
+): SheetLayout {
+  const format = findTags(xml, 'sheetFormatPr', 0, sheetDataStart)[0]
+  const zeroHeight = format !== undefined && xmlFlag(attr(parseAttrs(format.attrsText), 'zeroHeight'))
+  const rows = new Map<number, RowSpec>()
+  for (const index of heights.keys()) {
+    const row = rowByIndex.get(index)
+    if (row === undefined) continue
+    const attrs = attrMap(parseAttrs(row.tag.attrsText))
+    rows.set(index, { height: null, hidden: xmlFlag(attrs.get('hidden')), outline: isOutlined(attrs) })
+  }
+  return {
+    cols: columns?.cols.map((c) => c.spec) ?? [],
+    colsProblem: columns?.problem ?? false,
+    rows,
+    zeroHeight,
+    protectedSheet: locks.protectedSheet
+  }
+}
+
+/** A `<col>` element. `rest` is the raw text of the attributes other than `min` / `max` (and, for the resized piece, `width` / `customWidth` / `bestFit`). */
+function colXml(prefix: string, min: number, max: number, rest: string): string {
+  return `<${prefix}col min="${min}" max="${max}"${rest}/>`
+}
+
+/**
+ * The splices that set column widths. **Only `<col>` elements change** — the rest of the sheet keeps its bytes:
+ * - a column inside an existing `<col min max>` range: that one element is split into the pieces before / the column / after. Every piece keeps
+ *   all the other attributes of the range as written (`style`, `x14ac:*`, ...), so the meaning of the columns not being resized does not change.
+ *   The resized piece gets `width` + `customWidth="1"` and loses `bestFit` (the width is no longer the automatic fit).
+ * - a column with no `<col>`: a new `<col min=max width customWidth="1"/>` is inserted in ascending order (no `style`, which is the same as no `<col>`).
+ * - no `<cols>` at all: one is inserted right before `<sheetData>` (its place in CT_Worksheet: `cols` comes immediately before `sheetData`).
+ */
+function columnSplices(xml: string, sheetData: XmlTag, columns: ColumnsRead, widths: ReadonlyMap<number, number>): Splice[] {
+  const targets = [...widths.entries()].sort((a, b) => a[0] - b[0])
+  const fresh = (prefix: string, list: readonly (readonly [number, number])[]): string =>
+    list.map(([col, width]) => colXml(prefix, col + 1, col + 1, ` width="${numberText(width)}" customWidth="1"`)).join('')
+  if (columns.tag === null) {
+    const prefix = sheetData.prefix
+    return [{ start: sheetData.start, end: sheetData.start, text: `<${prefix}cols>${fresh(prefix, targets)}</${prefix}cols>` }]
+  }
+  const colsTag = columns.tag
+  if (colsTag.selfClosing) {
+    const prefix = colsTag.prefix
+    return [{ start: colsTag.start, end: colsTag.end, text: `<${prefix}cols${colsTag.attrsText}>${fresh(prefix, targets)}</${prefix}cols>` }]
+  }
+  const splices: Splice[] = []
+  const placed = new Set<number>()
+  for (const { spec, tag } of columns.cols) {
+    const inside = targets.filter(([col]) => col + 1 >= spec.min && col + 1 <= spec.max)
+    if (inside.length === 0) continue
+    const attrs = parseAttrs(tag.attrsText).filter((a) => a.name !== 'min' && a.name !== 'max')
+    const keep = attrs.map((a) => a.raw).join('')
+    const sized = (width: number): string =>
+      attrs
+        .filter((a) => a.name !== 'width' && a.name !== 'customWidth' && a.name !== 'bestFit')
+        .map((a) => a.raw)
+        .join('') + ` width="${numberText(width)}" customWidth="1"`
+    let text = ''
+    let from = spec.min
+    for (const [col, width] of inside) {
+      const at = col + 1
+      if (from < at) text += colXml(tag.prefix, from, at - 1, keep)
+      text += colXml(tag.prefix, at, at, sized(width))
+      from = at + 1
+      placed.add(col)
+    }
+    if (from <= spec.max) text += colXml(tag.prefix, from, spec.max, keep)
+    splices.push({ start: tag.start, end: tag.end, text })
+  }
+  // Columns without a `<col>`: insert before the first range that starts after them (or at the end of `<cols>`).
+  const inserts = new Map<number, [number, number][]>()
+  for (const target of targets) {
+    if (placed.has(target[0])) continue
+    const next = columns.cols.find((c) => c.spec.min > target[0] + 1)
+    const at = next?.tag.start ?? columns.innerEnd
+    const list = inserts.get(at)
+    if (list === undefined) inserts.set(at, [target])
+    else list.push(target)
+  }
+  for (const [at, list] of inserts) splices.push({ start: at, end: at, text: fresh(colsTag.prefix, list) })
+  return splices
+}
+
 export interface SheetPatch {
   readonly xml: string
   /** A formula cell was overwritten with a value or emptied (`calcChain.xml` is dropped). */
   readonly removedFormula: boolean
 }
 
-/** Applies edits to one sheet's XML. Throws if a refusal reason applies. */
-export function patchSheetXml(xml: string, edits: readonly CellEdit[], locks: SheetLocks): SheetPatch {
+/**
+ * Applies edits (cell values / formulas, and column widths / row heights of TODO 1396) to one sheet's XML. Throws if a refusal reason applies
+ * (nothing is half-applied: the caller writes nothing on a throw).
+ */
+export function patchSheetXml(
+  xml: string,
+  edits: readonly CellEdit[],
+  locks: SheetLocks,
+  sizes: readonly SizeEdit[] = []
+): SheetPatch {
   const sheetData = findTags(xml, 'sheetData')[0]
   if (sheetData === undefined) throw new XlsxCellsError('bad-file', 'no-sheetData')
   const prefix = sheetData.prefix
   const sheetDataClose = sheetData.selfClosing ? null : findClose(xml, sheetData, 'sheetData')
   const dataEnd = sheetDataClose?.start ?? sheetData.end
   const cols = columnStyles(xml, sheetData.start)
+
+  // Column widths / row heights (TODO 1396), in the file's unit. Already validated by `parseCellDraft`; checked again here.
+  const widths = new Map<number, number>()
+  const heights = new Map<number, number>()
+  for (const size of sizes) {
+    if (!isValidSize(size.axis, size.size)) throw new XlsxCellsError('unsupported', 'bad-size')
+    if (size.axis === 'col') widths.set(size.index, size.size)
+    else heights.set(size.index, size.size)
+  }
 
   // Group by row (in column order).
   const byRow = new Map<number, { col: number; edit: CellEdit }[]>()
@@ -524,30 +690,55 @@ export function patchSheetXml(xml: string, edits: readonly CellEdit[], locks: Sh
   for (const row of rows) rowByIndex.set(row.index, row)
 
   const splices: Splice[] = []
+  const columns = widths.size === 0 ? null : readColumns(xml, sheetData.start)
+  if (widths.size > 0 || heights.size > 0) {
+    const layout = sheetLayoutOf(xml, sheetData.start, locks, columns, rowByIndex, heights)
+    for (const index of widths.keys()) {
+      const lock = sizeLockOf(null, layout, 'col', index)
+      if (lock !== null) throw new XlsxCellsError('locked', lock)
+    }
+    for (const index of heights.keys()) {
+      const lock = sizeLockOf(null, layout, 'row', index)
+      if (lock !== null) throw new XlsxCellsError('locked', lock)
+    }
+  }
+  if (columns !== null) splices.push(...columnSplices(xml, sheetData, columns, widths))
   let removedFormula = false
   /** Rows to add (insertion position -> list of row XML). */
   const newRows = new Map<number, string[]>()
   let dimension: CellRange | null = null
 
-  for (const [rowIndex, all] of [...byRow.entries()].sort((a, b) => a[0] - b[0])) {
+  const rowIndexes = [...new Set([...byRow.keys(), ...heights.keys()])].sort((a, b) => a - b)
+  for (const rowIndex of rowIndexes) {
+    const all = byRow.get(rowIndex) ?? []
+    const height = heights.get(rowIndex) ?? null
     const row = rowByIndex.get(rowIndex)
     const existing = new Set(row === undefined ? [] : cellsOf(xml, row).map((cell) => cell.col))
     // An edit that empties a cell that does not exist does nothing (no empty `<c>` is added).
     const list = all.filter((item) => item.edit.value.t !== 'empty' || existing.has(item.col))
-    if (list.length === 0) continue
+    if (list.length === 0 && height === null) continue
     for (const item of list) if (item.edit.value.t !== 'empty') dimension = unionRange(dimension, rowIndex, item.col)
     if (row === undefined) {
       // No such row: add it, inheriting only the column's format. The insertion position is before the next row (or the end of sheetData if none).
+      // A height change alone adds an empty `<row r ht customHeight/>` (the shape Excel writes for a sized empty row).
       const cells = list.map((item) => cellXml(prefix, newCellAttrs(rowIndex, item.col, inheritedStyle(null, cols, item.col)), item.edit.value))
       const after = rows.find((r) => r.index > rowIndex)
       const at = after?.tag.start ?? dataEnd
-      const text = `<${prefix}row r="${rowIndex + 1}">${cells.join('')}</${prefix}row>`
+      const attrsText = ` r="${rowIndex + 1}"${height === null ? '' : ` ht="${numberText(height)}" customHeight="1"`}`
+      const text =
+        cells.length === 0 ? `<${prefix}row${attrsText}/>` : `<${prefix}row${attrsText}>${cells.join('')}</${prefix}row>`
       const pending = newRows.get(at)
       if (pending === undefined) newRows.set(at, [text])
       else pending.push(text)
       continue
     }
     const rowAttrs = parseAttrs(row.tag.attrsText)
+    if (list.length === 0) {
+      // A height change alone: only the start tag is rewritten (the cells and the text between them keep their bytes).
+      const close = row.tag.selfClosing ? '/>' : '>'
+      splices.push({ start: row.tag.start, end: row.tag.end, text: `<${row.tag.prefix}row${rowAttrsText(rowAttrs, [], height)}${close}` })
+      continue
+    }
     const cells = cellsOf(xml, row)
     const byCol = new Map<number, CellInfo>()
     for (const cell of cells) byCol.set(cell.col, cell)
@@ -596,15 +787,18 @@ export function patchSheetXml(xml: string, edits: readonly CellEdit[], locks: Sh
     }
     inner += xml.slice(pos, row.innerEnd)
     const rowPrefix = row.tag.prefix
-    const startTag = `<${rowPrefix}row${widenSpans(rowAttrs, added)}>`
+    const startTag = `<${rowPrefix}row${rowAttrsText(rowAttrs, added, height)}>`
     splices.push({ start: row.tag.start, end: row.end, text: `${startTag}${inner}</${rowPrefix}row>` })
   }
 
   for (const [at, texts] of newRows) splices.push({ start: at, end: at, text: texts.join('') })
   if (sheetData.selfClosing && newRows.size > 0) {
     // Make `<sheetData/>` the open-and-close form (the insertion above is at sheetData.end = after the self-closing tag, so rebuild it).
+    // Splices before `<sheetData/>` (the `<cols>` of TODO 1396) are kept; there are no rows, so nothing else was spliced.
     const inner = [...newRows.values()].flat().join('')
+    const before = splices.filter((splice) => splice.end <= sheetData.start)
     splices.length = 0
+    splices.push(...before)
     splices.push({
       start: sheetData.start,
       end: sheetData.end,
@@ -714,8 +908,12 @@ async function dropCalcChain(
   }
 }
 
-/** New bytes made by applying edits to the bytes of an `.xlsx` / `.xlsm`. `XlsxCellsError` when refusing. */
-export async function applyCellEdits(file: Buffer, edits: readonly CellEdit[]): Promise<Buffer> {
+/**
+ * New bytes made by applying edits to the bytes of an `.xlsx` / `.xlsm`. `XlsxCellsError` when refusing.
+ * `sizes` (TODO 1396) are column widths / row heights: they touch only the `<cols>` / `<row>` start tags of their sheet, and a draft with only sizes
+ * leaves `workbook.xml` alone (there is nothing to recalculate, so no `fullCalcOnLoad`).
+ */
+export async function applyCellEdits(file: Buffer, edits: readonly CellEdit[], sizes: readonly SizeEdit[] = []): Promise<Buffer> {
   if (file.length >= 4 && file.readUInt32BE(0) === 0xd0cf11e0) {
     // CFB (an encrypted .xlsx, an old .xls).
     throw new XlsxCellsError('unsupported', 'cfb')
@@ -764,19 +962,28 @@ export async function applyCellEdits(file: Buffer, edits: readonly CellEdit[]): 
       if (list === undefined) bySheet.set(edit.sheet, [edit])
       else list.push(edit)
     }
+    const sizesBySheet = new Map<string, SizeEdit[]>()
+    for (const size of sizes) {
+      if (!worksheets.has(size.sheet)) throw new XlsxCellsError('unsupported', 'not-a-worksheet')
+      const list = sizesBySheet.get(size.sheet)
+      if (list === undefined) sizesBySheet.set(size.sheet, [size])
+      else list.push(size)
+    }
     const replacements = new Map<string, Buffer>()
     let removedFormula = false
-    for (const [sheetPath, list] of bySheet) {
+    for (const sheetPath of new Set([...bySheet.keys(), ...sizesBySheet.keys()])) {
       const xml = await parts.text(sheetPath)
       if (xml === null) throw new XlsxCellsError('bad-file', 'missing-sheet')
       const locks = await sheetLocks(parts, sheetPath, xml)
-      const patched = patchSheetXml(xml, list, locks)
+      const patched = patchSheetXml(xml, bySheet.get(sheetPath) ?? [], locks, sizesBySheet.get(sheetPath) ?? [])
       if (patched.removedFormula) removedFormula = true
       replacements.set(sheetPath, Buffer.from(patched.xml, 'utf8'))
     }
     if (replacements.size === 0) return file
-    const nextWorkbook = patchWorkbookXml(workbookXml)
-    if (nextWorkbook !== workbookXml) replacements.set(workbookPath, Buffer.from(nextWorkbook, 'utf8'))
+    if (bySheet.size > 0) {
+      const nextWorkbook = patchWorkbookXml(workbookXml)
+      if (nextWorkbook !== workbookXml) replacements.set(workbookPath, Buffer.from(nextWorkbook, 'utf8'))
+    }
     const removals = new Set<string>()
     if (removedFormula) await dropCalcChain(parts, workbookPath, replacements, removals)
     return await rewriteZip(zip, replacements, removals)

@@ -536,6 +536,9 @@ export const ja = {
   'viewer.saveAndClose': '保存して閉じる',
   'viewer.stranded': 'このファイルは今は開けませんが、未保存の下書きが残っています',
   'viewer.stranded.save': '元の場所に保存',
+  'viewer.stranded.copy': 'クリップボードへコピー',
+  'viewer.stranded.copied': 'コピーしました',
+  'viewer.stranded.copyFailed': 'コピーできませんでした',
   'viewer.stranded.discard': '下書きを破棄して閉じる',
   'viewer.save.conflict': '他のプロセスが更新しています。再読み込みしてください',
   'viewer.save.denied': '書き込みが許可されていません',
@@ -557,6 +560,7 @@ export const ja = {
   'viewer.contextMenu.searchFiles': '「{query}」をファイルの本文から検索',
   'viewer.contextMenu.searchNames': '「{query}」をファイル名から検索',
   'viewer.contextMenu.searchConversations': '「{query}」を会話から検索',
+  'viewer.contextMenu.searchGoogle': '「{query}」を Google で検索',
   'contextMenu.copy': 'コピー',
   // TODO 692: the right-click of the code viewer (inside the file only).
   'viewer.contextMenu.goToDeclaration': '宣言へ移動',
@@ -1534,6 +1538,7 @@ export const ja = {
   'reason.schedule-name-empty': 'ジョブの名前を入れてください',
   'reason.schedule-prompt-empty': '送るプロンプトを入れてください',
   'reason.schedule-days-empty': '曜日を 1 つ以上選んでください',
+  'reason.schedule-times-empty': '時刻を 1 つ以上追加してください',
   // TODO 629: "once only"
   'reason.schedule-once-invalid': '日時が正しく読めません',
   'reason.schedule-once-past': '今より後の日時を選んでください',
@@ -1610,6 +1615,10 @@ export const ja = {
   'schedule.field.namePlaceholder': '例: 朝のメール確認',
   'schedule.field.when': '時刻',
   'schedule.field.time': '時:分',
+  // TODO 1395: several times a day
+  'schedule.field.addTime': '時刻を追加',
+  'schedule.field.removeTime': '{time} を削除',
+  'schedule.timeSeparator': ', ',
   'schedule.field.minutes': '間隔',
   // TODO 725: the unit choice (minutes / hours). It is always saved in minutes.
   'schedule.field.intervalUnit': '間隔の単位',
@@ -1888,6 +1897,11 @@ export const ja = {
   'files.newFile': '新しいファイル…',
   'files.rename': '名前の変更…',
   'files.renameName': '新しい名前',
+  // TODO 1394: moving a Files tree row to the Trash (no confirmation; the notice says it can be put back)
+  'files.trash': 'ゴミ箱へ移動',
+  'files.trash.done': '「{name}」をゴミ箱へ移しました。ゴミ箱から元に戻せます。',
+  'files.trash.failed': '「{name}」をゴミ箱へ移せませんでした: {reason}',
+  'files.trash.dismiss': '閉じる',
   'files.newFolder': '新しいフォルダ…',
   // TODO 437: the magnifier on a tree folder row and the right-click menu.
   'files.searchInFolder': 'このフォルダ内を検索…',
@@ -1916,6 +1930,9 @@ export const ja = {
   'reason.create-not-directory': '{name} はフォルダではありません',
   'reason.rename-name-slash': '名前に / は使えません (名前の変更は同じフォルダの中だけです)',
   'reason.rename-failed': '名前を変えられませんでした ({code})',
+  'reason.trash-protected': 'これはゴミ箱へ移せません (ホーム・ボリューム・システムのフォルダ・アプリ自身のデータのいずれかです)',
+  'reason.trash-working-folder': '実行中の会話がこのフォルダを使っているので、ゴミ箱へは移しませんでした',
+  'reason.trash-failed': 'ゴミ箱へ移せませんでした (この場所にゴミ箱が無いか、権限がありません)。何も削除していません',
   'reason.create-failed': '作れませんでした ({code})',
   // Wave 26 bundle B: kinds of answer interruption (TODO 521). They also go into {reason} of the resume boilerplate
   'reason.interrupt-network': 'ネットワークの切断',
@@ -2104,6 +2121,8 @@ export const ja = {
   // Wave 28 bundle E: the timeline's error row (TODO 519). Formerly the adapter's fixed sentence
   'reason.agent-exited-without-result': '完了イベントを受け取らずに終了しました',
   'reason.agent-probe-failed': 'probe で起動を確かめられませんでした ({detail})。仮の機能表のまま起動します',
+  'reason.gateway-relay-missing':
+    'MCP の中継 (gateway) を起動できません ({problem}: {path})。会話で承認・検索・ビューアの道具が使えません。作り直す (npm run build:gateway) か、アプリを入れ直してください',
   // The attachment mark on the first line of one's own message (TODO 519, `shared/attachment-mark.ts`). The same shape as main's mark
   'timeline.user.attachmentMark': '(添付: {name})',
   // Wave 28 bundle G: auto-update (stage 1 of TODO 103, ARCHITECTURE 8.5)
@@ -2121,7 +2140,7 @@ export const ja = {
   'settings.item.preventSleep.description': '有効な定時ジョブがあり、電源につながっている間、放置によるスリープを抑えて、定時の実行が行われるようにします。ディスプレイは消えることがあり、蓋を閉じればスリープし、バッテリーのときは何もしません。',
   'settings.item.preventSleep.active': '今、スリープを抑えています。',
   'settings.item.menuBar.title': 'メニューバーに表示',
-  'settings.item.menuBar.description': 'macOS のメニューバーに {app} の小さなアイコンを出します。メニューから、窓を前に出す・新しい会話を始める・待っている承認の数を見る・終了する、ができます。',
+  'settings.item.menuBar.description': 'macOS のメニューバーに {app} の小さなアイコンを出します。メニューから、窓を前に出す・新しい会話を始める・待っている承認と使用量 (5 時間・週) を見る・終了する、ができます。アイコンの横の数は、未読の会話と承認待ちの合計です (アイコンにカーソルを合わせると内訳が出ます)。',
   'settings.item.menuBar.unsupported': 'macOS でだけ使えます。',
   'settings.item.menuBar.unsupportedInstance': 'この窓では出しません (開発・検証用のビルドか、複製したデータの窓です)。実物のアイコンと重ならないようにしています。',
   'settings.item.releaseNotesAuto.title': '更新後に変更履歴を開く',
@@ -2161,12 +2180,18 @@ export const ja = {
   'update.phase.failed': '更新できませんでした: {reason}',
   // code-review: hold when rolled back with install-temoto.sh's --version
   'update.phase.held': '版 {version} がありますが、更新を保留しています。',
+  'update.phase.stagedBlocked': '版 {version} は前に取ってありますが、この場所の {app} はそれに入れ替えられないので切り替わりません (下の案内)。',
+  'update.phase.blocked': '版 {version} がありますが、この {app} は自分では更新できません (下の案内)。新しい版は取っていません。',
+  'update.reinstall.title': 'このアカウントで {app} を最新に保つには、自分の「アプリケーション」フォルダ (~/Applications) に入れ直してください。以後は自動で更新されます。会話と設定はアプリではなくアカウントの側にあるので、そのまま残ります。',
+  'update.reinstall.terminal': 'ターミナルで ({app} を終了してから):',
+  'update.reinstall.dmg': 'または Release のページから DMG を落とし、{app}.app をホームフォルダの「アプリケーション」フォルダへドラッグします (Finder の「移動」>「ホーム」。そこに Applications フォルダが無ければ作る)。',
+  'update.reinstall.after': 'そのあと ~/Applications の {app} を開きます。Dock に古いアイコンがあれば外して新しい方を入れてください。「ログイン時に開く」を ON にしていたら、一度 OFF にして ON に戻します。/Applications のものは入れた利用者のものです。そのままにするか、誰も使っていなければその利用者 (か管理者) に消してもらってください。',
   'update.held': '更新を保留しています: install-temoto.sh で前の版に戻したので、版 {version} までは入れません。{version} より新しい Release が出たら再開します (install-temoto.sh を --version なしで実行しても再開します)。',
   'update.unsupported.dev': '開発中 (npm run dev) なので自動更新は動きません。',
   'update.unsupported.dev-shell': 'リポジトリを指す開発用の aios.app なので自動更新は動きません (更新は npm run reboot / promote)。',
   'update.unsupported.instance': '別のデータの置き場 (--user-data-dir) で起動しているので自動更新は動きません。',
-  'update.unsupported.not-installed': '/Applications でも install-temoto.sh の置き場でもない場所にあるので自動更新は動きません。/Applications へ移すか、README の「入れ方」のコマンドで入れ直してください。',
-  'update.unsupported.applications-readonly': '/Applications に書けない (権限がない・別の利用者が入れた) ので自動更新は動きません。自分のアカウントで入れ直すか install-temoto.sh で入れてください。',
+  'update.unsupported.not-installed': 'この {app} は、このアカウントで入れたもの (~/Applications・/Applications・install-temoto.sh の置き場) ではないので自動更新は動きません。入れた方を開くか、これを自分の ~/Applications へ移すか、README の「入れ方」のコマンドで入れ直してください。',
+  'update.unsupported.applications-readonly': '{app} のある場所にこのアカウントは書けない (管理者でない /Applications・別の利用者が入れたもの) ので自動更新は動きません。',
   'update.unsupported.platform': 'この Mac では自動更新は動きません (Apple Silicon の macOS だけ)。',
   // TODO 1090: the display before restart. Only for an update where the signing identity changes
   'update.keychain.intro': '更新後の最初の起動で、macOS が「{app} がキーチェーンの "{keychainItem}" を使用しようとしています」と確認することがあります。',
@@ -2192,8 +2217,9 @@ export const ja = {
   'reason.update-untrusted-signer': '取った版の署名の主が受け入れ外です (ad-hoc・他の Team・確かめられない Developer ID)。入れていません',
   'reason.update-invalid-app': '取った版が配る {app} の形ではありません (署名・版)。入れていません',
   'reason.update-install-failed': '新しい版を置けませんでした (~/Applications/{app}.app の symlink か版のディレクトリ)',
-  'reason.update-swap-denied': '{app}.app を入れ替えられませんでした: この利用者は {app}.app かそのフォルダに書き込めないか (別の利用者や管理者の権限で入れた等)、macOS が移動を止めました。自分のアカウントで入れ直してください (README の「入れ方」)',
-  'reason.update-swap-cross-volume': '{app}.app を入れ替えられませんでした: 新しい版を置いたフォルダと {app}.app が別のディスクにあります。install-temoto.sh で入れ直すか、両方を同じディスクに置いてください',
+  'reason.update-swap-denied': '{app}.app を入れ替えられませんでした: このアカウントは {app}.app かそのフォルダに書き込めないか (別の利用者や管理者の権限で入れた等)、macOS が移動を止めました',
+  'reason.update-location-unwritable': 'この {app} は共有のフォルダにあり、別の利用者 (またはこのアカウントに無い権限) で入れたものなので、このアカウントでは新しい版に入れ替えられません。新しい版は取りません',
+  'reason.update-swap-cross-volume': '{app}.app と版を置くフォルダ (~/.local/share、またはそこの symlink の先) が別のディスクにあるので、名前の付け替えでは入れ替えられません。両方を同じディスクに置いてください (そのフォルダを symlink で別のディスクへ移さない等)。入れ直すだけでは変わりません',
   'reason.update-unsupported': 'この形の {app} では自動更新は動きません',
   'reason.update-wait-session': '会話が応答中・承認待ち、または子エージェントか裏のシェルが動いています',
   'reason.update-wait-queue': '送信の予約がこれから送られるか、送信の途中です (再起動すると失われます)',

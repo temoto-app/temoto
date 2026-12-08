@@ -47,8 +47,10 @@ import {
   checkMaxRuns,
   checkOnceNotPast,
   checkScheduleSpec,
+  formatTimeOfDay,
   nextScheduleTime,
   normalizeScheduleSpec,
+  parseTimeOfDay,
   runsPerDay,
   type ScheduleOverview,
   type ScheduledJob,
@@ -528,13 +530,53 @@ function JobForm({
                 </option>
               ))}
             </select>
-            {spec.kind === 'daily' || spec.kind === 'weekdays' || spec.kind === 'days' ? (
-              <input
-                type="time"
-                aria-label={t('schedule.field.time')}
-                value={spec.time.padStart(5, '0')}
-                onChange={(event) => onChange({ ...draft, spec: { ...spec, time: event.target.value } })}
-              />
+            {spec.kind === 'daily' || spec.kind === 'days' ? (
+              <div className="schedule-times">
+                {spec.times.map((time, index) => (
+                  // The rows are kept in the typed order while editing (the list is sorted and de-duplicated when saved, see `normalizeTimes`).
+                  <div className="schedule-time-row" key={index}>
+                    <input
+                      type="time"
+                      aria-label={t('schedule.field.time')}
+                      value={time.padStart(5, '0')}
+                      onChange={(event) =>
+                        onChange({
+                          ...draft,
+                          spec: { ...spec, times: spec.times.map((v, i) => (i === index ? event.target.value : v)) }
+                        })
+                      }
+                    />
+                    {spec.times.length > 1 ? (
+                      <Tooltip content={t('schedule.field.removeTime', { time })}>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={t('schedule.field.removeTime', { time })}
+                          onClick={() =>
+                            onChange({ ...draft, spec: { ...spec, times: spec.times.filter((_, i) => i !== index) } })
+                          }
+                        >
+                          ✕
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const last = parseTimeOfDay(spec.times[spec.times.length - 1] ?? '')
+                    // The new row starts one hour after the last one (wrapping), so it is a valid, distinct time that is far enough apart.
+                    const hour = ((last?.hour ?? 7) + 1) % 24
+                    onChange({
+                      ...draft,
+                      spec: { ...spec, times: [...spec.times, formatTimeOfDay(hour, last?.minute ?? 0)] }
+                    })
+                  }}
+                >
+                  {t('schedule.field.addTime')}
+                </button>
+              </div>
             ) : null}
             {spec.kind === 'interval' ? (
               <>

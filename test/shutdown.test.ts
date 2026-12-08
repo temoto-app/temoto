@@ -232,8 +232,7 @@ describe('SessionManager shutdown (item 79)', () => {
       fs: fsAccess,
       index: indexClient,
       gateway,
-      gatewayRuntimePath: '/bin/false',
-      gatewayScriptPath: '/dev/null',
+      gatewayCommand: '/bin/false',
       gatewayConfigDir: '/tmp/aios-test-mcp',
       events: {
         onEvents: () => undefined,

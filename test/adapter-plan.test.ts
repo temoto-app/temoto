@@ -85,8 +85,7 @@ let dir: string
 const gateway = (): GatewayEndpoint => ({
   socketPath: join(dir, 'gw.sock'),
   token: 'token',
-  scriptPath: '/dev/null',
-  runtimePath: '/bin/false',
+  command: '/bin/false',
   configDir: join(dir, 'mcp')
 })
 

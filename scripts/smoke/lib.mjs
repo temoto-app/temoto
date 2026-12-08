@@ -33,7 +33,9 @@ export const REQUIRED_BUILD_FILES = Object.freeze([
   'out/main/index.js',
   'out/preload/index.cjs',
   'out/renderer/index.html',
-  'out/plugins/aios.text/manifest.json'
+  'out/plugins/aios.text/manifest.json',
+  // TODO 1378: the MCP gateway relay the CLI starts (`npm run build:gateway`). Without it every approval in the run fails.
+  'out/mcp-gateway/aios-mcp-gateway'
 ])
 
 /** The build files that are missing, from an `exists(relativePath)` probe. */

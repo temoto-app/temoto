@@ -17,7 +17,8 @@ import {
   isScheduleCompleted,
   normalizeScheduleSpec,
   normalizeWeekdays,
-  parseTimeOfDay
+  normalizeTimes,
+  specToCron
 } from '@shared/schedule.js'
 import type { Translate } from './i18n/index.js'
 
@@ -59,8 +60,8 @@ export function describeSpec(t: Translate, raw: ScheduleSpec): string {
     case 'daily':
     case 'weekdays':
     case 'days': {
-      const time = parseTimeOfDay(spec.time)
-      const text = time === null ? spec.time : formatTimeOfDay(time.hour, time.minute)
+      // TODO 1395: several times are listed in ascending order ("09:00, 12:00, 15:00"); `weekdays` was already turned into `days` above.
+      const text = normalizeTimes(spec.kind === 'weekdays' ? [spec.time] : spec.times).join(t('schedule.timeSeparator'))
       if (spec.kind !== 'days' || sameDays(spec.days, WEEK_ORDER)) return t('schedule.summary.daily', { time: text })
       if (sameDays(spec.days, WORKDAYS)) return t('schedule.summary.weekdays', { time: text })
       return t('schedule.summary.days', { days: describeDays(t, spec.days), time: text })
@@ -108,7 +109,7 @@ export function emptyJobDraft(defaults: {
   return {
     name: '',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     maxRuns: null,
     action: {
       kind: 'prompt',
@@ -146,19 +147,20 @@ export function switchSpecKind(raw: ScheduleSpec, kind: ScheduleSpec['kind'], no
   const spec = normalizeScheduleSpec(raw)
   const target = kind === 'weekdays' ? 'days' : kind
   if (spec.kind === target) return spec
-  const time = spec.kind === 'daily' || spec.kind === 'days' ? spec.time : '08:00'
+  const times = spec.kind === 'daily' || spec.kind === 'days' ? spec.times : ['08:00']
   switch (target) {
     case 'daily':
-      return { kind: 'daily', time }
+      return { kind: 'daily', times }
     case 'days':
-      return { kind: 'days', days: [...WORKDAYS], time }
+      return { kind: 'days', days: [...WORKDAYS], times }
     case 'interval':
       return { kind: 'interval', minutes: 60 }
     case 'cron': {
-      const parsed = parseTimeOfDay(time) ?? { hour: 8, minute: 0 }
-      const days =
-        spec.kind === 'days' && spec.days.length > 0 ? [...spec.days].sort((a, b) => a - b).join(',') : '*'
-      return { kind: 'cron', expression: `${parsed.minute} ${parsed.hour} * * ${days}` }
+      // TODO 1395: several times become one expression only when they share the minute or the hour (see `specToCron`).
+      const source: ScheduleSpec =
+        spec.kind === 'days' && spec.days.length === 0 ? { kind: 'daily', times: spec.times } : spec
+      const expression = specToCron(source) ?? '0 8 * * *'
+      return { kind: 'cron', expression }
     }
     case 'once':
       return { kind: 'once', at: defaultOnceAt(now) }

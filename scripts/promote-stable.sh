@@ -23,6 +23,7 @@ for arg in "$@"; do
   esac
 done
 
+here=$(cd "$(dirname "$0")" && pwd)
 main=$(git -C "$(dirname "$0")" worktree list --porcelain | sed -n '1s/^worktree //p')
 stable=${AIOS_STABLE:-$(dirname "$main")/aios-stable}
 app="$HOME/Applications/aios.app"
@@ -104,4 +105,6 @@ if [ -e "$app/Contents/MacOS/aios-bin" ]; then
   echo "aios.app is in the old form (aios-bin, TODO 375). To remake it so notifications appear, quit it and run with --remake-app."
 fi
 [ "$running" = 1 ] && echo "the running aios becomes the new version when it restarts."
+# TODO 1378 (review): the shell's fuses must match the code it points at (guidance only; the shell is not remade automatically).
+if [ -f "$here/check-shell-fuses.mjs" ]; then node "$here/check-shell-fuses.mjs" "$app" "$(readlink "$link" 2>/dev/null || echo "$stable")" || true; fi
 exit 0

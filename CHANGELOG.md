@@ -3,6 +3,30 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.116.1] - 2026-12-08
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.116.0 as a build; there are no other user-visible changes.
+
+## [0.116.0] - 2026-12-08
+
+### Added
+
+- Scheduled runs can have several times a day (for example 09:00, 12:00, 15:00 and 18:00), on every day or on chosen weekdays. Times must be at least 5 minutes apart.
+- Files and folders in the Files tree can be moved to the Trash: a trash button on the row, the right-click menu, or Delete / Cmd+Backspace. Nothing is deleted for good; your home folder, the standard folders in it, the app itself and the working folder of a running conversation are refused.
+- The right-click menu on selected text has "Search Google for …", which opens the results in a tab of the built-in web view.
+- The menu bar menu shows your usage (session and weekly, with the time until each resets), a heading for each group of items, and what the number next to the icon means.
+- Spreadsheets: select a range of cells, copy it, paste from Excel or Numbers (formulas included, checked the same way as typing them), and drag the edge of a column or row heading to resize it. Sizes are saved back to .xlsx files.
+- In the bar that appears when you close a draft of a file that no longer exists, "Copy to clipboard" lets you take the text with you.
+
+### Changed
+
+- If Temoto sits in a place your account cannot update (for example an app another user put in /Applications), it now says so in Settings before downloading anything, with how to reinstall it into the Applications folder in your home. A copy installed from the DMG into that folder now updates automatically.
+- Spreadsheets now use the column widths stored in the file instead of fitting every column automatically.
+- Whether each role in the sidebar is collapsed is remembered per window.
+- The app is built so that other programs can no longer start it as a plain script runner under Temoto's identity. The helper that connects a conversation to Temoto's own tools is now a small separate program.
+
 ## [0.115.3] - 2026-12-07
 
 ### Changed

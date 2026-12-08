@@ -128,8 +128,7 @@ function build(adapter: FakeAdapter, options: { isBackendUpdating?: () => boolea
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-N-mcp',
     ...(options.isBackendUpdating === undefined ? {} : { isBackendUpdating: options.isBackendUpdating }),
     runShell: async (request) => {

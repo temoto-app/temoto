@@ -196,8 +196,7 @@ describe('SessionManager.purgeAbandonedThreads (TODO 526)', () => {
         removeThread: (threadId: string) => tombstoned.push(threadId)
       } as unknown as IndexClient,
       gateway: {} as unknown as GatewayServer,
-      gatewayRuntimePath: '/bin/false',
-      gatewayScriptPath: '/dev/null',
+      gatewayCommand: '/bin/false',
       gatewayConfigDir: '/tmp/aios-test-mcp',
       events: {
         onEvents: () => undefined,

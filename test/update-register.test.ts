@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { detectInstallWithRegistration, isPreRenameManifest, registerApplicationsInstall, type RegisterFs } from '../src/main/update/register.js'
 import type { DetectInput } from '../src/main/update/layout.js'
+import type { InstallLocationProbe } from '../src/main/update/location.js'
+import { currentUid, fsEntryFacts } from '../src/common/os/fs-entry.js'
 
 const PLIST = (v: string): string =>
   `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key>\n<string>${v}</string></dict></plist>`
@@ -140,6 +142,69 @@ describe('TODO 1245: registration in /Applications', () => {
       kind: 'unwritable',
       reason: 'applications-readonly',
       detail: 'EROFS'
+    })
+  })
+
+  it('TODO 1397: a distributed build that runs from ~/Applications (the per-user install) registers there too', () => {
+    const userApps = join(home, 'Applications')
+    const input = makeApp(userApps)
+    const detection = detectInstallWithRegistration(input, { applicationsDir: apps })
+    const link = join(userApps, 'Temoto.app')
+    expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toEqual({ link, releaseRepo: 'temoto-app/temoto' })
+    expect(detection).toMatchObject({ kind: 'versioned', layout: { link, runningVersion: '0.88.0' } })
+  })
+
+  describe('TODO 1397: reinstalled into ~/Applications while install.json points at /Applications', () => {
+    const userLink = (): string => join(home, 'Applications', 'Temoto.app')
+    const systemLink = (): string => join(apps, 'Temoto.app')
+    // Another user's /Applications/Temoto.app cannot be reproduced: the probe says the .app cannot be written (what access(W_OK) answers there).
+    const denyingProbe = (): InstallLocationProbe => ({
+      entry: (path, follow) => (path === systemLink() ? { ...fsEntryFacts(path, follow), access: 'EACCES' } : fsEntryFacts(path, follow)),
+      uid: currentUid
+    })
+    const writeManifest = (manifest: Record<string, string>): string => {
+      mkdirSync(root, { recursive: true })
+      const text = JSON.stringify(manifest)
+      writeFileSync(join(root, 'install.json'), text)
+      return text
+    }
+
+    it('the /Applications copy this user cannot swap: link moves to ~/Applications, keeping the repo and the hold', () => {
+      makeApp(apps)
+      const input = makeApp(join(home, 'Applications'))
+      writeManifest({ link: systemLink(), releaseRepo: 'a/b', hold: '0.90.0' })
+      const detection = detectInstallWithRegistration(input, { applicationsDir: apps, locationProbe: denyingProbe() })
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toEqual({ link: userLink(), releaseRepo: 'a/b', hold: '0.90.0' })
+      expect(detection).toMatchObject({ kind: 'versioned', layout: { link: userLink(), repo: 'a/b' } })
+    })
+
+    it('the /Applications copy is gone: link moves to ~/Applications', () => {
+      const input = makeApp(join(home, 'Applications'))
+      writeManifest({ link: systemLink(), releaseRepo: 'temoto-app/temoto' })
+      expect(detectInstallWithRegistration(input, { applicationsDir: apps }).kind).toBe('versioned')
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8')).link).toBe(userLink())
+    })
+
+    it('a /Applications copy this user can swap is left as the install (one person\'s Mac): nothing is rewritten', () => {
+      makeApp(apps)
+      const input = makeApp(join(home, 'Applications'))
+      const text = writeManifest({ link: systemLink(), releaseRepo: 'temoto-app/temoto' })
+      expect(detectInstallWithRegistration(input, { applicationsDir: apps })).toEqual({ kind: 'unsupported', reason: 'not-installed' })
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(text)
+    })
+
+    it('a manifest pointing anywhere else (install-temoto.sh with AIOS_APP), or a run from /Applications, is never moved', () => {
+      makeApp(apps)
+      const custom = join(dir, 'elsewhere', 'Temoto.app')
+      const userInput = makeApp(join(home, 'Applications'))
+      const text = writeManifest({ link: custom, releaseRepo: 'temoto-app/temoto' })
+      expect(registerApplicationsInstall(userInput, { applicationsDir: apps, locationProbe: denyingProbe() })).toEqual({ kind: 'skipped' })
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(text)
+      // Running the /Applications copy with a manifest for ~/Applications: left alone (the per-user copy is the install).
+      const systemInput = makeApp(apps)
+      const userText = writeManifest({ link: userLink(), releaseRepo: 'temoto-app/temoto' })
+      expect(registerApplicationsInstall(systemInput, { applicationsDir: apps, locationProbe: denyingProbe() })).toEqual({ kind: 'skipped' })
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(userText)
     })
   })
 })

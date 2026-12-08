@@ -44,7 +44,7 @@ import type { LoginSite } from '@shared/web-login-sites.js'
 import type { ViewerAssociationEntry } from '@shared/plugin.js'
 import { useThreads } from '../threadStore.js'
 import { useStore } from '../store.js'
-import { DATA_NAME } from '@shared/product.js'
+import { DATA_NAME, INSTALL_SCRIPT_NAME, PUBLIC_RELEASE_REPO } from '@shared/product.js'
 import { useTheme } from '../themeStore.js'
 import { useLocale } from '../localeStore.js'
 import { useEditor } from '../editorStore.js'
@@ -810,7 +810,11 @@ function describeUpdatePhase(t: Translate, status: UpdateStatus): string {
       return t('update.phase.available', { version: status.latest ?? '' })
     case 'held':
       return t('update.phase.held', { version: status.latest ?? '' })
+    case 'blocked':
+      return t('update.phase.blocked', { version: status.latest ?? '' })
     case 'staged':
+      // TODO 1397 review: a version installed earlier that cannot be swapped in at this location (it does not take over at quit or when idle).
+      if (status.locationBlocked !== null) return t('update.phase.stagedBlocked', { version: status.staged ?? '' })
       return t(status.auto ? 'update.phase.staged' : 'update.phase.stagedManual', { version: status.staged ?? '' })
     case 'failed':
       // TODO 1213: "Release not found" (none yet, or the repo is not visible from the gh login) is not a breakage, so
@@ -860,6 +864,39 @@ function UpdateViewerDraftList({ drafts }: { drafts: UpdateViewerDrafts }): Reac
   )
 }
 
+/** TODO 1397: the one-line install command of the README (the public Release's install script, which installs into ~/Applications). */
+const REINSTALL_COMMAND = `curl -fsSLO https://github.com/${PUBLIC_RELEASE_REPO}/releases/latest/download/${INSTALL_SCRIPT_NAME} && bash ${INSTALL_SCRIPT_NAME}`
+
+/**
+ * TODO 1397: whether to show how to reinstall into ~/Applications. One block for the three ways this user can find the installed app is not theirs to swap:
+ * found before downloading (`locationBlocked`), refused at the swap (`update-swap-denied`), and not registered because the folder cannot be written
+ * (`applications-readonly`). The swap-time refusal may also be macOS's own protection of apps, where reinstalling into ~/Applications helps too.
+ */
+function needsReinstall(status: UpdateStatus): boolean {
+  if (!status.supported) return status.unsupportedReason === 'applications-readonly'
+  // Review fix: only the ownership / permission reasons. Two disks (`update-swap-cross-volume`) are not cured by reinstalling into ~/Applications (the
+  // version folder may be a symlink to another disk); its own reason text says what to do.
+  if (status.locationBlocked === 'update-location-unwritable') return true
+  return status.phase === 'failed' && (status.failure === 'update-swap-denied' || status.failure === 'update-location-unwritable')
+}
+
+/** TODO 1397: how to reinstall into ~/Applications (no dialog, no notification: shown in Settings > Update for as long as it applies). */
+function UpdateReinstallGuide(): React.JSX.Element {
+  const t = useT()
+  return (
+    <div className="hint update-reinstall">
+      <p>{t('update.reinstall.title')}</p>
+      <ul>
+        <li>
+          {t('update.reinstall.terminal')} <code>{REINSTALL_COMMAND}</code>
+        </li>
+        <li>{t('update.reinstall.dmg')}</li>
+      </ul>
+      <p>{t('update.reinstall.after')}</p>
+    </div>
+  )
+}
+
 /**
  * TODO 103: the current version and the latest version, "Check for updates" ("Install" if auto-update is OFF, and "Restart to update" after installing).
  * The version string is the `package.json` version, the same as the BottomBar badge and About (316). In a form where it does not work (such as a dev shell) only the reason is shown.
@@ -889,6 +926,13 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
       {status.supported ? null : (
         <p className="hint">{t(`update.unsupported.${status.unsupportedReason ?? 'not-installed'}`)}</p>
       )}
+      {/* TODO 1397: found before downloading; stays while it holds (the phase line only says that a version was not fetched). */}
+      {status.supported && status.locationBlocked !== null && !(status.phase === 'failed' && status.failure === status.locationBlocked) ? (
+        <p className="denied" aria-live="polite">
+          {describeReason(t, status.locationBlocked)}
+        </p>
+      ) : null}
+      {needsReinstall(status) ? <UpdateReinstallGuide /> : null}
       {/* TODO 1374: a restart into a new version came back on the old one (shown whatever the phase, also when this copy cannot update). */}
       {status.restartUnchanged === null ? null : (
         <p className="denied" aria-live="polite">
@@ -924,7 +968,8 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
           {status.auto && status.viewerDrafts !== null ? <UpdateViewerDraftList drafts={status.viewerDrafts} /> : null}
           {/* TODO 1374: what the button does while something holds the switch (it does not wait; no extra dialog). */}
           {status.auto && status.waiting !== null ? <p className="hint">{t('update.restartNow')}</p> : null}
-          {status.auto ? <p className="hint">{t('update.applyWhen')}</p> : null}
+          {/* TODO 1397 review: not said while the location cannot be swapped (it would not take over). */}
+          {status.auto && status.locationBlocked === null ? <p className="hint">{t('update.applyWhen')}</p> : null}
         </>
       ) : null}
       {status.supported && status.staged !== null && status.restartCancelled !== null ? (
@@ -958,7 +1003,8 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
             {t('update.install')}
           </button>
         ) : null}
-        {status.supported && status.staged !== null ? (
+        {/* TODO 1397 review: no "Restart to Update" that can only fail while the location cannot be swapped (main refuses it as well). */}
+        {status.supported && status.staged !== null && status.locationBlocked === null ? (
           <button type="button" onClick={() => void restart()}>
             {t('update.restart')}
           </button>

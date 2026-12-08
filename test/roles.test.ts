@@ -201,7 +201,7 @@ describe('a scheduled prompt under a role (TODO 972)', () => {
   const input = (roleId?: unknown) => ({
     name: 'Morning',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: {
       kind: 'prompt',
       prompt: 'Check mail',

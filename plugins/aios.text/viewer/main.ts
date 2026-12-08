@@ -58,6 +58,11 @@ let sheetText: string | null = null
 let sheetRows: string[][] = []
 /** The range currently drawn (widened with "show more"). Returned to the start for another file. */
 let sheetWindow: SheetWindow | null = null
+/**
+ * Column widths / row heights dragged in the table (TODO 1396). **Shown only**: a `.csv` / `.tsv` has no widths, so nothing is written; they are
+ * dropped with the file (key `col:<n>` / `row:<n>`, pixels).
+ */
+let sheetSizes = new Map<string, number>()
 /** The table's search-term highlight (the same part as Markdown's Preview, TODO 445). */
 let tableHits: DomHits | null = null
 /** Whether the switch was reported to the host for this file (when moving to a file that is not a table, clear it with an empty list). */
@@ -109,6 +114,7 @@ function reset(): void {
   sheetText = null
   sheetRows = []
   sheetWindow = null
+  sheetSizes = new Map()
   if (root !== null) root.textContent = ''
 }
 
@@ -189,7 +195,16 @@ function renderTable(fresh: boolean): void {
 
   const scroll = document.createElement('div')
   scroll.className = 'office-sheet-scroll'
-  scroll.append(renderSheetTable(document, sheetRows, view, isNumericTextCell))
+  scroll.append(
+    renderSheetTable(document, sheetRows, view, isNumericTextCell, undefined, {
+      columnWidth: (col) => sheetSizes.get(`col:${col}`) ?? null,
+      rowHeight: (row) => sheetSizes.get(`row:${row}`) ?? null,
+      onResize: (axis, index, px) => {
+        sheetSizes.set(`${axis}:${index}`, px)
+        renderTable(false)
+      }
+    })
+  )
   sheetPane.append(scroll)
   sheetPane.append(
     renderSheetFooter(document, view, (next) => {
@@ -231,6 +246,7 @@ function syncSheet(name: string, isTruncated: boolean, newFile: boolean, fresh: 
   truncated = isTruncated
   if (newFile) {
     sheetWindow = null
+    sheetSizes = new Map()
     sheetText = null
     // Another file opens with the view the user last chose (do not carry over the Text that a jump to a line in the previous file produced).
     sheetMode = preferredSheetMode

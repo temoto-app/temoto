@@ -182,7 +182,7 @@ function isCellValue(value: unknown): value is CellValue {
   }
 }
 
-function isSheetPart(value: unknown): value is string {
+export function isSheetPart(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
@@ -232,9 +232,18 @@ export function parseCellEdits(text: string): CellEdit[] | null {
   }
   if (typeof parsed !== 'object' || parsed === null) return null
   const record = parsed as Record<string, unknown>
-  if (record.format !== CELL_EDITS_FORMAT || !Array.isArray(record.edits)) return null
+  if (record.format !== CELL_EDITS_FORMAT) return null
+  return parseEditItems(record.edits)
+}
+
+/**
+ * The `edits` array of a draft -> list of edits (after collapsing). Validates every item; null if even one is wrong or there are too many.
+ * Shared by `parseCellEdits` and the draft with sizes (`parseCellDraft` of `xlsx-sizes.ts`, TODO 1396).
+ */
+export function parseEditItems(items: unknown): CellEdit[] | null {
+  if (!Array.isArray(items)) return null
   const edits: CellEdit[] = []
-  for (const item of record.edits as unknown[]) {
+  for (const item of items as unknown[]) {
     if (typeof item !== 'object' || item === null) return null
     const edit = item as Record<string, unknown>
     if (!isSheetPart(edit.sheet) || typeof edit.ref !== 'string' || !isCellValue(edit.value)) return null

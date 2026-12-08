@@ -8,6 +8,7 @@
   - allow-jit / allow-unsigned-executable-memory: V8 in the renderer and in utility processes (the index process aios-index, plugin-host).
   - disable-library-validation: the 2 native modules the index process loads (better-sqlite3-multiple-ciphers / @parcel/watcher).
     In a Developer ID build the .node files are signed with the same Team ID, so it should work without this (presumed), but it is needed when trying with a self-signed build.
+    TODO 1378: removing it from Developer ID builds is the next stage, not done yet (ARCHITECTURE 8.4.1).
   The Node permission model of plugin-host is passed via NODE_OPTIONS (TODO 499). NODE_OPTIONS is not a dyld environment variable, so
   it is not stripped by the Hardened Runtime (presumed; verify on a real machine, see the steps in docs/notes/app-shell.md).
 -->

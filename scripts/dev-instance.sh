@@ -49,6 +49,9 @@ fi
 cd "$root"
 if [ "$build" = 1 ]; then npm run build; fi
 [ -f out/main/index.js ] || { echo "no build output. Drop --no-build." >&2; exit 1; }
+# TODO 1378 (review): the MCP gateway relay is not an electron-vite output, so an out/ from `npm run dev` lacks it. Without it every
+# conversation runs without approvals, search and the viewer tools. Cheap when it is already up to date.
+sh tools/mcp-gateway/build.sh --if-stale
 
 echo "starting: $root (userData=$data)"
 if [ "$agent" = 0 ]; then

@@ -13,6 +13,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { contextMenuMessage } from '../plugins/_shared/bridge.js'
 import {
+  GOOGLE_QUERY_MAX,
+  googleSearchUrlOf,
   SELECTION_SEARCH_MAX,
   selectionSearchMenuItems,
   threadSelectionMenuItems,
@@ -115,6 +117,7 @@ describe('host: selectionSearchMenuItems (TODO 630 / 1030)', () => {
       'viewer.contextMenu.searchFiles',
       'viewer.contextMenu.searchNames',
       'viewer.contextMenu.searchConversations',
+      'viewer.contextMenu.searchGoogle',
       'contextMenu.copy'
     ] as const) {
       expect(en[key]).toBeTruthy()
@@ -190,5 +193,46 @@ describe("host: acceptViewerContextMenu (code-review, does not trust the plugin'
   it('a too-long body is also cut by MAX_SELECTION_TEXT on the host side', () => {
     const text = 'a'.repeat(MAX_SELECTION_TEXT + 100)
     expect(acceptViewerContextMenu({ uri, x: 0, y: 0, text }, uri)?.text.length).toBe(MAX_SELECTION_TEXT)
+  })
+})
+
+describe('host: Search Google (TODO 1389)', () => {
+  it('adds a 4th item after the 3 in-app searches, only when openWeb is given', () => {
+    expect(selectionSearchMenuItems('hello', t, vi.fn())).toHaveLength(3)
+    const open = vi.fn()
+    const items = selectionSearchMenuItems('hello world', t, vi.fn(), undefined, open)
+    expect(items.map((item) => item.key)).toEqual([
+      'search-selection-files',
+      'search-selection-names',
+      'search-selection-conversation',
+      'search-selection-google'
+    ])
+    expect(items[3]?.label).toBe('Search Google for "hello world"')
+    expect(items[3]?.shortcut).toBeUndefined()
+    items[3]?.onSelect()
+    expect(open).toHaveBeenCalledWith('https://www.google.com/search?q=hello%20world')
+  })
+
+  it('the thread selection menu also gets it after the 3 searches', () => {
+    const items = threadSelectionMenuItems('x', t, vi.fn(), vi.fn(), undefined, vi.fn())
+    expect(items.map((item) => item.key).at(-1)).toBe('search-selection-google')
+  })
+
+  it('newlines become spaces, the term is URL-encoded and cut at the upper bound', () => {
+    expect(googleSearchUrlOf('a&b\n=c #d')?.url).toBe('https://www.google.com/search?q=a%26b%20%3Dc%20%23d')
+    const long = googleSearchUrlOf('a'.repeat(GOOGLE_QUERY_MAX + 50))
+    expect(long?.url).toBe(`https://www.google.com/search?q=${'a'.repeat(GOOGLE_QUERY_MAX)}`)
+    expect(long?.shown).toBe(`${'a'.repeat(SELECTION_SEARCH_MAX)}…`)
+  })
+
+  it('a lone surrogate leaves only the Google item out, the other three still show (TODO 1394 review)', () => {
+    expect(googleSearchUrlOf('a\ud800b')).toBeNull()
+    const items = selectionSearchMenuItems('a\ud800b', t, vi.fn(), undefined, vi.fn())
+    expect(items.map((item) => item.key)).toEqual(['search-selection-files', 'search-selection-names', 'search-selection-conversation'])
+  })
+
+  it('a whitespace-only selection gives nothing', () => {
+    expect(googleSearchUrlOf(' \n ')).toBeNull()
+    expect(selectionSearchMenuItems(' ', t, vi.fn(), undefined, vi.fn())).toEqual([])
   })
 })

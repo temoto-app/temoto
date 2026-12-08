@@ -21,6 +21,7 @@ import type { AgentStatus, AiosActor, AiosEvent, ResultPayload, ThinkingLevel } 
 import { AGENT_FEATURES, type AgentFeature } from '../src/shared/agent.js'
 import type { SwitchRestart, ThreadSummary, ViewerCommand } from '../src/shared/thread.js'
 import { GATEWAY_TOOL_PREFIX } from '../src/shared/thread.js'
+import { formatReason } from '../src/shared/reason.js'
 import type { PluginToolDeclaration } from '../src/shared/plugin.js'
 import { PluginToolRelay } from '../src/main/plugin/tools.js'
 import type { EnabledPluginTool } from '../src/main/plugin/host.js'
@@ -287,8 +288,7 @@ function build(
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-mcp',
     isViewFocused: (viewId) => focusedViews === null || focusedViews.has(viewId),
     // Item 72: SessionManager calls this only when not displayed, so here it only records.
@@ -6336,5 +6336,27 @@ describe('TODO 1337: stopped reservations and the idle restart for an update', (
       expect(listener).toHaveBeenCalledTimes(1)
       expect(pausedOf(thread.id)).toBe(false)
     })
+  })
+})
+
+describe('TODO 1378 (review): a missing gateway relay shows as a degradation of every backend', () => {
+  it('adds gateway-relay-missing to the status and the backend list while the relay is unusable, and drops it once it is there', async () => {
+    let problem: string | null = 'missing'
+    manager = build([adapter], '/Users/tester', { gatewayCommandProblem: () => problem })
+    const status = await manager.agentStatus()
+    const code = status.degradations.find((entry) => entry.feature === 'mcp-config')?.code ?? ''
+    expect(code.startsWith(formatReason('gateway-relay-missing'))).toBe(true)
+    expect(code).toContain('"problem":"missing"')
+    expect(code).toContain('"path":"/bin/false"')
+    const listed = (await manager.backends())[0]?.degradations ?? []
+    expect(listed.some((entry) => entry.code === code)).toBe(true)
+    problem = null
+    expect((await manager.agentStatus()).degradations.some((entry) => entry.feature === 'mcp-config')).toBe(false)
+  })
+
+  it('adds nothing when the check is not wired (tests) or the relay is there', async () => {
+    expect((await manager.agentStatus()).degradations).toEqual([])
+    manager = build([adapter], '/Users/tester', { gatewayCommandProblem: () => null })
+    expect((await manager.agentStatus()).degradations).toEqual([])
   })
 })

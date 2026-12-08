@@ -10,9 +10,14 @@
  * TODO 1304 adds "New Thread with Dictation" (a new empty conversation with recording started; only where dictation works).
  * TODO 1301 puts the recent working folders on top (choosing one starts a new conversation there), "Choose Folder…", and a "Recent Conversations" submenu.
  *
+ * TODO 1390: a greyed heading over each block (Folders / Quick Actions / Activity / Usage / Upcoming; none for a block with nothing in it), a first row that
+ * says what the number next to the icon counts, and a Usage block (5-hour / weekly / Fable weekly, "Session 10% · Resets in 4h 31m"; none without a value).
+ *
  * **The menu holds conversation titles. Never log the model or its signature.**
  */
+import type { UsageWindow } from '@shared/agent.js'
 import type { Locale } from '@shared/locale.js'
+import { PRODUCT_NAME } from '@shared/product.js'
 import { nativeFormat, nativeText } from '../i18n-native.js'
 import type { TrayThreadRow } from '../session/badge.js'
 
@@ -106,6 +111,44 @@ export function formatRunTime(row: Pick<TrayScheduleRow, 'atMs' | 'today'>): str
   return row.today ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`
 }
 
+/** TODO 1390: the usage windows the menu shows (main's `UsageTracker` value) and the moment the rows are made (so the model stays pure in time). */
+export interface TrayUsageInput {
+  readonly fiveHour?: UsageWindow
+  readonly sevenDay?: UsageWindow
+  readonly sevenDayFable?: UsageWindow
+  readonly nowMs: number
+}
+
+/** Time until `resetsAt` (epoch seconds), to the minute: `4d 18h` from a day on, else `4h 31m`, else `31m`. Rounded up to a whole minute so it never says `0m`. */
+function formatUntil(locale: Locale, resetsAt: number, nowMs: number): string {
+  const minutes = Math.max(1, Math.ceil((resetsAt - Math.floor(nowMs / 1000)) / 60))
+  if (minutes >= 1440) return nativeFormat(locale, 'tray.dur.dh', { d: Math.floor(minutes / 1440), h: Math.floor((minutes % 1440) / 60) })
+  if (minutes >= 60) return nativeFormat(locale, 'tray.dur.hm', { h: Math.floor(minutes / 60), m: minutes % 60 })
+  return nativeFormat(locale, 'tray.dur.m', { m: minutes })
+}
+
+/** One usage row, or null for a value that is not a number (nothing is guessed). A window past its reset time shows `—` and "Reset", not a stale ratio. */
+function usageRow(
+  locale: Locale,
+  id: string,
+  labelKey: 'tray.usageSession' | 'tray.usageWeekly' | 'tray.usageWeeklyFable',
+  window: UsageWindow | undefined,
+  nowMs: number
+): TrayMenuEntry | null {
+  if (window === undefined || !Number.isFinite(window.utilization) || window.utilization < 0) return null
+  const label = nativeText(locale, labelKey)
+  const resetsAt = typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt) ? window.resetsAt : null
+  const percent = Math.round(window.utilization * 100)
+  let text: string
+  if (resetsAt !== null && resetsAt - Math.floor(nowMs / 1000) <= 0) text = nativeFormat(locale, 'tray.usageRowReset', { label })
+  else if (resetsAt === null) text = nativeFormat(locale, 'tray.usageRowNoTime', { label, percent })
+  else {
+    const resets = nativeFormat(locale, 'tray.resetsIn', { time: formatUntil(locale, resetsAt, nowMs) })
+    text = nativeFormat(locale, 'tray.usageRow', { label, percent, resets })
+  }
+  return { kind: 'item', id, label: text, enabled: false, action: null }
+}
+
 /** What the menu is built from. Every count is sanitized (a non-integer or negative value counts as none). */
 export interface TrayMenuInput {
   readonly locale: Locale
@@ -131,6 +174,8 @@ export interface TrayMenuInput {
   readonly home: string
   /** TODO 1301: the most recently active conversations (newest first), for the "Recent Conversations" submenu. */
   readonly recent: readonly TrayThreadRow[]
+  /** TODO 1390: the latest usage windows. Absent / null / no usable window = no Usage block. Never a cost. */
+  readonly usage?: TrayUsageInput | null
 }
 
 function count(value: number): number {
@@ -175,6 +220,28 @@ export function folderLabels(paths: readonly string[], home: string): readonly s
   })
 }
 
+/**
+ * What the number next to the icon counts, in words ("2 unread · 1 awaiting approval"); a part that is 0 is left out, null when the number is 0.
+ * The unread part is the badge minus the approvals, so the words always add up to the number shown.
+ */
+export function trayBadgeSummary(input: Pick<TrayMenuInput, 'locale' | 'badge' | 'pending'>): string | null {
+  const badge = count(input.badge)
+  if (badge === 0) return null
+  const approvals = Math.min(count(input.pending), badge)
+  const unread = badge - approvals
+  const parts = [
+    ...(unread > 0 ? [nativeFormat(input.locale, 'tray.badgeUnread', { count: unread })] : []),
+    ...(approvals > 0 ? [nativeFormat(input.locale, 'tray.badgeApproval', { count: approvals })] : [])
+  ]
+  return parts.join(' · ')
+}
+
+/** The icon's tooltip: the product name, then what the number counts. */
+export function trayTooltip(input: Pick<TrayMenuInput, 'locale' | 'badge' | 'pending'>): string {
+  const summary = trayBadgeSummary(input)
+  return summary === null ? PRODUCT_NAME : `${PRODUCT_NAME} — ${summary}`
+}
+
 export function trayMenuModel(input: TrayMenuInput): readonly TrayMenuEntry[] {
   const { locale } = input
   const pending = count(input.pending)
@@ -200,7 +267,19 @@ export function trayMenuModel(input: TrayMenuInput): readonly TrayMenuEntry[] {
 
   const folders = input.folders.slice(0, TRAY_FOLDER_LIMIT)
   const labels = folderLabels(folders, input.home)
+  const heading = (id: string, key: 'tray.headerFolders' | 'tray.headerActions' | 'tray.headerActivity' | 'tray.headerUsage'): TrayMenuEntry => ({
+    kind: 'item',
+    id,
+    label: nativeText(locale, key),
+    enabled: false,
+    action: null
+  })
+  const badgeText = trayBadgeSummary(input)
   const entries: TrayMenuEntry[] = [
+    ...(badgeText === null
+      ? []
+      : [{ kind: 'item' as const, id: 'badgeSummary', label: badgeText, enabled: false, action: null }, { kind: 'separator' as const }]),
+    heading('header:folders', 'tray.headerFolders'),
     ...folders.map((path, index): TrayMenuEntry => ({
       kind: 'item',
       id: `folder:${index}`,
@@ -226,6 +305,7 @@ export function trayMenuModel(input: TrayMenuInput): readonly TrayMenuEntry[] {
           }
         ]),
     { kind: 'separator' },
+    heading('header:actions', 'tray.headerActions'),
     { kind: 'item', id: 'show', label: nativeText(locale, 'tray.show'), enabled: true, action: 'show' },
     { kind: 'item', id: 'newThread', label: nativeText(locale, 'tray.newThread'), enabled: true, action: 'newThread' },
     ...(input.dictate
@@ -241,6 +321,7 @@ export function trayMenuModel(input: TrayMenuInput): readonly TrayMenuEntry[] {
         ]
       : []),
     { kind: 'separator' },
+    heading('header:activity', 'tray.headerActivity'),
     pending > 0
       ? { kind: 'item', id: 'pending', label: nativeFormat(locale, 'tray.pending', { count: pending }), enabled: true, action: 'show' }
       : { kind: 'item', id: 'pending', label: nativeText(locale, 'tray.pendingNone'), enabled: false, action: null },
@@ -258,6 +339,15 @@ export function trayMenuModel(input: TrayMenuInput): readonly TrayMenuEntry[] {
       action: named === 1 && only !== undefined ? { kind: 'openThread', threadId: only.threadId } : 'show'
     })
     entries.push(...rows('tray.rowRunning', input.running, TRAY_LIST_LIMIT), ...rows('tray.rowUnread', input.unread, TRAY_LIST_LIMIT))
+  }
+  const usage = input.usage
+  if (usage !== undefined && usage !== null) {
+    const rows = [
+      usageRow(locale, 'usage:fiveHour', 'tray.usageSession', usage.fiveHour, usage.nowMs),
+      usageRow(locale, 'usage:sevenDay', 'tray.usageWeekly', usage.sevenDay, usage.nowMs),
+      usageRow(locale, 'usage:sevenDayFable', 'tray.usageWeeklyFable', usage.sevenDayFable, usage.nowMs)
+    ].filter((row): row is TrayMenuEntry => row !== null)
+    if (rows.length > 0) entries.push({ kind: 'separator' }, heading('header:usage', 'tray.headerUsage'), ...rows)
   }
   if (input.schedule.length > 0) {
     entries.push(

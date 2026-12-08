@@ -169,13 +169,12 @@ export function serverConfigOf(
     config['mcp'] = {
       [table.mcp.serverName]: {
         type: 'local',
-        command: [gateway.runtimePath, gateway.scriptPath],
+        // TODO 1378: the native relay, the same command as the first backend's gateway (no Electron-as-Node).
+        command: [gateway.command],
         enabled: true,
         environment: {
-          ELECTRON_RUN_AS_NODE: '1',
           AIOS_SOCKET: gateway.socketPath,
-          AIOS_TOKEN: gateway.token,
-          AIOS_SESSION: sessionId
+          AIOS_TOKEN: gateway.token
         },
         timeout: table.mcp.timeoutMs
       }

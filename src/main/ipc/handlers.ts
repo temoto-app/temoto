@@ -90,6 +90,7 @@ import { dropTraceEventName, sanitizeDropTrace } from '@shared/drop-link.js'
 import { sanitizeWorkspaceCopyFailure } from '@shared/workspace-copy-log.js'
 import { createEntry } from '../fs/create.js'
 import { renameEntry } from '../fs/rename.js'
+import { trashEntries } from '../fs/trash.js'
 import { AppIconCache } from '../fs/app-icon.js'
 import { startFilesDragGuarded } from '../fs/drag.js'
 import type { CreateEntryResult, NewEntryKind, RenameEntryResult } from '@shared/new-entry.js'
@@ -110,6 +111,13 @@ export interface HandlerDeps {
   readonly index: IndexClient
   /** TODO 1352: told about "Include now" and additions to a reference scope at once, so the next launch's scope follows even if the index process is down. */
   readonly tccDeferral?: { noteRelease(path?: string): void }
+  /**
+   * TODO 1394: the app's own places that the Files tree must never move to the Trash, self / inside / ancestor (userData, `~/.local/share/<name>`, the running app).
+   * Omitted = none beyond the built-in table (tests).
+   */
+  readonly trashKeepTrees?: readonly string[]
+  /** TODO 1394: paths protected as themselves only (`~/<name>`, the parent of the scratch areas). */
+  readonly trashKeepExact?: readonly string[]
   readonly appInfo: AppInfo
   /** Phase 4: plugin infrastructure (chapter 7). */
   readonly plugins: PluginHost
@@ -809,6 +817,23 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       }
       return result
     }
+  )
+  // Moving Files tree rows to the OS Trash (TODO 1394). Never a permanent delete; every value is re-validated in main (the gate, the protection table, the
+  // working folders of running conversations). The index and an open viewer follow through the watcher.
+  ipcMain.handle(IpcChannel.fsTrash, (_event, uris: unknown) =>
+    trashEntries(
+      {
+        gate: fs,
+        policy: {
+          home: fs.homePath,
+          keepExact: () => [...fs.roots().map((root) => uriToPath(root.uri)), ...(deps.trashKeepExact ?? [])],
+          keepTrees: deps.trashKeepTrees ?? [],
+          workingFolders: () => sessions.runningWorkingFolders()
+        },
+        trash: (path) => (getSmokeSeams()?.trashItem ?? shell.trashItem)(path)
+      },
+      uris
+    )
   )
   ipcMain.handle(IpcChannel.fsAppIcon, (_event, uri: unknown) => appIcons.iconFor(uri))
 

@@ -264,7 +264,9 @@ function withLayout(state: WindowState, layout: WindowLayout): WindowState {
   const viewer = layout.viewerHidden ? { ...sidebar, viewerHidden: true as const } : sidebar
   // TODO 1344 (4): the sizes the window has (absent = none yet, the old shape).
   const withRatio = layout.paneRatio === undefined ? viewer : { ...viewer, paneRatio: layout.paneRatio }
-  return layout.sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth: layout.sidebarWidth }
+  const withWidth = layout.sidebarWidth === undefined ? withRatio : { ...withRatio, sidebarWidth: layout.sidebarWidth }
+  // TODO 1350 (6): the folded role headings (an empty list is a value too).
+  return layout.rolesCollapsed === undefined ? withWidth : { ...withWidth, rolesCollapsed: [...layout.rolesCollapsed] }
 }
 
 /** One window to bring back at launch. */
@@ -313,7 +315,8 @@ export function planRestore(input: {
       const layout = withSizes(
         { sidebarHidden: state.sidebarHidden === true, viewerHidden: state.viewerHidden === true },
         state.paneRatio,
-        state.sidebarWidth
+        state.sidebarWidth,
+        state.rolesCollapsed
       )
       return sameWindowLayout(layout, DEFAULT_WINDOW_LAYOUT) ? entry : { ...entry, layout }
     })
@@ -539,7 +542,7 @@ export class WindowLayouts {
 
   set(viewId: number, layout: WindowLayout): void {
     if (sameWindowLayout(layout, DEFAULT_WINDOW_LAYOUT)) this.layouts.delete(viewId)
-    else this.layouts.set(viewId, withSizes(layout, layout.paneRatio, layout.sidebarWidth))
+    else this.layouts.set(viewId, withSizes(layout, layout.paneRatio, layout.sidebarWidth, layout.rolesCollapsed))
   }
 
   /**
@@ -548,18 +551,27 @@ export class WindowLayouts {
    */
   report(viewId: number, layout: WindowLayout): void {
     const before = this.get(viewId)
-    this.set(viewId, withSizes(layout, layout.paneRatio ?? before.paneRatio, layout.sidebarWidth ?? before.sidebarWidth))
+    this.set(
+      viewId,
+      withSizes(
+        layout,
+        layout.paneRatio ?? before.paneRatio,
+        layout.sidebarWidth ?? before.sidebarWidth,
+        layout.rolesCollapsed ?? before.rolesCollapsed
+      )
+    )
   }
 
   /**
-   * TODO 1344 (4): a new window starts with the sizes (pane ratio, sidebar width) the window it was opened from has now, and both
+   * TODO 1344 (4): a new window starts with the sizes (pane ratio, sidebar width) the window it was opened from has now (TODO 1350 (6):
+   * and its folded role headings, copied so the two lists are independent afterwards), and both
    * panes shown (the hidden flags are not inherited). From then on the two are independent. Nothing to copy (no opener, or one
    * with no sizes) leaves the new window with none, and its renderer falls back to the old shared value, then the default.
    */
   inheritSizes(viewId: number, fromViewId: number | null): void {
     if (fromViewId === null || fromViewId === viewId) return
     const from = this.get(fromViewId)
-    this.set(viewId, withSizes(DEFAULT_WINDOW_LAYOUT, from.paneRatio, from.sidebarWidth))
+    this.set(viewId, withSizes(DEFAULT_WINDOW_LAYOUT, from.paneRatio, from.sidebarWidth, from.rolesCollapsed))
   }
 
   get(viewId: number): WindowLayout {

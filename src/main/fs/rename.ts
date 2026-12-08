@@ -42,7 +42,7 @@ function lstatOrNull(path: string): Stats | null {
 }
 
 /** Passes `uri` through the gate. Whether it is a folder for the exclusion rules is decided from the real entry (refused if it does not exist). */
-function gateExisting(
+export function gateExisting(
   gate: Pick<FsAccess, 'assertAllowed'>,
   uri: string
 ): { readonly path: string; readonly stats: Stats } | { readonly reason: string } {

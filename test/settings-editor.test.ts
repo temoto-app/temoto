@@ -702,7 +702,8 @@ describe('rendering the settings editor (item 187)', () => {
       waiting: null,
       viewerDrafts: null,
       restartCancelled: null,
-      restartUnchanged: null
+      restartUnchanged: null,
+      locationBlocked: null
     }
     const check = vi.fn(async () => ({ ...base, phase: 'up-to-date' as const, latest: '0.28.0', checkedAt: 1 }))
     ;(window as unknown as { aios: Record<string, unknown> }).aios['update'] = { check }
@@ -766,7 +767,8 @@ describe('rendering the settings editor (item 187)', () => {
       waiting: 'update-wait-viewer-draft' as const,
       viewerDrafts: { total: 5, uris: ['file:///home/me/notes/a.md', 'file:///home/me/b.txt', 'file:///tmp/c.txt'] },
       restartCancelled: null,
-      restartUnchanged: null
+      restartUnchanged: null,
+      locationBlocked: null
     }
     const previous = useStore.getState()
     const select = vi.fn()
@@ -817,7 +819,8 @@ describe('rendering the settings editor (item 187)', () => {
       waiting: 'update-wait-session' as const,
       viewerDrafts: null,
       restartCancelled: null,
-      restartUnchanged: null
+      restartUnchanged: null,
+      locationBlocked: null
     }
     const text = (): string => item('updateStatus').textContent ?? ''
     const fill = (template: string): string => template.replaceAll('{app}', 'Temoto')
@@ -856,6 +859,110 @@ describe('rendering the settings editor (item 187)', () => {
       })
     )
     expect(text()).toContain(fill(en['reason.update-restart-other-copy']))
+    await act(async () => useUpdate.setState({ status: null }))
+  })
+
+  it('TODO 1397: one reinstall guide for a location found unswappable before downloading, a swap refused at the switch, and an unwritable /Applications; none otherwise', async () => {
+    const { useUpdate } = await import('../src/renderer/src/updateStore.js')
+    const status = {
+      supported: true,
+      unsupportedReason: null,
+      auto: true,
+      current: '0.115.2',
+      latest: '0.115.3',
+      staged: null,
+      phase: 'blocked' as const,
+      checkedAt: 1,
+      failure: null,
+      held: null,
+      justUpdated: null,
+      keychainPromptExpected: false,
+      stagedAt: null,
+      waiting: null,
+      viewerDrafts: null,
+      restartCancelled: null,
+      restartUnchanged: null,
+      locationBlocked: 'update-location-unwritable' as const
+    }
+    const fill = (template: string): string => template.replaceAll('{app}', 'Temoto').replaceAll('{version}', '0.115.3')
+    const guides = (): number => item('updateStatus').querySelectorAll('.update-reinstall').length
+    const text = (): string => item('updateStatus').textContent ?? ''
+    await act(async () => useUpdate.setState({ status }))
+    expect(text()).toContain(fill(en['update.phase.blocked']))
+    expect(item('updateStatus').querySelector('p.denied')?.textContent).toContain(fill(en['reason.update-location-unwritable']))
+    expect(guides()).toBe(1)
+    expect(item('updateStatus').querySelector('.update-reinstall code')?.textContent).toBe(
+      'curl -fsSLO https://github.com/temoto-app/temoto/releases/latest/download/install-temoto.sh && bash install-temoto.sh'
+    )
+    // No "Install" button for a version that could never be swapped in.
+    expect([...item('updateStatus').querySelectorAll('button')].map((b) => b.textContent)).not.toContain(en['update.install'])
+    // Refused at the switch (the restart preflight or the swap itself): the same guide under the failure line.
+    await act(async () =>
+      useUpdate.setState({ status: { ...status, phase: 'failed' as const, failure: 'update-swap-denied' as const, locationBlocked: null } })
+    )
+    expect(text()).toContain(fill(en['reason.update-swap-denied']))
+    expect(guides()).toBe(1)
+    // Not registered because the folder cannot be written.
+    await act(async () =>
+      useUpdate.setState({ status: { ...status, supported: false, unsupportedReason: 'applications-readonly' as const, locationBlocked: null } })
+    )
+    expect(text()).toContain(fill(en['update.unsupported.applications-readonly']))
+    expect(guides()).toBe(1)
+    // A working install, another failure, or another unsupported form: no guide.
+    for (const other of [
+      { ...status, phase: 'up-to-date' as const, locationBlocked: null },
+      { ...status, phase: 'failed' as const, failure: 'update-network' as const, locationBlocked: null },
+      { ...status, supported: false, unsupportedReason: 'dev-shell' as const, locationBlocked: null }
+    ]) {
+      await act(async () => useUpdate.setState({ status: other }))
+      expect(guides()).toBe(0)
+    }
+    await act(async () => useUpdate.setState({ status: null }))
+  })
+
+  it('TODO 1397 review: an installed version at an unswappable location says so (no Restart button, no "takes over when"); two disks get their own text, not the reinstall guide', async () => {
+    const { useUpdate } = await import('../src/renderer/src/updateStore.js')
+    const status = {
+      supported: true,
+      unsupportedReason: null,
+      auto: true,
+      current: '0.116.0',
+      latest: '0.116.2',
+      staged: '0.116.1',
+      phase: 'staged' as const,
+      checkedAt: 1,
+      failure: null,
+      held: null,
+      justUpdated: null,
+      keychainPromptExpected: false,
+      stagedAt: 1,
+      waiting: null,
+      viewerDrafts: null,
+      restartCancelled: null,
+      restartUnchanged: null,
+      locationBlocked: 'update-location-unwritable' as const
+    }
+    const fill = (template: string): string => template.replaceAll('{app}', 'Temoto').replaceAll('{version}', '0.116.1')
+    const text = (): string => item('updateStatus').textContent ?? ''
+    const buttons = (): Array<string | null> => [...item('updateStatus').querySelectorAll('button')].map((b) => b.textContent)
+    const guides = (): number => item('updateStatus').querySelectorAll('.update-reinstall').length
+    await act(async () => useUpdate.setState({ status }))
+    expect(text()).toContain(fill(en['update.phase.stagedBlocked']))
+    expect(text()).not.toContain(fill(en['update.applyWhen']))
+    expect(buttons()).not.toContain(en['update.restart'])
+    expect(guides()).toBe(1)
+    // The refusal of a press (main fails it with the location's reason): the reason once, with the guide.
+    await act(async () =>
+      useUpdate.setState({ status: { ...status, phase: 'failed' as const, failure: 'update-location-unwritable' as const } })
+    )
+    expect(text().split(fill(en['reason.update-location-unwritable'])).length - 1).toBe(1)
+    expect(guides()).toBe(1)
+    // Two disks: the reason says to keep both on one disk; reinstalling into ~/Applications would not help, so no guide.
+    await act(async () =>
+      useUpdate.setState({ status: { ...status, staged: null, phase: 'blocked' as const, locationBlocked: 'update-swap-cross-volume' as const } })
+    )
+    expect(item('updateStatus').querySelector('p.denied')?.textContent).toContain(fill(en['reason.update-swap-cross-volume']))
+    expect(guides()).toBe(0)
     await act(async () => useUpdate.setState({ status: null }))
   })
 

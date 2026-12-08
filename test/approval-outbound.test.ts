@@ -462,7 +462,7 @@ describe('defaults for notifications and scheduled jobs', () => {
     const base = {
       name: 'job',
       enabled: true,
-      spec: { kind: 'daily', time: '08:00' },
+      spec: { kind: 'daily', times: ['08:00'] },
       action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null }
     }
     const omitted = validateScheduledJobInput(base)

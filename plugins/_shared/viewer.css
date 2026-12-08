@@ -351,6 +351,22 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .office-notice { flex: 0 0 auto; padding: 4px 10px; font-size: 12px; color: var(--fg-dim);
   border-bottom: 1px solid var(--line); }
 .office-notice.stale { color: var(--hl-meta); }
+/* TODO 1396: column widths / row heights and the range selection.
+ * The drag handles sit on the right edge of a column heading and the bottom edge of a row number (the headings are sticky, so they are positioned).
+ * A row with a set height drops the vertical padding so it can be drawn lower (it never gets lower than its text).
+ * The range is one translucent rectangle over the cells (no per-cell class), under the sticky headings (z-index 0 < 1). */
+.office-col-resize { position: absolute; top: 0; right: 0; width: 5px; height: 100%; cursor: col-resize; }
+.office-row-resize { position: absolute; left: 0; bottom: 0; width: 100%; height: 5px; cursor: row-resize; }
+.office-col-resize:hover, .office-row-resize:hover { background: var(--accent); }
+.office-sheet.office-resizing-col, .office-sheet.office-resizing-col * { cursor: col-resize; }
+.office-sheet.office-resizing-row, .office-sheet.office-resizing-row * { cursor: row-resize; }
+.office-sheet tr.office-sized > td, .office-sheet tr.office-sized > th { padding-top: 0; padding-bottom: 0; }
+.office-sheet.editable { user-select: none; }
+.office-sheet.editable .office-cell-input { user-select: text; }
+.office-sheet.editable thead th:not(.office-corner), .office-sheet.editable tbody th { cursor: pointer; }
+.office-sheet-scroll.office-has-range { position: relative; }
+.office-range { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
 /* The table of .csv / .tsv in aios.text (TODO 1215). A frame stacking the table, the band below and the find box vertically (relative, as the home of the find box and the hit box). */
 .sheet-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 

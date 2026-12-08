@@ -22,7 +22,7 @@ function reminder(patch: Partial<ScheduledJob> = {}): ScheduledJob {
     id: 'r-1',
     name: 'Medicine',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'reminder', body: 'after breakfast' },
     createdAt: NOW - 86_400_000,
     updatedAt: NOW - 86_400_000,
@@ -169,7 +169,7 @@ describe('ScheduleEditor (reminders)', () => {
     expect(create.mock.calls[0]?.[0]).toEqual({
       name: 'Stretch',
       enabled: true,
-      spec: { kind: 'daily', time: '08:00' },
+      spec: { kind: 'daily', times: ['08:00'] },
       maxRuns: null,
       action: { kind: 'reminder', body: 'stand up' }
     })

@@ -140,15 +140,15 @@ describe('the renderer side (windowLayout.ts)', () => {
     expect(isViewerHidden()).toBe(true)
     const sent: unknown[] = []
     const stop = installWindowLayoutReport((layout, shown) => sent.push([layout, shown]))
-    expect(sent).toEqual([[{ sidebarHidden: true, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320 }, false]])
+    expect(sent).toEqual([[{ sidebarHidden: true, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, false]])
     useThreads.setState({ activeThreadId: 'x' } as never)
     setViewerHidden(true)
     expect(sent).toHaveLength(1)
     setViewerHidden(false)
     useThreads.getState().toggleSidebar()
     expect(sent.slice(1)).toEqual([
-      [{ sidebarHidden: true, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320 }, true],
-      [{ sidebarHidden: false, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320 }, true]
+      [{ sidebarHidden: true, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, true],
+      [{ sidebarHidden: false, viewerHidden: false, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, true]
     ])
     stop()
     setViewerHidden(true)
@@ -161,13 +161,13 @@ describe('the renderer side (windowLayout.ts)', () => {
     sent.length = 0
     setViewerFits(false)
     expect(isViewerShown()).toBe(false)
-    expect(sent).toEqual([[{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320 }, false]])
+    expect(sent).toEqual([[{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, false]])
     // Hiding it while folded changes the layout only; it was already off the screen.
     setViewerHidden(true)
-    expect(sent.at(-1)).toEqual([{ sidebarHidden: false, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320 }, false])
+    expect(sent.at(-1)).toEqual([{ sidebarHidden: false, viewerHidden: true, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, false])
     setViewerHidden(false)
     setViewerFits(true)
-    expect(sent.at(-1)).toEqual([{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320 }, true])
+    expect(sent.at(-1)).toEqual([{ ...DEFAULT_WINDOW_LAYOUT, paneRatio: 0.5, sidebarWidth: 320, rolesCollapsed: [] }, true])
     expect(sent).toHaveLength(4)
     stop()
   })

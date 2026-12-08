@@ -30,7 +30,7 @@ const t = (key: string, params?: Readonly<Record<string, string | number>>): str
 
 describe('schedule-format (pure functions)', () => {
   it('summary of the notation (incl. ja locale)', () => {
-    expect(describeSpec(t, { kind: 'daily', time: '8:00' })).toBe('Every day at 08:00')
+    expect(describeSpec(t, { kind: 'daily', times: ['8:00'] })).toBe('Every day at 08:00')
     expect(describeSpec(t, { kind: 'weekdays', time: '18:30' })).toBe('Weekdays at 18:30')
     expect(describeSpec(t, { kind: 'interval', minutes: 30 })).toBe('Every 30 min')
     expect(describeSpec(t, { kind: 'cron', expression: '0 8 * * 1-5' })).toBe('cron: 0 8 * * 1-5')
@@ -38,12 +38,12 @@ describe('schedule-format (pure functions)', () => {
   })
 
   it('TODO 527: weekday summary (starts on Monday; all days is every day, Monday to Friday is weekdays) and check toggling (incl. ja locale)', () => {
-    expect(describeSpec(t, { kind: 'days', days: [5, 1, 3], time: '9:00' })).toBe('Mon, Wed, Fri at 09:00')
-    expect(describeSpec(t, { kind: 'days', days: [0, 6], time: '10:00' })).toBe('Sat, Sun at 10:00')
-    expect(describeSpec(t, { kind: 'days', days: [1, 2, 3, 4, 5], time: '8:00' })).toBe('Weekdays at 08:00')
-    expect(describeSpec(t, { kind: 'days', days: [0, 1, 2, 3, 4, 5, 6], time: '8:00' })).toBe('Every day at 08:00')
+    expect(describeSpec(t, { kind: 'days', days: [5, 1, 3], times: ['9:00'] })).toBe('Mon, Wed, Fri at 09:00')
+    expect(describeSpec(t, { kind: 'days', days: [0, 6], times: ['10:00'] })).toBe('Sat, Sun at 10:00')
+    expect(describeSpec(t, { kind: 'days', days: [1, 2, 3, 4, 5], times: ['8:00'] })).toBe('Weekdays at 08:00')
+    expect(describeSpec(t, { kind: 'days', days: [0, 1, 2, 3, 4, 5, 6], times: ['8:00'] })).toBe('Every day at 08:00')
     const ja = (key: string, params?: Readonly<Record<string, string | number>>): string => translate('ja', key, params)
-    expect(describeSpec(ja, { kind: 'days', days: [1, 3, 5], time: '9:00' })).toBe('月・水・金 09:00')
+    expect(describeSpec(ja, { kind: 'days', days: [1, 3, 5], times: ['9:00'] })).toBe('月・水・金 09:00')
     expect(describeDays(ja, [0, 1])).toBe('月・日')
     expect(toggleWeekday([1, 2], 0, true)).toEqual([1, 2, 0])
     expect(toggleWeekday([1, 2, 0], 2, false)).toEqual([1, 0])
@@ -59,14 +59,14 @@ describe('schedule-format (pure functions)', () => {
 
   it('switching the kind carries over the time', () => {
     // TODO 527: the old `weekdays` is absorbed into Mon–Fri of `days`.
-    expect(switchSpecKind({ kind: 'daily', time: '07:30' }, 'weekdays')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '07:30' })
-    expect(switchSpecKind({ kind: 'daily', time: '07:30' }, 'days')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], time: '07:30' })
+    expect(switchSpecKind({ kind: 'daily', times: ['07:30'] }, 'weekdays')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['07:30'] })
+    expect(switchSpecKind({ kind: 'daily', times: ['07:30'] }, 'days')).toEqual({ kind: 'days', days: [1, 2, 3, 4, 5], times: ['07:30'] })
     expect(switchSpecKind({ kind: 'weekdays', time: '07:30' }, 'cron')).toEqual({ kind: 'cron', expression: '30 7 * * 1,2,3,4,5' })
-    expect(switchSpecKind({ kind: 'days', days: [1, 3, 0], time: '07:30' }, 'cron')).toEqual({ kind: 'cron', expression: '30 7 * * 0,1,3' })
-    expect(switchSpecKind({ kind: 'days', days: [6], time: '07:30' }, 'daily')).toEqual({ kind: 'daily', time: '07:30' })
-    expect(switchSpecKind({ kind: 'daily', time: '07:30' }, 'cron')).toEqual({ kind: 'cron', expression: '30 7 * * *' })
-    expect(switchSpecKind({ kind: 'cron', expression: 'x' }, 'daily')).toEqual({ kind: 'daily', time: '08:00' })
-    expect(switchSpecKind({ kind: 'daily', time: '07:30' }, 'interval')).toEqual({ kind: 'interval', minutes: 60 })
+    expect(switchSpecKind({ kind: 'days', days: [1, 3, 0], times: ['07:30'] }, 'cron')).toEqual({ kind: 'cron', expression: '30 7 * * 0,1,3' })
+    expect(switchSpecKind({ kind: 'days', days: [6], times: ['07:30'] }, 'daily')).toEqual({ kind: 'daily', times: ['07:30'] })
+    expect(switchSpecKind({ kind: 'daily', times: ['07:30'] }, 'cron')).toEqual({ kind: 'cron', expression: '30 7 * * *' })
+    expect(switchSpecKind({ kind: 'cron', expression: 'x' }, 'daily')).toEqual({ kind: 'daily', times: ['08:00'] })
+    expect(switchSpecKind({ kind: 'daily', times: ['07:30'] }, 'interval')).toEqual({ kind: 'interval', minutes: 60 })
   })
 
   it('the draft for adding has no strict mode (TODO 1015, reverting the default ON of 959), enabled, no affiliation, and an unlimited count', () => {
@@ -112,7 +112,7 @@ function job(patch: Partial<ScheduledJob> = {}): ScheduledJob {
     id: 'job-1',
     name: 'Morning inbox',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'prompt', prompt: 'look', cwdUri: null, modelId: 'model-a', thinking: null, approvalStrict: true },
     createdAt: NOW - 86_400_000,
     updatedAt: NOW - 86_400_000,
@@ -245,7 +245,7 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
   })
 
   it('TODO 527: the row shows a summary of the schedule notation (weekdays start on Monday, "Mon, Wed, Fri")', async () => {
-    useSchedule.setState({ overview: { jobs: [job({ spec: { kind: 'days', days: [5, 1, 3], time: '9:00' } })], autoRun: true, resumeReservations: [], laterSends: [] } })
+    useSchedule.setState({ overview: { jobs: [job({ spec: { kind: 'days', days: [5, 1, 3], times: ['9:00'] } })], autoRun: true, resumeReservations: [], laterSends: [] } })
     await render()
     expect(container.querySelector('.schedule-item .schedule-item-spec')?.textContent).toBe('Mon, Wed, Fri at 09:00')
   })
@@ -735,7 +735,38 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     await act(async () => setValue(form.querySelector<HTMLTextAreaElement>('textarea')!, 'check'))
     expect(save.disabled).toBe(false)
     await act(async () => save.click())
-    expect(create.mock.calls[0]?.[0]).toMatchObject({ spec: { kind: 'days', days: [3, 0], time: '09:15' } })
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ spec: { kind: 'days', days: [3, 0], times: ['09:15'] } })
+  })
+
+  it('TODO 1395: times can be added and removed per row; the last one cannot be removed; a gap under 5 minutes shows the reason on the spot', async () => {
+    overview = { jobs: [], autoRun: true, resumeReservations: [], laterSends: [] }
+    useSchedule.setState({ editing: { id: null }, overview })
+    await render()
+    const form = container.querySelector('form.schedule-form') as HTMLFormElement
+    const timeInputs = (): HTMLInputElement[] => [...form.querySelectorAll<HTMLInputElement>('input[type="time"]')]
+    const button = (label: string): HTMLButtonElement | undefined =>
+      [...form.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === label)
+    const removers = (): HTMLButtonElement[] => [...form.querySelectorAll<HTMLButtonElement>('.schedule-time-row button')]
+    expect(timeInputs().map((i) => i.value)).toEqual(['08:00'])
+    // The only time has no remove button.
+    expect(removers()).toHaveLength(0)
+    await act(async () => button(en['schedule.field.addTime'])!.click())
+    expect(timeInputs().map((i) => i.value)).toEqual(['08:00', '09:00'])
+    expect(removers()).toHaveLength(2)
+    expect(form.textContent).toMatch(/Next: .* · 2× a day/)
+    // A gap under the minimum is refused in place.
+    await act(async () => setValue(timeInputs()[1]!, '08:03'))
+    expect(form.textContent).toContain('at least 5 minutes apart')
+    await act(async () => setValue(timeInputs()[1]!, '12:30'))
+    expect(form.textContent).not.toContain('at least 5 minutes apart')
+    await act(async () => removers()[0]!.click())
+    expect(timeInputs().map((i) => i.value)).toEqual(['12:30'])
+    expect(removers()).toHaveLength(0)
+    await act(async () => button(en['schedule.field.addTime'])!.click())
+    await act(async () => setValue(form.querySelector<HTMLInputElement>('input[type="text"]')!, 'Many'))
+    await act(async () => setValue(form.querySelector<HTMLTextAreaElement>('textarea')!, 'check'))
+    await act(async () => button(en['schedule.save'])!.click())
+    expect(create.mock.calls.at(-1)?.[0]).toMatchObject({ spec: { kind: 'daily', times: ['12:30', '13:30'] } })
   })
 
   it('TODO 527: an old weekdays job opens as Monday to Friday of "Specific days"', async () => {

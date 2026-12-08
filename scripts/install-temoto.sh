@@ -20,6 +20,10 @@
 #   AIOS_REPO           the repo to fetch the Release from (default temoto-app/temoto)
 #   AIOS_APP            the install destination (default ~/Applications/Temoto.app; the real .app is placed there)
 #   AIOS_INSTALL_ROOT   the root of the per-version directories (default ~/.local/share/<data name>; see "Data name" below)
+#   AIOS_SHARED_APP     the copy for every user of this Mac, only mentioned at the end if present (default /Applications/Temoto.app; for tests)
+#
+# One install per user (TODO 1397): each user of a Mac installs Temoto into their own ~/Applications and it updates itself there. A Temoto.app in
+# /Applications belongs to the user who put it there; another user cannot replace it, so it cannot update for them. This script never touches it.
 #
 # Layout (TODO 103 + 1050: the real app sits in ~/Applications, and the versions set aside are kept in versions. Temoto's auto-update works on the same layout;
 # see src/main/update/layout.ts):
@@ -80,6 +84,9 @@ AIOS_PGREP="^($VERSIONS/[^/]*/$APP_NAME|$APP)/Contents/MacOS/$PRODUCT\$"
 # it is also quit before the swap (the data location is the same, so both cannot run at once). Nothing is deleted.
 LEGACY_APP="$HOME/Applications/aios.app"
 LEGACY_PGREP="^($VERSIONS/[^/]*/aios.app|$LEGACY_APP)/Contents/MacOS/aios\$"
+# TODO 1397: a copy for every user of this Mac (a DMG dragged into /Applications, possibly by another user). It is never touched — only mentioned at
+# the end, so the user opens the copy in ~/Applications from now on (both share this user's data, so only one of them runs at a time).
+SHARED_APP="${AIOS_SHARED_APP:-/Applications/$APP_NAME}"
 # How many versions to keep (newest first, including the version just installed). The same as KEEP_VERSIONS in src/main/update/stage.ts.
 KEEP_VERSIONS=2
 
@@ -482,5 +489,8 @@ fi
 say "From now on $PRODUCT updates itself (\"Updates\" in settings; it can be stopped there too)" "以後は $PRODUCT が自分で更新する (設定の「更新」。止めるのも設定から)"
 if [ "$legacy" = 1 ]; then
   say "$LEGACY_APP, installed under the previous name, is still there. $PRODUCT took over the conversations, settings and index as they are, so after you check, delete $LEGACY_APP (move it to the Trash)" "前の名前で入れた $LEGACY_APP が残っている。会話・設定・索引はそのまま $PRODUCT が引き継いだので、確かめたら $LEGACY_APP を削除する (ゴミ箱へ)"
+fi
+if [ "$APP" != "$SHARED_APP" ] && [ -e "$SHARED_APP" ]; then
+  say "Another $APP_NAME is in $SHARED_APP (it may belong to another user of this Mac). From now on open $APP: if the other one is running, quit it and open $APP; if its icon is in the Dock, remove it and drag in $APP. Nothing was changed in $SHARED_APP" "$SHARED_APP にも $APP_NAME がある (この Mac の別の利用者のものかもしれない)。以後は $APP を開く: そちらが起動中なら終了してから $APP を開き、Dock にそちらのアイコンがあれば外して $APP を入れる。$SHARED_APP には何もしていない"
 fi
 say "Done" "完了"

@@ -9,8 +9,7 @@
  *
  * What was decided ("Distribution" in docs/notes/app-shell.md, and docs/ARCHITECTURE.md 8.4):
  * - **No asar** (`asar: false`). plugin-host passes realpath to Node's permission model `--allow-fs-read`
- *   (`src/main/plugin/host.ts`); the gateway runs Electron itself as Node with `ELECTRON_RUN_AS_NODE=1` and reads
- *   `out/main/gateway.js`; and the two helpers and the compat/ tables are looked up by relative path from `app.getAppPath()` / `import.meta.dirname`.
+ *   (`src/main/plugin/host.ts`); the gateway relay (`out/mcp-gateway/aios-mcp-gateway`, TODO 1378), the Swift helpers and the compat/ tables are looked up by relative path from `app.getAppPath()` / `import.meta.dirname`.
  *   All of these assume that real files are in `Contents/Resources/app/`. With the same shape as the shell (a symlink to the repo), no line of code
  *   has to change. asar + `asarUnpack` will be reviewed under TODO 494 / 103 stage 2 (auto-update and notarization).
  * - **Electron uses `node_modules/electron/dist` as it is** (`electronDist`). It is not downloaded again, so it is the same version as the shell.
@@ -21,7 +20,9 @@
  *   Apple Development certificates, and does not pick up the self-signed `aios dev`.
  * - **The Helpers are distributed under the `Electron Helper*.app` names** (TODO 499, `restoreElectronHelpers`). If they are renamed, Electron treats
  *   the app as packaged and drops NODE_OPTIONS, and plugin-host's Node permission model is lost.
- * - The fuses are not touched (`electronFuses` is not set). Turning off `RunAsNode` stops the gateway from running (docs/notes/app-shell.md).
+ * - **The fuses are flipped in `afterPack`, before signing** (TODO 1378: `flipAppFuses` in `scripts/app-shell.mjs`; `RunAsNode` and the `--inspect`
+ *   arguments off, NODE_OPTIONS kept on). electron-builder's `electronFuses` is not used: it flips after `afterPack`, i.e. after this build has
+ *   already signed and notarized, which would break the signature. The table and reasons are in ARCHITECTURE 8.4.1.
  * - **TODO 951: Developer ID, Hardened Runtime and notarization are not left to electron-builder either.** If `Developer ID Application: …` is in the
  *   keychain, `signApp` signs with it, attaching `--options runtime --timestamp` and the entitlements (`build/entitlements*.plist`). release.mjs's afterPack
  *   then runs `notarytool submit --wait` and `stapler staple`, and only after that does electron-builder make the zip (`releaseSigningMode` /

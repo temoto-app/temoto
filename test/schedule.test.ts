@@ -84,12 +84,12 @@ describe('time notation (pure functions)', () => {
   })
 
   it('simple forms: daily / weekdays / every n minutes', () => {
-    expect(nextScheduleTime({ kind: 'daily', time: '08:00' }, mon(9))).toBe(mon(8) + DAY)
+    expect(nextScheduleTime({ kind: 'daily', times: ['08:00'] }, mon(9))).toBe(mon(8) + DAY)
     // The next weekday 8:00 after Friday 9:00 is Monday.
     const fri = new Date(2026, 9, 9, 9).getTime()
     expect(nextScheduleTime({ kind: 'weekdays', time: '08:00' }, fri)).toBe(new Date(2026, 9, 12, 8).getTime())
     expect(nextScheduleTime({ kind: 'interval', minutes: 30 }, mon(9))).toBe(mon(9, 30))
-    expect(nextScheduleTime({ kind: 'daily', time: 'x' }, mon(9))).toBeNull()
+    expect(nextScheduleTime({ kind: 'daily', times: ['x'] }, mon(9))).toBeNull()
   })
 
   it('the interval minimum is 5 minutes (both every n minutes and a cron expression, TODO 1220)', () => {
@@ -108,12 +108,12 @@ describe('time notation (pure functions)', () => {
     expect(checkScheduleSpec({ kind: 'cron', expression: '0,4 9 * * *' }, mon(0))).toBe('schedule-too-frequent')
     // A too-close pair that fires on one day of the week only (Saturday, 3 minutes apart) is also caught: the check looks ahead across the week.
     expect(checkScheduleSpec({ kind: 'cron', expression: '0,3 9 * * 6' }, mon(0))).toBe('schedule-too-frequent')
-    expect(checkScheduleSpec({ kind: 'daily', time: '25:00' }, mon(0))).toBe('schedule-time-invalid')
+    expect(checkScheduleSpec({ kind: 'daily', times: ['25:00'] }, mon(0))).toBe('schedule-time-invalid')
     expect(checkScheduleSpec({ kind: 'cron', expression: 'nope' }, mon(0))).toBe('schedule-cron-invalid')
   })
 
   it('runs per day (the busiest day out of 7)', () => {
-    expect(runsPerDay({ kind: 'daily', time: '08:00' }, mon(12))).toBe(1)
+    expect(runsPerDay({ kind: 'daily', times: ['08:00'] }, mon(12))).toBe(1)
     expect(runsPerDay({ kind: 'weekdays', time: '08:00' }, mon(12))).toBe(1)
     expect(runsPerDay({ kind: 'interval', minutes: 15 }, mon(12))).toBe(96)
     expect(runsPerDay({ kind: 'interval', minutes: 1440 }, mon(12))).toBe(1)
@@ -127,13 +127,13 @@ describe('time notation (pure functions)', () => {
     const ok = {
       name: ' morning check ',
       enabled: true,
-      spec: { kind: 'daily', time: ' 8:00 ' },
+      spec: { kind: 'daily', times: [' 8:00 '] },
       action: { kind: 'prompt', prompt: 'check mail', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
     }
     const result = validateScheduledJobInput(ok, mon(0))
     expect(typeof result).toBe('object')
     expect((result as ScheduledJobInput).name).toBe('morning check')
-    expect((result as ScheduledJobInput).spec).toEqual({ kind: 'daily', time: '8:00' })
+    expect((result as ScheduledJobInput).spec).toEqual({ kind: 'daily', times: ['08:00'] })
     expect(validateScheduledJobInput({ ...ok, name: '  ' }, mon(0))).toBe('schedule-name-empty')
     expect(validateScheduledJobInput({ ...ok, action: { ...ok.action, prompt: ' ' } }, mon(0))).toBe('schedule-prompt-empty')
     expect(validateScheduledJobInput({ ...ok, action: { ...ok.action, thinking: 'ultra' } }, mon(0))).toBe('invalid-value')
@@ -163,7 +163,7 @@ describe('time notation (pure functions)', () => {
     expect(checkOnceNotPast({ kind: 'once', at: '2026-10-05T07:00' }, true, mon(7))).toBe('schedule-once-past')
     expect(checkOnceNotPast(future, true, mon(7))).toBeNull()
     expect(checkOnceNotPast(past, false, mon(7))).toBeNull()
-    expect(checkOnceNotPast({ kind: 'daily', time: '06:00' }, true, mon(7))).toBeNull()
+    expect(checkOnceNotPast({ kind: 'daily', times: ['06:00'] }, true, mon(7))).toBeNull()
     const input = {
       name: 'once',
       enabled: true,
@@ -178,7 +178,7 @@ describe('time notation (pure functions)', () => {
 })
 
 describe('decideJob (pure function)', () => {
-  const job = { enabled: true, spec: { kind: 'daily', time: '08:00' } as const, anchorAt: mon(7) }
+  const job = { enabled: true, spec: { kind: 'daily', times: ['08:00'] } as const, anchorAt: mon(7) }
   it('not-due if the schedule has not come, run if it has', () => {
     expect(decideJob({ job, now: mon(7, 59), running: false, room: true })).toBe('not-due')
     expect(decideJob({ job, now: mon(8), running: false, room: true })).toBe('run')
@@ -221,7 +221,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
   const input = (patch: Partial<ScheduledJobInput> = {}): ScheduledJobInput => ({
     name: 'job',
     enabled: true,
-    spec: { kind: 'daily', time: '08:00' },
+    spec: { kind: 'daily', times: ['08:00'] },
     action: { kind: 'prompt', prompt: 'hello', cwdUri: 'file:///tmp/work', modelId: null, thinking: null, approvalStrict: false },
     ...patch
   })
@@ -422,7 +422,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     clock = mon(10)
     scheduler.update(job.id, input({ name: 'renamed' }))
     expect(store.get(job.id)?.anchorAt).toBe(mon(9))
-    scheduler.update(job.id, input({ name: 'renamed', spec: { kind: 'daily', time: '09:30' } }))
+    scheduler.update(job.id, input({ name: 'renamed', spec: { kind: 'daily', times: ['09:30'] } }))
     expect(store.get(job.id)?.anchorAt).toBe(mon(10))
     expect(scheduler.tick().get(job.id)).toBe('not-due')
     expect(() => scheduler.update('nope', input())).toThrow(/schedule-job-not-found/)
@@ -709,7 +709,7 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     const ok = {
       name: 'job',
       enabled: true,
-      spec: { kind: 'daily', time: '08:00' },
+      spec: { kind: 'daily', times: ['08:00'] },
       action: { kind: 'prompt', prompt: 'p', cwdUri: null, modelId: null, thinking: null, approvalStrict: false }
     }
     expect(validateScheduledJobInput({ ...ok, maxRuns: 3 }, mon(0))).toMatchObject({ maxRuns: 3 })

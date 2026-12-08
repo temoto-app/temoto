@@ -855,8 +855,7 @@ describe('TODO 1352: the scope passed at launch follows the deferral from the ne
         issueToken: () => 'token',
         revokeToken: () => undefined
       } as unknown as GatewayServer,
-      gatewayRuntimePath: '/bin/false',
-      gatewayScriptPath: '/dev/null',
+      gatewayCommand: '/bin/false',
       gatewayConfigDir: '/tmp/aios-test-tcc-mcp',
       events: {
         onEvents: () => undefined,

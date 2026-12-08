@@ -4230,6 +4230,34 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
 .row.has-path-actions.has-search-in-folder.has-new-chat:hover,
 .row.has-path-actions.has-search-in-folder.has-new-chat.selected,
 .row.has-path-actions.has-search-in-folder.has-new-chat.cursored { padding-right: 90px; }
+/* TODO 1394: the trash button is one more 16px action (+18px) on top of whichever of the four widths above applies. */
+.row.has-path-actions.has-trash:hover,
+.row.has-path-actions.has-trash.selected,
+.row.has-path-actions.has-trash.cursored { padding-right: 66px; }
+.row.has-path-actions.has-trash.has-new-chat:hover,
+.row.has-path-actions.has-trash.has-new-chat.selected,
+.row.has-path-actions.has-trash.has-new-chat.cursored { padding-right: 90px; }
+.row.has-path-actions.has-trash.has-search-in-folder:hover,
+.row.has-path-actions.has-trash.has-search-in-folder.selected,
+.row.has-path-actions.has-trash.has-search-in-folder.cursored { padding-right: 84px; }
+.row.has-path-actions.has-trash.has-search-in-folder.has-new-chat:hover,
+.row.has-path-actions.has-trash.has-search-in-folder.has-new-chat.selected,
+.row.has-path-actions.has-trash.has-search-in-folder.has-new-chat.cursored { padding-right: 108px; }
+/* TODO 1394: the notice under the Files tree after a move to the Trash. Colors are existing variables only. */
+.files-trash-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.files-trash-notice.error { color: var(--danger-fg); background: var(--danger-bg); border-color: var(--danger-line); }
+.files-trash-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.files-trash-notice-close { flex: none; background: none; border: none; color: inherit; cursor: pointer; padding: 0 2px; }
 
 /* ---- Item 321 (wave 17 bundle G): the state of a child block is distinguished by the vertical line's color and a mark ----
    Colors are existing variables only (no new token added): running = --subagent-line (as before),
@@ -4289,6 +4317,9 @@ label.schedule-field { align-items: stretch; }
 /* TODO 527 (wave 26 bundle F): checkboxes for weekdays (Mon to Sun, week starting Monday). Pairs like "[ ] Mon" lined up horizontally one by one. */
 .schedule-days { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .schedule-day { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
+/* TODO 1395: several times a day - one row per time, then the add button. */
+.schedule-times { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.schedule-time-row { display: inline-flex; align-items: center; gap: 2px; }
 .thread-scheduled-mark { flex: none; font-size: 11px; line-height: 1; }
 /* TODO 1216: the mark of a thread started by a trigger (a lightning icon, in the lighter text color). */
 .thread-trigger-mark { flex: none; display: inline-flex; align-items: center; color: var(--fg-dim); }

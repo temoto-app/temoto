@@ -125,8 +125,7 @@ let dir: string
 const gateway = (): GatewayEndpoint => ({
   socketPath: join(dir, 'gw.sock'),
   token: 'token',
-  scriptPath: '/dev/null',
-  runtimePath: '/bin/false',
+  command: '/bin/false',
   configDir: join(dir, 'mcp')
 })
 
@@ -411,11 +410,15 @@ describe('Adapter: per-server gateway timeout (TODO 632)', () => {
     const args = (vi.mocked(spawnProcess).mock.calls.at(-1)?.[1] ?? []) as readonly string[]
     const configPath = args[args.indexOf('--mcp-config') + 1] ?? ''
     const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
-      mcpServers: Record<string, { timeout?: number; type?: string }>
+      mcpServers: Record<string, { timeout?: number; type?: string; command?: string; args?: string[]; env?: Record<string, string> }>
     }
     const table = loadCompatTable()
     const entry = config.mcpServers[table.mcp.serverName]
     expect(entry?.type).toBe('stdio')
+    // TODO 1378: the command is the native relay with no arguments, and nothing asks for the app's executable run as Node.
+    expect(entry?.command).toBe(gateway().command)
+    expect(entry?.args).toEqual([])
+    expect(Object.keys(entry?.env ?? {}).sort()).toEqual(['AIOS_SOCKET', 'AIOS_TOKEN'])
     // 7 days. The CLI's idle timeout (default 30 minutes) is extended up to this length (spike 29).
     expect(table.mcp.toolTimeoutMs).toBe(7 * 24 * 60 * 60 * 1000)
     expect(entry?.timeout).toBe(table.mcp.toolTimeoutMs)

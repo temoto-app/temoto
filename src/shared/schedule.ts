@@ -22,6 +22,8 @@ export const SCHEDULE_INTERVAL_PRESETS: readonly number[] = [5, 15, 30, 60]
  * Longer intervals are written as "daily" or a cron expression. The screen lets you choose minutes / hours as the unit, but it is always saved in minutes.
  */
 export const MAX_SCHEDULE_INTERVAL_MINUTES = 10_080
+/** TODO 1395: the most entries a `times` list may hold when read (a day has 1440 minutes; this only guards against absurd input, it is not a designed limit). */
+export const MAX_SCHEDULE_TIMES_INPUT = 1440
 /** Upper limit of the job name / prompt length. */
 export const MAX_SCHEDULE_NAME = 200
 export const MAX_SCHEDULE_PROMPT = 20_000
@@ -39,7 +41,7 @@ export const REMINDER_LATE_MS = 2 * 60_000
 
 /**
  * Weekday. **0 = Sunday ... 6 = Saturday** (the same numbers as `Date.getDay()` and the cron weekday field). It is saved
- * in JSON with these numbers (`{"kind":"days","days":[1,3,5],"time":"09:00"}`). The order follows `WEEK_ORDER` (Monday first).
+ * in JSON with these numbers (`{"kind":"days","days":[1,3,5],"times":["09:00"],"time":"09:00"}`). The order follows `WEEK_ORDER` (Monday first).
  */
 export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6
 
@@ -53,11 +55,18 @@ export const WORKDAYS: readonly Weekday[] = [1, 2, 3, 4, 5]
  * (minute hour day month weekday, local time).
  */
 export type ScheduleSpec =
-  | { readonly kind: 'daily'; readonly time: string }
-  /** HH:MM on the selected weekdays (TODO 527). `days` cannot be empty (`schedule-days-empty`). */
-  | { readonly kind: 'days'; readonly days: readonly Weekday[]; readonly time: string }
   /**
-   * @deprecated HH:MM on weekdays (Mon-Fri). Absorbed into `days: [1..5]` by TODO 527.
+   * One or more HH:MM times every day (TODO 1395). `times` cannot be empty (`schedule-times-empty`); consecutive runs must be at least
+   * `MIN_SCHEDULE_INTERVAL_MINUTES` apart, across midnight too (`schedule-too-frequent`). Stored with `time` (the first one) beside it, see `scheduleSpecJson`.
+   */
+  | { readonly kind: 'daily'; readonly times: readonly string[] }
+  /**
+   * The same HH:MM times on every selected weekday (TODO 527 / 1395, owner decision 2026-12-08: no per-weekday times).
+   * `days` cannot be empty (`schedule-days-empty`).
+   */
+  | { readonly kind: 'days'; readonly days: readonly Weekday[]; readonly times: readonly string[] }
+  /**
+   * @deprecated HH:MM on weekdays (Mon-Fri). Absorbed into `days: [1..5]` by TODO 527 (and `times: [time]` by TODO 1395).
    * Converted to `days` on reading (`readScheduleSpec`), and only `days` is written. Kept in the type only to read old rows.
    */
   | { readonly kind: 'weekdays'; readonly time: string }
@@ -92,9 +101,28 @@ export function normalizeWeekdays(days: Iterable<Weekday>): Weekday[] {
 
 /** Rewrites the old `weekdays` into `days` and arranges the order of `days`. Everything else is as is (TODO 527). */
 export function normalizeScheduleSpec(spec: ScheduleSpec): ScheduleSpec {
-  if (spec.kind === 'weekdays') return { kind: 'days', days: [...WORKDAYS], time: spec.time }
-  if (spec.kind === 'days') return { kind: 'days', days: normalizeWeekdays(spec.days), time: spec.time }
+  if (spec.kind === 'weekdays') return { kind: 'days', days: [...WORKDAYS], times: normalizeTimes([spec.time]) }
+  if (spec.kind === 'days') {
+    return { kind: 'days', days: normalizeWeekdays(spec.days), times: normalizeTimes(spec.times) }
+  }
+  if (spec.kind === 'daily') return { kind: 'daily', times: normalizeTimes(spec.times) }
   return spec
+}
+
+/**
+ * The JSON written to the table (TODO 1395). `daily` / `days` also carry `time` (the first, earliest time) beside `times`, so a previous
+ * version that only knows `time` (0.115.x, reachable through the auto-update rollback) still runs the job once a day at that time instead of
+ * dropping the row. That version ignores the unknown `times` key; the extra times are lost only if it saves the row again.
+ */
+export function scheduleSpecJson(spec: ScheduleSpec): string {
+  const normalized = normalizeScheduleSpec(spec)
+  if (normalized.kind === 'daily') {
+    return JSON.stringify({ kind: 'daily', times: normalized.times, time: normalized.times[0] ?? '' })
+  }
+  if (normalized.kind === 'days') {
+    return JSON.stringify({ kind: 'days', days: normalized.days, times: normalized.times, time: normalized.times[0] ?? '' })
+  }
+  return JSON.stringify(normalized)
 }
 
 /**
@@ -337,6 +365,25 @@ export function formatTimeOfDay(hour: number, minute: number): string {
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
 
+/**
+ * TODO 1395: the one form of a list of times. Each is trimmed; a readable time becomes `HH:MM`, duplicates are dropped and the list is sorted
+ * ascending. Unreadable entries are kept (trimmed, after the readable ones) so the check reports `schedule-time-invalid` instead of hiding them.
+ */
+export function normalizeTimes(times: Iterable<string>): string[] {
+  const valid = new Map<number, string>()
+  const invalid: string[] = []
+  for (const raw of times) {
+    const parsed = parseTimeOfDay(raw)
+    if (parsed === null) {
+      const text = raw.trim()
+      if (!invalid.includes(text)) invalid.push(text)
+    } else {
+      valid.set(parsed.hour * 60 + parsed.minute, formatTimeOfDay(parsed.hour, parsed.minute))
+    }
+  }
+  return [...[...valid.entries()].sort((a, b) => a[0] - b[0]).map(([, text]) => text), ...invalid]
+}
+
 // ---------------------------------------------------------------------------
 // Cron expression (5 fields)
 // ---------------------------------------------------------------------------
@@ -522,31 +569,67 @@ export function nextCronTime(cron: CronSchedule, after: number): number | null {
 // Common entry points for the notations
 // ---------------------------------------------------------------------------
 
+/** The `days` part of a cron expression for the simple form (`*` for daily). null if `days` is empty. */
+function cronDays(spec: ScheduleSpec): string | null {
+  if (spec.kind === 'weekdays') return '1-5'
+  if (spec.kind === 'days') {
+    if (spec.days.length === 0) return null
+    return [...new Set(spec.days)].sort((a, b) => a - b).join(',')
+  }
+  return '*'
+}
+
+/** The times of a simple-form spec (`weekdays` has one), or null for the other kinds. */
+function simpleTimes(spec: ScheduleSpec): readonly string[] | null {
+  if (spec.kind === 'weekdays') return [spec.time]
+  if (spec.kind === 'daily' || spec.kind === 'days') return spec.times
+  return null
+}
+
+/** The readable times of a simple-form spec as hour / minute pairs, in ascending order. null if the spec has none or one is unreadable. */
+function simpleParsedTimes(spec: ScheduleSpec): { hour: number; minute: number }[] | null {
+  const times = simpleTimes(spec)
+  if (times === null || times.length === 0) return null
+  const parsed: { hour: number; minute: number }[] = []
+  for (const text of normalizeTimes(times)) {
+    const time = parseTimeOfDay(text)
+    if (time === null) return null
+    parsed.push(time)
+  }
+  return parsed
+}
+
 /**
- * Turns the simple form's daily / weekdays into a cron expression (so the calculation is done by cron alone). Weekdays are an ascending list of numbers
- * (`0 9 * * 1,3,5`). An empty `days` cannot be made an expression, so null (the caller turns it into `schedule-days-empty`).
+ * Turns the simple form's daily / days into cron expressions (TODO 1395: a set like 09:00 and 12:30 is not one cron expression, so the calculation
+ * takes the earliest of several). Times that share a minute share an expression (`0 9,12,15,18 * * *`), so the count stays small. Weekdays are an
+ * ascending list of numbers (`0 9 * * 1,3,5`). An empty `days`, an empty or unreadable `times` cannot be made expressions, so null (the caller turns it
+ * into `schedule-days-empty` / `schedule-times-empty` / `schedule-time-invalid`).
+ */
+export function specToCrons(spec: ScheduleSpec): string[] | null {
+  if (spec.kind === 'cron') return [spec.expression]
+  const days = cronDays(spec)
+  const parsed = simpleParsedTimes(spec)
+  if (days === null || parsed === null) return null
+  const byMinute = new Map<number, number[]>()
+  for (const { hour, minute } of parsed) byMinute.set(minute, [...(byMinute.get(minute) ?? []), hour])
+  return [...byMinute.entries()].map(([minute, hours]) => `${minute} ${hours.join(',')} * * ${days}`)
+}
+
+/**
+ * One cron expression for the spec (used when the form is switched to the cron form). Several times share one expression only when they
+ * share the minute (`0 9,12 * * *`) or the hour (`0,30 9 * * *`); otherwise the first time is used (a cron expression cannot say 09:00 and 12:30).
  */
 export function specToCron(spec: ScheduleSpec): string | null {
-  switch (spec.kind) {
-    case 'daily':
-    case 'weekdays':
-    case 'days': {
-      const time = parseTimeOfDay(spec.time)
-      if (time === null) return null
-      let days = '*'
-      if (spec.kind === 'weekdays') days = '1-5'
-      else if (spec.kind === 'days') {
-        if (spec.days.length === 0) return null
-        days = [...new Set(spec.days)].sort((a, b) => a - b).join(',')
-      }
-      return `${time.minute} ${time.hour} * * ${days}`
-    }
-    case 'cron':
-      return spec.expression
-    case 'interval':
-    case 'once':
-      return null
-  }
+  if (spec.kind === 'cron') return spec.expression
+  const days = cronDays(spec)
+  const parsed = simpleParsedTimes(spec)
+  if (days === null || parsed === null) return null
+  const first = parsed[0] as { hour: number; minute: number }
+  const hours = [...new Set(parsed.map((t) => t.hour))]
+  const minutes = [...new Set(parsed.map((t) => t.minute))].sort((a, b) => a - b)
+  if (minutes.length === 1) return `${first.minute} ${hours.join(',')} * * ${days}`
+  if (hours.length === 1) return `${minutes.join(',')} ${first.hour} * * ${days}`
+  return `${first.minute} ${first.hour} * * ${days}`
 }
 
 /** Turns `at` of `once` into epoch milliseconds in local time. null if unreadable. */
@@ -568,6 +651,8 @@ export type ScheduleSpecProblem =
   | 'schedule-interval-invalid'
   /** No weekday is selected (TODO 527). */
   | 'schedule-days-empty'
+  /** TODO 1395: the list of times is empty. */
+  | 'schedule-times-empty'
   /** TODO 629: the "run once" date and time cannot be read. */
   | 'schedule-once-invalid'
   /** TODO 629 (code-review): a valid "run once" date and time is in the past (saving it would not run, and it would stay enabled). */
@@ -578,7 +663,7 @@ export type ScheduleSpecProblem =
 /** One notation in a form that allows time calculation. */
 type CompiledSpec =
   | { readonly kind: 'interval'; readonly minutes: number }
-  | { readonly kind: 'cron'; readonly cron: CronSchedule }
+  | { readonly kind: 'cron'; readonly crons: readonly CronSchedule[] }
   | { readonly kind: 'once'; readonly at: number }
 
 function compile(spec: ScheduleSpec): CompiledSpec | ScheduleSpecProblem {
@@ -593,11 +678,26 @@ function compile(spec: ScheduleSpec): CompiledSpec | ScheduleSpecProblem {
     return at === null ? 'schedule-once-invalid' : { kind: 'once', at }
   }
   if (spec.kind === 'days' && spec.days.length === 0) return 'schedule-days-empty'
-  const expression = specToCron(spec)
-  if (expression === null) return 'schedule-time-invalid'
-  const cron = parseCron(expression)
-  if (cron === null) return spec.kind === 'cron' ? 'schedule-cron-invalid' : 'schedule-time-invalid'
-  return { kind: 'cron', cron }
+  if ((spec.kind === 'daily' || spec.kind === 'days') && spec.times.length === 0) return 'schedule-times-empty'
+  const expressions = specToCrons(spec)
+  if (expressions === null) return 'schedule-time-invalid'
+  const crons: CronSchedule[] = []
+  for (const expression of expressions) {
+    const cron = parseCron(expression)
+    if (cron === null) return spec.kind === 'cron' ? 'schedule-cron-invalid' : 'schedule-time-invalid'
+    crons.push(cron)
+  }
+  return { kind: 'cron', crons }
+}
+
+/** The earliest next match among the expressions of one spec (several times of a day are several expressions, TODO 1395). */
+function nextOfCrons(crons: readonly CronSchedule[], after: number): number | null {
+  let best: number | null = null
+  for (const cron of crons) {
+    const at = nextCronTime(cron, after)
+    if (at !== null && (best === null || at < best)) best = at
+  }
+  return best
 }
 
 /**
@@ -610,7 +710,7 @@ export function nextScheduleTime(spec: ScheduleSpec, anchor: number): number | n
   if (compiled.kind === 'interval') return anchor + compiled.minutes * 60_000
   // TODO 629: "run once" has no repetition. If the anchor is before that time, return it just once.
   if (compiled.kind === 'once') return anchor < compiled.at ? compiled.at : null
-  return nextCronTime(compiled.cron, anchor)
+  return nextOfCrons(compiled.crons, anchor)
 }
 
 /**
@@ -640,8 +740,12 @@ export function checkMaxRuns(maxRuns: number | null | undefined): 'schedule-max-
 
 /** How far ahead the interval check looks (days). 7 days, the full cycle of the weekday order, plus some margin. */
 const GAP_CHECK_DAYS = 8
-/** Upper limit of matches counted in the interval check (with the 5-minute minimum, 8 days gives 2304 runs; a cron expression stepping every minute is refused earlier by the minimum). */
-const GAP_CHECK_MAX_HITS = 1000
+/**
+ * Upper limit of matches counted in the interval check. With the 5-minute minimum, 8 days hold at most 2304 valid runs, so the limit must be above that:
+ * a smaller one ended the loop before the last gap of the week was looked at (several times a day, TODO 1395). A denser notation is refused at its
+ * first short gap, long before the limit.
+ */
+const GAP_CHECK_MAX_HITS = 2400
 
 /**
  * Validates a notation. null if there is no problem. `from` is the time to start examining the cron expression's intervals (default now).
@@ -652,12 +756,12 @@ export function checkScheduleSpec(spec: ScheduleSpec, from: number = Date.now())
   const compiled = compile(spec)
   if (typeof compiled === 'string') return compiled
   if (compiled.kind === 'interval' || compiled.kind === 'once') return null
-  const first = nextCronTime(compiled.cron, from)
+  const first = nextOfCrons(compiled.crons, from)
   if (first === null) return 'schedule-cron-invalid'
   const end = from + GAP_CHECK_DAYS * 86_400_000
   let previous = first
   for (let hits = 0; hits < GAP_CHECK_MAX_HITS; hits += 1) {
-    const next = nextCronTime(compiled.cron, previous)
+    const next = nextOfCrons(compiled.crons, previous)
     if (next === null || next > end) return null
     if (next - previous < MIN_SCHEDULE_INTERVAL_MINUTES * 60_000) return 'schedule-too-frequent'
     previous = next
@@ -686,10 +790,10 @@ export function runsPerDay(spec: ScheduleSpec, from: number = Date.now()): numbe
     const dayEnd = new Date(start.getFullYear(), start.getMonth(), start.getDate() + day + 1, 0, 0, 0, 0)
     let count = 0
     // Search from 1 ms earlier so a match exactly at 0:00 is also counted.
-    let at = nextCronTime(compiled.cron, dayStart.getTime() - 1)
+    let at = nextOfCrons(compiled.crons, dayStart.getTime() - 1)
     while (at !== null && at < dayEnd.getTime() && count < 1440) {
       count += 1
-      at = nextCronTime(compiled.cron, at)
+      at = nextOfCrons(compiled.crons, at)
     }
     most = Math.max(most, count)
   }
@@ -712,6 +816,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * TODO 1395: the times of a `daily` / `days` value. `times` (an array of strings) wins; a row written before it existed has only `time`, which is read as
+ * `[time]` (no migration, the same way TODO 527 absorbed `weekdays`). An empty `times` is kept (the check says `schedule-times-empty`). null if neither is usable.
+ */
+function readTimes(value: Record<string, unknown>): string[] | null {
+  const times = value['times']
+  // A day has only 1440 minutes; more entries than that cannot be a real list (and would make the check slow).
+  if (Array.isArray(times)) {
+    return times.length <= MAX_SCHEDULE_TIMES_INPUT && times.every((t) => typeof t === 'string')
+      ? normalizeTimes(times as string[])
+      : null
+  }
+  return typeof value['time'] === 'string' ? normalizeTimes([value['time']]) : null
+}
+
+/**
  * Reads a value from IPC / the table's JSON as a `ScheduleSpec` (shape only. The time contents and empty weekdays are for `checkScheduleSpec`).
  * **The old `weekdays` is converted here to `days: [1..5]`** (TODO 527) - table rows are not rewritten, they are fixed on every read.
  * The next time that row is saved, it is written with `days`. `days` is deduplicated and arranged in Monday-first order.
@@ -719,16 +838,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function readScheduleSpec(value: unknown): ScheduleSpec | null {
   if (!isRecord(value)) return null
   switch (value['kind']) {
-    case 'daily':
-      return typeof value['time'] === 'string' ? { kind: 'daily', time: value['time'].trim() } : null
+    case 'daily': {
+      const times = readTimes(value)
+      return times === null ? null : { kind: 'daily', times }
+    }
     case 'weekdays':
       return typeof value['time'] === 'string'
         ? normalizeScheduleSpec({ kind: 'weekdays', time: value['time'].trim() })
         : null
     case 'days': {
       const days = value['days']
-      if (typeof value['time'] !== 'string' || !Array.isArray(days) || !days.every(isWeekday)) return null
-      return { kind: 'days', days: normalizeWeekdays(days), time: value['time'].trim() }
+      const times = readTimes(value)
+      if (times === null || !Array.isArray(days) || !days.every(isWeekday)) return null
+      return { kind: 'days', days: normalizeWeekdays(days), times }
     }
     case 'interval':
       return typeof value['minutes'] === 'number' ? { kind: 'interval', minutes: value['minutes'] } : null

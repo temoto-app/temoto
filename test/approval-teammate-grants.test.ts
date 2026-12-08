@@ -321,8 +321,7 @@ function build(): SessionManager {
       removeAllConversations: () => undefined
     } as unknown as IndexClient,
     gateway: { socketPath: '/tmp/aios-test-teammate.sock', issueToken: () => 'token', revokeToken: () => undefined } as unknown as GatewayServer,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-teammate-mcp',
     roles,
     scheduledJobName: (jobId) => JOB_NAMES[jobId] ?? null,

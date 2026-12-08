@@ -39,7 +39,7 @@ import { resourceTokenOf } from '@shared/uri.js'
 import { isGitRepositoryUri } from '@shared/plugin-git.js'
 import { convertBytesForDisplay, type ConvertDeps } from '../image/display.js'
 import { EMBEDDABLE_SNIFF_BYTES, sniffEmbeddableImage } from '../paste/temp-image.js'
-import { parseCellEdits } from '@shared/xlsx-cells.js'
+import { parseCellDraft } from '@shared/xlsx-sizes.js'
 import type { AuditLog } from './audit.js'
 import { applyCellEdits, XlsxCellsError } from './xlsx-cells-write.js'
 import type { CapabilityBroker } from './broker.js'
@@ -570,8 +570,10 @@ export class ViewerBroker {
     started: number,
     fail: (reason: TextWriteResult['reason'], mtimeMs?: number, size?: number) => TextWriteResult
   ): Promise<TextWriteResult> {
-    const edits = parseCellEdits(content)
-    if (edits === null) return fail('unsupported')
+    // TODO 1396: the draft may also carry column widths / row heights (format `/2`). Validated as a whole; any defect writes nothing.
+    const draft = parseCellDraft(content)
+    if (draft === null) return fail('unsupported')
+    const edits = draft.edits
 
     let resolved
     try {
@@ -614,7 +616,7 @@ export class ViewerBroker {
       original = orig
       let next: Buffer
       try {
-        next = await applyCellEdits(orig, edits)
+        next = await applyCellEdits(orig, edits, draft.sizes)
       } catch (err) {
         if (err instanceof XlsxCellsError) {
           // Log only the reason code (no body or cell values).
@@ -671,7 +673,7 @@ export class ViewerBroker {
         reason: null,
         ms: Date.now() - started
       })
-      log.info('viewer.write.ok', { pluginId, bytes: written, cells: edits.length })
+      log.info('viewer.write.ok', { pluginId, bytes: written, cells: edits.length, sizes: draft.sizes.length })
       if (viewId !== undefined) this.deps.watch?.settle(viewId, uri, after.mtimeMs, Number(after.size))
       return { ok: true, mtimeMs: after.mtimeMs, size: Number(after.size), reason: null }
     } catch (err) {

@@ -18,6 +18,11 @@
  *   state, so it stays smooth and sends nothing). A window with no value yet in main takes the old shared `localStorage` value, then
  *   the default (`applyWindowLayout`); the old keys are still written as a mirror, see `commitPaneRatio`.
  *
+ * - **The folded role headings are part of the layout too** (TODO 1350 (6), `WindowLayout.rolesCollapsed`): which "Teammates" headings
+ *   of the thread list this window has folded. The owner is `roleStore.ts` (`useRoles.collapsed`); this file reports it and applies main's
+ *   value, the same way as the sizes. A window main has no list for takes the old shared `localStorage` list (still written as a mirror
+ *   by `roleStore.ts`), then nothing folded.
+ *
  * - **Maximizing the viewer** (TODO 1359, `viewerMaximized`) is a temporary state over all of this: it changes none of the values
  *   above and is never reported as part of the layout (only next to it, for the View menu's checks). What puts it back is
  *   `viewerMaximize.ts`.
@@ -28,6 +33,7 @@ import { create } from 'zustand'
 import { DEFAULT_WINDOW_LAYOUT, parsePaneRatio, parseSidebarWidth, sameWindowLayout, type WindowLayout } from '@shared/window-layout.js'
 import { useThreads } from './threadStore.js'
 import { viewerFolded } from './viewer-collapse.js'
+import { loadCollapsedRoles, useRoles } from './roleStore.js'
 import { DEFAULT_PANE_RATIO, loadPaneRatio, savePaneRatio } from './paneRatio.js'
 import { DEFAULT_SIDEBAR_WIDTH, loadSidebarWidth, saveSidebarWidth } from './sidebarWidth.js'
 
@@ -209,7 +215,9 @@ export function isViewerShown(): boolean {
 /** This window's layout now. */
 export function currentWindowLayout(): WindowLayout {
   const { paneRatio, sidebarWidth } = useWindowSizes.getState()
-  return { sidebarHidden: useThreads.getState().sidebarCollapsed, viewerHidden: isViewerHidden(), paneRatio, sidebarWidth }
+  // Sorted: the canonical form `sameWindowLayout` compares (a fold and an unfold back must not look like a change).
+  const rolesCollapsed = [...useRoles.getState().collapsed].sort()
+  return { sidebarHidden: useThreads.getState().sidebarCollapsed, viewerHidden: isViewerHidden(), paneRatio, sidebarWidth, rolesCollapsed }
 }
 
 /** Puts main's value for this window in place (before the first render, so nothing flickers). */
@@ -221,6 +229,8 @@ export function applyWindowLayout(layout: WindowLayout): void {
     paneRatio: layout.paneRatio ?? loadPaneRatio(),
     sidebarWidth: layout.sidebarWidth ?? loadSidebarWidth()
   })
+  // TODO 1350 (6): the same for the folded role headings (an empty list from main is a value: nothing folded in this window).
+  useRoles.setState({ collapsed: new Set(layout.rolesCollapsed ?? loadCollapsedRoles()) })
 }
 
 /**
@@ -249,7 +259,9 @@ export function installWindowLayoutReport(
   const stopThreads = useThreads.subscribe(report)
   const stopViewer = useViewerLayout.subscribe(report)
   const stopSizes = useWindowSizes.subscribe(report)
+  const stopRoles = useRoles.subscribe(report)
   return () => {
+    stopRoles()
     stopThreads()
     stopViewer()
     stopSizes()

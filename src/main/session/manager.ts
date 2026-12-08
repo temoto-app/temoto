@@ -468,9 +468,13 @@ export interface SessionManagerDeps {
   readonly webTabReadConsent?: { granted(): boolean; grant(): void }
   /** TODO 1061 (1): the entry point that captures the ViewerPane rendering (the gateway's `getViewerScreenshot`). If omitted, it cannot capture (tests). */
   readonly viewerCapture?: GatewayViewerCapture
-  /** The runtime and script that start the gateway (7.6). */
-  readonly gatewayRuntimePath: string
-  readonly gatewayScriptPath: string
+  /** The native relay the backend starts as the gateway (7.6, TODO 1378: `<appPath>/out/mcp-gateway/aios-mcp-gateway`). */
+  readonly gatewayCommand: string
+  /**
+   * TODO 1378 (review): why `gatewayCommand` cannot be started, or null. Checked on every status read (a dev build may add the relay
+   * while the app runs), and a problem is shown as a degradation of every backend. If omitted, the relay is assumed present (tests).
+   */
+  readonly gatewayCommandProblem?: () => string | null
   readonly gatewayConfigDir: string
   readonly events: SessionManagerEvents
   /**
@@ -1091,8 +1095,7 @@ export class SessionManager {
         endpoint: (token) => ({
           socketPath: this.deps.gateway.socketPath,
           token,
-          scriptPath: this.deps.gatewayScriptPath,
-          runtimePath: this.deps.gatewayRuntimePath,
+          command: this.deps.gatewayCommand,
           configDir: this.deps.gatewayConfigDir
         })
       },
@@ -1338,9 +1341,27 @@ export class SessionManager {
       // If shutdown began during the wait, do not start that send (live is not registered yet, so stop() cannot stop it).
       if (this.stopped || this.stopping) throw new Error('aios is shutting down')
     }
-    const status = await this.primary.getStatus(force)
+    const status = this.withGatewayCheck(await this.primary.getStatus(force))
     this.publishStatus(status)
     return status
+  }
+
+  /**
+   * TODO 1378 (review): adds a `gateway-relay-missing` degradation when the relay the backend would start as its MCP server is not
+   * there. Without it every conversation silently lacks approvals, search and the viewer tools.
+   */
+  private withGatewayCheck(status: AgentStatus): AgentStatus {
+    const problem = this.deps.gatewayCommandProblem?.() ?? null
+    if (problem === null) return status
+    const code = formatReason('gateway-relay-missing', { problem, path: this.deps.gatewayCommand })
+    if (status.degradations.some((entry) => entry.code === code)) return status
+    return {
+      ...status,
+      degradations: [
+        ...status.degradations,
+        { feature: 'mcp-config', reason: `the MCP gateway relay is ${problem}: ${this.deps.gatewayCommand}`, code }
+      ]
+    }
   }
 
   /**
@@ -1447,13 +1468,12 @@ export class SessionManager {
         return {
           socketPath: this.deps.gateway.socketPath,
           token,
-          scriptPath: this.deps.gatewayScriptPath,
-          runtimePath: this.deps.gatewayRuntimePath,
+          command: this.deps.gatewayCommand,
           configDir: this.deps.gatewayConfigDir
         }
       }, this.deps.fs.homePath)
       log.info('session.probe', { backend: adapter.id, ok: result.ok, ms: Date.now() - started })
-      if (adapter === this.primary && !this.stopped) this.publishStatus(result.status)
+      if (adapter === this.primary && !this.stopped) this.publishStatus(this.withGatewayCheck(result.status))
     } catch (err) {
       // A probe is promised not to turn failure into an exception, but even if it throws, the send is not stopped.
       log.warn('session.probe.failed', { backend: adapter.id, ...errorFields(err) })
@@ -1466,7 +1486,7 @@ export class SessionManager {
   private onModelsChanged(): void {
     if (this.stopped) return
     void this.primary.getStatus().then((status) => {
-      if (!this.stopped) this.publishStatus(status)
+      if (!this.stopped) this.publishStatus(this.withGatewayCheck(status))
     })
   }
 
@@ -1555,7 +1575,7 @@ export class SessionManager {
         thinkingLevel: status.features['thinking-level'],
         rewind: status.features['rewind'],
         capabilities: capabilitiesOf(status.features),
-        degradations: status.degradations,
+        degradations: this.withGatewayCheck(status).degradations,
         // The list of the last session that started. If there is none yet, what the adapter was told right after launch
         // (including the copy from the previous launch: the hole in item 68, item 95).
         commands: this.backendCommands.get(adapter.id) ?? adapter.knownCommands?.() ?? null,
@@ -1595,7 +1615,7 @@ export class SessionManager {
           id: adapter.id,
           label: adapter.label,
           primary,
-          status: primary ? await this.refreshStatus(false) : await adapter.getStatus(force)
+          status: primary ? await this.refreshStatus(false) : this.withGatewayCheck(await adapter.getStatus(force))
         }
       })
     )
@@ -1637,7 +1657,7 @@ export class SessionManager {
     // Throttling of consecutive calls (2 seconds) is done by the adapter.
     if (this.loginRecheck !== null) return this.loginRecheck
     this.loginRecheck = (async () => {
-      const status = await (this.primary.recheckLogin?.() ?? this.primary.getStatus(false))
+      const status = this.withGatewayCheck(await (this.primary.recheckLogin?.() ?? this.primary.getStatus(false)))
       if (!this.stopped) this.publishStatus(status)
       return status
     })().finally(() => {
@@ -2619,6 +2639,29 @@ export class SessionManager {
   /** TODO 1337: called whenever reservations change, until shutdown begins (one listener). */
   onReservationsChanged(listener: (() => void) | null): void {
     this.reservationsListener = listener
+  }
+
+  /**
+   * TODO 1394: the working folders (paths) of conversations that have a live process or are mid-turn. The Files tree refuses to move one of these
+   * (or a folder that contains one) to the Trash.
+   */
+  runningWorkingFolders(): readonly string[] {
+    const folders: string[] = []
+    for (const live of this.live.values()) {
+      if (live.session?.alive !== true && (live.state === 'idle' || live.state === 'error')) continue
+      const thread = this.store.getThread(live.threadId)
+      if (thread === null) continue
+      // Both the original folder and the worktree the process actually runs in (`workingCwdUri`): a worktree usually sits inside the original folder, so
+      // protecting only `cwdUri` would let the folder the process really works in be moved to the Trash.
+      for (const uri of new Set([thread.cwdUri, workingCwdUri(thread)])) {
+        try {
+          folders.push(uriToPath(uri))
+        } catch {
+          // An unusable URI cannot be a folder to protect.
+        }
+      }
+    }
+    return folders
   }
 
   /** TODO 1333 / 1337 item 3: whether any window holds a Composer draft or an unsaved viewer draft (what a restart for an update has to carry over). */

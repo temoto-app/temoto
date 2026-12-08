@@ -156,8 +156,7 @@ beforeEach(() => {
         revoked.push(token)
       }
     } as unknown as GatewayServer,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-exit-race-mcp',
     events: {
       onEvents: () => undefined,

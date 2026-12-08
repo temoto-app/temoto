@@ -14,7 +14,7 @@ import { existsSync, rmSync, mkdirSync, symlinkSync, copyFileSync, readFileSync,
 import { homedir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EXECUTABLE, infoPlistOps, readCodesigningIdentities, resolveSignIdentity, signApp } from './app-shell.mjs'
+import { EXECUTABLE, flipAppFuses, infoPlistOps, readCodesigningIdentities, resolveSignIdentity, signApp } from './app-shell.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -109,6 +109,9 @@ for (const op of infoPlistOps({ version: pkg.version })) {
     }
   }
 }
+
+// TODO 1378: the same fuses as the distributed build (RunAsNode / --inspect off), before signing, so the dogfood shell runs what users get.
+await flipAppFuses(app)
 
 // Rewriting Info.plist breaks Electron's signature so that it cannot launch, so it is signed again.
 // TODO 375: the default is `aios dev` in the keychain if it is there, otherwise ad-hoc + a warning.

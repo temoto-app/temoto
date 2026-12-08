@@ -91,6 +91,7 @@ import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import { threadSelectionMenuItems } from '../path-context-menu.js'
 import { writeClipboard } from './PathActions.js'
 import { searchSelection } from '../shortcut-actions.js'
+import { openWebUrl } from '../webStore.js'
 import { currentKeybindings, searchKeyLabel } from '../shortcuts.js'
 import { PRODUCT_NAME } from '@shared/product.js'
 
@@ -447,7 +448,8 @@ export function ThreadPane(): React.JSX.Element {
             t,
             (copied) => void writeClipboard(copied),
             (target, query) => searchSelection(query, target),
-            (target) => searchKeyLabel(target, currentKeybindings().platform)
+            (target) => searchKeyLabel(target, currentKeybindings().platform),
+            (url) => openWebUrl(url, true, true)
           )
           if (items.length > 0) openMenu(event, items)
         }}

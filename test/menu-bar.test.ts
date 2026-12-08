@@ -13,7 +13,7 @@ import { APP_MENU_BAR, agentSettingAccess, type SettingKey } from '../src/common
 import { recentThreadRows, trayThreadLists, type BadgeThread } from '../src/main/session/badge.js'
 import type { ApprovalItem } from '../src/shared/thread.js'
 import { settingDefaults } from '../src/main/settings-snapshot.js'
-import { clipTitle, menuLabelText, emptyTrayMenu, folderLabels, formatRunTime, selectUpcomingJobs, trayIconState, trayMenuModel, trayMenuSignature, type TrayMenuInput } from '../src/main/os/tray-model.js'
+import { clipTitle, menuLabelText, trayBadgeSummary, trayTooltip, emptyTrayMenu, folderLabels, formatRunTime, selectUpcomingJobs, trayIconState, trayMenuModel, trayMenuSignature, type TrayMenuInput } from '../src/main/os/tray-model.js'
 
 vi.mock('electron', () => ({ app: {}, powerMonitor: {}, powerSaveBlocker: {} }))
 
@@ -36,7 +36,9 @@ const input = (locale: 'en' | 'ja', pending = 0): TrayMenuInput => ({ ...emptyTr
 describe('trayMenuModel (TODO 1269)', () => {
   it('shows a gray ja "no pending approvals" label when there are 0 pending approvals, and clicking does nothing', () => {
     const items = trayMenuModel(input('ja'))
-    expect(items.map((entry) => (entry.kind === 'separator' ? '---' : entry.id))).toEqual(['pickFolder', '---', 'show', 'newThread', '---', 'pending', '---', 'quit'])
+    expect(items.map((entry) => (entry.kind === 'separator' ? '---' : entry.id))).toEqual([
+      'header:folders', 'pickFolder', '---', 'header:actions', 'show', 'newThread', '---', 'header:activity', 'pending', '---', 'quit'
+    ])
     const pending = items.find((entry) => entry.kind === 'item' && entry.id === 'pending')
     expect(pending).toMatchObject({ label: '待ちの承認なし', enabled: false, action: null })
   })
@@ -98,7 +100,7 @@ describe('conversations named in the menu (TODO 1303)', () => {
   it('lists approvals first, then running, then unread, each choosing that conversation', () => {
     const model = { ...input('en', 1), approvals: [row('a', 'Waiting')], running: [row('r', 'Busy')], unread: [row('u', 'Done')] }
     expect(ids(model)).toEqual([
-      'pickFolder', '---', 'show', 'newThread', '---', 'pending',
+      'header:folders', 'pickFolder', '---', 'header:actions', 'show', 'newThread', '---', 'header:activity', 'pending',
       'tray.rowApproval:a', 'summary', 'tray.rowRunning:r', 'tray.rowUnread:u', '---', 'quit'
     ])
     const items = trayMenuModel(model).flatMap((entry) => (entry.kind === 'item' ? [entry] : []))
@@ -176,7 +178,7 @@ describe('recent folders and recent conversations (TODO 1301)', () => {
 
   it('puts the folders on top, then "Choose Folder…", and each folder starts a new conversation there', () => {
     const model = { ...input('en'), home: '/Users/me', folders: ['/Users/me/git/aios', '/Users/me/memo', '/Users/me'] }
-    expect(ids(model).slice(0, 6)).toEqual(['folder:0', 'folder:1', 'folder:2', 'pickFolder', '---', 'show'])
+    expect(ids(model).slice(0, 8)).toEqual(['header:folders', 'folder:0', 'folder:1', 'folder:2', 'pickFolder', '---', 'header:actions', 'show'])
     const items = trayMenuModel(model).flatMap((entry) => (entry.kind === 'item' ? [entry] : []))
     expect(items.find((e) => e.id === 'folder:0')).toMatchObject({ label: 'aios', action: { kind: 'newInFolder', path: '/Users/me/git/aios' } })
     expect(items.find((e) => e.id === 'folder:2')).toMatchObject({ label: '~' })
@@ -215,7 +217,7 @@ describe('dictation row (TODO 1304)', () => {
   it('adds "New Thread with Dictation" right after "New Thread" only where dictation works', () => {
     expect(ids(input('en'))).not.toContain('dictate')
     const model = { ...input('en'), dictate: true }
-    expect(ids(model).slice(2, 5)).toEqual(['show', 'newThread', 'dictate'])
+    expect(ids(model).slice(4, 7)).toEqual(['show', 'newThread', 'dictate'])
     expect(trayMenuModel(model).find((e) => e.kind === 'item' && e.id === 'dictate')).toMatchObject({ label: 'New Thread with Dictation', enabled: true, action: 'dictate' })
     expect(trayMenuModel({ ...model, locale: 'ja' }).some((e) => e.kind === 'item' && e.label === '音声入力で新しい会話')).toBe(true)
   })
@@ -363,5 +365,80 @@ describe('user strings in menu labels (wave 98 review)', () => {
     expect(labels).toContain('Tom && Jerry')
     expect(labels.some((l) => l.includes('R&&D'))).toBe(true)
     expect(trayMenuSignature(model)).toBe(trayMenuSignature({ ...model }))
+  })
+})
+
+describe('headings, the badge meaning and the usage block (TODO 1390)', () => {
+  const ids = (model: TrayMenuInput) => trayMenuModel(model).map((entry) => (entry.kind === 'separator' ? '---' : entry.id))
+  const now = Date.UTC(2026, 11, 8, 12, 0, 0)
+  const sec = (offsetMinutes: number): number => Math.floor(now / 1000) + offsetMinutes * 60
+  const labelOf = (model: TrayMenuInput, id: string) => {
+    const found = trayMenuModel(model).find((entry) => entry.kind === 'item' && entry.id === id)
+    return found?.kind === 'item' ? found.label : undefined
+  }
+
+  it('puts a greyed heading over each block, in EN and JA', () => {
+    const heads = trayMenuModel(input('en')).filter((e) => e.kind === 'item' && e.id.startsWith('header:'))
+    expect(heads.map((e) => (e.kind === 'item' ? e.label : ''))).toEqual(['Folders', 'Quick Actions', 'Activity'])
+    expect(heads.every((e) => e.kind === 'item' && !e.enabled && e.action === null)).toBe(true)
+    expect(labelOf(input('ja'), 'header:activity')).toBe('状況')
+  })
+
+  it('says what the badge number counts, leaving out a part that is 0', () => {
+    expect(trayBadgeSummary({ locale: 'en', badge: 0, pending: 0 })).toBeNull()
+    expect(trayBadgeSummary({ locale: 'en', badge: 3, pending: 1 })).toBe('2 unread · 1 awaiting approval')
+    expect(trayBadgeSummary({ locale: 'en', badge: 2, pending: 0 })).toBe('2 unread')
+    expect(trayBadgeSummary({ locale: 'en', badge: 2, pending: 2 })).toBe('2 awaiting approval')
+    expect(trayBadgeSummary({ locale: 'ja', badge: 3, pending: 1 })).toBe('未読 2 件 · 承認待ち 1 件')
+    expect(trayTooltip({ locale: 'en', badge: 3, pending: 1 })).toContain('2 unread · 1 awaiting approval')
+    expect(trayTooltip({ locale: 'en', badge: 0, pending: 0 })).not.toContain('—')
+    const model = { ...input('en', 1), badge: 3 }
+    expect(ids(model).slice(0, 2)).toEqual(['badgeSummary', '---'])
+    expect(labelOf(model, 'badgeSummary')).toBe('2 unread · 1 awaiting approval')
+    expect(ids(input('en'))).not.toContain('badgeSummary')
+  })
+
+  it('shows Session / Weekly / Fable rows with the ratio and the time to the minute, between Activity and Upcoming', () => {
+    const model = {
+      ...input('en'),
+      schedule: [{ jobId: 'x', name: 'B', atMs: now, today: true }],
+      usage: {
+        nowMs: now,
+        fiveHour: { utilization: 0.1, resetsAt: sec(4 * 60 + 31) },
+        sevenDay: { utilization: 0.456, resetsAt: sec(4 * 1440 + 18 * 60) },
+        sevenDayFable: { utilization: 0.02, resetsAt: sec(5) }
+      }
+    }
+    expect(labelOf(model, 'usage:fiveHour')).toBe('Session 10% · Resets in 4h 31m')
+    expect(labelOf(model, 'usage:sevenDay')).toBe('Weekly 46% · Resets in 4d 18h')
+    expect(labelOf(model, 'usage:sevenDayFable')).toBe('Weekly (Fable) 2% · Resets in 5m')
+    const order = ids(model)
+    expect(order.slice(-11)).toEqual([
+      'pending', '---', 'header:usage', 'usage:fiveHour', 'usage:sevenDay', 'usage:sevenDayFable', '---', 'scheduleHeader', 'schedule:x', '---', 'quit'
+    ])
+    expect(order.indexOf('header:usage')).toBeGreaterThan(order.indexOf('pending'))
+    expect(order.indexOf('header:usage')).toBeLessThan(order.indexOf('scheduleHeader'))
+    expect(labelOf({ ...model, locale: 'ja' }, 'usage:fiveHour')).toBe('セッション 10% · あと 4時間 31分 でリセット')
+    const rows = trayMenuModel(model).filter((e) => e.kind === 'item' && e.id.startsWith('usage:'))
+    expect(rows.every((e) => e.kind === 'item' && !e.enabled && e.action === null)).toBe(true)
+  })
+
+  it('leaves the block out without a usable window, never guesses a missing value, and shows a passed window as reset', () => {
+    expect(ids(input('en'))).not.toContain('header:usage')
+    expect(ids({ ...input('en'), usage: null })).not.toContain('header:usage')
+    expect(ids({ ...input('en'), usage: { nowMs: now } })).not.toContain('header:usage')
+    const bad = { ...input('en'), usage: { nowMs: now, fiveHour: { utilization: Number.NaN, resetsAt: null } } }
+    expect(ids(bad)).not.toContain('header:usage')
+    const partial = { ...input('en'), usage: { nowMs: now, sevenDay: { utilization: 0.5, resetsAt: null } } }
+    expect(ids(partial).filter((id) => id.startsWith('usage:'))).toEqual(['usage:sevenDay'])
+    expect(labelOf(partial, 'usage:sevenDay')).toBe('Weekly 50%')
+    const past = { ...input('en'), usage: { nowMs: now, fiveHour: { utilization: 0.9, resetsAt: sec(-1) } } }
+    expect(labelOf(past, 'usage:fiveHour')).toBe('Session — · Reset')
+  })
+
+  it('changes the signature when the minute text changes, not within the same minute', () => {
+    const at = (nowMs: number): TrayMenuInput => ({ ...input('en'), usage: { nowMs, fiveHour: { utilization: 0.1, resetsAt: sec(90) } } })
+    expect(trayMenuSignature(at(now))).toBe(trayMenuSignature(at(now + 1000)))
+    expect(trayMenuSignature(at(now))).not.toBe(trayMenuSignature(at(now + 61_000)))
   })
 })

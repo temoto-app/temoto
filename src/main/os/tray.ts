@@ -13,7 +13,7 @@ import { Menu, Tray, nativeImage, type MenuItemConstructorOptions, type NativeIm
 import { PRODUCT_NAME } from '@shared/product.js'
 import { log } from '../../common/logger.js'
 import { isMac } from '../../common/os/platform.js'
-import { trayIconState, trayMenuModel, trayMenuSignature, type TrayAction, type TrayIconState, type TrayMenuEntry, type TrayMenuInput } from './tray-model.js'
+import { trayIconState, trayMenuModel, trayMenuSignature, trayTooltip, type TrayAction, type TrayIconState, type TrayMenuEntry, type TrayMenuInput } from './tray-model.js'
 
 export interface MenuBarTrayState {
   readonly enabled: boolean
@@ -26,6 +26,7 @@ export class MenuBarTray {
   /** The look currently set on the icon (so the image and the title are touched only when they change). */
   private iconRunning = false
   private iconTitle = ''
+  private tooltip = ''
   private disposed = false
 
   /**
@@ -51,8 +52,15 @@ export class MenuBarTray {
       this.signature = ''
       this.iconRunning = false
       this.iconTitle = ''
+      this.tooltip = PRODUCT_NAME
     }
     this.syncIcon(this.tray, trayIconState(state.menu))
+    // TODO 1390: the tooltip says what the number next to the icon counts.
+    const tooltip = trayTooltip(state.menu)
+    if (tooltip !== this.tooltip) {
+      this.tray.setToolTip(tooltip)
+      this.tooltip = tooltip
+    }
     const signature = trayMenuSignature(state.menu)
     if (signature === this.signature) return
     this.signature = signature
@@ -121,6 +129,7 @@ export class MenuBarTray {
     this.signature = ''
     this.iconRunning = false
     this.iconTitle = ''
+    this.tooltip = ''
     log.info('tray.destroyed')
   }
 

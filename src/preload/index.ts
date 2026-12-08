@@ -92,6 +92,7 @@ const api: AiosApi = {
     createFile: (parentUri, name) => ipcRenderer.invoke(IpcChannel.fsCreateFile, parentUri, name),
     createFolder: (parentUri, name) => ipcRenderer.invoke(IpcChannel.fsCreateFolder, parentUri, name),
     rename: (uri, name) => ipcRenderer.invoke(IpcChannel.fsRename, uri, name),
+    trash: (uris) => ipcRenderer.invoke(IpcChannel.fsTrash, uris),
     appIcon: (uri) => ipcRenderer.invoke(IpcChannel.fsAppIcon, uri),
     startDrag: (uris) => ipcRenderer.send(IpcChannel.fsStartDrag, uris),
     onScanStatus: (listener) => subscribe<ScanStatus>(IpcEvent.scanStatus, listener),

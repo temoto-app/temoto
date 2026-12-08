@@ -290,7 +290,7 @@ describe('GatewayRequests + Broker: paths out after reading a secret wait for ap
   it('review 57-3: gateway tools that can wait in the approval inbox share callId, keepAlive, and watchCancellation', () => {
     const source = readFileSync(join(process.cwd(), 'src/gateway/index.ts'), 'utf8')
     for (const tool of ['openUrl', 'getOpenUrlText']) {
-      const start = source.indexOf(`server.registerTool(\n  '${tool}',`)
+      const start = source.search(new RegExp(`server\\.registerTool\\(\\s*'${tool}',`))
       expect(start, tool).toBeGreaterThan(0)
       const end = source.indexOf('server.registerTool(', start + 1)
       const block = source.slice(start, end === -1 ? undefined : end)

@@ -128,8 +128,7 @@ function build(index: Partial<IndexClient>): SessionManager {
       ...index
     } as unknown as IndexClient,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-cwdscan-mcp',
     events: {
       onEvents: () => undefined,

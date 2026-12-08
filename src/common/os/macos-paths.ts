@@ -13,6 +13,13 @@ import { join } from 'node:path'
 export const USER_LIBRARY_DIR = '~/Library'
 /** Where users install apps (the "Applications" shortcut and the default reference target). */
 export const APPLICATIONS_DIR = '/Applications'
+/** The per-user Applications folder, relative to home (`~/Applications`). TODO 1397: the standard place for a per-user install. */
+export const USER_APPLICATIONS_REL = 'Applications'
+
+/** `~/Applications` of `home` (TODO 1397). */
+export function userApplicationsDir(home: string = homedir()): string {
+  return join(home, USER_APPLICATIONS_REL)
+}
 /** Where iCloud Drive lives (relative to home). */
 export const ICLOUD_DRIVE_REL = 'Library/Mobile Documents/com~apple~CloudDocs'
 

@@ -86,15 +86,14 @@ describe('math inside table cells (TODO 1357)', () => {
       mathScanWork(true)
       math(`| a | b |\n|---|---|\n${row}\n`)
       // Each `\(` opener may scan a bounded window (MAX_MATH_LENGTH) before giving up, so that case is linear in the opener count; the rest
-      // are a few characters per character. Dropping the window or the no-closer memo would push either well past its bound.
+      // are a few characters per character. Dropping the window would push the first case well past its bound.
       const bound = piece.startsWith('\\(') ? 15_000 * (MAX_MATH_LENGTH + 100) : row.length * 10
       expect(mathScanWork(true), piece).toBeLessThan(bound)
     }
   })
   // TODO 1376 (22): the only input where a code span run has no closer again and again is a row of strictly shorter runs (a run of n backticks
   // is a closer for any earlier run of at most n, so an equal-length repeat always finds one). That worst case is bounded by the number of
-  // distinct run lengths (about sqrt(2 * length)) times the row length. Note: the `noCloser` memo in `skipCodeSpan` can never be hit
-  // (checked by differential fuzzing: the scan count is identical with the memo removed), so no input can tell it apart; this pins the bound.
+  // distinct run lengths (about sqrt(2 * length)) times the row length. (`skipCodeSpan` once had a "no closer" memo; it could never be hit and was removed.)
   it('handles a row of strictly shorter backtick runs (no closer for each) within the distinct-length bound', () => {
     let body = '$x|y$ ' // a formula, so the row is scanned at all (the scan needs a `$` and a `|`)
     for (let n = 200; n >= 1; n--) body += `${'`'.repeat(n)}a| `

@@ -197,6 +197,8 @@ export const REASON_CODES = [
   'schedule-prompt-empty',
   // Wave 26 bundle F: no weekday is selected (TODO 527)
   'schedule-days-empty',
+  // TODO 1395: the list of times of a daily / weekday schedule is empty
+  'schedule-times-empty',
   // Wave 29 bundle A: the "run once" date and time cannot be read (TODO 629)
   'schedule-once-invalid',
   // Wave 29 code-review: a valid "run once" date and time is in the past (TODO 629)
@@ -244,6 +246,12 @@ export const REASON_CODES = [
   'rename-name-slash',
   // The rename failed (permissions, etc.). params: { code } is the errno name
   'rename-failed',
+  // TODO 1394: moving a Files tree row to the Trash. The row is a place that must stay (the home, a volume root, a system folder, the app's own data)
+  'trash-protected',
+  // The folder is (or contains) the working folder of a running conversation
+  'trash-working-folder',
+  // The OS could not move it to the Trash (no Trash on that volume, no permission). Nothing was deleted
+  'trash-failed',
   // Wave 26 bundle B: kinds of response interruption (TODO 521, `Thread.interrupted`). The "!" balloon in the list and {reason} in the resume boilerplate
   // Could not connect (the retry failed without a status code)
   'interrupt-network',
@@ -293,6 +301,9 @@ export const REASON_CODES = [
   'agent-exited-without-result',
   // The launch could not be confirmed by the probe (item 81) (`AgentDegradation.code`). params: { detail } is the CLI's diagnostic text (not translated)
   'agent-probe-failed',
+  // TODO 1378 (review): the MCP gateway relay `aios-mcp-gateway` cannot be started (`AgentDegradation.code`). params: { path, problem } where
+  // problem is `missing` / `not-executable` (not translated). Approvals, search and the viewer tools are unavailable to every conversation
+  'gateway-relay-missing',
   // Wave 28 bundle G: auto-update (TODO 103, `UpdateStatus.failure`, ARCHITECTURE 8.5)
   // The GitHub CLI (gh) was not found (the Release of the distributed build is fetched with gh)
   'update-gh-missing',
@@ -325,6 +336,9 @@ export const REASON_CODES = [
   'update-swap-denied',
   // TODO 1374: the version folder and Temoto.app are on different volumes, so they cannot be swapped by renaming (EXDEV)
   'update-swap-cross-volume',
+  // TODO 1397: found before downloading: this user cannot swap the installed Temoto.app (its folder or the .app cannot be written — installed by another
+  // user — or a sticky folder holds another user's entry). Nothing is downloaded; Settings > Update says how to reinstall into ~/Applications
+  'update-location-unwritable',
   // An update operation was called in a form where auto-update does not work (a development shell, npm run dev, a copy)
   'update-unsupported',
   // TODO 1333: why an installed version is not taking over yet (`UpdateStatus.waiting`, ARCHITECTURE 8.5). Not errors: they are shown as a hint in settings.

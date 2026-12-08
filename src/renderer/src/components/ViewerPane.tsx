@@ -44,7 +44,7 @@ import { ViewerBackIcon } from '../icons/ViewerBackIcon.js'
 import { ViewerForwardIcon } from '../icons/ViewerForwardIcon.js'
 import { SymbolsIcon } from '../icons/SymbolsIcon.js'
 import { WebIcon } from '../icons/WebIcon.js'
-import { openLocalHtmlInWebView } from '../webStore.js'
+import { openLocalHtmlInWebView, openWebUrl } from '../webStore.js'
 import { ReopenWithIcon } from '../icons/ReopenWithIcon.js'
 import { reopenDecision, reopenMenuEntries, showReopenWith } from '../viewer-reopen.js'
 import {
@@ -81,7 +81,7 @@ import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.j
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
-import { canRecreateStranded, draftBaseOf, restoreDraft, saveStrandedDraft, strandedDraft, syncDraft } from '../viewer-drafts.js'
+import { canCopyStranded, canRecreateStranded, copyStrandedDraft, draftBaseOf, restoreDraft, saveStrandedDraft, strandedDraft, syncDraft } from '../viewer-drafts.js'
 import { whenCarriedDraftsRestored } from '../carried-drafts.js'
 import { reselectDecision, shownViewer, type ShownViewer } from '../viewer-reselect.js'
 import { acceptAcceptsEdits, dropInsertable, useViewerDrop, type AcceptsEditsReport } from '../viewer-drop.js'
@@ -246,6 +246,8 @@ function FileViewerPane(): React.JSX.Element {
   const [confirmClose, setConfirmClose] = useState(false)
   /** TODO 1376 item 1: closing while the table holds a draft this pane is not showing (a file that is gone). Asked inline, the draft stays until a choice. */
   const [confirmStranded, setConfirmStranded] = useState(false)
+  /** The result of the band's "Copy to the clipboard" (the label says it; reset when the band closes). */
+  const [strandedCopy, setStrandedCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const frame = useRef<HTMLIFrameElement | null>(null)
   /** Focus key of the search field inside the viewer (TODO 463). Released when the pane disappears. */
   const searchFocusKey = useId()
@@ -299,6 +301,7 @@ function FileViewerPane(): React.JSX.Element {
     setSavedFlash(null)
     setConfirmClose(false)
     setConfirmStranded(false)
+    setStrandedCopy('idle')
     setDropDenied([])
     setReopenBlocked(false)
     setReopenFailed(false)
@@ -515,7 +518,10 @@ function FileViewerPane(): React.JSX.Element {
   // TODO 1376 review: the stranded-draft question is only about a draft the pane is not showing. Once the draft is on screen (the read finished and
   // restored it) the question is moot, and it must not come back after a save clears the draft again. Setting the same value renders nothing.
   useEffect(() => {
-    if (draft !== null) setConfirmStranded(false)
+    if (draft !== null) {
+      setConfirmStranded(false)
+      setStrandedCopy('idle')
+    }
   }, [draft])
 
   // Mirror to the store that there are unsaved edits (item 97). The "open / close" from main
@@ -715,7 +721,9 @@ function FileViewerPane(): React.JSX.Element {
       message.text,
       t,
       (target, query) => searchSelection(query, target),
-      (target) => searchKeyLabel(target, currentKeybindings().platform)
+      (target) => searchKeyLabel(target, currentKeybindings().platform),
+      // TODO 1389: Google search in a new Web tab (a human action).
+      (url) => openWebUrl(url, true, true)
     )
     // TODO 692: over a name, "go to declaration" and "list assignments and uses" (before search, as in VS Code). When chosen, ask the viewer.
     const navigation = message.codeNav
@@ -1194,6 +1202,8 @@ function FileViewerPane(): React.JSX.Element {
     // TODO 1376 item 1: the table may hold a draft the pane is not showing (the file is gone, now read-only, ...). Do not drop it silently:
     // ask once (Save to the original location / Discard / Cancel). The draft stays in the table until a choice.
     if (uri !== null && strandedDraft(useStore.getState().viewerDrafts[uri], draft) !== null) {
+      // The band may have been hidden while its label still said "Copied": the draft can be newer than the clipboard by now.
+      setStrandedCopy('idle')
       setConfirmStranded(true)
       return
     }
@@ -1238,6 +1248,15 @@ function FileViewerPane(): React.JSX.Element {
     setSave({ kind: 'idle' })
     closeShownView()
   }, [uri, viewer])
+
+  /** "Copy to the clipboard" for a stranded text draft (TODO 1387 item 2). Host side: the viewer does no I/O. The draft and the band stay. */
+  const copyStranded = useCallback(async () => {
+    if (uri === null) return
+    const stored = strandedDraft(useStore.getState().viewerDrafts[uri], draftNow.current)
+    if (stored === null) return
+    const ok = await copyStrandedDraft((text) => navigator.clipboard.writeText(text), stored)
+    if (uriNow.current === uri) setStrandedCopy(ok ? 'copied' : 'failed')
+  }, [uri])
 
   const saveAndClose = useCallback(async () => {
     setConfirmClose(false)
@@ -1512,10 +1531,15 @@ function FileViewerPane(): React.JSX.Element {
               {t('viewer.stranded.save')}
             </button>
           ) : null}
+          {canCopyStranded(viewer) ? (
+            <button type="button" className="viewer-stranded-copy" onClick={() => void copyStranded()}>
+              {t(strandedCopy === 'copied' ? 'viewer.stranded.copied' : strandedCopy === 'failed' ? 'viewer.stranded.copyFailed' : 'viewer.stranded.copy')}
+            </button>
+          ) : null}
           <button type="button" className="danger" onClick={discardAndClose}>
             {t('viewer.stranded.discard')}
           </button>
-          <button type="button" onClick={() => setConfirmStranded(false)}>
+          <button type="button" onClick={() => { setConfirmStranded(false); setStrandedCopy('idle') }}>
             {t('common.cancel')}
           </button>
         </div>

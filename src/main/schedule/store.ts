@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import type { Database, Statement } from 'better-sqlite3-multiple-ciphers'
 import { isThinkingLevel, type ThinkingLevel } from '@shared/agent.js'
 import {
-  normalizeScheduleSpec,
+  scheduleSpecJson,
   readScheduleSpec,
   type LaterAttachment,
   type LaterSettings,
@@ -325,7 +325,7 @@ export function toJobInput(job: StoredJob): ScheduledJobInput {
  * Reading (`readScheduleSpec`) is aligned to the same shape, so reading an old row and saving it with the same value does not count as "changed".
  */
 function specJson(spec: ScheduleSpec): string {
-  return JSON.stringify(normalizeScheduleSpec(spec))
+  return scheduleSpecJson(spec)
 }
 
 function sameSpec(a: ScheduleSpec, b: ScheduleSpec): boolean {

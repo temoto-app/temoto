@@ -472,8 +472,7 @@ describe('SessionManager gateway startBundles', () => {
         removeAllConversations: () => undefined
       } as unknown as IndexClient,
       gateway: { socketPath: '/tmp/x.sock', issueToken: () => 'token', revokeToken: () => undefined } as unknown as GatewayServer,
-      gatewayRuntimePath: '/bin/false',
-      gatewayScriptPath: '/dev/null',
+      gatewayCommand: '/bin/false',
       gatewayConfigDir: '/tmp/aios-test-bundles-mcp',
       isUsageLimited: () => usageLimited,
       isGitWorkTree: async () => true,

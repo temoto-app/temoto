@@ -24,6 +24,16 @@ import {
   type CellRange,
   type FormulaRef
 } from '@shared/xlsx-cells.js'
+import {
+  EMPTY_SHEET_LAYOUT,
+  colSpecOf,
+  colsInOrder,
+  isOutlined,
+  xmlFlag,
+  type ColSpec,
+  type RowSpec,
+  type SheetLayout
+} from '@shared/xlsx-sizes.js'
 import type { SheetCell } from '../../_shared/sheet.js'
 
 /** The facts about one formula cell. */
@@ -60,6 +70,8 @@ export interface WorkbookSheet {
   /** The path of the sheet part inside the zip (the `sheet` of an edit-list entry). */
   readonly path: string
   readonly facts: SheetEditFacts
+  /** Column widths / row heights and the facts that decide whether they can be changed (TODO 1396, `@shared/xlsx-sizes.ts`). */
+  readonly layout: SheetLayout
 }
 
 export interface Workbook {
@@ -287,6 +299,8 @@ function readCell(
 
 interface SheetRead {
   readonly rows: SheetCell[][]
+  /** Rows with a custom height, hidden or grouped (TODO 1396). */
+  readonly rowSpecs: Map<number, RowSpec>
   readonly formulas: Map<string, FormulaFact>
   readonly richCells: Set<string>
   readonly arrayFormulas: CellRange[]
@@ -300,7 +314,8 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
   /** The parent of a shared formula (si -> position and references), and the children to resolve later. */
   const sharedParents = new Map<string, { row: number; col: number; refs: readonly FormulaRef[]; opaque: boolean }>()
   const sharedChildren: { key: string; si: string; row: number; col: number; computed: boolean }[] = []
-  const out: SheetRead = { rows, formulas, richCells, arrayFormulas }
+  const rowSpecs = new Map<number, RowSpec>()
+  const out: SheetRead = { rows, rowSpecs, formulas, richCells, arrayFormulas }
   const sheetData = descendants(doc, 'sheetData')[0]
   if (sheetData === undefined) return out
   let nextRow = 0
@@ -308,6 +323,8 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
     const rAttr = Number(row.getAttribute('r'))
     const rowIndex = Number.isSafeInteger(rAttr) && rAttr >= 1 ? rAttr - 1 : nextRow
     nextRow = rowIndex + 1
+    const spec = rowSpecOf(row)
+    if (spec !== null) rowSpecs.set(rowIndex, spec)
     const cells: SheetCell[] = []
     let nextCol = 0
     for (const c of childElements(row, 'c')) {
@@ -362,6 +379,45 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
     })
   }
   return out
+}
+
+/** All attributes of an element by their written (qualified) name — the same names main's scanner sees. */
+function attributeMap(el: Element): Map<string, string> {
+  return new Map(Array.from(el.attributes).map((a) => [a.name, a.value]))
+}
+
+/** The facts of a `<row>` that matter for a height change (TODO 1396). null if it has none of them. */
+function rowSpecOf(row: Element): RowSpec | null {
+  const attrs = attributeMap(row)
+  const ht = Number(attrs.get('ht') ?? 'NaN')
+  const height = xmlFlag(attrs.get('customHeight')) && Number.isFinite(ht) && ht > 0 ? ht : null
+  const hidden = xmlFlag(attrs.get('hidden'))
+  const outline = isOutlined(attrs)
+  return height === null && !hidden && !outline ? null : { height, hidden, outline }
+}
+
+/** The `<cols>` and `<sheetFormatPr>` of a sheet (TODO 1396). The judgement is `sizeLockOf` of `@shared/xlsx-sizes.ts`, the same as main's. */
+function sheetLayout(doc: Document | null, read: SheetRead, protectedSheet: boolean): SheetLayout {
+  if (doc === null) return EMPTY_SHEET_LAYOUT
+  const colsElements = descendants(doc, 'cols')
+  const cols: ColSpec[] = []
+  let colsProblem = colsElements.length > 1
+  for (const colsEl of colsElements) {
+    for (const col of childElements(colsEl, 'col')) {
+      const spec = colSpecOf(attributeMap(col))
+      if (spec === null || col.childNodes.length > 0) colsProblem = true
+      else cols.push(spec)
+    }
+  }
+  if (!colsInOrder(cols)) colsProblem = true
+  const format = descendants(doc, 'sheetFormatPr')[0]
+  return {
+    cols,
+    colsProblem,
+    rows: read.rowSpecs,
+    zeroHeight: xmlFlag(format?.getAttribute('zeroHeight')),
+    protectedSheet
+  }
 }
 
 /** From a sheet's relationships (tables, pivots), pick up the heading row and the pivot range. */
@@ -489,9 +545,10 @@ export function readWorkbook(input: ArrayBuffer | Uint8Array, parse: XmlParser =
     const doc = xml(path)
     const read: SheetRead =
       doc === null
-        ? { rows: [], formulas: new Map(), richCells: new Set(), arrayFormulas: [] }
+        ? { rows: [], rowSpecs: new Map(), formulas: new Map(), richCells: new Set(), arrayFormulas: [] }
         : readSheet(doc, sharedStrings, styles, date1904)
-    sheets.push({ name, rows: read.rows, path, facts: sheetFacts(doc, read, readSheetParts(xml, path)) })
+    const facts = sheetFacts(doc, read, readSheetParts(xml, path))
+    sheets.push({ name, rows: read.rows, path, facts, layout: sheetLayout(doc, read, facts.protectedSheet) })
   }
   // If there is a signature (`_xmlsignatures/`, or a macro signature), refuse editing (ARCHITECTURE 7.4.9.1).
   return { sheets, date1904, signature: workbookSignature(names), sheetNames }

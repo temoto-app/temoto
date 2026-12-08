@@ -157,8 +157,7 @@ function build(): SessionManager {
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-mcp',
     events: {
       onEvents: () => undefined,

@@ -26,12 +26,19 @@ You can use **Claude Code and OpenCode (free models, or local models through Oll
 "Agent CLI" section of Settings. You choose the backend when you create a new thread.
 
 - **Supported**: macOS on Apple Silicon (arm64) only. Linux and Windows are not supported.
+- **Where it goes**: each user installs Temoto into their own `~/Applications` (the Applications folder inside your home folder), and it updates
+  itself there. The Terminal command below does that. A `Temoto.app` in `/Applications` belongs to the user who put it there: on a Mac with
+  several users, another user cannot replace it, so it cannot update for them (Settings > Update then says so and how to reinstall).
+  On a Mac only you use, a `Temoto.app` you dragged into `/Applications` keeps updating as before.
 - **Install with the DMG** (no `gh` needed): download `Temoto-<version>-arm64.dmg` from the [Releases page](https://github.com/temoto-app/temoto/releases/latest)
-  in a browser, open it and drag `Temoto.app` to `Applications`. It is notarized, so Gatekeeper lets it through. A Temoto placed in `/Applications`
-  is registered for automatic updates on its first launch (no prompt). If `/Applications` is not writable, or the app is launched directly from
-  somewhere else (the download folder, or inside the mounted DMG), updates do not run and Settings shows the reason.
-- **Install from Terminal**: `curl -fsSLO https://github.com/temoto-app/temoto/releases/latest/download/install-temoto.sh && bash install-temoto.sh`.
+  in a browser and open it. It is notarized, so Gatekeeper lets it through. Drag `Temoto.app` into the Applications folder of your home folder
+  (in Finder: Go > Home; create a folder named `Applications` there if there is none). The `Applications` shortcut inside the DMG points at
+  `/Applications`, which is fine on a Mac only you use. Temoto in `~/Applications` or `/Applications` is registered for automatic updates on its
+  first launch (no prompt). If it cannot be replaced there (a copy another user installed), or the app is launched directly from somewhere else
+  (the download folder, or inside the mounted DMG), updates do not run and Settings shows the reason.
+- **Install from Terminal** (recommended): `curl -fsSLO https://github.com/temoto-app/temoto/releases/latest/download/install-temoto.sh && bash install-temoto.sh`.
   It downloads the latest release, verifies its SHA-256 and signature, places `Temoto.app` in `~/Applications` and starts it; Temoto then updates itself.
+  If another `Temoto.app` is in `/Applications`, it is left alone: quit it if it is running, open the one in `~/Applications`, and replace its Dock icon.
   No GitHub account is needed (if the [GitHub CLI](https://cli.github.com) is installed and logged in, it is used instead). Options: `bash install-temoto.sh --help`.
   If you ran a version under the previous name (aios), run the same command again (the old version does not look at the new update location, so it
   cannot update itself to Temoto). Conversations, settings and the index carry over (on that Mac the data folder, the Keychain item "aios Safe Storage" and
@@ -71,11 +78,15 @@ Mac 全体のファイルの索引と日本語の検索、ファイルのビュ�
 
 ### 入れ方
 
-**DMG で入れる** (`gh` は要らない): [Release のページ](https://github.com/temoto-app/temoto/releases/latest) から `Temoto-<版>-arm64.dmg` をブラウザで落とし、
-開いて `Temoto.app` を `Applications` へドラッグする。公証済みなので Gatekeeper の確認は通る。
-`/Applications` に入れた Temoto は、初回の起動で自動更新の対象に登録される (聞かれない。更新に `gh` は要らない)。`/Applications` に書けない入れ方 (権限がない等) では更新は動かず、設定の更新の欄に理由が出る。`/Applications` 以外 (ダウンロードの場所やマウントした DMG の中) から直接起動したものは対象外。
+**入れる場所**: 利用者ごとに自分の `~/Applications` (ホームフォルダの中の「アプリケーション」) に入れ、そこで自分で更新させるのが標準。下の端末のコマンドはそこへ入れる。
+`/Applications` の `Temoto.app` は入れた利用者のもので、複数の利用者がいる Mac では別の利用者はそれを入れ替えられず、その人の側では更新できない (設定の「更新」にそう出て、入れ直し方が出る)。
+自分だけが使う Mac で `/Applications` にドラッグして入れたものは、今までどおり更新される。
 
-**端末で入れる** (GitHub のアカウントも `gh` も要らない):
+**DMG で入れる** (`gh` は要らない): [Release のページ](https://github.com/temoto-app/temoto/releases/latest) から `Temoto-<版>-arm64.dmg` をブラウザで落として開く。公証済みなので Gatekeeper の確認は通る。
+`Temoto.app` をホームフォルダの「アプリケーション」へドラッグする (Finder の「移動」>「ホーム」。そこに `Applications` フォルダが無ければ作る)。DMG の中の `Applications` の近道は `/Applications` を指し、自分だけが使う Mac ならそれでもよい。
+`~/Applications` か `/Applications` に入れた Temoto は、初回の起動で自動更新の対象に登録される (聞かれない。更新に `gh` は要らない)。そこで入れ替えられない (別の利用者が入れたもの) ときは更新は動かず、設定の更新の欄に理由と入れ直し方が出る。それ以外の場所 (ダウンロードの場所やマウントした DMG の中) から直接起動したものは対象外。
+
+**端末で入れる** (推奨。GitHub のアカウントも `gh` も要らない):
 
 ```sh
 curl -fsSLO https://github.com/temoto-app/temoto/releases/latest/download/install-temoto.sh && bash install-temoto.sh
@@ -84,6 +95,7 @@ curl -fsSLO https://github.com/temoto-app/temoto/releases/latest/download/instal
 最新の Release から zip を取り、SHA-256 と署名を確かめ、`~/Applications/Temoto.app` に置いて起動する。その後は Temoto が自分で更新する
 (設定 (⌘,) の「更新」で止められる)。[gh](https://cli.github.com) が入っていてログインしてあれば、取るのに gh を使う
 (`gh release download -R temoto-app/temoto -p install-temoto.sh --clobber && bash install-temoto.sh` でも同じ)。オプションは `bash install-temoto.sh --help`。
+`/Applications` に別の `Temoto.app` があっても触らない: 起動中なら終了し、以後は `~/Applications` の方を開き、Dock のアイコンも入れ替える。
 
 前の名前 (aios) の版を入れていた人は、上のコマンドでもう一度入れる (前の版は新しい置き場を見ないので、自分では Temoto に更新されない)。
 会話・設定・索引はそのまま引き継ぐ (その Mac では、データの置き場・キーチェーンの項目「aios Safe Storage」・`~/aios/` は前の名前のまま使い続ける)。

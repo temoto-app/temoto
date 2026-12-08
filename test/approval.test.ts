@@ -8,7 +8,6 @@
  * - Refuses and disconnects a connection without a token. The socket is owned only by its owner.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { connect } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -812,92 +811,8 @@ describe('GatewayServer (7.6)', () => {
     return dir
   }
 
-  /** Sends one frame and reads one line of response. */
-  function roundTrip(
-    socketPath: string,
-    frame: unknown
-  ): Promise<{ line: string | null; closed: boolean }> {
-    return new Promise((resolve) => {
-      const socket = connect(socketPath)
-      let buffer = ''
-      let line: string | null = null
-      socket.on('connect', () => socket.write(`${JSON.stringify(frame)}\n`))
-      socket.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString('utf8')
-        const index = buffer.indexOf('\n')
-        if (index < 0 || line !== null) return
-        line = buffer.slice(0, index)
-        // Once the response arrives, it does not wait for disconnect. Whether it disconnects is picked up by the close handler.
-        setTimeout(() => socket.destroy(), 20)
-      })
-      socket.on('close', () => resolve({ line, closed: true }))
-      socket.on('error', () => resolve({ line, closed: true }))
-      setTimeout(() => {
-        socket.destroy()
-        resolve({ line, closed: false })
-      }, 2000)
-    })
-  }
-
-  it('identifies the session by token and forwards', async () => {
-    const seen: string[] = []
-    server = new GatewayServer(makeDir(), async (request) => {
-      seen.push(request.sessionId)
-      return { allowed: true, message: '' }
-    })
-    await server.start()
-    const token = server.issueToken('session-abc')
-
-    const { line } = await roundTrip(server.socketPath, {
-      id: 1,
-      token,
-      payload: { kind: 'approve', toolName: 'Read' }
-    })
-    expect(JSON.parse(line ?? '{}')).toEqual({ id: 1, result: { allowed: true, message: '' } })
-    expect(seen).toEqual(['session-abc'])
-  })
-
-  it('refuses and disconnects a frame with a mismatched token', async () => {
-    let called = false
-    server = new GatewayServer(makeDir(), async () => {
-      called = true
-      return {}
-    })
-    await server.start()
-    server.issueToken('session-abc')
-
-    const { line } = await roundTrip(server.socketPath, {
-      id: 7,
-      token: 'wrong',
-      payload: { kind: 'approve' }
-    })
-    expect(JSON.parse(line ?? '{}')).toEqual({ id: 7, error: 'unauthorized' })
-    expect(called).toBe(false)
-  })
-
-  it('a revoked token does not pass', async () => {
-    server = new GatewayServer(makeDir(), async () => ({}))
-    await server.start()
-    const token = server.issueToken('session-abc')
-    server.revokeToken(token)
-
-    const { line } = await roundTrip(server.socketPath, { id: 1, token, payload: {} })
-    expect(JSON.parse(line ?? '{}').error).toBe('unauthorized')
-  })
-
-  it('a handler exception is returned as an error and does not kill the connection', async () => {
-    server = new GatewayServer(makeDir(), async () => {
-      throw new Error('broker down')
-    })
-    await server.start()
-    const token = server.issueToken('s1')
-    const { line } = await roundTrip(server.socketPath, {
-      id: 3,
-      token,
-      payload: { kind: 'approve' }
-    })
-    expect(JSON.parse(line ?? '{}')).toEqual({ id: 3, error: 'broker down' })
-  })
+  // TODO 1378: the frame protocol is gone. Token checks, revocation and handler errors over the relay hello + MCP are in
+  // test/gateway-server.test.ts.
 
   it('the socket is owner-only (0600)', async () => {
     server = new GatewayServer(makeDir(), async () => ({}))

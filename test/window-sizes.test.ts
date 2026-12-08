@@ -162,13 +162,13 @@ describe('the renderer side (sizes in windowLayout.ts)', () => {
     const stop = installWindowLayoutReport((layout) => sent.push(layout))
     sent.length = 0
     commitPaneRatio(0.42)
-    expect(sent).toEqual([{ ...FLAGS, paneRatio: 0.42, sidebarWidth: 200 }])
+    expect(sent).toEqual([{ ...FLAGS, paneRatio: 0.42, sidebarWidth: 200, rolesCollapsed: [] }])
     commitPaneRatio(0.42)
     expect(sent).toHaveLength(1)
     commitSidebarWidth(260)
     setViewerHidden(true)
     useThreads.getState().toggleSidebar()
-    expect(sent.at(-1)).toEqual({ sidebarHidden: true, viewerHidden: true, paneRatio: 0.42, sidebarWidth: 260 })
+    expect(sent.at(-1)).toEqual({ sidebarHidden: true, viewerHidden: true, paneRatio: 0.42, sidebarWidth: 260, rolesCollapsed: [] })
     stop()
   })
 
@@ -201,7 +201,7 @@ describe('review fixes (wave 110 Y)', () => {
     applyWindowLayout(fromMain)
     const sent: unknown[] = []
     const stop = installWindowLayoutReport((layout) => sent.push(layout))
-    expect(sent).toEqual([{ ...FLAGS, paneRatio: 0.8, sidebarWidth: 500 }])
+    expect(sent).toEqual([{ ...FLAGS, paneRatio: 0.8, sidebarWidth: 500, rolesCollapsed: [] }])
     stop()
   })
 

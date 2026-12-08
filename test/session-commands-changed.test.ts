@@ -131,8 +131,7 @@ function build(): void {
     fs,
     index,
     gateway,
-    gatewayRuntimePath: '/bin/false',
-    gatewayScriptPath: '/dev/null',
+    gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-commands-changed-mcp',
     events: {
       onEvents: (batch) => {

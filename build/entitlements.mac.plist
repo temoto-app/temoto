@@ -6,9 +6,11 @@
   Starting point is Electron's default (electron-builder's templates/entitlements.mac.plist). For the reasons see
   "Developer ID, Hardened Runtime and notarization" in docs/notes/app-shell.md.
 
-  - allow-jit / allow-unsigned-executable-memory: V8 (main, and the MCP gateway, which runs the same executable with ELECTRON_RUN_AS_NODE=1).
+  - allow-jit / allow-unsigned-executable-memory: V8 in main. (Until TODO 1378 the MCP gateway also ran this executable with
+    ELECTRON_RUN_AS_NODE=1; it is now a separate native relay and the RunAsNode fuse is off.)
   - disable-library-validation: the native module main loads (better-sqlite3-multiple-ciphers). In a Developer ID build the .node files are
     signed with the same Team ID, so it should work without this (presumed), but it is needed when trying the Hardened Runtime with a self-signed build (no Team ID).
+    TODO 1378: removing it from Developer ID builds is the next stage, not done yet (steps and risks in ARCHITECTURE 8.4.1).
   - device.audio-input: voice input records through getUserMedia in the renderer. Under the Hardened Runtime, without this entitlement the request is
     denied without showing the microphone prompt. The text TCC shows is NSMicrophoneUsageDescription in Info.plist (infoPlistOps in scripts/app-shell.mjs).
   - device.camera: the Web view's sites the user allowed (TODO 1370, a video call). Same reason as audio-input: under the Hardened
@@ -17,7 +19,7 @@
     helpers (the audio / video capture services) to the responsible process, this app (presumed; verify on a Developer ID build).
   - automation.apple-events: Apple Events sent by osascript, run by a session's child (a shell), are attributed to TCC's "responsible process"
     = aios.app. Under the Hardened Runtime, without this the Automation prompt is not shown and the request is denied (presumed; VS Code has the same key).
-  - allow-dyld-environment-variables is not set (aios does not use DYLD_*. ELECTRON_RUN_AS_NODE / NODE_OPTIONS are
+  - allow-dyld-environment-variables is not set (aios does not use DYLD_*. ELECTRON_RUN_AS_NODE (ignored since the fuse is off) / NODE_OPTIONS are
     environment variables read by Electron / Node, not by dyld; presumed, verify on a real machine).
 -->
 <plist version="1.0">

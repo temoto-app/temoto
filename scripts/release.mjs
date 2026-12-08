@@ -27,11 +27,12 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
+import { WAVE_FILE, DURING_WAVE_ENV, ROUTINE_COMMIT_GREPS, waveInProgress } from './release-wave-guard.mjs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { clean } from './clean.mjs'
 import { signReleaseSums } from './plugin-signing.mjs'
-import { RELEASE_BUNDLE_ID, ENTITLEMENTS, readCodesigningIdentities, resolveSignIdentity, signApp } from './app-shell.mjs'
+import { RELEASE_BUNDLE_ID, ENTITLEMENTS, flipAppFuses, fuseProblems, readAppFuses, readCodesigningIdentities, resolveSignIdentity, signApp } from './app-shell.mjs'
 import {
   ELECTRON_HELPER_PREFIX,
   INSTALL_SCRIPT,
@@ -151,6 +152,26 @@ if (args.has('--dry-run')) {
   say('--dry-run: stopping here (no build, signing or notarization)')
   process.exit(0)
 }
+// --- 0.5. A wave in progress (TODO 1387): the scheduled release must not publish a half-finished main ---------------
+// (--dry-run has already exited above, so it is never stopped.) "Last change" is the newest of: the file's own last change (its last
+// commit, or the mtime when it is uncommitted / untracked) and the last commit on this branch that the release routine did not make
+// itself. A wave that runs past 24 hours keeps merging into main without touching the file, so the file's age alone would call a
+// running wave "left behind" (review of wave 116). The routine's own commits (`release: v…`, its tidy-up of notes) are left out, or
+// a file that really was left behind would never age.
+{
+  const waveFile = join(root, WAVE_FILE)
+  let lastChangeMs = null
+  if (existsSync(waveFile)) {
+    const tracked = run('git', ['log', '-1', '--format=%ct', '--', WAVE_FILE]).trim()
+    const uncommitted = run('git', ['status', '--porcelain', '--', WAVE_FILE]).trim() !== ''
+    const fileMs = tracked !== '' && !uncommitted ? Number(tracked) * 1000 : statSync(waveFile).mtimeMs
+    const work = run('git', ['log', '-1', '--format=%ct', '--invert-grep', ...ROUTINE_COMMIT_GREPS.flatMap((p) => ['--grep', p])]).trim()
+    lastChangeMs = Math.max(fileMs, work === '' ? 0 : Number(work) * 1000)
+  }
+  const wave = waveInProgress({ lastChangeMs, nowMs: Date.now(), override: process.env[DURING_WAVE_ENV] === '1' })
+  if (wave.block) die(wave.message)
+  if (wave.message !== '') say(`warning: ${wave.message}`)
+}
 if (mode.notarize) {
   // Before the heavy build, check that the profile exists and that it reaches Apple (if not, show how to make it, and stop).
   const [cmd, argv] = notarizeCommands({ app: '', zip: '', profile: mode.profile, auth: notaryAuth }).preflight
@@ -235,6 +256,9 @@ async function afterPack(context) {
   // NODE_OPTIONS, and plugin-host's Node permission model is silently lost.
   const restored = restoreElectronHelpers(app, context.packager.appInfo.productFilename)
   say(`restored Helper apps to their default names: ${restored.length} (${restored.map((s) => s.toApp).join(', ')})`)
+  // TODO 1378: the fuses (RunAsNode / --inspect off) are flipped before signing; the signature covers Electron Framework, where the wire is.
+  await flipAppFuses(app)
+  say('fuses: RunAsNode and EnableNodeCliInspectArguments off (TODO 1378)')
   say(`Signing: ${app}`)
   // TODO 1254: the main binary of the distributed version has the productName's name (`Contents/MacOS/Temoto`), not the shell's default (`aios`).
   const plan = signApp(app, sign.identity, { hardened, bundleId: RELEASE_BUNDLE_ID, mainExecutable: `Contents/MacOS/${context.packager.appInfo.productFilename}` })
@@ -327,6 +351,10 @@ try {
   const authority = detail.authorities[0] ?? (detail.adhoc ? 'ad-hoc' : '?')
   if (identifier !== RELEASE_BUNDLE_ID) die(`the signature identifier is not ${RELEASE_BUNDLE_ID}: ${identifier}`)
   say(`Signature: Identifier=${identifier} / Authority=${authority} / TeamIdentifier=${detail.teamId ?? 'not set'}`)
+  // TODO 1378: the fuses of what users get (the wire is read from the extracted copy, after signing and notarization).
+  const fuses = fuseProblems(await readAppFuses(app))
+  if (fuses.length > 0) die(`the fuses of the extracted .app are not as configured: ${fuses.join('; ')}`)
+  say('Verified: fuses RunAsNode off / EnableNodeCliInspectArguments off / EnableNodeOptionsEnvironmentVariable on')
   if (hardened) {
     // TODO 951: whether Hardened Runtime is on the main binary and on the Helpers (the condition of notarization).
     for (const rel of ['', 'Contents/Frameworks/Electron Helper.app', 'Contents/Frameworks/Electron Helper (Renderer).app']) {
@@ -361,7 +389,8 @@ try {
   if (!existsSync(appDir) || lstatSync(appDir).isSymbolicLink()) die('Contents/Resources/app is not a real directory')
   for (const rel of [
     'out/main/index.js',
-    'out/main/gateway.js',
+    // TODO 1378: the MCP gateway relay (the CLI starts it; it replaced out/main/gateway.js run with ELECTRON_RUN_AS_NODE).
+    'out/mcp-gateway/aios-mcp-gateway',
     'out/speech-helper/speech-helper',
     'out/pdf-helper/pdf-helper',
     'out/vision-helper/vision-helper',
@@ -386,6 +415,10 @@ try {
   ]) {
     if (!existsSync(join(appDir, rel))) die(`missing from the extracted .app: Resources/app/${rel}`)
   }
+  // TODO 1378: the gateway relay must execute as it is signed in the .app (Hardened Runtime, no entitlements). Without its environment it
+  // refuses with exit 2 by design, so 2 proves it ran; a signature or architecture problem shows up as a signal or another code.
+  const relayRun = spawnSync(join(appDir, 'out', 'mcp-gateway', 'aios-mcp-gateway'), [], { env: {}, encoding: 'utf8', timeout: 10_000 })
+  if (relayRun.status !== 2) die(`the MCP gateway relay did not run from the extracted .app (exit ${relayRun.status ?? relayRun.signal}): ${relayRun.stderr ?? ''}`)
   say('Verified: extracted with ditto -x -k; codesign --verify --deep --strict passed; contents are complete; Helpers have their default names')
   const pluginsDir = join(appDir, 'out', 'plugins')
   const pluginDirs = readdirSync(pluginsDir).filter((name) => existsSync(join(pluginsDir, name, 'manifest.json')))

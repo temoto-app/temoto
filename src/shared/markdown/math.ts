@@ -283,18 +283,14 @@ const BAR_STAND_IN = ''
 const MAX_ROW_LENGTH = 100_000
 
 /** End index (past the closing run) of the code span that opens with the backtick run at `i`, or the end of the run when it has no closer. */
-function skipCodeSpan(text: string, i: number, noCloser: Set<number>): number {
+function skipCodeSpan(text: string, i: number): number {
   let n = 0
   while (text.charCodeAt(i + n) === BACKTICK) n++
-  // A run length with no closer after it has none later either; remembering that keeps a row of lone backticks linear.
-  if (noCloser.has(n)) return i + n
+  // No memo of "this run length has no closer": a later run of the same length would itself be a closer for this one, so a failed search
+  // is never repeated for the same length (a row of lone backticks stays linear; the worst case is one failed search per distinct length).
   const closer = text.indexOf('`'.repeat(n), i + n)
   scanWork += (closer < 0 ? text.length : closer) - i
-  if (closer < 0) {
-    noCloser.add(n)
-    return i + n
-  }
-  return closer + n
+  return closer < 0 ? i + n : closer + n
 }
 
 /** Number of cells GFM cuts a row into: unescaped `|` outside code spans, ignoring one leading and one trailing pipe. */
@@ -302,7 +298,6 @@ function countCells(row: string): number {
   let text = row.trim()
   if (text.startsWith('|')) text = text.slice(1)
   if (text.endsWith('|') && !text.endsWith('\\|')) text = text.slice(0, -1)
-  const noCloser = new Set<number>()
   let cells = 1
   for (let i = 0; i < text.length; i++) {
     scanWork++
@@ -310,7 +305,7 @@ function countCells(row: string): number {
     if (c === BACKSLASH) {
       i++
     } else if (c === BACKTICK) {
-      i = skipCodeSpan(text, i, noCloser) - 1
+      i = skipCodeSpan(text, i) - 1
     } else if (c === 0x7c) {
       cells++
     }
@@ -335,14 +330,13 @@ const UNESCAPED_BAR = /(?<!\\)\|/g
 function protectBars(line: string, columns: number): string {
   if (line.length > MAX_ROW_LENGTH || !line.includes('|') || (!line.includes('$') && !line.includes('\\('))) return line
   const candidates: { from: number; to: number; bars: number }[] = []
-  const noCloser = new Set<number>()
   const max = line.length
   let i = 0
   while (i < max) {
     scanWork++
     const c = line.charCodeAt(i)
     if (c === BACKTICK) {
-      i = skipCodeSpan(line, i, noCloser)
+      i = skipCodeSpan(line, i)
       continue
     }
     let end = -1

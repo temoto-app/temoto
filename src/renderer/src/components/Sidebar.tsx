@@ -22,7 +22,7 @@ import { useEditor } from '../editorStore.js'
 import { ThreadList } from './ThreadList.js'
 import { NewChatButton } from './NewChatButton.js'
 import { NewThreadDialog } from './NewThreadDialog.js'
-import { PathActions } from './PathActions.js'
+import { PathActions, revealLabelKey } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import {
@@ -31,8 +31,11 @@ import {
   pathContextMenuItems,
   renameMenuItem,
   searchInFolderMenuItem,
-  sourceControlMenuItem
+  sourceControlMenuItem,
+  trashMenuItem
 } from '../path-context-menu.js'
+import { canTrashRow, isTrashKey, summarizeTrash, trashKeyTarget } from '../file-tree-trash.js'
+import { TrashIcon } from '../icons/TrashIcon.js'
 import { openSearchInFolder } from '../shortcut-actions.js'
 import { SearchInFolderIcon } from '../icons/SearchInFolderIcon.js'
 import { startLogin } from './AuthExpiredBar.js'
@@ -461,6 +464,15 @@ export function FileMode({
   )
   // Rename (TODO 1145): the inside of the row becomes the in-place input field. `key` is the row's key (a shortcut shows up twice with the same URI).
   const [renaming, setRenaming] = useState<{ readonly key: string; readonly entry: FileEntry } | null>(null)
+  // The URIs whose move to the Trash is in flight (TODO 1394, `trashRow`).
+  const trashing = useRef<Set<string>>(new Set())
+  // The notice under the tree after a move to the Trash (TODO 1394): what moved (and that it can be put back) or why it did not. An error stays until dismissed.
+  const [trashNotice, setTrashNotice] = useState<{ readonly tone: 'ok' | 'error'; readonly text: string } | null>(null)
+  useEffect(() => {
+    if (trashNotice === null || trashNotice.tone !== 'ok') return
+    const timer = setTimeout(() => setTrashNotice(null), 8000)
+    return () => clearTimeout(timer)
+  }, [trashNotice])
   // The wait before opening in the viewer a row reached with Up/Down (TODO 356). When a key is held, only the last row is opened.
   const pendingOpen = useRef<ReturnType<typeof setTimeout> | null>(null)
   // The row id (the target of `aria-activedescendant`). Even if there is only one per window, keep it unique.
@@ -715,6 +727,50 @@ export function FileMode({
     setCreating({ parentUri, kind })
   }
 
+  /**
+   * Moves a row to the OS Trash (TODO 1394). **The one function every entrance goes through** (the hover icon, the right-click item, the key). No confirmation
+   * (owner decision 2026-12-08); main re-validates and never deletes for good. After a failure the row stays and the notice says why; after a success the row
+   * goes (the watcher and a re-list), and an open file follows the existing "deleted from outside" route of the viewer.
+   */
+  const trashRow = async (row: TreeRow): Promise<void> => {
+    if (!canTrashRow(row, { searching, readOnly: insideReadOnlyRoot(row.entry.uri, readOnlyRoots) })) return
+    // One call per URI at a time, until the re-list has landed: a second press (or click) on a row that is already on its way out would get
+    // `path-not-found` and leave a false error notice.
+    if (trashing.current.has(row.entry.uri)) return
+    trashing.current.add(row.entry.uri)
+    try {
+      await trashRowNow(row)
+    } finally {
+      trashing.current.delete(row.entry.uri)
+    }
+  }
+
+  const trashRowNow = async (row: TreeRow): Promise<void> => {
+    cancelPendingOpen()
+    const requested = [row.entry.uri]
+    let result = null
+    try {
+      result = await window.aios.fs.trash(requested)
+    } catch {
+      result = null
+    }
+    const summary = summarizeTrash(requested, result)
+    if (summary.failure !== null) {
+      const reason = describeCreateRefusal(t, summary.failure.reason, summary.failure.params)
+      setTrashNotice({ tone: 'error', text: t('files.trash.failed', { name: row.entry.name, reason }) })
+      return
+    }
+    setTrashNotice({ tone: 'ok', text: t('files.trash.done', { name: row.entry.name }) })
+    clearReveal()
+    // Put the key position on the row above (never inside what went away), then re-list the parent.
+    const above = rows[rows.findIndex((candidate) => candidate.key === row.key) - 1]
+    setTreeCursor(above?.key ?? null)
+    const state = useStore.getState()
+    if (row.entry.parentUri !== null && state.children[row.entry.parentUri] !== undefined) {
+      await state.refresh(row.entry.parentUri)
+    }
+  }
+
   /** Starts a rename (TODO 1145). The old name goes into the input field at the row's position, all selected. */
   const startRename = (row: TreeRow): void => {
     if (searching || row.more !== undefined || insideReadOnlyRoot(row.entry.uri, readOnlyRoots)) return
@@ -805,6 +861,20 @@ export function FileMode({
     // 365-1: while the right-click menu is open, the tree does not take keys (the menu's Up/Down / Enter come first).
     // The menu takes focus so it normally does not get here, but this is insurance for the one render before focus enters.
     if (menuPoint !== null) return
+    // TODO 1394: Delete / Command + Backspace moves the Files selection to the Trash. Only here: this handler runs only when the tree itself has focus
+    // (`event.target === event.currentTarget` above), never for a field, the viewer or the prompt box.
+    if (!searching && isTrashKey(event)) {
+      // Only when the key position is on the selected row: F2 and Enter act on the key position, so with the two apart (after "... N more" or a right-click) the key does nothing.
+      const target = trashKeyTarget(rows, filerSelected, rows[treeIndex]?.entry.uri ?? null, {
+        searching,
+        insideReadOnly: (uri) => insideReadOnlyRoot(uri, readOnlyRoots)
+      })
+      if (target !== null) {
+        event.preventDefault()
+        void trashRow(target)
+      }
+      return
+    }
     const key = navKey(event)
     if (key === null) return
     // TODO 1145: F2 = rename (VS Code's explorer). Enter stays "open" as before (356).
@@ -1046,6 +1116,7 @@ export function FileMode({
             const searchable = row.entry.isDirectory && !readOnly && !unindexed && !isAppBundle(row.entry)
             // The row's "new chat here" (item 263): for a folder it is that folder, for a file the parent is the cwd.
             const chatTarget = readOnly ? null : newChatTarget(row.entry)
+            const trashable = canTrashRow(row, { searching, readOnly })
             return (
               <div
                 key={row.key}
@@ -1054,7 +1125,7 @@ export function FileMode({
                 aria-selected={selected}
                 aria-level={searching ? undefined : row.depth + 1}
                 aria-expanded={!searching && row.entry.isDirectory ? row.expanded : undefined}
-                className={`row has-path-actions${searchable ? ' has-search-in-folder' : ''}${selected ? ' selected' : ''}${viewerOpen ? ' viewer-open' : ''}${cursored ? ' cursored' : ''}${treeCursored ? ' tree-cursor' : ''}${chatTarget === null ? '' : ' has-new-chat'}`}
+                className={`row has-path-actions${searchable ? ' has-search-in-folder' : ''}${trashable ? ' has-trash' : ''}${selected ? ' selected' : ''}${viewerOpen ? ' viewer-open' : ''}${cursored ? ' cursored' : ''}${treeCursored ? ' tree-cursor' : ''}${chatTarget === null ? '' : ' has-new-chat'}`}
                 style={{
                   position: 'absolute',
                   top: 0,
@@ -1126,7 +1197,11 @@ export function FileMode({
                     // TODO 1145: rename (only for tree rows. Not shown for shortcut roots or inside view-only shortcuts).
                     ...(searching || readOnly || row.entry.shortcut !== undefined
                       ? []
-                      : [renameMenuItem(t, () => startRename(row))])
+                      : [renameMenuItem(t, () => startRename(row))]),
+                    // TODO 1394: move to the Trash (no confirmation).
+                    ...(canTrashRow(row, { searching, readOnly })
+                      ? [trashMenuItem(t, () => void trashRow(row), revealLabelKey(platform) === 'path.revealMac' ? '⌘⌫' : 'Delete')]
+                      : [])
                   ])
                 }}
                 title={
@@ -1188,6 +1263,22 @@ export function FileMode({
                     asDirectory={row.entry.isDirectory}
                     className="row-action"
                   />
+                  {/* TODO 1394: move to the Trash (the same function as the right-click item and the key). */}
+                  {trashable ? (
+                    <Tooltip content={t('files.trash')}>
+                      <button
+                        type="button"
+                        className="icon-button row-action"
+                        aria-label={t('files.trash')}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void trashRow(row)
+                        }}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </Tooltip>
+                  ) : null}
                 </span>
                 {chatTarget === null ? null : (
                   // Shown at the right end of a hovered or selected row (the same as the row actions of VS Code's explorer).
@@ -1202,6 +1293,19 @@ export function FileMode({
           })}
         </div>
       </div>
+      {trashNotice === null ? null : (
+        <div className={`files-trash-notice ${trashNotice.tone}`} role={trashNotice.tone === 'error' ? 'alert' : 'status'}>
+          <span className="files-trash-notice-text">{trashNotice.text}</span>
+          <button
+            type="button"
+            className="files-trash-notice-close"
+            aria-label={t('files.trash.dismiss')}
+            onClick={() => setTrashNotice(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <ContextMenu point={menuPoint} items={menuItems} onClose={closeMenu} />
     </>
   )

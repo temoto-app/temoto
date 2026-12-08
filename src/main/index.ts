@@ -210,6 +210,7 @@ import { isRecoveryReload, recoveryPageHtml, recoveryPageUrl, recoveryTemplatePa
 import { aboutPanelValues } from '@shared/build-info.js'
 import { registerUsageHandlers } from './usage-ipc.js'
 import { usageLimitReached } from '@shared/usage.js'
+import type { UsageTracker } from './usage.js'
 import { registerConnectionHandlers } from './connection-ipc.js'
 import { ScheduledJobStore } from './schedule/store.js'
 import { JobScheduler } from './schedule/scheduler.js'
@@ -224,11 +225,14 @@ import { pushTriggerOverview, registerTriggerHandlers } from './trigger/ipc.js'
 import { LowPowerModeReader, collectPower } from './os/power.js'
 import { currentThermalState, setDockBadge, windowChromeOptions } from './os/electron.js'
 import { MenuBarTray } from './os/tray.js'
-import { TRAY_FOLDER_LIMIT, TRAY_RECENT_LIMIT, emptyTrayMenu, selectUpcomingJobs, type TrayAction } from './os/tray-model.js'
-import { swiftHelperPath } from './os/helpers.js'
+import { TRAY_FOLDER_LIMIT, TRAY_RECENT_LIMIT, emptyTrayMenu, selectUpcomingJobs, type TrayAction, type TrayUsageInput } from './os/tray-model.js'
+import { gatewayRelayPath, relayProblemReporter, swiftHelperPath } from './os/helpers.js'
 import { hostPlatform, isMac } from '../common/os/platform.js'
-import { PRODUCT_NAME } from '@shared/product.js'
-import { chooseAppIdentity, initAppIdentity, probeUserData } from '../common/app-identity.js'
+import { DATA_NAME, LEGACY_DATA_NAME, PRODUCT_NAME } from '@shared/product.js'
+import { chooseAppIdentity, defaultInstallRootFor, homeDataDir, initAppIdentity, probeUserData } from '../common/app-identity.js'
+import { APP_BUNDLE_NAME, bundleOfExecutable } from '../common/os/app-bundle.js'
+import { parseInstallManifest } from './update/layout.js'
+import { appEntrancePaths } from './fs/trash.js'
 
 /**
  * Electron's app name (separated from the public name in TODO 1254). userData (`~/Library/Application Support/<name>`),
@@ -458,6 +462,18 @@ function updateDockBadge(): void {
   setDockBadge(n > 0 ? String(n) : '')
 }
 
+/** TODO 1390: the usage windows for the menu (a copy of the tracker's value plus the time; null while there is none). */
+function trayUsage(): TrayUsageInput | null {
+  const snapshot = usageTracker?.get() ?? null
+  if (snapshot === null) return null
+  return {
+    ...(snapshot.fiveHour === undefined ? {} : { fiveHour: snapshot.fiveHour }),
+    ...(snapshot.sevenDay === undefined ? {} : { sevenDay: snapshot.sevenDay }),
+    ...(snapshot.sevenDayFable === undefined ? {} : { sevenDayFable: snapshot.sevenDayFable }),
+    nowMs: Date.now()
+  }
+}
+
 /**
  * Bring the menu bar icon in line with the setting, the display language and what the menu shows (TODO 1269 / 1302). Idempotent and cheap (the menu is
  * rebuilt only when its contents change). The numbers come from the same maps as the Dock badge (`badgeThreads`, `badgeApprovals`), not a second tally.
@@ -487,7 +503,9 @@ function syncMenuBarTray(): void {
           ),
           folders: sessions?.recentCwdPaths(TRAY_FOLDER_LIMIT) ?? [],
           home: homedir(),
-          recent: recentThreadRows(badgeThreads, TRAY_RECENT_LIMIT)
+          recent: recentThreadRows(badgeThreads, TRAY_RECENT_LIMIT),
+          // TODO 1390: main's own `UsageTracker` value (windows only; no cost).
+          usage: trayUsage()
         }
   })
 }
@@ -583,6 +601,10 @@ let gitStatus: GitStatusReader | null = null
 let recentFilesRegistration: RecentFilesRegistration | null = null
 /** Scheduled runs (TODO 323). Stopped on `before-quit` before SessionManager (waits for a run that is about to start). */
 let jobScheduler: JobScheduler | null = null
+/** TODO 1390: the usage tracker the menu bar's Usage block reads (main's own value; nothing comes back from a renderer). */
+let usageTracker: UsageTracker | null = null
+/** TODO 1390: re-syncs the menu once a minute so "Resets in 4h 31m" does not go stale (the menu is rebuilt only when its text changed). */
+let trayUsageTimer: ReturnType<typeof setInterval> | null = null
 /** Triggers (TODO 1216). Stopped on `before-quit` before SessionManager (waits for the one that is about to start). */
 let triggerService: TriggerService | null = null
 /**
@@ -1822,6 +1844,7 @@ async function bootstrap(): Promise<void> {
 
   // Wave 17 bundle B: the latest value of the usage limit (item 317, 12.2). One for the whole app, picked up from `rate_limit` and sent to all windows.
   const usage = registerUsageHandlers(settings, () => windows.list().map((window) => window.webContents))
+  usageTracker = usage
   // Wave 26 bundle B: the state of the connection to the model (TODO 525). Picked up from `api_retry` / a successful `result` and sent to all windows.
   const connection = registerConnectionHandlers(() => windows.list().map((window) => window.webContents))
   // TODO 972: roles (Teammates). The manager reads a role's defaults and standing instructions from here.
@@ -1889,9 +1912,10 @@ async function bootstrap(): Promise<void> {
         }
       }
     },
-    // The gateway starts the Electron binary as Node (spike 10).
-    gatewayRuntimePath: process.execPath,
-    gatewayScriptPath: join(import.meta.dirname, 'gateway.js'),
+    // TODO 1378: the CLI starts the native relay; the gateway's MCP server runs here (GatewayServer). Not process.execPath as Node.
+    gatewayCommand: gatewayRelayPath(app.getAppPath()),
+    // Review: a missing relay (a dev launch without build:gateway) is logged once and shown as a degradation, not discovered per conversation.
+    gatewayCommandProblem: relayProblemReporter(gatewayRelayPath(app.getAppPath())),
     gatewayConfigDir: join(userDataDir, 'run', 'mcp'),
     // Unread decision (TODO 71): even if displayed, when the app is in the background it is "not visible".
     isViewFocused: (viewId) =>
@@ -1950,7 +1974,9 @@ async function bootstrap(): Promise<void> {
     events: {
       onEvents: (batch) => {
         pusher.threadEvents(batch)
+        const usageBefore = usage.get()
         usage.observe(batch)
+        if (usage.get() !== usageBefore) syncMenuBarTray()
         connection.observe(batch)
       },
       onThreadsChanged: (threads) => {
@@ -2221,6 +2247,11 @@ async function bootstrap(): Promise<void> {
   // and a copy would list the real conversations' titles.
   menuBarTray = new MenuBarTray(app.getAppPath(), runTrayAction, userDataLabel === null)
   syncMenuBarTray()
+  trayUsageTimer = setInterval(() => {
+    // Only while the Usage block exists; the sync itself rebuilds the menu only when the minute text changed.
+    if (trayUsage() !== null) syncMenuBarTray()
+  }, 60_000)
+  trayUsageTimer.unref()
   // Wave 27 bundle E: keyboard shortcut assignments (TODO 549). On change, notify all windows and rebuild the menu accelerators.
   const keybindings = registerKeybindingsHandlers(
     settings,
@@ -2260,6 +2291,30 @@ async function bootstrap(): Promise<void> {
     sessions,
     index,
     tccDeferral,
+    // TODO 1394: the app's own places the Files tree never moves to the Trash (userData, the install root of both names, the running app) and `~/<name>`.
+    trashKeepTrees: [
+      app.getPath('userData'),
+      defaultInstallRootFor(homedir(), DATA_NAME),
+      defaultInstallRootFor(homedir(), LEGACY_DATA_NAME),
+      bundleOfExecutable(process.execPath) ?? process.execPath
+    ],
+    trashKeepExact: [
+      homeDataDir(homedir(), DATA_NAME),
+      homeDataDir(homedir(), LEGACY_DATA_NAME),
+      ...appEntrancePaths(
+        homedir(),
+        [APP_BUNDLE_NAME, `${PRODUCT_NAME}.app`, 'aios.app'],
+        [DATA_NAME, LEGACY_DATA_NAME].flatMap((name) => {
+          // `link` of install.json: where the updater swaps the app in (read only; a missing or broken file adds nothing).
+          try {
+            const manifest = parseInstallManifest(readFileSync(join(defaultInstallRootFor(homedir(), name), 'install.json'), 'utf8'))
+            return manifest === null ? [] : [manifest.link]
+          } catch {
+            return []
+          }
+        })
+      )
+    ],
     appInfo,
     plugins: pluginHost,
     surfaces: pluginSurfaces,
@@ -3073,6 +3128,7 @@ shutdownSteps.add('closingDown', 'db', () => {
   globalHotkey?.dispose()
   dictateHotkey?.dispose()
   // TODO 1269: remove the menu bar icon (nothing may be pushed to it afterwards).
+  if (trayUsageTimer !== null) clearInterval(trayUsageTimer)
   menuBarTray?.dispose()
   // TODO 1270: always release the sleep blocker on quit.
   osSettingsHandle?.dispose()
