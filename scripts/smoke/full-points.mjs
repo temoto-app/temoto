@@ -14,6 +14,8 @@
  * Rules: only the work folder under the disposable profile is read or written; only links to files there are clicked (nothing
  * reaches the OS opener); no check waits for wall-clock time beyond a few seconds.
  */
+import { Buffer } from 'node:buffer'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { approvalEventsSince, checkerPng, countOccurrences, samplePatch } from './full-lib.mjs'
@@ -90,6 +92,10 @@ const typeInEditor = (marker) => `(() => {
   return document.execCommand('insertText', false, ${JSON.stringify(marker)})
 })()`
 
+/** Press the Extensions item of the activity bar (every call, so a bar that was not drawn yet right after a restart is retried). */
+const openExtensions = (d) =>
+  d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
+
 /** Put the sidebar back on the conversation list (a check that opened Extensions must not leave the next ones without rows). */
 const showThreadsMode = (d) =>
   eventually('the sidebar shows the conversation list', async () => {
@@ -103,6 +109,68 @@ const showThreadsMode = (d) =>
     })()`)
     return state === 'active' ? true : undefined
   }, 10_000)
+
+/**
+ * Call one of the gateway's tools the way the AI does (the fake backend's `ptool =<name> <json>`: approve, then tools/call) and return the text
+ * the turn printed for it, with the JSON escaping removed. `wait: false` for a tool whose result is hidden behind a screen it opens.
+ */
+async function gatewayTool(d, name, json, wait = true) {
+  const marker = `ptool ${name}:`
+  const before = countOccurrences(await d.evaluate(bodyText), marker)
+  await d.typeAndSend(`ptool =${name} ${json}`)
+  if (!wait) return ''
+  // The reply streams word by word: wait for the end of the result, not just its first word.
+  const text = await d.until(`the result of ${name} appears`, bodyText, (t) => countOccurrences(t, marker) > before && /result=.*\}\]\}/.test(t.slice(t.lastIndexOf(marker))), 20_000)
+  return text.slice(text.lastIndexOf(marker))
+}
+
+/**
+ * Read the tool result a `gatewayTool` text carries: `result={"content":[{"type":"text","text":"<json>"}]}` -> the parsed inner JSON.
+ * The timeline may show the inner quotes escaped or not, so the inner part is cut out by its markers and read either way.
+ */
+function gatewayJson(text) {
+  const start = text.indexOf('"text":"', text.indexOf('result=')) + '"text":"'.length
+  const end = text.indexOf('}"}]}', start) + 1
+  const inner = text.slice(start, end)
+  try {
+    return JSON.parse(inner)
+  } catch {
+    return JSON.parse(inner.replace(/\\"/g, '"'))
+  }
+}
+
+/**
+ * Send each `bash <command>` row through the fake backend in the current conversation and report how the Broker judged it:
+ * `auto:<reason>` (passed without asking) or `queued:<reason code>` (an approval frame appeared; it is answered so the turn ends). The commands
+ * are never run (the fake backend only asks permission). Each row's `expect` is a prefix of that text (`auto`, `queued:outbound:chat-webhook`).
+ */
+async function judgeBashRows(d, rows) {
+  const seen = []
+  for (const row of rows) {
+    const skip = d.appLog().length
+    // The fake backend writes one "decision" line per answered approval; the timeline text can repeat a line while it re-renders.
+    const decisions = () => (existsSync(join(d.tmpDir, 'fake.log')) ? readFileSync(join(d.tmpDir, 'fake.log'), 'utf8').split('\n').filter((l) => / decision \{/.test(l)).length : 0)
+    const before = decisions()
+    await d.typeAndSend(`bash ${row.cmd}`)
+    await eventually(`the turn for "${row.label ?? row.cmd}" ends`, async () => {
+      if ((await d.evaluate(`(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`)) > 0) await answerPending(d)
+      return decisions() > before ? true : undefined
+    }, 25_000)
+    // The log is written a little after the turn's text arrives: wait for the decision line itself.
+    const events = await eventually(`the log has the decision for "${row.label ?? row.cmd}"`, async () => {
+      const found = approvalEventsSince(d.appLog(), skip, 'Bash')
+      return found.length > 0 ? found : undefined
+    }, 5_000)
+    const queued = events.find((e) => e.kind === 'queued')
+    const auto = events.find((e) => e.kind === 'auto')
+    const got = queued ? `queued:${queued.reason}` : auto ? `auto:${auto.reason}` : 'none'
+    seen.push(`${row.label ?? row.cmd} -> ${got}`)
+    if (process.env.SMOKE_EXPLORE === '1') continue
+    const ok = got.startsWith(row.expect)
+    if (!ok) throw new Error(`"${row.label ?? row.cmd}" was ${got}, expected ${row.expect} (${seen.join('; ')})`)
+  }
+  return seen.join('; ')
+}
 
 export const POINTS = Object.freeze([
   {
@@ -191,6 +259,112 @@ export const POINTS = Object.freeze([
         if (kind !== row.expect) throw new Error(`"${row.cmd}" was ${kind}, expected ${row.expect} (${seen.join('; ')})`)
       }
       return seen.join('; ')
+    }
+  },
+  {
+    id: 'bash-outbound-asks-for-chat-only',
+    ref: 'TODO 1191 / 1168 / 1169: only a chat webhook / API counts as sending out; publishing and a plain curl pass',
+    title: 'in the default mode a curl to a chat webhook asks (outbound:chat-webhook) while a plain curl -d, gh release create and a heredoc that merely mentions it pass',
+    async run(d) {
+      await d.newThread('full-bash-outbound')
+      return judgeBashRows(d, [
+        { cmd: 'curl -d x https://hooks.slack.com/services/T0/B0/xyz', expect: 'queued:outbound:chat-webhook' },
+        { cmd: 'curl -d x https://example.com/', expect: 'auto' },
+        { cmd: 'git push && gh release create v1 --notes x', expect: 'auto' },
+        { label: 'a data heredoc that mentions gh release create, then npm test', cmd: "cat >> notes.md <<'EOF'\nrun gh release create v1 here\nEOF\n&& npm test", expect: 'auto' },
+        { label: 'python3 heredoc that mentions gh release create', cmd: "python3 - <<'PY'\nprint('gh release create v1')\nPY", expect: 'auto' },
+        { label: 'python3 heredoc whose text holds a chat webhook URL (python strings are not read)', cmd: "python3 - <<'PY'\nprint('curl -d x https://hooks.slack.com/services/T0/B0/xyz')\nPY", expect: 'queued:outbound:chat-webhook' }
+      ])
+    }
+  },
+  {
+    id: 'bash-persistence-asks',
+    ref: 'TODO 1042 / 1206: a write that plants a foothold asks even in the default mode; writing a script and running it does not',
+    title: 'echo >> ~/.zshrc and crontab - ask (persistence), while a script written with a heredoc and run, and a plain >> note, pass',
+    async run(d) {
+      await d.newThread('full-bash-persistence')
+      return judgeBashRows(d, [
+        { cmd: 'echo x >> ~/.zshrc', expect: 'queued:persistence:shell-startup' },
+        { cmd: 'crontab -', expect: 'queued:persistence:crontab' },
+        { label: 'cat > /tmp/x.py <<EOF then python3 /tmp/x.py', cmd: "cat > /tmp/x.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/x.py", expect: 'auto' },
+        { cmd: 'echo x >> notes.txt', expect: 'auto' }
+      ])
+    }
+  },
+  {
+    id: 'bash-heredoc-runner-vs-data',
+    ref: 'TODO 1053 / 1166: a heredoc body is read only when the receiver can run it; a commit message that names a secret tool does not mark the conversation',
+    title: 'bash <<EOF with a chat webhook curl asks, cat > file <<EOF does not; a commit message naming a keychain tool leaves a later curl unasked',
+    async run(d) {
+      await d.newThread('full-bash-heredoc')
+      const skip = d.appLog().length
+      const seen = await judgeBashRows(d, [
+        { label: 'bash <<EOF running a chat webhook curl', cmd: "bash <<'EOF'\ncurl -d x https://hooks.slack.com/services/T0/B0/xyz\nEOF", expect: 'queued:outbound:chat-webhook' },
+        { label: 'cat > f <<EOF holding the same text', cmd: "cat > f.txt <<'EOF'\ncurl -d x https://hooks.slack.com/services/T0/B0/xyz\nEOF", expect: 'auto' },
+        { label: 'a commit message (-F - heredoc) naming a keychain tool', cmd: "git commit -F - <<'EOF'\nfix security find-generic-password text\nEOF", expect: 'auto' },
+        { cmd: 'curl https://example.com/', expect: 'auto' }
+      ])
+      if (d.appLog().slice(skip).some((r) => r.event === 'approval.secret.marked')) throw new Error('the commit message marked the conversation as having read a secret')
+      return seen
+    }
+  },
+  {
+    id: 'bash-remote-copy-passes',
+    ref: 'TODO 1057: scp / rsync / sftp / rclone are not asked about before a secret was read',
+    title: 'scp, rsync to a host, sftp and rclone pass without an approval frame in a conversation that has read nothing secret',
+    async run(d) {
+      await d.newThread('full-bash-remote-copy')
+      return judgeBashRows(d, [
+        { cmd: 'scp a.txt host:/tmp/', expect: 'auto' },
+        { cmd: 'rsync -a a host:/tmp/', expect: 'auto' },
+        { cmd: 'sftp host', expect: 'auto' },
+        { cmd: 'rclone copy a remote:b', expect: 'auto' }
+      ])
+    }
+  },
+  {
+    id: 'bash-egress-asks-after-secret-read',
+    ref: 'TODO 1043 / 1057 / 1072 / 1077: after a conversation read a secret, the ways out ask; a shell heredoc does not',
+    title: 'after cat ~/.aws/credentials, curl / python3 / dig / scp / npm publish ask (secret-read) and sh <<EOF passes; the marker is logged',
+    async run(d) {
+      await d.newThread('full-bash-secret')
+      const skip = d.appLog().length
+      const seen = await judgeBashRows(d, [
+        { cmd: 'cat ~/.aws/credentials', expect: 'auto' },
+        { cmd: 'curl https://example.com/', expect: 'queued:secret-read:curl' },
+        { cmd: 'python3 -c "print(1)"', expect: 'queued:secret-read:python3' },
+        { cmd: 'dig example.com', expect: 'queued:secret-read:dig' },
+        { cmd: 'scp a.txt host:/tmp/', expect: 'queued:secret-read:scp' },
+        { cmd: 'npm publish', expect: 'queued:secret-read:publish' },
+        { label: 'sh <<EOF (a shell reading a heredoc)', cmd: "sh <<'EOF'\necho hi\nEOF", expect: 'auto' }
+      ])
+      if (!d.appLog().slice(skip).some((r) => r.event === 'approval.secret.marked')) throw new Error('the secret read was not marked in the log')
+      return seen
+    }
+  },
+  {
+    id: 'full-delegation-skips-asks-but-not-questions',
+    ref: 'TODO 1175: full delegation lets persistence through with a badge, but questions and strict conversations still stop',
+    title: 'turning full delegation on makes echo >> ~/.zshrc pass (full-delegation) and shows a badge; a question and a strict conversation still ask; off restores asking',
+    async run(d) {
+      await d.newThread('full-delegation')
+      try {
+        const off = await judgeBashRows(d, [{ cmd: 'echo x >> ~/.zshrc', expect: 'queued:persistence' }])
+        await d.evaluate(`window.aios.approvals.setPolicy({ fullDelegation: true })`)
+        await eventually('the badge is shown', async () => ((await d.evaluate(`(() => document.querySelectorAll('.full-delegation-badge').length)()`)) > 0 ? true : undefined), 10_000)
+        const on = await judgeBashRows(d, [{ cmd: 'echo x >> ~/.zshrc', expect: 'auto:full-delegation' }])
+        await d.typeAndSend('ask')
+        await eventually('the question card still appears', async () => ((await d.evaluate(`(() => document.querySelectorAll('.question-prompt:not(.approval-prompt) .question-choice').length)()`)) > 0 ? true : undefined))
+        await d.evaluate(clickSelector('.question-prompt:not(.approval-prompt) .question-choice'))
+        await d.evaluate(clickSelector('.question-submit'))
+        await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Decision received'), 15_000)
+        const id = await d.newThread('full-delegation-strict')
+        await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+        const strict = await judgeBashRows(d, [{ cmd: 'rm -rf /tmp/aios-fake-x', expect: 'queued' }])
+        return `${off}; ${on}; ${strict}`
+      } finally {
+        await d.evaluate(`window.aios.approvals.setPolicy({ fullDelegation: false })`)
+      }
     }
   },
   {
@@ -723,7 +897,10 @@ export const POINTS = Object.freeze([
         return 'ok'
       })()`)
       if (opened !== 'ok') throw new Error(opened)
-      await eventually('the extension row is listed', async () => ((await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.smoke"]'))) ? true : undefined), 10_000)
+      await eventually('the extension row is listed', async () => {
+        await openExtensions(d)
+        return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.smoke"]'))) ? true : undefined
+      }, 10_000)
       await d.until('the "stays off" note is shown on the detail screen', `(() => !!document.querySelector('[data-testid="extension-enabled-reset"]'))()`, (v) => v === true, 10_000)
       await d.evaluate(`window.aios.plugins.setEnabled('ext.smoke', true)`)
       if ((await entry())?.enabled !== true) throw new Error('turning it on did not show in the list')
@@ -768,7 +945,10 @@ export const POINTS = Object.freeze([
       if (saved.fields.find((f) => f.name === 'loud')?.value !== true) throw new Error(`the saved value is not kept: ${JSON.stringify(saved)}`)
       // The detail screen draws the three fields.
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
-      await eventually('the extension row is listed', async () => ((await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined), 10_000)
+      await eventually('the extension row is listed', async () => {
+        await openExtensions(d)
+        return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined
+      }, 10_000)
       await d.until('the three fields are drawn', `(() => document.querySelectorAll('.extension-setting').length)()`, (n) => n === 3, 10_000)
       // Its files change: the saved values belong to the old contents, so the defaults apply and the note is shown.
       place('two')
@@ -776,7 +956,10 @@ export const POINTS = Object.freeze([
       const after = await view()
       if (after.reset !== true || after.fields.find((f) => f.name === 'loud')?.value !== false) throw new Error(`after a change of contents: ${JSON.stringify(after)}`)
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
-      await eventually('the extension row is listed again', async () => ((await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined), 10_000)
+      await eventually('the extension row is listed again', async () => {
+        await openExtensions(d)
+        return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined
+      }, 10_000)
       await d.until('the "defaults apply" note is shown', `(() => !!document.querySelector('[data-testid="plugin-settings-reset"]'))()`, (v) => v === true, 10_000)
       await showThreadsMode(d)
       rmSync(dir, { recursive: true, force: true })
@@ -804,7 +987,10 @@ export const POINTS = Object.freeze([
       const consented = () => d.evaluate(`(async () => { const v = await window.aios.plugins.detail('ext.trg'); return (v?.permissions ?? []).find((p) => p.capability === 'triggers')?.consented ?? null })()`)
       await d.restart()
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
-      await eventually('the extension row is listed', async () => ((await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined), 10_000)
+      await eventually('the extension row is listed', async () => {
+        await openExtensions(d)
+        return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined
+      }, 10_000)
       await eventually('the permissions tab is clickable', async () => ((await d.evaluate(clickSelector('#extension-tab-permissions'))) ? true : undefined), 10_000)
       await d.until('the triggers permission row is drawn as denied', state, (v) => v === 'denied', 10_000)
       if ((await d.evaluate(clickSelector(`${row} .extension-consent-toggle`))) !== true) throw new Error('no Grant button on the triggers row')
@@ -813,7 +999,10 @@ export const POINTS = Object.freeze([
       await d.restart()
       if ((await consented()) !== true) throw new Error('the grant did not survive a restart')
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
-      await eventually('the extension row is listed again', async () => ((await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined), 10_000)
+      await eventually('the extension row is listed again', async () => {
+        await openExtensions(d)
+        return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined
+      }, 10_000)
       await eventually('the permissions tab is clickable', async () => ((await d.evaluate(clickSelector('#extension-tab-permissions'))) ? true : undefined), 10_000)
       await d.until('the triggers row shows granted after the restart', state, (v) => v === 'granted', 10_000)
       await d.evaluate(clickSelector(`${row} .extension-consent-toggle`))
@@ -919,6 +1108,231 @@ export const POINTS = Object.freeze([
         // Leave one window: the next checks talk to the first page.
         for (const w of others) await w.closeWindow().catch(() => w.close())
       }
+    }
+  },
+  {
+    id: 'gateway-open-file-with-line-is-listed',
+    ref: 'TODO 1091 / 97: the AI opens a file at a line through the gateway and listOpenFiles reports it in view',
+    title: 'openFile with a line opens the file in the viewer and listOpenFiles names it under inView',
+    async run(d) {
+      const file = join(d.work, 'full-gw-lines.txt')
+      writeFileSync(file, Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n') + '\n')
+      await d.newThread('full-gw-open')
+      await gatewayTool(d, 'openFile', JSON.stringify({ path: file, line: 120 }))
+      await d.until('the viewer frame opens', `(() => document.querySelectorAll('iframe.viewer-frame').length)()`, (n) => n >= 1, 15_000)
+      const listed = gatewayJson(await gatewayTool(d, 'listOpenFiles', '{}'))
+      // "In view" is the part that says what the user is looking at; `files` alone only says it is open.
+      if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === file)) throw new Error(`the file is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
+    }
+  },
+  {
+    id: 'gateway-zip-entry-is-listed',
+    ref: 'TODO 1094: a file opened from inside a zip is reported with the zip path and its entry',
+    title: 'after opening an entry of a zip, listOpenFiles returns the zip path with entry inner.txt',
+    async run(d) {
+      mkdirSync(join(d.work, 'full-zip-src'), { recursive: true })
+      writeFileSync(join(d.work, 'full-zip-src', 'inner.txt'), 'inner file text\n')
+      const zip = join(d.work, 'full-gw.zip')
+      rmSync(zip, { force: true })
+      execFileSync('/usr/bin/zip', ['-q', '-j', zip, join(d.work, 'full-zip-src', 'inner.txt')])
+      await d.newThread('full-gw-zip')
+      await openThroughLink(d, zip)
+      await d.untilViewer('the zip lists its entry', 'aios.zip', `(() => document.querySelectorAll('.zip-open').length)()`, (n) => n > 0)
+      await d.inViewer('aios.zip', `(() => { document.querySelector('.zip-open').click(); return true })()`)
+      await d.untilViewer('the entry is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('inner file text'))
+      await d.until('the breadcrumb names the entry', bodyText, (t) => t.includes('inner.txt'), 10_000)
+      const listed = gatewayJson(await gatewayTool(d, 'listOpenFiles', '{}'))
+      if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === zip && e.entry === 'inner.txt')) throw new Error(`the zip entry is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
+    }
+  },
+  {
+    id: 'gateway-open-settings-flashes-item',
+    ref: 'TODO 1060 (stage 2): openSettings shows the settings screen and highlights the named setting',
+    title: 'openSettings with a setting name opens the settings screen with that item flashing',
+    async run(d) {
+      await d.newThread('full-gw-settings')
+      try {
+        await gatewayTool(d, 'openSettings', JSON.stringify({ name: 'fileSortOrder' }), false)
+        await eventually('the item flashes', async () => ((await d.evaluate(`(() => document.querySelectorAll('.settings-item-flash').length)()`)) > 0 ? true : undefined), 10_000)
+      } finally {
+        await d.evaluate(clickSelector('.settings-editor-close'))
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'gateway-set-setting-asks-every-time',
+    ref: 'TODO 1060 (stage 2 / 3): the AI changing an approval setting always asks, and refusing leaves the value alone',
+    title: 'setSetting on a connection-target list shows an approval card with the change and refusing keeps the list empty',
+    async run(d) {
+      await d.newThread('full-gw-setsetting')
+      try {
+        await d.typeAndSend(`ptool =setSetting ${JSON.stringify({ name: 'sshAllowedHosts', value: ['smoke-host'] })}`)
+        await eventually('the approval card appears', async () => ((await d.evaluate(`(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`)) > 0 ? true : undefined))
+        const card = await d.evaluate(`(() => document.querySelector('.approval-prompt')?.innerText ?? '')()`)
+        if (!card.includes('sshAllowedHosts') || !card.includes('smoke-host')) throw new Error(`the card does not show the change: ${card.slice(0, 300)}`)
+        const refused = await d.evaluate(`(() => { const rows = [...document.querySelectorAll('.approval-prompt .question-choice')]; if (rows.length < 2) return false; rows[1].click(); return true })()`)
+        if (!refused) throw new Error('no second (refuse) row on the card')
+        // The refuse row takes a note; Enter on it refuses without one.
+        const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter })
+        await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...enter })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+        await d.until('the refusal reaches the turn', bodyText, (t) => t.includes('The tool use was rejected'), 15_000)
+        const hosts = await d.evaluate(`(async () => (await window.aios.settings.snapshot()).values.sshAllowedHosts)()`)
+        if (hosts.length !== 0) throw new Error(`the list changed although it was refused: ${JSON.stringify(hosts)}`)
+      } finally {
+        // If the change was allowed by mistake, put the list back; a failed run must not leave the profile changed.
+        await d.evaluate(`window.aios.approvals.setPolicy({ sshAllowedHosts: [] })`).catch(() => undefined)
+      }
+    }
+  },
+  {
+    id: 'thread-link-jumps-and-deleted-band',
+    ref: 'TODO 1155 (1161): a thread:// link in a reply jumps to that message; a deleted conversation shows a band that restores it',
+    title: 'clicking a link to an earlier message selects that conversation and highlights it; after deleting it the band offers to restore and open',
+    async run(d) {
+      const aId = await d.newThread('full-link-target')
+      await sendAndExpect(d, 'target message here', 'Short reply to: target message here')
+      const tl = JSON.parse(await d.evaluate(`(async () => JSON.stringify(await window.aios.threads.timeline(${JSON.stringify(aId)})))()`))
+      const message = tl.events.find((e) => e.kind === 'user_text')
+      if (!message) throw new Error('the first message has no event id')
+      const href = `thread://${aId}/${message.id}`
+      await d.newThread('full-link-source')
+      await d.typeAndSend(`link ${href}`)
+      await eventually('the link is clicked', async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined), 15_000)
+      await eventually('the target conversation is selected and the message is highlighted', async () => {
+        const state = await d.evaluate(`(() => ({ selected: [...document.querySelectorAll('.thread-row.active')].some((e) => e.textContent.includes('full-link-target')), marked: document.querySelectorAll('.timeline-item.highlighted').length }))()`)
+        return state.selected && state.marked > 0 ? true : undefined
+      }, 10_000)
+      await d.evaluate(`window.aios.threads.remove(${JSON.stringify(aId)})`)
+      await d.selectThread('full-link-source')
+      await eventually('the deleted-conversation band appears', async () => {
+        await d.evaluate(clickLinkTo(href))
+        const t = await d.evaluate(bodyText)
+        return /Restore and open|元に戻して開く/.test(t) ? true : undefined
+      }, 10_000)
+      if (!(await d.clickByText('button', ['Restore and open', '元に戻して開く']))) throw new Error('no restore button')
+      await eventually('the restored conversation is selected', async () => ((await d.evaluate(`(() => [...document.querySelectorAll('.thread-row.active')].some((e) => e.textContent.includes('full-link-target')))()`)) ? true : undefined), 10_000)
+    }
+  },
+  {
+    id: 'composer-long-prompt-caps-height',
+    ref: 'TODO 1059: a very long prompt grows the input to about 20 lines and no further, then scrolls inside',
+    title: 'pasting 60 lines makes the prompt box about 20 lines tall (under half the window) and scrollable',
+    async run(d) {
+      await d.newThread('full-composer-height')
+      let seen
+      try {
+        await eventually('the Composer is focused', async () => ((await d.evaluate(`(() => { const el = document.querySelector('textarea.composer-input'); el?.focus(); return document.activeElement === el })()`)) ? true : undefined), 10_000)
+        const one = await d.evaluate(`(() => document.querySelector('textarea.composer-input').getBoundingClientRect().height)()`)
+        await d.send('Input.insertText', { text: Array.from({ length: 60 }, (_, i) => `long line ${i}`).join('\n') })
+        seen = await eventually('the box has grown', async () => {
+          const v = await d.evaluate(`(() => { const el = document.querySelector('textarea.composer-input'); const r = el.getBoundingClientRect(); return { h: r.height, line: parseFloat(getComputedStyle(el).lineHeight), scroll: el.scrollHeight, win: window.innerHeight } })()`)
+          return v.h > one * 3 ? v : undefined
+        }, 5_000)
+      } finally {
+        await d.evaluate(`(() => { const el = document.querySelector('textarea.composer-input'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+      }
+      const lines = seen.h / seen.line
+      if (lines < 15 || lines > 25) throw new Error(`the box is ${lines.toFixed(1)} lines tall, expected about 20`)
+      if (seen.h > seen.win / 2) throw new Error(`the box (${seen.h}px) is taller than half the window (${seen.win}px)`)
+      if (seen.scroll <= seen.h) throw new Error('the text does not scroll inside the box')
+      return `${lines.toFixed(1)} lines`
+    }
+  },
+  {
+    id: 'settings-update-section-first',
+    ref: 'TODO 1211: the Update section is the first block of the settings screen',
+    title: 'the first setting on the settings screen belongs to the Update section',
+    async run(d) {
+      const opened = await d.evaluate(`(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /^(Settings|設定)/.test(b.getAttribute('aria-label') || '')); if (!el) return false; el.click(); return true })()`)
+      if (!opened) throw new Error('no settings button in the activity bar')
+      try {
+        const first = await eventually('the settings items are shown', async () => (await d.evaluate(`(() => document.querySelector('.settings-item-title')?.textContent ?? null)()`)) ?? undefined, 10_000)
+        if (!/^(Update|更新)/.test(first)) throw new Error(`the first setting is "${first}", not an Update one`)
+        return first
+      } finally {
+        await d.evaluate(clickSelector('.settings-editor-close'))
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'auto-login-and-release-notes-defaults',
+    ref: 'TODO 1178 / 1186: the auto-login and the change-history-after-update settings start on, can be turned off and come back to their defaults',
+    title: 'auto login and release notes read as on in a fresh profile, off after setting, and on again after restoring the default',
+    async run(d) {
+      const snap = () => d.evaluate(`(async () => { const s = await window.aios.settings.snapshot(); return { autoLogin: s.values.autoLogin, releaseNotesAuto: s.values.releaseNotesAuto, defaults: { autoLogin: s.defaults.autoLogin, releaseNotesAuto: s.defaults.releaseNotesAuto } } })()`)
+      const first = await snap()
+      if (first.autoLogin !== true || first.releaseNotesAuto !== true || first.defaults.autoLogin !== true || first.defaults.releaseNotesAuto !== true) throw new Error(`fresh values ${JSON.stringify(first)}`)
+      try {
+        await d.evaluate(`window.aios.agent.setAutoLogin(false)`)
+        await d.evaluate(`window.aios.releaseNotes.setAuto(false)`)
+        const off = await snap()
+        if (off.autoLogin !== false || off.releaseNotesAuto !== false) throw new Error(`after turning off ${JSON.stringify(off)}`)
+      } finally {
+        await d.evaluate(`window.aios.agent.setAutoLogin(${first.defaults.autoLogin})`)
+        await d.evaluate(`window.aios.releaseNotes.setAuto(${first.defaults.releaseNotesAuto})`)
+      }
+      const back = await snap()
+      if (back.autoLogin !== true || back.releaseNotesAuto !== true) throw new Error(`after the default was restored ${JSON.stringify(back)}`)
+    }
+  },
+  {
+    id: 'schedule-interval-presets',
+    ref: 'TODO 1220: the interval editor of a scheduled job offers 5 / 15 / 30 / 60 minute buttons that fill the number',
+    title: 'choosing an interval schedule shows the 5, 15, 30 and 60 minute buttons and each one sets the number',
+    async run(d) {
+      const open = await d.evaluate(`(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /(Schedule|定期実行)/.test(b.getAttribute('aria-label') || '')); if (!el) return false; el.click(); return true })()`)
+      if (!open) throw new Error('no schedule button in the activity bar')
+      try {
+        await eventually('the add button is there', async () => ((await d.evaluate(clickSelector('.schedule-add'))) ? true : undefined), 10_000)
+        // The editor is drawn a moment after the add button is pressed: wait for the choice instead of looking once.
+        await eventually('the schedule kind has an interval choice', async () => ((await d.evaluate(`(() => { const s = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'interval')); if (!s) return false; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'interval'); s.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)) ? true : undefined), 10_000)
+        const seen = []
+        for (const minutes of [5, 15, 30, 60]) {
+          await eventually(`the ${minutes} minute button sets the number`, async () => {
+            await d.evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((e) => new RegExp('^${minutes}\\\\s*(分|min)').test(e.textContent.trim())); b?.click(); return !!b })()`)
+            const v = await d.evaluate(`(() => document.querySelector('input.settings-number')?.value ?? null)()`)
+            return v === String(minutes) ? true : undefined
+          }, 5_000)
+          seen.push(minutes)
+        }
+        return seen.join('/')
+      } finally {
+        await d.clickByText('button', ['Cancel', 'キャンセル'])
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'viewer-heic-displays',
+    ref: 'TODO 1154 / 1162: a .heic file is decoded and shown by aios.image',
+    title: 'a small .heic picture opens in aios.image as a decoded image',
+    async run(d) {
+      const png = join(d.work, 'full-heic-src.png')
+      const heic = join(d.work, 'full-heic.heic')
+      writeFileSync(png, checkerPng(64, 48))
+      rmSync(heic, { force: true })
+      execFileSync('/usr/bin/sips', ['-s', 'format', 'heic', png, '--out', heic], { stdio: 'pipe' })
+      await d.newThread('full-heic')
+      await openThroughLink(d, heic)
+      const seen = await d.untilViewer('the picture is decoded', 'aios.image', `(() => { const img = document.querySelector('img'); return img ? { w: img.naturalWidth, shown: Math.round(img.getBoundingClientRect().width) } : null })()`, (v) => v !== null && v.w > 0 && v.shown > 0)
+      if (seen.w !== 64) throw new Error(`the decoded width is ${seen.w}, expected 64`)
+    }
+  },
+  {
+    id: 'viewer-csv-shift-jis-not-garbled',
+    ref: 'TODO 1215: a Shift_JIS .csv is decoded, not shown as garbage',
+    title: 'a .csv saved in Shift_JIS shows its Japanese cell as written',
+    async run(d) {
+      const file = join(d.work, 'full-sjis.csv')
+      // "name,qty" then the three Shift_JIS characters of "ringo" (0x82E8 0x82F1 0x82B2) and a quantity.
+      writeFileSync(file, Buffer.concat([Buffer.from('name,qty\n'), Buffer.from([0x82, 0xe8, 0x82, 0xf1, 0x82, 0xb2]), Buffer.from(',3\n')]))
+      await d.newThread('full-sjis')
+      await openThroughLink(d, file)
+      await d.untilViewer('the Japanese cell is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('りんご'))
     }
   },
   {

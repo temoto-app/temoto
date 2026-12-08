@@ -32,8 +32,10 @@ import { isFullscreenExitKey, plainUserAgent, webHostOf, type WebViewEvent } fro
 import { isWebViewerUrl } from '@shared/open-external.js'
 import {
   EMPTY_WEB_TABS,
+  isWebRowKey,
   sanitizeWebSections,
   type WebDataChange,
+  type WebTab,
   type WebTabsState
 } from '@shared/web-tabs.js'
 import { openExternalChecked } from '../open-external.js'
@@ -41,7 +43,7 @@ import { windowOfView } from '../viewer-capture.js'
 import { log } from '../../common/logger.js'
 import { reasonError } from '@shared/reason.js'
 import type { AppSettingsStore } from '../../common/settings.js'
-import { UI_WEB_SECTIONS, WEB_TABS } from '../../common/settings-keys.js'
+import { UI_WEB_SECTIONS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
 import { WebViewHost, type WebViewLike } from './host.js'
 import type { ReadableWebTab, TabTextOutcome } from './page-text.js'
 import { encodeScreenshot, type NativeImageLike, type ScreenshotOutcome } from '../session/viewer-screenshot.js'
@@ -54,7 +56,7 @@ import {
   type FaviconFetch
 } from './favicon.js'
 import { faviconHop, faviconResolve } from './favicon-hop.js'
-import { WebTabs, WebTabsMemory } from './tabs.js'
+import { AgentOpenMarks, WebTabRows, WebTabRowsMemory, WebTabs, WebTabsMemory } from './tabs.js'
 import { chromeBookmarksBaseDir, importChromeBookmarks, listChromeProfiles } from './chrome-import.js'
 import { chromeAppBundlePath, loadChromeAppIcon } from './chrome-bookmarks.js'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
@@ -212,11 +214,20 @@ export interface WebViewHandle {
   /**
    * TODO 1052: the labels of a window's web tabs (renderer `webContents.id`), only http(s) ones. Empty if there is no window or no tab yet.
    * TODO 1367: a local HTML tab is listed too, under its `file://` URI (the token of its page URL never leaves main).
-   * Used by the gateway's `listOpenFiles` / `getOpenUrlText`.
+   * TODO 1329: with `threadId`, the tabs of that conversation's row (`active` only when the window shows that conversation now);
+   * without it, the row the window shows. Used by the gateway's `listOpenFiles` / `getOpenUrlText`.
    */
-  listTabs(viewId: number): readonly ReadableWebTab[]
-  /** TODO 1052: reads the body of the window's tab `tabId` (if there is no view, it reloads without showing it, `WebViewHost.readTabText`). */
-  readTab(viewId: number, tabId: string): Promise<TabTextOutcome>
+  listTabs(viewId: number, threadId?: string): readonly ReadableWebTab[]
+  /**
+   * TODO 1052: reads the body of tab `tabId` with window `viewId`'s views (if there is no view, it reloads without showing it,
+   * `WebViewHost.readTabText`). TODO 1329: with `threadId`, only a tab of that conversation's row.
+   */
+  readTab(viewId: number, tabId: string, threadId?: string): Promise<TabTextOutcome>
+  /**
+   * TODO 1329 (for 1388): the gateway's `openUrl` for `url` in `threadId` was sent to window `viewId`. The new tab that window makes for that
+   * URL in that conversation's row within 10 seconds is marked as the AI's (`WebTab.opener`). Main's own evidence; see `AgentOpenMarks`.
+   */
+  noteAgentOpen(viewId: number, threadId: string, url: string): void
   /**
    * TODO 1061 (1): captures the rendering of the window's tab `tabId`. **Only when the view currently shown is that tab** (`WebViewHost.shownContents`).
    * For a background tab or while hidden it is `hidden`. The image is only returned, never kept.
@@ -360,6 +371,7 @@ export function registerWebViewHandlers(
   const tabsByWindow = new Map<number, WebTabs>()
   const { data, settings, defaultUserData } = stores
   const currentLocale = (): Locale => stores.locale?.() ?? 'en'
+  // The rows of windows that show no conversation (TODO 522's per-window rows, TODO 1329).
   const memory =
     settings === null
       ? null
@@ -367,6 +379,19 @@ export function registerWebViewHandlers(
           read: () => settings.readTyped(WEB_TABS),
           write: (sets) => settings.writeTyped(WEB_TABS, sets)
         })
+  // TODO 1329: one tab row per conversation, shared by every window showing it.
+  const rowsMemory =
+    settings === null
+      ? null
+      : new WebTabRowsMemory({
+          read: () => settings.readTyped(WEB_THREAD_TABS),
+          write: (rows) => settings.writeTyped(WEB_THREAD_TABS, rows)
+        })
+  const rows = new WebTabRows({
+    stored: (threadId) => rowsMemory?.stored(threadId) ?? null,
+    save: (threadId, tabs: readonly WebTab[]) => rowsMemory?.save(threadId, tabs)
+  })
+  const agentOpens = new AgentOpenMarks()
   let stopped = false
 
   // ---- TODO 1367: isolated local HTML pages (their own in-memory session) ----
@@ -568,11 +593,16 @@ export function registerWebViewHandlers(
     // Do not write changes made after the window closed and returned to the memory (e.g. a favicon fetch that arrives late) - writing would put it back in `live`
     // and the next window could no longer take it over (code-review 2026-10-08).
     let released = false
+    const viewId = window.webContents.id
     const tabs = new WebTabs({
+      rows,
       onChange: (state: WebTabsState) => {
         if (released) return
         if (!window.isDestroyed()) window.webContents.send(IpcEvent.webTabsChanged, state)
-        memory?.save(owner, state)
+      },
+      // The window's own row (shown while it shows no conversation) keeps the per-window memory of 522 (TODO 1329).
+      onOwnChange: (state: WebTabsState) => {
+        if (!released) memory?.save(owner, state)
       }
     })
     const stored = memory?.adopt(owner) ?? null
@@ -583,7 +613,9 @@ export function registerWebViewHandlers(
     tabsByWindow.set(windowId, tabs)
     window.once('closed', () => {
       released = true
-      memory?.release(owner, tabs.current)
+      memory?.release(owner, tabs.ownState)
+      tabs.dispose()
+      agentOpens.forgetView(viewId)
       tabsByWindow.delete(windowId)
     })
     return tabs
@@ -755,8 +787,11 @@ export function registerWebViewHandlers(
     const window = windowOf(event)
     if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url, null, { user: user === true }) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
-    // has the same URL, swap the view in without reloading (TODO 530).
-    const tabId = tabsFor(window).willLoad(url)
+    // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab, and it uses
+    // up a mark of that page (the page is in a tab now, so no new tab of the AI's `openUrl` follows).
+    const tabs = tabsFor(window)
+    const tabId = tabs.willLoad(url)
+    agentOpens.drop(event.sender.id, tabs.thread, url)
     return host.load(url, tabId, { user: user === true })
   })
   ipcMain.handle(IpcChannel.webSetBounds, (event, bounds: unknown) => hostFor(event, false)?.setBounds(bounds))
@@ -816,20 +851,40 @@ export function registerWebViewHandlers(
   ipcMain.handle(IpcChannel.webTabs, (event) => tabsState(event))
   ipcMain.handle(IpcChannel.webNewTab, (event, url: unknown) => {
     const window = windowOf(event)
-    if (window !== null) tabsFor(window).open(url)
+    if (window !== null) {
+      const tabs = tabsFor(window)
+      // TODO 1329: the AI's tab only on main's own mark of its `openUrl` to this window and conversation (the renderer is not asked).
+      tabs.open(url, agentOpens.take(event.sender.id, tabs.thread, url) ? 'agent' : undefined)
+    }
     return tabsState(event)
+  })
+  // TODO 1329: the conversation the window shows now (null = none). The window sees that conversation's row from here on.
+  ipcMain.handle(IpcChannel.webSetThread, (event, threadId: unknown) => {
+    const window = windowOf(event)
+    // TODO 1329 review: an `openUrl` sent before the switch is not followed any more (the renderer ignores another conversation's command).
+    agentOpens.forgetView(event.sender.id)
+    return window === null ? EMPTY_WEB_TABS : tabsFor(window).setThread(threadId)
+  })
+  // TODO 1329 / 1334: the handoff to a lighter conversation copies the source's row (only into an empty row; `WebTabRows.copy`).
+  ipcMain.handle(IpcChannel.webCopyTabs, (_event, fromId: unknown, toId: unknown) => {
+    if (stopped || !isWebRowKey(fromId) || !isWebRowKey(toId)) return false
+    return rows.copy(fromId, toId)
   })
   ipcMain.handle(IpcChannel.webActivateTab, (event, id: unknown) => {
     const window = windowOf(event)
-    if (window !== null) tabsFor(window).activate(id)
+    if (window !== null) {
+      const tabs = tabsFor(window)
+      // TODO 1329 review: the page is in front in an existing tab, so no new tab of the AI's `openUrl` of it follows. A tab main does not
+      // have (the renderer's copy was behind) tells nothing of the page: drop every mark of the window (when in doubt, no mark).
+      if (tabs.activate(id)) agentOpens.drop(event.sender.id, tabs.thread, tabs.activeTab?.url)
+      else agentOpens.forgetView(event.sender.id)
+    }
     return tabsState(event)
   })
   ipcMain.handle(IpcChannel.webCloseTab, (event, id: unknown) => {
     const window = windowOf(event)
-    if (window !== null) {
-      tabsFor(window).close(id)
-      hosts.get(window.id)?.dropTab(id) // TODO 530: also close that tab's view
-    }
+    // TODO 530: also close that tab's view. TODO 1329: in every window - another window showing the same conversation may have one.
+    if (window !== null && tabsFor(window).close(id)) for (const host of hosts.values()) host.dropTab(id)
     return tabsState(event)
   })
   ipcMain.handle(IpcChannel.webHistoryList, () => guarded('history', () => data?.listHistory() ?? [], []))
@@ -924,14 +979,17 @@ export function registerWebViewHandlers(
   })
 
   return {
-    listTabs: (viewId) => {
+    listTabs: (viewId, threadId) => {
       if (stopped) return []
       const window = windowOfView(viewId)
       const tabs = window === null ? undefined : tabsByWindow.get(window.id)
       if (tabs === undefined) return []
       const state = tabs.current
-      return state.tabs.flatMap((tab) => {
-        const active = tab.id === state.activeId
+      // TODO 1329: the conversation's own row. The window's current tab counts only while the window shows that conversation.
+      const listed = threadId === undefined ? state.tabs : rows.tabs(threadId)
+      const activeId = threadId === undefined || tabs.thread === threadId ? state.activeId : null
+      return listed.flatMap((tab) => {
+        const active = tab.id === activeId
         if (isWebViewerUrl(tab.url)) return [{ tabId: tab.id, url: tab.url, title: tab.title, active }]
         // TODO 1367: a local page is listed by its `file:` URI (the token URL is never shown to the AI).
         const grant = localGrants.forUrl(tab.url)
@@ -939,10 +997,13 @@ export function registerWebViewHandlers(
         return [{ tabId: tab.id, url: grant.fileUri, title: tab.title || localHtmlFileName(tab.url), active }]
       })
     },
-    readTab: async (viewId, tabId) => {
+    readTab: async (viewId, tabId, threadId) => {
       if (stopped) return { ok: false, reason: 'closed' }
       const window = windowOfView(viewId)
-      const tab = window === null ? null : (tabsByWindow.get(window.id)?.tab(tabId) ?? null)
+      const tabs = window === null ? undefined : tabsByWindow.get(window.id)
+      // TODO 1329: only a tab of the conversation's row (or, without `threadId`, of the row the window shows).
+      const listed = tabs === undefined ? [] : threadId === undefined ? tabs.current.tabs : rows.tabs(threadId)
+      const tab = listed.find((item) => item.id === tabId) ?? null
       if (window === null || tab === null) return { ok: false, reason: 'closed' }
       const host = hostForWindow(window, true)
       if (host === null) return { ok: false, reason: 'closed' }
@@ -973,6 +1034,14 @@ export function registerWebViewHandlers(
       if (window.isDestroyed()) return false
       return hostForWindow(window, false)?.toggleContentFullscreen() ?? false
     },
+    noteAgentOpen: (viewId, threadId, url) => {
+      if (stopped) return
+      // TODO 1329 review: a mark only when a new tab will follow (main sees the window on that conversation, and no tab of its row shows
+      // the page - else the renderer only moves to that tab, perhaps without any IPC, and the mark would wait for the user's next tab).
+      const window = windowOfView(viewId)
+      const tabs = window === null ? undefined : tabsByWindow.get(window.id)
+      if (tabs?.agentWouldOpen(threadId, url) === true) agentOpens.note(viewId, threadId, url)
+    },
     setViewerShown: (viewId, shown) => {
       const window = windowOfView(viewId)
       if (window !== null) hostForWindow(window, false)?.setViewerShown(shown)
@@ -980,6 +1049,7 @@ export function registerWebViewHandlers(
     shutdown: async () => {
       // Before closing the DB (12.9). From here on neither history nor the tab memory is written (including the `closed` of windows that `app.quit()` closes).
       memory?.shutdown()
+      rowsMemory?.shutdown()
       stopped = true
       media.shutdown()
       // Wait for the running favicon backfill. If we returned without waiting, the caller's next write would

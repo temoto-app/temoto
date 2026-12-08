@@ -1,8 +1,13 @@
 /**
  * The renderer-side record of web tabs, history, Favorites, and the collapse state of the Sidebar's three windows (TODO 522, ARCHITECTURE 5.2.1).
  *
- * **Main is the source of truth** (tabs are the per-window `WebTabs`, history and Favorites are in the DB, collapse is in `app_settings`). This only receives
- * notifications and mirrors them, and does not write history (the writer is main, from `did-navigate`).
+ * **Main is the source of truth** (tabs are main's per-conversation rows, TODO 1329; history and Favorites are in the DB, collapse is in
+ * `app_settings`). This only receives notifications and mirrors them, and does not write history (the writer is main, from `did-navigate`).
+ *
+ * TODO 1329: `tabs` is the row of the conversation this window shows (`WebTabsState.threadId`; null = none, the window's own row). The
+ * window tells main which conversation it shows (`web.setThread`) synchronously from the `activeThreadId` subscription, so it reaches main
+ * before any `web.load` the switch causes. Rows of other conversations seen in this window are kept (`rowCache`) so a switch shows a
+ * conversation's row at once; main's reply replaces it.
  *
  * Showing a page is still `select(url)` (TODO 400: the URL is `selectedUri`). A tab operation goes in the order "move main's tab ->
  * `select`", and when `WebViewerPane` calls `web.load` after `select`, main copies the URL to the current tab.
@@ -25,7 +30,8 @@ import {
   type WebHistoryEntry,
   type WebSectionsLayout,
   type WebTab,
-  type WebTabsState
+  type WebTabsState,
+  webPageKey
 } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
 import type { LocalHtmlRefusal } from '@shared/local-html.js'
@@ -36,7 +42,6 @@ import { useThreads } from './threadStore.js'
 import { EMPTY_HISTORY } from './viewer-history.js'
 import { planViewerClose } from './viewer-close.js'
 import { withNavigating } from './navigating.js'
-import { ClosedWebPages, withoutFragment } from './closed-web-pages.js'
 
 export interface WebState {
   readonly tabs: WebTabsState
@@ -63,19 +68,98 @@ export const useWeb = create<WebState>(() => ({
 
 let initialized = false
 
-/** Once per window (the Sidebar calls it at startup). Takes over this window's tabs and subscribes to notifications. */
+/** The row key of a conversation (null = the window's own row). */
+function rowKey(threadId: string | null | undefined): string {
+  return threadId ?? ''
+}
+
+/** Rows of conversations seen in this window, newest last (TODO 1329): shown at once on a switch, until main's reply. */
+const rowCache = new Map<string, WebTabsState>()
+const ROW_CACHE_LIMIT = 64
+
+function cacheRow(state: WebTabsState): void {
+  if (state.threadId === undefined) return
+  const key = rowKey(state.threadId)
+  rowCache.delete(key)
+  rowCache.set(key, state)
+  if (rowCache.size > ROW_CACHE_LIMIT) rowCache.delete(rowCache.keys().next().value as string)
+}
+
+/** The conversation this window shows (as told to main). */
+function shownThread(): string | null {
+  return useThreads.getState().activeThreadId
+}
+
+/**
+ * Takes a row from main (a notice or a reply). Only the row of the conversation shown now reaches the screen; any other is kept in the
+ * cache (a notice that left main before it learned of the switch). A state without `threadId` (older callers, tests) is taken as is.
+ */
+export function acceptWebTabs(next: WebTabsState): void {
+  cacheRow(next)
+  if (next.threadId !== undefined && rowKey(next.threadId) !== rowKey(shownThread())) return
+  const previous = useWeb.getState().tabs
+  useWeb.setState({ tabs: next })
+  followTabClosedElsewhere(previous, next)
+}
+
+/**
+ * TODO 1329: the row is shared by every window showing the conversation. When another window closes the tab this window has in front, main
+ * drops that tab's views here too and this window's current tab becomes none: move on the same way as closing it here (`closeViewerUri`).
+ * Not while this window closes its own shown tab (`closeWebTab` does that itself).
+ */
+function followTabClosedElsewhere(previous: WebTabsState, next: WebTabsState): void {
+  if (previous.activeId === null || isClosingShownWebTab()) return
+  if (rowKey(previous.threadId) !== rowKey(next.threadId)) return
+  if (next.tabs.some((tab) => tab.id === previous.activeId)) return
+  const closed = previous.tabs.find((tab) => tab.id === previous.activeId)
+  const shown = useStore.getState().selectedUri
+  if (closed === undefined || shown === null || shown !== closed.url) return
+  closeViewerUri(shown)
+}
+
+/** TODO 1329: the window now shows `threadId`: show that conversation's row (from the cache, no current tab) and tell main. */
+function switchRow(threadId: string | null): void {
+  const cached = rowCache.get(rowKey(threadId))
+  useWeb.setState({ tabs: { tabs: cached?.tabs ?? [], activeId: null, threadId } })
+  void window.aios.web.setThread(threadId).then(acceptWebTabs)
+}
+
+/** What `initWebRows` subscribed to (undone by `resetWebForTest`). */
+let rowsTeardown: (() => void)[] | null = null
+
+/**
+ * TODO 1329: once per window, before the Web pane's first load (the Sidebar's `initWeb` and the Web pane call it). Tells main the
+ * conversation shown and follows `activeThreadId` - synchronously on purpose: `selectThread` sets it before the effects that load the
+ * restored page run, so main always knows the row first. Subscribes to the tab notices.
+ */
+export function initWebRows(): void {
+  if (rowsTeardown !== null || typeof window === 'undefined' || window.aios?.web?.setThread === undefined) return
+  const web = window.aios.web
+  rowsTeardown = [
+    web.onTabsChanged(acceptWebTabs),
+    useThreads.subscribe((state, previous) => {
+      if (state.activeThreadId !== previous.activeThreadId) switchRow(state.activeThreadId)
+    })
+  ]
+  switchRow(shownThread())
+}
+
+/** Once per window (the Sidebar calls it at startup). Follows this window's tab row and subscribes to notifications. */
 export function initWeb(): void {
   if (initialized || typeof window === 'undefined' || window.aios?.web?.tabs === undefined) return
   initialized = true
   const web = window.aios.web
-  web.onTabsChanged((tabs) => useWeb.setState({ tabs }))
+  if (web.setThread !== undefined) initWebRows()
+  else {
+    web.onTabsChanged(acceptWebTabs)
+    void web.tabs().then(acceptWebTabs)
+  }
   web.onDataChanged((change) => {
     if (change === 'history') void web.history().then((history) => useWeb.setState({ history }))
     else if (change === 'favorites') void web.favorites().then((favorites) => useWeb.setState({ favorites }))
     // Code review (TODO 722): for a favicon-only change, re-fetch just the map (the list is not re-read).
     else void web.favicons().then((favicons) => useWeb.setState({ favicons }))
   })
-  void web.tabs().then((tabs) => useWeb.setState({ tabs }))
   void web.history().then((history) => useWeb.setState({ history }))
   void web.favorites().then((favorites) => useWeb.setState({ favorites }))
   void web.favicons().then((favicons) => useWeb.setState({ favicons }))
@@ -87,8 +171,6 @@ export function initWeb(): void {
  * (so that main's current tab gets the URL when switching tabs / opening the same page in a new tab).
  */
 function show(url: string): void {
-  // Shown again: no longer a closed page (TODO 1326 review Y1; the tab that gets it clears it too, `forgetShown`).
-  closedWebPages.forget(url)
   const state = useStore.getState()
   if (state.selectedUri === url) {
     if (isWebPageUrl(url) && !state.viewerDeferred) void window.aios.web.load(url, takeUserLoad(url))
@@ -99,10 +181,21 @@ function show(url: string): void {
   state.select(url)
 }
 
+/**
+ * TODO 1329: the restore on a conversation switch kept `selectedUri` because the new conversation's page is the same URL as the one on
+ * screen (or the handoff kept the screen). The view still shows the previous conversation's tab, and no `select` happens, so load it
+ * here: main picks this conversation's tab showing it (or makes one) and only swaps a live view in. Nothing for files or blank tabs.
+ */
+export function loadShownWebPage(): void {
+  const { selectedUri, viewerDeferred } = useStore.getState()
+  if (selectedUri === null || !isWebPageUrl(selectedUri) || viewerDeferred) return
+  void window.aios.web.load(selectedUri, takeUserLoad(selectedUri))
+}
+
 /** A row of the tab list was pressed: make that tab the current tab and show it. */
 export function showWebTab(tab: WebTab): void {
   void window.aios.web.activateTab(tab.id)
-  useWeb.setState((state) => ({ tabs: { tabs: state.tabs.tabs, activeId: tab.id } }))
+  useWeb.setState((state) => ({ tabs: { ...state.tabs, activeId: tab.id } }))
   show(tab.url)
 }
 
@@ -120,6 +213,7 @@ export function closeViewerUri(closedUri: string, threadId?: string): void {
     store.select(null)
     return
   }
+  // TODO 1329: `tabs` is this conversation's row (the one the window shows).
   const plan = planViewerClose(store.viewerHistories[owner] ?? EMPTY_HISTORY, closedUri, useWeb.getState().tabs)
   store.setViewerHistory(owner, plan.history)
   const target = plan.target
@@ -134,23 +228,21 @@ export function closeViewerUri(closedUri: string, threadId?: string): void {
   })
 }
 
-/**
- * Pages whose tab was closed in this window (TODO 1326, `closed-web-pages.ts`). A page leaves the set as soon as a tab shows it again
- * (any path: a link, History, back / forward, a restore - they all end in a tab with that URL) or it is shown (`show`).
- */
-const closedWebPages = new ClosedWebPages()
-useWeb.subscribe((state, previous) => {
-  if (state.tabs !== previous.tabs) closedWebPages.forgetShown(state.tabs)
-})
-
-/** Whether `url` is a page whose tab this window closed and that no open tab shows now (TODO 1326). */
-export function isClosedWebPage(url: string | null): boolean {
-  return closedWebPages.has(url, useWeb.getState().tabs)
+/** For tests: forget the rows seen and let `initWeb` run again. */
+export function resetWebForTest(): void {
+  for (const off of rowsTeardown ?? []) off()
+  rowsTeardown = null
+  rowCache.clear()
+  initialized = false
 }
 
-/** For tests: forget the closed pages. */
-export function resetClosedWebPagesForTest(): void {
-  closedWebPages.clear()
+/**
+ * TODO 1329 / 1334: the handoff to a lighter conversation copies the source's tab row (`thread-workspace.ts`). Main copies it only into an
+ * empty row, with new tab ids. The source keeps its own row.
+ */
+export async function copyWebTabsTo(fromId: string, toId: string): Promise<void> {
+  if (window.aios.web.copyTabs === undefined) return
+  await window.aios.web.copyTabs(fromId, toId)
 }
 
 /**
@@ -163,7 +255,6 @@ export function resetClosedWebPagesForTest(): void {
 export async function closeWebTab(id: string): Promise<void> {
   const before = useWeb.getState().tabs
   const wasActive = before.activeId === id
-  const closedUrl = before.tabs.find((tab) => tab.id === id)?.url
   // What was shown before closing (it can change during the await, so note it first).
   const shownBefore = useStore.getState().selectedUri
   const closingShown = wasActive && shownBefore !== null && isWebPaneUri(shownBefore)
@@ -174,8 +265,7 @@ export async function closeWebTab(id: string): Promise<void> {
   } finally {
     if (closingShown) closingShownWebTabs -= 1
   }
-  useWeb.setState({ tabs: next })
-  if (closedUrl !== undefined) closedWebPages.note(closedUrl, next)
+  acceptWebTabs(next)
   if (!closingShown) return
   // Something else was opened while main closed the tab (a file, a History row): that wins. The closing tab's own late
   // navigation cannot get here (`isClosingShownWebTab`).
@@ -212,12 +302,12 @@ export function openWebUrl(url: string, newTab: boolean, user = false): void {
 
 /**
  * TODO 560: the tab that is showing `url` right now (exact match excluding `#`). A tab that navigated after being opened has a different URL, so it is a different one.
- * Only this window's tabs are looked at (it never jumps to another window). The current tab is checked first.
+ * Only the row this window shows is looked at (TODO 1329: this conversation's tabs; it never jumps to another conversation or window). The current tab is checked first.
  */
 export function findOpenWebTab(tabs: WebTabsState, url: string): WebTab | null {
-  const key = withoutFragment(url)
+  const key = webPageKey(url)
   if (key === null) return null
-  const same = (tab: WebTab): boolean => withoutFragment(tab.url) === key
+  const same = (tab: WebTab): boolean => webPageKey(tab.url) === key
   const active = tabs.tabs.find((tab) => tab.id === tabs.activeId)
   if (active !== undefined && same(active)) return active
   return tabs.tabs.find(same) ?? null

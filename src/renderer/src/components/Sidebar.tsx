@@ -24,6 +24,7 @@ import { NewChatButton } from './NewChatButton.js'
 import { NewThreadDialog } from './NewThreadDialog.js'
 import { PathActions, revealLabelKey } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
+import { FileRowTip } from './FileDetailTip.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import {
   hasSourceControlExtension,
@@ -482,6 +483,8 @@ export function FileMode({
   // (a required item carried over from qlm's screen spec).
   const composing = useRef(false)
   const parentRef = useRef<HTMLDivElement | null>(null)
+  // TODO 1393: true while the tree is driven by the keyboard (the cursor row then shows its detail bubble). A click or blur clears it.
+  const [kbdNav, setKbdNav] = useState(false)
   // `reveal` (item 49) scrolls to the row it opened. After the ancestors finish expanding, the row appears in
   // `rows` one render later, so "not scrolled yet" is carried over in a ref.
   const pendingReveal = useRef<{ readonly uri: string; readonly always: boolean } | null>(null)
@@ -999,7 +1002,13 @@ export function FileMode({
         aria-label={t('sidebar.mode.files')}
         tabIndex={0}
         aria-activedescendant={activeIndex >= 0 ? rowId(activeIndex) : undefined}
-        onKeyDown={onListKeyDown}
+        onKeyDown={(event) => {
+          // TODO 1393: the row the key cursor rests on shows its detail bubble (the keyboard path of the hover); a click or leaving ends it.
+          setKbdNav(true)
+          onListKeyDown(event)
+        }}
+        onMouseDown={() => setKbdNav(false)}
+        onBlur={() => setKbdNav(false)}
       >
         <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
           {virtualizer.getVirtualItems().map((virtualRow) => {
@@ -1117,7 +1126,9 @@ export function FileMode({
             // The row's "new chat here" (item 263): for a folder it is that folder, for a file the parent is the cwd.
             const chatTarget = readOnly ? null : newChatTarget(row.entry)
             const trashable = canTrashRow(row, { searching, readOnly })
-            return (
+            // TODO 1393: an ordinary tree row (not a shortcut root, not a search hit) shows the file detail bubble instead of the native `title`.
+            const detailTip = !searching && labelKey === null
+            const rowNode = (
               <div
                 key={row.key}
                 id={rowId(index)}
@@ -1206,7 +1217,9 @@ export function FileMode({
                 }}
                 title={
                   labelKey === null
-                    ? row.entry.name
+                    ? detailTip
+                      ? undefined
+                      : row.entry.name
                     : readOnly
                       ? `${label} — ${t('files.shortcut.readOnly')}`
                       : unindexed
@@ -1289,6 +1302,19 @@ export function FileMode({
                   />
                 )}
               </div>
+            )
+            return detailTip ? (
+              <FileRowTip
+                key={row.key}
+                uri={row.entry.uri}
+                name={row.entry.name}
+                isDirectory={row.entry.isDirectory}
+                keyboardActive={kbdNav && treeCursored}
+              >
+                {rowNode}
+              </FileRowTip>
+            ) : (
+              rowNode
             )
           })}
         </div>

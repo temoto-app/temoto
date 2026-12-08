@@ -5,7 +5,8 @@
  *
  * - three windows (history / Favorite / open tabs) are lined up from the top, and can be folded at their headings (the folding state is stored by main)
  * - tab rows: pressing one first changes main's current tab, then `select(url)`; ✕ closes it and the conversation's history
- *   decides what comes next (TODO 1326: never the window's neighbor tab)
+ *   decides what comes next (TODO 1326: never the neighbor tab). TODO 1329: the row is the shown conversation's; another one's notice
+ *   is kept aside, and a tab in front closed by another window showing the conversation moves this window on
  * - history rows: a plain click is the current tab (`select` only); ⌘-click is a new tab (`newTab`, then `select`)
  * - a link in an answer (`openExternalLink`) opens a new tab; the + in the heading is a blank tab
  */
@@ -299,26 +300,51 @@ describe('WebMode and webStore (TODO 522)', () => {
     }
   })
 
-  it('TODO 1326: a page whose tab this window closed counts as closed only while no open tab shows it', async () => {
-    web.resetClosedWebPagesForTest()
-    expect(web.isClosedWebPage('https://gone.example/')).toBe(false)
-    await act(async () =>
-      web.useWeb.setState({ tabs: { tabs: [{ id: 'g', url: 'https://gone.example/', title: '', favicon: null }], activeId: 'g' } })
-    )
-    await act(async () => web.closeWebTab('g'))
-    await act(async () => web.useWeb.setState({ tabs: TABS }))
-    expect(web.isClosedWebPage('https://gone.example/')).toBe(true)
-    // Opened again in some tab: no longer closed.
-    await act(async () =>
-      web.useWeb.setState({
-        tabs: { tabs: [...TABS.tabs, { id: 'g2', url: 'https://gone.example/', title: '', favicon: null }], activeId: 't1' }
+  it("TODO 1329: a notice of another conversation's row never reaches the screen; a tab in front closed by another window moves on", async () => {
+    const threads = await import('../src/renderer/src/threadStore.js')
+    const at = Date.now()
+    await act(async () => {
+      threads.useThreads.setState({ activeThreadId: 'th1' })
+      web.useWeb.setState({ tabs: { ...TABS, threadId: 'th1' } })
+      store.useStore.setState({
+        selectedUri: 'https://a.example/',
+        viewerHistories: {
+          th1: {
+            entries: [
+              { uri: 'file:///tmp/a.md', highlight: null, at, byKeys: false },
+              { uri: 'https://a.example/', highlight: null, at, byKeys: false }
+            ],
+            index: 1
+          }
+        }
       })
-    )
-    expect(web.isClosedWebPage('https://gone.example/')).toBe(false)
-    // Files and blank tabs never count.
-    expect(web.isClosedWebPage('file:///tmp/a.md')).toBe(false)
-    expect(web.isClosedWebPage(WEB_BLANK_URL)).toBe(false)
-    web.resetClosedWebPagesForTest()
+    })
+    try {
+      // A notice that left main before it learned of a switch (th2's row): kept aside, the Sidebar still lists th1's tabs.
+      act(() =>
+        web.acceptWebTabs({
+          tabs: [{ id: 'x', url: 'https://x.example/', title: 'X', favicon: null }],
+          activeId: 'x',
+          threadId: 'th2'
+        })
+      )
+      expect(web.useWeb.getState().tabs.tabs.map((tab) => tab.id)).toEqual(['t1', 't2'])
+      expect(store.useStore.getState().selectedUri).toBe('https://a.example/')
+      // Another window showing th1 closed t1, the tab in front here: this window moves on the same way as closing it here.
+      act(() => web.acceptWebTabs({ tabs: [TABS.tabs[1]!], activeId: null, threadId: 'th1' }))
+      expect(store.useStore.getState().selectedUri).toBe('file:///tmp/a.md')
+      expect(store.useStore.getState().viewerHistories.th1?.entries.map((e) => e.uri)).toEqual(['file:///tmp/a.md'])
+      expect(calls).toEqual([])
+      // A tab not in front closed elsewhere changes nothing on screen.
+      const c = { id: 't3', url: 'https://c.example/', title: 'C', favicon: null }
+      await act(async () => store.useStore.setState({ selectedUri: 'https://b.example/' }))
+      act(() => web.acceptWebTabs({ tabs: [TABS.tabs[1]!, c], activeId: 't2', threadId: 'th1' }))
+      act(() => web.acceptWebTabs({ tabs: [TABS.tabs[1]!], activeId: 't2', threadId: 'th1' }))
+      expect(store.useStore.getState().selectedUri).toBe('https://b.example/')
+    } finally {
+      threads.useThreads.setState({ activeThreadId: null })
+      store.useStore.setState({ viewerHistories: {} })
+    }
   })
 
   it('closing the current tab while a file is shown leaves the file as it is', async () => {

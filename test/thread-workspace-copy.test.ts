@@ -62,6 +62,7 @@ describe('copyThreadWorkspace (wiring)', () => {
   }
 
   let viewerHistory: ReturnType<typeof vi.fn>
+  let copyTabs: ReturnType<typeof vi.fn>
   let setViewerHistory: ReturnType<typeof vi.fn>
   let setViewerState: ReturnType<typeof vi.fn>
   let store: typeof import('../src/renderer/src/store.js')
@@ -75,9 +76,11 @@ describe('copyThreadWorkspace (wiring)', () => {
     viewerHistory = vi.fn(async (threadId: string) => (threadId === 'src' ? stored : null))
     setViewerHistory = vi.fn(async () => undefined)
     setViewerState = vi.fn(async () => undefined)
+    copyTabs = vi.fn(async () => true)
     ;(window as unknown as { aios: unknown }).aios = {
       threads: { viewerHistory, setViewerHistory, setViewerState },
-      fs: { stat: vi.fn(async () => ({})) }
+      fs: { stat: vi.fn(async () => ({})) },
+      web: { copyTabs }
     }
     store = await import('../src/renderer/src/store.js')
     threads = await import('../src/renderer/src/threadStore.js')
@@ -123,6 +126,8 @@ describe('copyThreadWorkspace (wiring)', () => {
     expect(viewerOf('dst')?.positions?.[A]).toEqual({ kind: 'line', value: 120 })
     expect(filerOf('dst')).toEqual(sourceFiler)
     expect(threads.useThreads.getState().dismissedSelections['dst']).toBe('sel-key')
+    // TODO 1329: the Web tab row is per conversation and is copied by main (only into an empty row).
+    expect(copyTabs).toHaveBeenCalledWith('src', 'dst')
 
     // The source is untouched (same objects, nothing removed).
     expect(viewerOf('src')).toBe(sourceViewer)

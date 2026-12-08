@@ -42,7 +42,8 @@ describe('TODO 1397: judgeInstallLocation (the paths that work today stay open)'
     ['~/Applications missing .app (a swap that died between its renames): the folder is writable', facts({ link: missing }), 'ok'],
     ['the 103 symlink form in ~/Applications (the symlink is not moved to another folder)', facts({ link: dir({ kind: 'symlink', access: 'EACCES' }) }), 'ok'],
     ['root runs it', facts({ uid: ROOT, parent: applications(null), link: dir({ uid: OTHER }) }), 'ok'],
-    ['another user installed it, but the .app is group-writable for this administrator', facts({ parent: applications(null), link: dir({ uid: OTHER, mode: 0o40775 }) }), 'ok'],
+    ['a root-owned .app that is group-writable (a one-person machine)', facts({ parent: applications(null), link: dir({ uid: ROOT, mode: 0o40775 }) }), 'ok'],
+    ['the owner of the .app cannot be read: go on as before', facts({ parent: applications(null), link: dir({ uid: null, mode: 0o40775 }) }), 'ok'],
     ['sticky folder, the .app is this user\'s', facts({ parent: dir({ uid: OTHER, mode: 0o41777 }), link: dir({ uid: ME }) }), 'ok'],
     ['no uid on this OS: the sticky rule is not applied', facts({ uid: null, parent: dir({ uid: OTHER, mode: 0o41777 }), link: dir({ uid: OTHER }) }), 'ok'],
     // The report of 2026-12-07: user A put it in /Applications, administrator B starts it.
@@ -51,6 +52,7 @@ describe('TODO 1397: judgeInstallLocation (the paths that work today stay open)'
     ['a read-only volume', facts({ parent: dir({ access: 'EROFS' }) }), 'blocked:parent:update-location-unwritable'],
     ['installed with sudo (root-owned .app, EPERM)', facts({ parent: applications(null), link: dir({ uid: ROOT, access: 'EPERM' }) }), 'blocked:bundle:update-location-unwritable'],
     ['a sticky folder holding another user\'s .app (access says writable)', facts({ parent: dir({ uid: ROOT, mode: 0o41777 }), link: dir({ uid: OTHER }) }), 'blocked:sticky:update-location-unwritable'],
+    ['TODO 1397 (2026-12-08): another non-root user\'s .app, group-writable for this administrator, is not swapped', facts({ parent: applications(null), link: dir({ uid: OTHER, mode: 0o40775 }) }), 'blocked:owner:update-location-unwritable'],
     ['the versions folder is on another disk', facts({ parent: dir({ dev: 1 }), versionsDevice: 2 }), 'blocked:volume:update-swap-cross-volume'],
     // Could not tell: go on as before (never stop a working update by mistake, unlike 1383).
     ['the folder cannot be read at all', facts({ parent: unreadable }), 'unknown:parent'],

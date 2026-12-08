@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * TODO 1338 (review Y): an `openDiff` that waited in main while no window showed the conversation is pulled by the window **after
- * its viewer restore has settled** - the synchronous `select` of the remembered view, and the asynchronous settling of a Web page
- * whose tab was closed (`settleClosedWebView`, which awaits the history read-back and then `select`s, closing any temporary view).
+ * its viewer restore has settled** - the synchronous `select` of the remembered view (TODO 1329 removed the asynchronous settling of a
+ * Web page whose tab was closed, so a restore is "in progress" only between the conversation switch and the restore's effect).
  *
  * The real `useViewerMemory` runs; `window.aios` is faked. The fakes answer in two steps (the screen is redrawn first, the reply
  * comes a little later), never synchronously. Neither the model nor main is used. Module state (the history read-back) is per
@@ -14,7 +14,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { useStore } from '../src/renderer/src/store.js'
 import { useThreads } from '../src/renderer/src/threadStore.js'
 import { useViewerMemory } from '../src/renderer/src/viewerMemory.js'
-import { closeWebTab, resetClosedWebPagesForTest, useWeb } from '../src/renderer/src/webStore.js'
+import { resetWebForTest, useWeb } from '../src/renderer/src/webStore.js'
 import type { ViewerHistory } from '../src/renderer/src/viewer-history.js'
 import type { DiffPayload } from '../src/shared/plugin.js'
 import type { PendingViewerDiff, Thread, ThreadSummary, ViewerCommand } from '../src/shared/thread.js'
@@ -50,15 +50,6 @@ function history(uris: readonly string[]): ViewerHistory {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** A promise the test settles by hand (the "arrives a little later" step). */
-function later<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve: (value: T) => void = () => {}
-  const promise = new Promise<T>((r) => {
-    resolve = r
-  })
-  return { promise, resolve }
-}
-
 describe('pulling the waiting openDiff after the viewer restore (TODO 1338 review Y)', () => {
   let container: HTMLDivElement
   let root: Root
@@ -67,8 +58,6 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
   let asked: { threadId: string; selectedUri: string | null }[]
   let shown: [string, number][]
   let waiting: Record<string, PendingViewerDiff>
-  /** Hold the history read-back of these conversations until the test releases it. */
-  let readBack: Map<string, ReturnType<typeof later<null>>>
   let command: ((command: ViewerCommand) => void) | null
 
   function Host(): null {
@@ -77,20 +66,16 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
   }
 
   beforeEach(async () => {
-    resetClosedWebPagesForTest()
+    resetWebForTest()
     asked = []
     shown = []
     waiting = {}
-    readBack = new Map()
     command = null
     closeResult = { tabs: [tab('tq', Q)], activeId: null }
     vi.stubGlobal('aios', {
       threads: {
         setViewerState: vi.fn(async () => undefined),
-        viewerHistory: vi.fn(async (threadId: string) => {
-          const held = readBack.get(threadId)
-          return held === undefined ? null : held.promise
-        }),
+        viewerHistory: vi.fn(async () => null),
         setViewerHistory: vi.fn(async () => undefined)
       },
       viewer: {
@@ -141,7 +126,7 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
     await act(async () => root.unmount())
     container.remove()
     vi.unstubAllGlobals()
-    resetClosedWebPagesForTest()
+    resetWebForTest()
   })
 
   /** The redraw: the conversation changes and its effects run. Replies from main are not awaited here. */
@@ -182,31 +167,6 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
     expect(shown).toEqual([])
   })
 
-  it('a closed Web page: asks only after its asynchronous settling, so the settling cannot erase the diff', async () => {
-    useThreads.setState({ threadsById: { a1: summary('a1', OTHER_FILE), b1: summary('b1', P) } } as never)
-    useStore.setState({ viewerHistories: { a1: history([OTHER_FILE]), b1: history([FILE, P]) } })
-    await switchTo('a1')
-    await settle()
-    // While a1 is in front, P (b1's page) is closed; then b1 is opened and its history read-back is slow.
-    await act(async () => closeWebTab('tp'))
-    const slow = later<null>()
-    readBack.set('b1', slow)
-    waiting = { b1: { generation: 9, diff: DIFF } }
-    asked = []
-    await switchTo('b1')
-    await settle(30)
-    // Still settling (the read-back has not come back): main was not asked yet.
-    expect(useStore.getState().selectedUri).toBeNull()
-    expect(asked).toEqual([])
-    await act(async () => slow.resolve(null))
-    await settle()
-    // Settled on the earlier step of b1's history, and only then asked: the diff stays in front.
-    expect(asked).toEqual([{ threadId: 'b1', selectedUri: FILE }])
-    expect(useStore.getState().selectedUri).toBe(FILE)
-    expect(useStore.getState().transient).toMatchObject({ kind: 'diff' })
-    expect(shown).toEqual([['b1', 9]])
-  })
-
   it('if the conversation changes while asking, the diff is not shown and not confirmed (it keeps waiting in main)', async () => {
     useThreads.setState({ threadsById: { c1: summary('c1', FILE), c2: summary('c2', OTHER_FILE) } } as never)
     waiting = { c1: { generation: 3, diff: DIFF } }
@@ -243,17 +203,16 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
     act(() => command?.({ kind: 'diff', threadId: 'e2', diff: DIFF }))
     expect(useStore.getState().transient).toMatchObject({ after: { name: 'b.ts' } })
 
-    // e2's remembered page was closed: its restore settles asynchronously. A diff command for e2 that arrives meanwhile is held.
-    await act(async () => closeWebTab('tp'))
-    const slow = later<null>()
-    readBack.set('e2', slow)
-    await switchTo('e2')
-    act(() => command?.({ kind: 'diff', threadId: 'e2', diff: PUSHED }))
-    expect(useStore.getState().transient).toBeNull()
-    await act(async () => slow.resolve(null))
+    // A diff command for e2 that arrives after the switch but before e2's restore has run is held (e1's diff is still in front),
+    // and shown once the restore has run (the restore closes e1's diff first).
+    act(() => {
+      useThreads.setState({ activeThreadId: 'e2' })
+      command?.({ kind: 'diff', threadId: 'e2', diff: DIFF })
+      expect(useStore.getState().transient).toMatchObject({ after: { name: 'b.ts' } })
+    })
     await settle()
-    expect(useStore.getState().selectedUri).toBe(FILE)
-    expect(useStore.getState().transient).toMatchObject({ kind: 'diff', after: { name: 'b.ts' } })
+    expect(useStore.getState().selectedUri).toBe(P)
+    expect(useStore.getState().transient).toMatchObject({ kind: 'diff', after: { name: 'a.ts' } })
     // A pushed diff is not a waiting one: nothing to confirm.
     expect(shown).toEqual([])
   })
@@ -263,15 +222,14 @@ describe('pulling the waiting openDiff after the viewer restore (TODO 1338 revie
     useStore.setState({ viewerHistories: { f1: history([OTHER_FILE]), f2: history([FILE, P]) } })
     await switchTo('f1')
     await settle()
-    await act(async () => closeWebTab('tp'))
-    const slow = later<null>()
-    readBack.set('f2', slow)
-    await switchTo('f2')
-    act(() => command?.({ kind: 'diff', threadId: 'f2', diff: PUSHED }))
-    act(() => command?.({ kind: 'open', threadId: 'f2', uri: OTHER_FILE, highlight: null }))
-    await act(async () => slow.resolve(null))
+    // Both arrive after the switch to f2 and before its restore has run: the open drops the held diff.
+    act(() => {
+      useThreads.setState({ activeThreadId: 'f2' })
+      command?.({ kind: 'diff', threadId: 'f2', diff: PUSHED })
+      command?.({ kind: 'open', threadId: 'f2', uri: FILE, highlight: null })
+    })
     await settle()
-    expect(useStore.getState().selectedUri).toBe(OTHER_FILE)
+    expect(useStore.getState().selectedUri).toBe(FILE)
     expect(useStore.getState().transient).toBeNull()
   })
 })

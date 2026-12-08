@@ -79,7 +79,7 @@ function recordCurrent(threadId: string): void {
 /**
  * Reads a conversation's history back from main (TODO 772). Once per conversation per window. On failure (it runs on the current history only),
  * that conversation is not written, and it is read again the next time it is opened. What was read back is marked as "sent" with `markSynced`, so it does not create a write-back round trip.
- * The returned promise settles when the read-back is over (a second call during it gets the same one - TODO 1326 waits on it).
+ * The returned promise settles when the read-back is over (a second call during it gets the same one - the handoff's copy waits on it).
  */
 export function hydrateViewerHistory(threadId: string): Promise<void> {
   const running = hydrating.get(threadId)
@@ -164,19 +164,6 @@ export function closeShownView(): void {
   const uri = useStore.getState().selectedUri
   if (uri === null) return
   closeViewerUri(uri)
-}
-
-/**
- * Coming back to a conversation whose remembered view is a page whose tab this window closed (TODO 1326, `isClosedWebPage`): after
- * its history is read back, close that page in it the same way (`closeViewerUri`), so the conversation shows its own earlier view,
- * else a later one, else nothing - never the closed page loaded into some other tab. Does nothing if the user moved on meanwhile
- * (another conversation, or something opened). Resolves to whether it ran.
- */
-export async function settleClosedWebView(threadId: string, closedUri: string): Promise<boolean> {
-  await hydrateViewerHistory(threadId)
-  if (useThreads.getState().activeThreadId !== threadId || useStore.getState().selectedUri !== null) return false
-  closeViewerUri(closedUri, threadId)
-  return true
 }
 
 /**

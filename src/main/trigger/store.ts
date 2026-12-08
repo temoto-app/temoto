@@ -16,6 +16,7 @@ import { isThinkingLevel } from '@shared/agent.js'
 import {
   checkAllowedToolNames,
   DEFAULT_TRIGGER_RULE,
+  isValidBatchMinutes,
   localDay,
   startOfLocalDay,
   isTriggerAutoDisabled,
@@ -49,6 +50,8 @@ export interface StoredTriggerRule {
   readonly modelId: string | null
   readonly thinking: TriggerRule['thinking']
   readonly dailyCap: number
+  /** TODO 1392 stage 2 (migration 52): minutes to collect events into one conversation; 0 = one conversation per event. */
+  readonly batchMinutes: number
   /** TODO 1227: names of the extension's own tools that this rule allows in unattended turns (migration 38). */
   readonly allowedTools: readonly string[]
   /**
@@ -129,6 +132,7 @@ interface RuleRow {
   model_id: string | null
   thinking: string | null
   daily_cap: number
+  batch_minutes: number
   capped_day: string | null
   capped_count: number
   allowed_tools: string | null
@@ -214,19 +218,19 @@ export class TriggerStore {
 
   constructor(private readonly db: Database) {
     this.selectRule = db.prepare(
-      `SELECT enabled, instructions, cwd, model_id, thinking, daily_cap, capped_day, capped_count, allowed_tools,
+      `SELECT enabled, instructions, cwd, model_id, thinking, daily_cap, batch_minutes, capped_day, capped_count, allowed_tools,
          owner_identity, auto_disabled
        FROM trigger_rules WHERE plugin_id = ? AND trigger_id = ?`
     )
     this.upsertRule = db.prepare(`
-      INSERT INTO trigger_rules (plugin_id, trigger_id, enabled, instructions, cwd, model_id, thinking, daily_cap, allowed_tools,
+      INSERT INTO trigger_rules (plugin_id, trigger_id, enabled, instructions, cwd, model_id, thinking, daily_cap, batch_minutes, allowed_tools,
         owner_identity, auto_disabled, updated_at)
-      VALUES (@plugin_id, @trigger_id, @enabled, @instructions, @cwd, @model_id, @thinking, @daily_cap, @allowed_tools,
+      VALUES (@plugin_id, @trigger_id, @enabled, @instructions, @cwd, @model_id, @thinking, @daily_cap, @batch_minutes, @allowed_tools,
         @owner_identity, @auto_disabled, @now)
       ON CONFLICT(plugin_id, trigger_id) DO UPDATE SET
         enabled = excluded.enabled, instructions = excluded.instructions, cwd = excluded.cwd,
         model_id = excluded.model_id, thinking = excluded.thinking, daily_cap = excluded.daily_cap,
-        allowed_tools = excluded.allowed_tools, owner_identity = excluded.owner_identity, auto_disabled = excluded.auto_disabled,
+        batch_minutes = excluded.batch_minutes, allowed_tools = excluded.allowed_tools, owner_identity = excluded.owner_identity, auto_disabled = excluded.auto_disabled,
         updated_at = excluded.updated_at
     `)
     // If there is no row, create a default (disabled) row first and then count (a disabled rule never hits the limit, but for the sake of shape).
@@ -290,6 +294,8 @@ export class TriggerStore {
       modelId: row.model_id,
       thinking: isThinkingLevel(row.thinking) ? row.thinking : null,
       dailyCap: row.daily_cap,
+      // A value that is not a legal setting (hand-edited row) reads as off: the safe side is the old behaviour.
+      batchMinutes: isValidBatchMinutes(row.batch_minutes) ? row.batch_minutes : 0,
       allowedTools: decodeAllowedTools(row.allowed_tools),
       ownerIdentity: row.owner_identity,
       autoDisabled: isTriggerAutoDisabled(row.auto_disabled) ? row.auto_disabled : null
@@ -340,6 +346,7 @@ export class TriggerStore {
       model_id: rule.modelId,
       thinking: rule.thinking,
       daily_cap: rule.dailyCap,
+      batch_minutes: rule.batchMinutes,
       allowed_tools: encodeAllowedToolGrants(grants),
       owner_identity: owner.ownerIdentity ?? null,
       auto_disabled: owner.autoDisabled ?? null,
@@ -505,6 +512,16 @@ export class TriggerStore {
       clear_pending: state !== 'failed' || options.dropPending === true ? 1 : 0,
       now
     })
+  }
+
+  /**
+   * TODO 1392 stage 2: a conversation was started for several events at once — mark all their rows `started` with that thread **in one transaction**, so a crash
+   * cannot leave some of them `queued` (they would be put back in the queue at the next launch and start a second conversation for the same events).
+   */
+  markStartedMany(ids: readonly number[], threadId: string, now: number = Date.now()): void {
+    this.db.transaction(() => {
+      for (const id of ids) this.mark(id, 'started', { threadId, attempt: true }, now)
+    })()
   }
 
   stats(pluginId: string, triggerId: string, now: number = Date.now()): TriggerStats {

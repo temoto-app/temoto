@@ -10,7 +10,14 @@
 import { useEffect, useState } from 'react'
 import { isThinkingLevel } from '@shared/agent.js'
 import type { ThreadCreateOptions } from '@shared/thread.js'
-import { defaultTriggerInstructions, MAX_TRIGGER_DAILY_CAP, type TriggerRow, type TriggerRule } from '@shared/trigger.js'
+import {
+  defaultTriggerInstructions,
+  isValidBatchMinutes,
+  MAX_TRIGGER_BATCH_MINUTES,
+  MAX_TRIGGER_DAILY_CAP,
+  type TriggerRow,
+  type TriggerRule
+} from '@shared/trigger.js'
 import { useThreads } from '../threadStore.js'
 import { useSchedule } from '../scheduleStore.js'
 import { findTrigger, useTriggers } from '../triggerStore.js'
@@ -100,6 +107,8 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
   const history = options?.cwdHistory.filter((entry) => entry.usable) ?? []
   const folderKnown = draft.cwdUri === null || history.some((entry) => entry.uri === draft.cwdUri)
   const capValid = Number.isInteger(draft.dailyCap) && draft.dailyCap >= 1 && draft.dailyCap <= MAX_TRIGGER_DAILY_CAP
+
+  const batchValid = isValidBatchMinutes(draft.batchMinutes)
 
   const pickFolder = async (): Promise<void> => {
     setPickError(null)
@@ -294,6 +303,19 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
           </label>
         </ScheduleField>
 
+        <ScheduleField title={t('trigger.field.batchMinutes')} description={t('trigger.field.batchMinutesDescription')}>
+          <label className="schedule-field">
+            <input
+              type="number"
+              className="settings-number"
+              min={0}
+              max={MAX_TRIGGER_BATCH_MINUTES}
+              value={draft.batchMinutes}
+              onChange={(event) => setDraft({ ...draft, batchMinutes: Number(event.target.value) })}
+            />
+          </label>
+        </ScheduleField>
+
         {row.bundled ? null : row.toolChoices.length === 0 ? null : (
           <ScheduleField title={t('trigger.field.tools')} description={t('trigger.field.toolsDescription')}>
             <div className="schedule-field">
@@ -322,7 +344,7 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
         {row.bundled ? <p className="hint">{t('trigger.field.toolsBundled')}</p> : null}
         {error === null ? null : <p className="denied">{describeReason(t, error)}</p>}
         <div className="settings-actions">
-          <button type="submit" disabled={busy || !capValid}>
+          <button type="submit" disabled={busy || !capValid || !batchValid}>
             {t('schedule.save')}
           </button>
           <button type="button" disabled={busy} onClick={closeEditor}>

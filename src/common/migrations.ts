@@ -1186,6 +1186,17 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN import_pending TEXT;
     `,
     skipIfColumn: { table: 'threads', column: 'import_pending' }
+  },
+  {
+    version: 52,
+    name: 'trigger-rules-batch-minutes',
+    up: `
+      -- TODO 1392 stage 2 (ARCHITECTURE 6.2.6): trigger_rules.batch_minutes = collect events for this many minutes and start one conversation for
+      -- all of them; 0 (the default) = one conversation per event, as before. Written only by main's TriggerStore. Existing rows get 0 (no behaviour change).
+      -- An older build's SELECT / upsert never name this column, so it keeps the value.
+      ALTER TABLE trigger_rules ADD COLUMN batch_minutes INTEGER NOT NULL DEFAULT 0;
+    `,
+    skipIfColumn: { table: 'trigger_rules', column: 'batch_minutes' }
   }
 ]
 

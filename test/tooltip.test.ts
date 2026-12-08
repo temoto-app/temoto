@@ -54,6 +54,20 @@ function leave(el: Element): void {
 }
 
 describe('Tooltip (item 290 / 286)', () => {
+  it('keeps the keyboard timer of `active` running when the parent re-renders with a fresh inline `when` (TODO 1393 review)', () => {
+    const props = (): Partial<Parameters<typeof Tooltip>[0]> => ({ active: true, delay: 500, when: () => true })
+    renderTip(props())
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    // A re-render with a new `when` function must not restart the 500 ms wait.
+    renderTip(props())
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
+    expect(tip()).not.toBeNull()
+  })
+
   it('appears after hovering and waiting a bit, aria-describedby points at the bubble id, and it disappears on leaving', () => {
     const button = renderTip()
     hover(button)

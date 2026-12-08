@@ -15,17 +15,21 @@ describe('copyThreadWorkspace reports failures (TODO 1337 (11))', () => {
     vi.doMock('../src/renderer/src/viewerHistory.js', () => ({ copyViewerHistoryTo }))
     vi.doMock('../src/renderer/src/filerHistory.js', () => ({ copyFilerHistoryTo: vi.fn() }))
     vi.doMock('../src/renderer/src/threadStore.js', () => ({ useThreads: { setState: vi.fn() } }))
+    const copyWebTabsTo = vi.fn()
+    vi.doMock('../src/renderer/src/webStore.js', () => ({ copyWebTabsTo }))
     const workspaceCopyFailed = vi.fn()
     ;(window as unknown as { aios: unknown }).aios = { threads: { workspaceCopyFailed } }
     const workspace = await import('../src/renderer/src/thread-workspace.js')
     expect(await workspace.copyThreadWorkspace('src', 'dst')).toEqual(['viewerHistory'])
     expect(copyViewerMemoryTo).toHaveBeenCalled()
+    expect(copyWebTabsTo).toHaveBeenCalledWith('src', 'dst')
     expect(workspaceCopyFailed).toHaveBeenCalledWith('dst', ['viewerHistory'])
     expect(JSON.stringify(workspaceCopyFailed.mock.calls)).not.toContain('secret')
     vi.doUnmock('../src/renderer/src/viewerMemory.js')
     vi.doUnmock('../src/renderer/src/viewerHistory.js')
     vi.doUnmock('../src/renderer/src/filerHistory.js')
     vi.doUnmock('../src/renderer/src/threadStore.js')
+    vi.doUnmock('../src/renderer/src/webStore.js')
   })
 
   it('nothing is reported when nothing failed', async () => {

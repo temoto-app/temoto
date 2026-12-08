@@ -117,6 +117,11 @@ export class FsAccess {
     return this.rules
   }
 
+  /** Where external volumes are mounted (`/Volumes`). TODO 1393: the hover detail never touches anything under it. */
+  get volumesPath(): string {
+    return this.volumesDir
+  }
+
   get homePath(): string {
     return this.home
   }

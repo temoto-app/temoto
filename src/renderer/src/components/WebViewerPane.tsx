@@ -36,7 +36,7 @@ import { keyPlatformOf } from '../composer-keys.js'
 import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress } from '@shared/web-tabs.js'
-import { activeTabTitle, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
+import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
 import { markUserLoad, takeUserLoad } from '../user-load.js'
 import { useViewerLayout } from '../windowLayout.js'
@@ -256,6 +256,9 @@ export function WebViewerPane({
     if (blank) focusAddressField()
   }, [blank, focusAddressField])
 
+  // TODO 1329: main must know the conversation shown before this pane's first load (the Sidebar usually told it already).
+  useEffect(() => initWebRows(), [])
+
   // Load when the URL changes (nothing if the view is already showing that URL). A blank tab is not loaded.
   // If the current tab changed, load even with the same URL (the same page opened in another tab: so that main's `willLoad` makes the destination of
   // the view's notices the new tab - code-review 2026-10-08). What was loaded while the tab id was not yet known
@@ -271,6 +274,9 @@ export function WebViewerPane({
     // the closed page's URL would be loaded in main's new current tab (the right neighbor), swapping the right neighbor out. Wait for the following `select`.
     // TODO 1326: closing the current tab leaves no current tab (`removeTab`) until `closeWebTab` shows its pick, so a null here
     // with the page still on screen is the same wait (loading would make main open a new tab with the closed page).
+    // TODO 1329: a conversation switch leaves no current tab too, and this effect (a child's) runs before the restore selects the new
+    // conversation's page: loading the previous page here would put it in the new conversation's row. When the new conversation's page
+    // is the same URL, the restore loads it itself (`loadShownWebPage`).
     if (viewUrl.current === uri) {
       if (activeTabId === null) return
       const active = useWeb.getState().tabs.tabs.find((tab) => tab.id === activeTabId)

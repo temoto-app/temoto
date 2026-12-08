@@ -79,7 +79,9 @@ describe('math inside table cells (TODO 1357)', () => {
     const html = math(`| a | b |\n|---|---|\n${row}\n`)
     expect(mathScanWork(true)).toBeLessThan(row.length * 10)
     expect(tags(html, 'td')).toBe(2)
-  })
+    // The assertion above is a count; the wall time is only KaTeX drawing 16,000 formulas (about 1.5 s idle), so a loaded machine needs more
+    // than the default 5 s (TODO 1400 item 12). The bound and the row length stay as they are.
+  }, 30_000)
   it('handles long rows of unmatched openers in linear work', () => {
     for (const piece of ['$a|', '\\(a|', '`a|', '$$a|']) {
       const row = `| ${piece.repeat(15_000)} | z |`

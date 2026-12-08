@@ -8,13 +8,15 @@
  *   never comes back to it (adjacent steps of one URI left behind merge into one), along with the blank-tab steps when no blank
  *   tab is left in the window, and
  * - moves focus to **the view seen just before** (the nearest earlier step of the history, then the nearest later one when
- *   nothing earlier is left). A Web step counts only while its tab is still open in this window; a blank tab never does.
- * - When nothing is left, the pane stays and shows its empty state (`select(null)`). **Never another open tab of the window that
- *   is not in this conversation's history** (the tab row is per window, so it may be another conversation's page).
+ *   nothing earlier is left). A Web step counts only while its tab is still open in this conversation's row (TODO 1329); a blank
+ *   tab never does.
+ * - When nothing is left, the pane stays and shows its empty state (`select(null)`). **Never another open tab that is not in this
+ *   conversation's history** (the neighbor tab has nothing to do with what was seen before; it was even another conversation's page
+ *   while the row was per window, before TODO 1329).
  *
  * The move is not a new history step (the index is moved to the chosen step, like back / forward), so it is done under the
  * `navigating` marker. `planViewerClose` is pure (`test/viewer-close.test.ts`); `closeViewerUri` in `webStore.ts` wires it to the
- * stores (called by `closeShownView`, `closeWebTab` and the restore of a conversation whose page was closed, `settleClosedWebView`).
+ * stores (called by `closeShownView`, `closeWebTab` and a tab in front closed by another window showing the same conversation).
  */
 import type { ViewerScrollPosition } from '@shared/plugin.js'
 import { positionOf, prunePositions } from '@shared/viewer-position.js'
@@ -37,7 +39,7 @@ export interface ViewerClosePlan {
   readonly target: ViewerCloseTarget
 }
 
-/** The open tab of this window showing `url` (the current tab first). Same matching as `findOpenWebTab`, minus the `#` part. */
+/** The open tab of the row showing `url` (the current tab first). Same matching as `findOpenWebTab`, minus the `#` part. */
 function openTabFor(tabs: WebTabsState, url: string): WebTab | null {
   const key = url.split('#', 1)[0]
   const same = (tab: WebTab): boolean => tab.url.split('#', 1)[0] === key
@@ -80,8 +82,8 @@ function mergeAdjacent(
 }
 
 /**
- * What closing `closedUri` (the view in front) leads to. `tabs` is this window's Web tabs after the close (for a file close,
- * the current tabs).
+ * What closing `closedUri` (the view in front) leads to. `tabs` is the conversation's Web tab row after the close (for a file close,
+ * the current row).
  */
 export function planViewerClose(
   history: ViewerHistory | undefined,
@@ -89,7 +91,7 @@ export function planViewerClose(
   tabs: WebTabsState
 ): ViewerClosePlan {
   const source = history ?? EMPTY_HISTORY
-  // A blank step stands for a blank tab (it is never persisted, TODO 772); with no blank tab left in the window it leads nowhere,
+  // A blank step stands for a blank tab (it is never persisted, TODO 772); with no blank tab left in the row it leads nowhere,
   // so it goes with the close like the closed view's own steps (TODO 1326 review Y2: the blank step of a tab that was typed into
   // and then closed stayed, and "forward" reached a Web pane with no current tab).
   const blankOpen = tabs.tabs.some((tab) => tab.url === WEB_BLANK_URL)

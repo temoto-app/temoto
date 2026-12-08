@@ -234,6 +234,92 @@ describe('Adapter: probe (item 81)', () => {
     expect(write).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  // TODO 1378 (6): init arrives but the gateway is not listed (the relay was missing during the probe). That must not become a cached
+  // "no mcp-config" for the version: constraint 7 says the gateway is always passed.
+  it('does not remember a probe where the gateway was absent as "no mcp-config" (no cache write, flag stays on, probes again after a re-detection)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const write = vi.fn()
+    const adapter = new ClaudeCodeAdapter({ read: () => null, write })
+    await adapter.getStatus()
+
+    const pending = adapter.probe(gateway, dir)
+    await flush()
+    const child = children()[0]
+    if (child === undefined) throw new Error('no child')
+    child.stdout.write(
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'init',
+        session_id: 'x',
+        mcp_servers: [{ name: 'mine', status: 'needs-auth', source: 'claudeai' }],
+        tools: [],
+        model: 'm'
+      })}\n`
+    )
+    await flush()
+    const result = await pending
+    expect(result.ok).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    expect(result.status.features['mcp-config']).toBe(true)
+    expect((await adapter.getStatus(true)).needsProbe).toBe(true)
+
+    // The next conversation still passes the gateway.
+    await adapter.spawn(
+      {
+        sessionId: '00000000-0000-4000-8000-000000000003',
+        threadId: 't',
+        cwd: dir,
+        allowedDirs: [],
+        resumeBackendSessionId: null,
+        modelId: null,
+        thinking: null,
+        gateway: gateway()
+      },
+      { onEvent: () => undefined, onExit: () => undefined }
+    )
+    const args = (vi.mocked(spawnProcess).mock.calls.at(-1)?.[1] ?? []) as readonly string[]
+    expect(args).toContain('--mcp-config')
+  })
+
+  // TODO 1378 (6, review): a cache written by the earlier code (`mcp-config: false` for an unknown version) must not keep the gateway off.
+  it('does not trust a cached mcp-config false under a provisional table that says true: probes again at startup and at a re-detection, and passes the gateway', async () => {
+    const fresh = new ClaudeCodeAdapter()
+    const provisional = (await fresh.getStatus()).features
+    expect(provisional['mcp-config']).toBe(true)
+    const stale = { ...provisional, 'mcp-config': false }
+    const adapter = new ClaudeCodeAdapter({ read: () => stale, write: () => undefined })
+    const first = await adapter.getStatus()
+    expect(first.needsProbe).toBe(true)
+    expect(first.features['mcp-config']).toBe(true)
+    // Once tried, a plain status read does not probe again; a re-detection does.
+    ;(adapter as unknown as { probeAttempted: Set<string> }).probeAttempted.add(first.version ?? '')
+    expect((await adapter.getStatus(true)).needsProbe).toBe(true)
+    await adapter.spawn(
+      {
+        sessionId: '00000000-0000-4000-8000-000000000004',
+        threadId: 't',
+        cwd: dir,
+        allowedDirs: [],
+        resumeBackendSessionId: null,
+        modelId: null,
+        thinking: null,
+        gateway: gateway()
+      },
+      { onEvent: () => undefined, onExit: () => undefined }
+    )
+    const args = (vi.mocked(spawnProcess).mock.calls.at(-1)?.[1] ?? []) as readonly string[]
+    expect(args).toContain('--mcp-config')
+  })
+
+  it('still trusts a cache whose other values differ, and a cached mcp-config true', async () => {
+    const fresh = new ClaudeCodeAdapter()
+    const provisional = (await fresh.getStatus()).features
+    const adapter = new ClaudeCodeAdapter({ read: () => ({ ...provisional, 'live-settings': true }), write: () => undefined })
+    const status = await adapter.getStatus()
+    expect(status.needsProbe).toBe(false)
+    expect(status.features['live-settings']).toBe(true)
+  })
 })
 
 describe('Adapter: extra gateway instructions (TODO 822)', () => {

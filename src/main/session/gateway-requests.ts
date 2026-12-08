@@ -65,6 +65,7 @@ import {
   pickWebTab,
   slicePageText,
   tidyPageText,
+  uniqueWebTabs,
   type ReadableWebTab,
   type TabTextFailure,
   type TabTextOutcome
@@ -402,10 +403,13 @@ const SCREENSHOT_ERRORS: Readonly<Record<ScreenshotFailure, string>> = {
   failed: 'The viewer pane could not be captured.'
 }
 
-/** TODO 1052: the entry point to a window's Web tabs that gateway reads use. */
+/**
+ * TODO 1052: the entry point to a window's Web tabs that gateway reads use. TODO 1329: the tab row is per conversation, so both take the
+ * conversation: only its tabs are listed and read (with `viewId`'s views; `active` only while that window shows the conversation).
+ */
 export interface GatewayWebTabs {
-  list(viewId: number): readonly ReadableWebTab[]
-  read(viewId: number, tabId: string): Promise<TabTextOutcome>
+  list(viewId: number, threadId: string): readonly ReadableWebTab[]
+  read(viewId: number, tabId: string, threadId: string): Promise<TabTextOutcome>
 }
 
 /**
@@ -2133,13 +2137,19 @@ export class GatewayRequests {
     const tabsOf = (viewId: number): readonly (ReadableWebTab & { shown: boolean })[] => {
       if (web === undefined) return []
       const report = shownIn(viewId, threadId)
-      return web.list(viewId).map((tab) => ({ ...tab, shown: tab.active && report?.kind === 'web' }))
+      return web.list(viewId, threadId).map((tab) => ({ ...tab, shown: tab.active && report?.kind === 'web' }))
     }
     // Fetch once per window and use it for both `inView` and `webTabs` (58-6).
     const tabsByView = ownViews.map((viewId) => ({ viewId, tabs: tabsOf(viewId) }))
     const inView = tabsByView.map(({ viewId, tabs }) => describeInView(shownIn(viewId, threadId), tabs))
     const result: Record<string, unknown> = { files }
-    if (web !== undefined) result['webTabs'] = tabsByView.flatMap(({ tabs }) => tabs)
+    // TODO 1329 (review): windows showing this conversation share its row - each tab once (the shown / front one kept).
+    if (web !== undefined) {
+      result['webTabs'] = uniqueWebTabs(
+        tabsByView.flatMap(({ tabs }) => tabs),
+        (tab) => tab
+      )
+    }
     // With no window there is nothing "in front" either (the same shape as before).
     if (ownViews.length > 0) result['inView'] = inView
     return result
@@ -2192,11 +2202,15 @@ export class GatewayRequests {
       }
     }
     // TODO 1061 (3): also attach the in-view (`shown`) mark (when there is no argument, the tab visible to the user is read).
+    // TODO 1329 (review): the windows showing this conversation share its row - each tab once, through the window showing it.
     const collect = (): { viewId: number; tab: ReadableWebTab }[] =>
-      host.viewsOf(threadId).flatMap((viewId) => {
-        const report = host.viewerShown?.(viewId, threadId) ?? null
-        return web.list(viewId).map((tab) => ({ viewId, tab: { ...tab, shown: tab.active && report?.kind === 'web' } }))
-      })
+      uniqueWebTabs(
+        host.viewsOf(threadId).flatMap((viewId) => {
+          const report = host.viewerShown?.(viewId, threadId) ?? null
+          return web.list(viewId, threadId).map((tab) => ({ viewId, tab: { ...tab, shown: tab.active && report?.kind === 'web' } }))
+        }),
+        (entry) => entry.tab
+      )
     // If no URL was given and there is no tab at all, refuse before asking for consent (there would be nothing to read even if asked).
     if (want.url === null && collect().length === 0) {
       return { error: 'No web page is open in the viewer of this conversation. Open it with openUrl first.' }
@@ -2250,7 +2264,7 @@ export class GatewayRequests {
 
     let outcome: TabTextOutcome
     try {
-      outcome = await web.read(viewId, tab.tabId)
+      outcome = await web.read(viewId, tab.tabId, threadId)
     } catch {
       outcome = { ok: false, reason: 'unreadable' }
     }
@@ -2335,7 +2349,7 @@ export class GatewayRequests {
     let outcome: ScreenshotOutcome
     let described: Record<string, unknown>
     if (report.kind === 'web') {
-      const activeTab = (): ReadableWebTab | undefined => (host.webTabs?.list(viewId) ?? []).find((item) => item.active)
+      const activeTab = (): ReadableWebTab | undefined => (host.webTabs?.list(viewId, threadId) ?? []).find((item) => item.active)
       const emptyTab = { error: 'The viewer pane shows an empty browser tab. Open a page with openUrl first.' }
       if (activeTab() === undefined) return emptyTab
       // It may include logged-in pages, so it goes through the same first-time consent as reading the body (1052).

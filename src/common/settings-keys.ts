@@ -62,8 +62,10 @@ import {
   type AutoSaveMode
 } from '@shared/auto-save.js'
 import {
+  parseStoredWebTabRows,
   parseStoredWebTabSets,
   sanitizeWebSections,
+  type StoredWebTabRow,
   type StoredWebTabSet,
   type WebSectionsLayout
 } from '@shared/web-tabs.js'
@@ -860,6 +862,19 @@ export const WEB_TABS = defineKey<readonly StoredWebTabSet[]>(
   'web.tabs',
   'main',
   (raw) => parseStoredWebTabSets(parseJsonRaw(raw)),
+  (v) => JSON.stringify(v)
+)
+
+/**
+ * TODO 1329 (ARCHITECTURE 5.2.1): the tab row of each conversation (`StoredWebTabRow`, at most 100 conversations, the least recently changed
+ * dropped first). Since 1329 `web.tabs` above holds only the rows of windows that show no conversation (and the rows of earlier versions, which
+ * are not split among conversations). A new key, so an earlier version (`hold`) never reads it. URLs only in the form that passed
+ * `persistableWebUrl`. The owner is main (`WebTabRowsMemory` in `src/main/web/tabs.ts` is the only writer).
+ */
+export const WEB_THREAD_TABS = defineKey<readonly StoredWebTabRow[]>(
+  'web.threadTabs',
+  'main',
+  (raw) => parseStoredWebTabRows(parseJsonRaw(raw)),
   (v) => JSON.stringify(v)
 )
 

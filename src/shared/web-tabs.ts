@@ -1,8 +1,9 @@
 /**
  * Types and pure functions passed between main and the renderer for web tabs, history and Favorites (TODO 522, wave 26 bundle A, ARCHITECTURE 5.2.1).
  *
- * - **Tabs are per window**, and the owner is main (`src/main/web/tabs.ts`). The page is still drawn in the single
- *   `WebContentsView` per window, and switching tabs reloads in that one view (the reason is in bundle A of `docs/notes/wave26.md`).
+ * - **The tab row is per conversation** (TODO 1329, owner decision 2026-12-08; per window before), and the owner is main
+ *   (`src/main/web/tabs.ts`). A window that shows no conversation has its own row (the old per-window row). Views stay per window
+ *   (`WebViewHost`, up to 3 live per window, TODO 530).
  * - **History and Favorites are in the DB** (migration 22, `web_history` / `web_favorites`). Only title, URL and time; no body text.
  *   Only main writes. A URL goes through `persistableWebUrl` before saving (values that hit the redaction table are not kept).
  *
@@ -31,7 +32,7 @@ export function isWebPageUrl(url: unknown): url is string {
   return isWebViewerUrl(url) || isLocalHtmlUrl(url)
 }
 
-/** Upper bound on tabs per window. Past it no new tab is made (closing the oldest is the user's job). */
+/** Upper bound on tabs per row (per conversation since TODO 1329). Past it no new tab is made (closing the oldest is the user's job). */
 export const MAX_WEB_TABS = 50
 /** Upper bound on title length (both display and storage). */
 export const MAX_WEB_TITLE = 300
@@ -45,18 +46,31 @@ export const MAX_FAVICON_BYTES = 64 * 1024
 /** TODO 743: how long to wait before retrying a host whose favicon fetch failed (so the same failing host is not hit at every launch). */
 export const FAVICON_RETRY_MS = 7 * 24 * 60 * 60 * 1000
 
+/**
+ * Who opened a tab (TODO 1329, for TODO 1388). Absent = a person (the default, and the safe side: the AI may act only on its own tabs).
+ * `'agent'` is set only by main from its own evidence (the gateway's `openUrl` command it sent to that window, `AgentOpenMarks`),
+ * never from a renderer's claim.
+ */
+export type WebTabOpener = 'agent'
+
 /** One tab. `url` is `WEB_BLANK_URL` for a blank tab. `favicon` is a data URL (fetched and shrunk by main) or null. */
 export interface WebTab {
   readonly id: string
   readonly url: string
   readonly title: string
   readonly favicon: string | null
+  /** TODO 1329: who opened it. Absent = a person. */
+  readonly opener?: WebTabOpener
 }
 
-/** The tabs of one window (main -> renderer, to that window only). */
+/**
+ * The tab row a window shows, with that window's current tab (main -> renderer, to that window only). `threadId` is the
+ * conversation the row belongs to (TODO 1329; null = the window's own row while it shows no conversation; absent = not known yet).
+ */
 export interface WebTabsState {
   readonly tabs: readonly WebTab[]
   readonly activeId: string | null
+  readonly threadId?: string | null
 }
 
 export const EMPTY_WEB_TABS: WebTabsState = { tabs: [], activeId: null }
@@ -250,7 +264,7 @@ export function insertTab(state: WebTabsState, tab: WebTab): WebTabsState {
   if (state.tabs.length >= MAX_WEB_TABS) return state
   const at = state.activeId === null ? -1 : state.tabs.findIndex((t) => t.id === state.activeId)
   const index = at < 0 ? state.tabs.length : at + 1
-  return { tabs: [...state.tabs.slice(0, index), tab, ...state.tabs.slice(index)], activeId: tab.id }
+  return { ...state, tabs: [...state.tabs.slice(0, index), tab, ...state.tabs.slice(index)], activeId: tab.id }
 }
 
 /**
@@ -266,7 +280,7 @@ export function removeTab(state: WebTabsState, id: string): WebTabsState {
   const index = state.tabs.findIndex((tab) => tab.id === id)
   if (index < 0) return state
   const tabs = state.tabs.filter((tab) => tab.id !== id)
-  return { tabs, activeId: state.activeId === id ? null : state.activeId }
+  return { ...state, tabs, activeId: state.activeId === id ? null : state.activeId }
 }
 
 /** Replace the contents of a tab (an unknown id returns the state unchanged). If nothing changes, the same object is returned. */
@@ -279,7 +293,21 @@ export function patchTab(state: WebTabsState, id: string, patch: Partial<Omit<We
     changed = true
     return next
   })
-  return changed ? { tabs, activeId: state.activeId } : state
+  return changed ? { ...state, tabs } : state
+}
+
+/**
+ * The key "the same page" is matched by (TODO 560 / 1329): the URL without its `#` part. null if it cannot be parsed. Used by the
+ * renderer's `findOpenWebTab` and by main's marks of the AI's `openUrl` (`AgentOpenMarks`).
+ */
+export function webPageKey(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    parsed.hash = ''
+    return parsed.href
+  } catch {
+    return null
+  }
 }
 
 /** Label text of a tab (title -> host name -> empty). A blank tab is empty (the caller shows "New tab"). */
@@ -299,10 +327,11 @@ export function webTabLabel(tab: Pick<WebTab, 'url' | 'title'>): string {
 // Tab memory (`web.tabs` in `app_settings`)
 // ---------------------------------------------------------------------------
 
-/** One remembered tab (no favicon; it is fetched again when opened). */
+/** One remembered tab (no favicon; it is fetched again when opened). `opener` only in a conversation's row (TODO 1329). */
 export interface StoredWebTab {
   readonly url: string
   readonly title: string
+  readonly opener?: WebTabOpener
 }
 
 /**
@@ -328,9 +357,18 @@ export function toStoredTabs(state: WebTabsState): { tabs: StoredWebTab[]; activ
     const url = tab.url === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab.url)
     if (url === null) continue
     if (tab.id === state.activeId) active = tabs.length
-    tabs.push({ url, title: cleanWebTitle(tab.title) })
+    tabs.push({ url, title: cleanWebTitle(tab.title), ...(tab.opener === 'agent' ? { opener: 'agent' as const } : {}) })
   }
   return { tabs, active }
+}
+
+/** One stored tab, validated (null when broken or when the URL cannot be kept). Shared by both memories. */
+function parseStoredTab(raw: unknown): StoredWebTab | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const tab = raw as Record<string, unknown>
+  const url = tab['url'] === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab['url'])
+  if (url === null) return null
+  return { url, title: cleanWebTitle(tab['title']), ...(tab['opener'] === 'agent' ? { opener: 'agent' as const } : {}) }
 }
 
 /** Validate a stored value. Broken elements and URLs that cannot be kept are silently dropped. */
@@ -343,11 +381,8 @@ export function parseStoredWebTabSets(value: unknown): readonly StoredWebTabSet[
     if (!Array.isArray(record['tabs'])) continue
     const tabs: StoredWebTab[] = []
     for (const raw of (record['tabs'] as unknown[]).slice(0, MAX_WEB_TABS)) {
-      if (typeof raw !== 'object' || raw === null) continue
-      const tab = raw as Record<string, unknown>
-      const url = tab['url'] === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab['url'])
-      if (url === null) continue
-      tabs.push({ url, title: cleanWebTitle(tab['title']) })
+      const tab = parseStoredTab(raw)
+      if (tab !== null) tabs.push(tab)
     }
     if (tabs.length === 0) continue
     const active = record['active']
@@ -399,4 +434,65 @@ export function upsertStoredTabSet(
   const spare = next.filter((item) => !(live.has(item.owner) || item.owner === owner))
   spare.sort((a, b) => (b.closedAt ?? b.updatedAt) - (a.closedAt ?? a.updatedAt))
   return [...keep, ...spare].slice(0, MAX_STORED_WEB_TAB_SETS)
+}
+
+// ---------------------------------------------------------------------------
+// Per-conversation rows (`web.threadTabs` in `app_settings`, TODO 1329)
+// ---------------------------------------------------------------------------
+
+/** The remembered tab row of one conversation. `updatedAt` decides which rows are dropped past the limit (oldest first). */
+export interface StoredWebTabRow {
+  readonly threadId: string
+  readonly tabs: readonly StoredWebTab[]
+  readonly updatedAt: number
+}
+
+/** Upper bound on conversations whose rows are remembered (the least recently changed are dropped first). */
+export const MAX_STORED_WEB_TAB_ROWS = 100
+/** Upper bound on the length of a conversation id used as a row key (main treats a longer one as "no conversation"). */
+export const MAX_WEB_ROW_KEY = 200
+
+/** Whether `value` can be a conversation id used as a row key (a non-empty string of bounded length). */
+export function isWebRowKey(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_WEB_ROW_KEY
+}
+
+/** Validate a stored value of `web.threadTabs`. Broken rows, empty rows and repeated conversations (the first wins) are dropped. */
+export function parseStoredWebTabRows(value: unknown): readonly StoredWebTabRow[] {
+  if (!Array.isArray(value)) return []
+  const out: StoredWebTabRow[] = []
+  const seen = new Set<string>()
+  for (const item of value.slice(0, MAX_STORED_WEB_TAB_ROWS)) {
+    if (typeof item !== 'object' || item === null) continue
+    const record = item as Record<string, unknown>
+    const threadId = record['threadId']
+    if (!isWebRowKey(threadId) || seen.has(threadId) || !Array.isArray(record['tabs'])) continue
+    const tabs: StoredWebTab[] = []
+    for (const raw of (record['tabs'] as unknown[]).slice(0, MAX_WEB_TABS)) {
+      const tab = parseStoredTab(raw)
+      if (tab !== null) tabs.push(tab)
+    }
+    if (tabs.length === 0) continue
+    seen.add(threadId)
+    const updatedAt = record['updatedAt']
+    out.push({ threadId, tabs, updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : 0 })
+  }
+  return out
+}
+
+/**
+ * The list with one conversation's row replaced (newest first). `tabs` empty removes the row. Past the limit the least recently
+ * changed rows are dropped.
+ */
+export function upsertStoredTabRow(
+  rows: readonly StoredWebTabRow[],
+  threadId: string,
+  tabs: readonly StoredWebTab[],
+  now: number
+): readonly StoredWebTabRow[] {
+  const rest = rows.filter((row) => row.threadId !== threadId)
+  if (tabs.length === 0) return rest
+  const next = [{ threadId, tabs, updatedAt: now }, ...rest]
+  if (next.length <= MAX_STORED_WEB_TAB_ROWS) return next
+  return [...next].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_STORED_WEB_TAB_ROWS)
 }

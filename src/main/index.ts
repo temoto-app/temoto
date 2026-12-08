@@ -101,6 +101,7 @@ import { badgeThreadOf, countBadge, recentThreadRows, trayThreadLists, type Badg
 import type { ApprovalItem, ViewerCommand } from '@shared/thread.js'
 import { widenPathForGuiLaunch } from './path-env.js'
 import { openExternalChecked } from './open-external.js'
+import { isWebViewerUrl } from '@shared/open-external.js'
 import { navFromAppCommand, navFromSwipe, type ViewerNavCommand } from './navigation-gesture.js'
 import { shouldForwardViewerFind } from './viewer-find-key.js'
 import { installMenus, type InstalledMenus } from './menu.js'
@@ -1887,8 +1888,9 @@ async function bootstrap(): Promise<void> {
     // TODO 1052: the AI reads the body of open Web tabs (`getOpenUrlText`). webViews is created later, but this is called only after
     // a conversation is running. The first-time consent is one in the app settings.
     webTabs: {
-      list: (viewId) => webViews?.listTabs(viewId) ?? [],
-      read: (viewId, tabId) => webViews?.readTab(viewId, tabId) ?? Promise.resolve({ ok: false, reason: 'closed' })
+      list: (viewId, threadId) => webViews?.listTabs(viewId, threadId) ?? [],
+      read: (viewId, tabId, threadId) =>
+        webViews?.readTab(viewId, tabId, threadId) ?? Promise.resolve({ ok: false, reason: 'closed' })
     },
     // TODO 1061 (1): hand the ViewerPane rendering to the AI (`getViewerScreenshot`). For Web, the tab being shown; for file viewers and
     // temporary views, the host captures the window's renderer rectangle (no capability is added to plugins).
@@ -2018,7 +2020,14 @@ async function bootstrap(): Promise<void> {
       onDeletedThreadsChanged: (items) => pusher.deletedThreads(items),
       // The gateway's openFile / closeFile (item 97). **The destination is only the window showing that thread**
       // (not put on the all-window `pusher`). `webContents.id` is the same value as the key of `ThreadViews`.
-      onViewerCommand: (viewId, command) => sendViewerCommand(viewId, command),
+      onViewerCommand: (viewId, command) => {
+        // TODO 1329 (for 1388): an http(s) `open` is the gateway's `openUrl` (main's own evidence of the AI); the tab the window makes
+        // for it is marked as the AI's. Every `open` here comes from a gateway tool, never from a person.
+        if (command.kind === 'open' && isWebViewerUrl(command.uri)) {
+          webViews?.noteAgentOpen(viewId, command.threadId, command.uri)
+        }
+        sendViewerCommand(viewId, command)
+      },
       // TODO 982: a drill recorded a stopped operation - the windows fetch that drill's list again (only the id is sent).
       onDrillChanged: (threadId) => pushDrillChanged(threadId, windows.list().map((window) => window.webContents))
     }

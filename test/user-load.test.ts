@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearUserLoad, markUserLoad, resetUserLoadsForTest, takeUserLoad } from '../src/renderer/src/user-load.js'
 import { useStore } from '../src/renderer/src/store.js'
-import { openAgentWebUrl, openSavedWebUrl, openWebUrl, resetClosedWebPagesForTest } from '../src/renderer/src/webStore.js'
+import { openAgentWebUrl, openSavedWebUrl, openWebUrl, resetWebForTest } from '../src/renderer/src/webStore.js'
 import { openExternalLink, openLinkHref } from '../src/renderer/src/markdown-link.js'
 
 const URL_A = 'https://a.example/page'
@@ -39,7 +39,7 @@ describe('entries (webStore)', () => {
 
   beforeEach(() => {
     resetUserLoadsForTest()
-    resetClosedWebPagesForTest()
+    resetWebForTest()
     loads.length = 0
     vi.stubGlobal('aios', {
       web: {

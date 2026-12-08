@@ -22,6 +22,8 @@ export function userApplicationsDir(home: string = homedir()): string {
 }
 /** Where iCloud Drive lives (relative to home). */
 export const ICLOUD_DRIVE_REL = 'Library/Mobile Documents/com~apple~CloudDocs'
+/** Where the cloud providers' File Provider folders (Dropbox, Google Drive, OneDrive, ...) are mounted (relative to home). TODO 1393: never read for a hover detail. */
+export const CLOUD_STORAGE_REL = 'Library/CloudStorage'
 
 /** `PATH` of a GUI launch (Finder / Dock / Spotlight) - the default launchd passes. If it is "only" this, it is treated as a GUI launch (`src/main/path-env.ts`). */
 export const GUI_LAUNCH_DEFAULT_PATH: readonly string[] = ['/usr/bin', '/bin', '/usr/sbin', '/sbin']

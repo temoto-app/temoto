@@ -3,6 +3,28 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.117.1] - 2026-12-09
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.117.0 as a build; there are no other user-visible changes.
+
+## [0.117.0] - 2026-12-08
+
+### Added
+
+- Triggers can batch events: a rule with "Batch for (minutes)" set collects the events that arrive within that time and starts one conversation for all of them instead of one conversation per event. 0 keeps the previous behavior.
+- Hovering a row in the Files tree for half a second shows details of the file: size, dates, kind and, for audio, video and images, what is inside (duration, sample rate, channels, resolution, frame rate, rotation). Temoto reads the file headers itself and runs no external command. Files on network or external volumes, and iCloud files that are not downloaded, show the name only.
+
+### Changed
+
+- The tabs of the built-in web view now belong to each conversation instead of each window. Switching conversations shows that conversation's tabs, and they come back after a restart.
+- On a Mac with several user accounts, Temoto no longer replaces an app that another account installed, even when the folder is writable. It explains how to install your own copy instead.
+
+### Fixed
+
+- With a version of the agent CLI that Temoto does not know yet, one failed start-up check could leave every later conversation without Temoto's own tools (approvals, search, opening files) until the CLI was updated. The check is now repeated.
+
 ## [0.116.1] - 2026-12-08
 
 ### Changed

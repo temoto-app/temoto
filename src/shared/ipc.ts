@@ -95,6 +95,7 @@ import type { LinkResolution, LinkResolveInput } from './link.js'
 import type { DropLinkCheck, DropTrace } from './drop-link.js'
 import type { CreateEntryResult, RenameEntryResult } from './new-entry.js'
 import type { TrashEntriesResult } from './trash.js'
+import type { FileDescribeResult } from './file-detail.js'
 import type {
   WebFindRequest,
   WebViewBounds,
@@ -210,6 +211,8 @@ export const IpcChannel = {
   fsRename: 'aios:fs/rename',
   /** Moves Files tree rows to the OS Trash (TODO 1394). Never a permanent delete; main re-validates every URI. */
   fsTrash: 'aios:fs/trash',
+  /** The hover detail of a Files tree row (TODO 1393): size, dates and the header-derived detail. main re-validates the URI; never throws. */
+  fsDescribe: 'aios:fs/describe',
   /**
    * The icon of a `.app` row in the Files tree (TODO 562). main gets it with `app.getFileIcon` and returns a PNG data URL
    * (cached by path + mtime). **It does not throw**: null if it cannot be obtained, is not an `.app`, or is refused by the choke point.
@@ -614,6 +617,9 @@ export const IpcChannel = {
   webNewTab: 'aios:web/tabs/new',
   webActivateTab: 'aios:web/tabs/activate',
   webCloseTab: 'aios:web/tabs/close',
+  // TODO 1329: the tab row is per conversation. The window tells which conversation it shows; the handoff copies a row.
+  webSetThread: 'aios:web/tabs/setThread',
+  webCopyTabs: 'aios:web/tabs/copy',
   webHistoryList: 'aios:web/history/list',
   webHistoryRemove: 'aios:web/history/remove',
   webHistoryClear: 'aios:web/history/clear',
@@ -1017,6 +1023,13 @@ export interface AiosApi {
      * a symlink as the link itself. **It does not throw**: one outcome per URI. The index and an open viewer follow via the watcher.
      */
     trash(uris: readonly string[]): Promise<TrashEntriesResult>
+    /**
+     * The detail for the Files tree's hover bubble (TODO 1393, ARCHITECTURE 5.3.1): size / dates and, for images, audio and video, what the
+     * **header** says (read by built-in parsers, no external command). main re-validates the URI (`assertAllowed`) and answers `skipped`
+     * for external / network volumes, cloud provider folders, files not on this machine, and anything that is not a regular file.
+     * **It does not throw**: a file that cannot be read still gets its size and dates (`detail: null`).
+     */
+    describe(uri: string): Promise<FileDescribeResult>
     /**
      * The icon of a `.app` (a macOS app bundle) as a PNG data URL (TODO 562). Called only for rows that are
      * visible. main re-validates the name, the choke point (read) and existence, and caches by path + mtime. **It does not throw**:
@@ -1876,6 +1889,13 @@ export interface AiosApi {
     newTab(url: string | null): Promise<WebTabsState>
     activateTab(id: string): Promise<WebTabsState>
     closeTab(id: string): Promise<WebTabsState>
+    /**
+     * TODO 1329: the window now shows conversation `threadId` (null = none). The window sees that conversation's tab row from here on
+     * (null: the window's own row), with no current tab. Returns what the window shows now.
+     */
+    setThread(threadId: string | null): Promise<WebTabsState>
+    /** TODO 1329 / 1334: copy conversation `fromId`'s tab row to `toId` (only when `toId`'s row is empty). Whether it copied. */
+    copyTabs(fromId: string, toId: string): Promise<boolean>
     onTabsChanged(listener: (state: WebTabsState) => void): Unsubscribe
     /** History (newest first, up to 1,000 entries). */
     history(): Promise<readonly WebHistoryEntry[]>

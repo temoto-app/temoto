@@ -155,6 +155,22 @@ export interface ReadableWebTab {
   readonly shown?: boolean
 }
 
+/**
+ * TODO 1329 (review): the tab row is per conversation, so two windows showing the same conversation list the same tabs. Keeps one entry
+ * per `tabId`, in the order first seen, preferring the window where it is shown (`shown`), then the one where it is the front tab
+ * (`active`) - so a read goes through the view the user is looking at.
+ */
+export function uniqueWebTabs<T>(entries: readonly T[], tabOf: (entry: T) => ReadableWebTab): T[] {
+  const rank = (tab: ReadableWebTab): number => (tab.shown === true ? 2 : tab.active ? 1 : 0)
+  const kept = new Map<string, T>()
+  for (const entry of entries) {
+    const id = tabOf(entry).tabId
+    const before = kept.get(id)
+    if (before === undefined || rank(tabOf(entry)) > rank(tabOf(before))) kept.set(id, entry)
+  }
+  return [...kept.values()]
+}
+
 /** For comparing URLs: drops everything from `#` and a trailing `/`. If it is not a URL, returned as is. */
 function looseUrl(url: string): string {
   try {

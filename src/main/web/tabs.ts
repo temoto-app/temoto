@@ -1,47 +1,147 @@
 /**
- * The per-window owner of web tabs (TODO 522, ARCHITECTURE 5.2.1) (`WebTabs`) and the memory (`WebTabsMemory`, `web.tabs` in `app_settings`)
- * that survives closing a window or quitting. **It does not import electron** (tests use plain objects).
+ * Web tabs in main (TODO 522 / 1329, ARCHITECTURE 5.2.1). **It does not import electron** (tests use plain objects).
  *
- * - When the tab changes, the renderer does `select(tab.url)` -> `web.load`. In TODO 530 `WebViewHost` started keeping
- *   up to the 3 most recent views per tab alive, and a live tab is swapped in without reloading (the page state is kept).
- *   Older tabs are reloaded. A tab is a label of "URL, title, favicon".
+ * - **The tab row is per conversation** (TODO 1329, owner decision 2026-12-08). `WebTabRows` holds one row per conversation,
+ *   shared by every window showing that conversation, and `WebTabRowsMemory` keeps it in `web.threadTabs`.
+ * - `WebTabs` is one window's view of the rows: which conversation it shows, its current tab (per window, reset to none on a
+ *   switch), the tab its view is loading (`viewTabId`) and **its own row while it shows no conversation** (the per-window row of
+ *   522, still kept in `web.tabs` by `WebTabsMemory`; rows of earlier versions land there and are not split among conversations).
+ * - When the tab changes, the renderer does `select(tab.url)` -> `web.load`. Views stay per window (`WebViewHost`, TODO 530:
+ *   up to 3 live per window), keyed by tab id; tab ids are unique within a launch across all rows.
  * - `viewTabId` is "the tab the view is currently loading". It keeps navigation or titles coming from the view right after the tab
  *   changes (before the renderer's `load` arrives) from being attached to the new current tab.
- * - The memory is a list of per-window sets. On its first query (`web.tabs`) a window takes over one ownerless set
- *   (`pickStoredTabSet`). The set of a closed window stays with `closedAt` attached, and the next window opened takes it over. On shutdown
- *   (`shutdown`) pending writes are flushed and nothing is written afterwards (nothing is written after the DB is closed, 12.9).
+ * - `AgentOpenMarks` lets main tell a tab the AI opened (`openUrl`) from one a person opened, from main's own evidence only.
+ * - On shutdown (`shutdown`) pending writes are flushed and nothing is written afterwards (nothing is written after the DB is closed, 12.9).
  */
 import {
-  EMPTY_WEB_TABS,
   WEB_BLANK_URL,
   cleanWebTitle,
   insertTab,
   isWebPageUrl,
+  isWebRowKey,
   patchTab,
   pickStoredTabSet,
   removeTab,
   toStoredTabs,
+  upsertStoredTabRow,
   upsertStoredTabSet,
+  webPageKey,
+  type StoredWebTab,
+  type StoredWebTabRow,
   type StoredWebTabSet,
   type WebTab,
+  type WebTabOpener,
   type WebTabsState
 } from '@shared/web-tabs.js'
+import { isWebViewerUrl } from '@shared/open-external.js'
 
 let nextTabSerial = 0
 
-/** A tab id (unique within a launch. Not written to the memory). */
+/** A tab id (unique within a launch across every row. Not written to the memory). */
 function newTabId(): string {
   nextTabSerial += 1
   return `t${nextTabSerial}`
 }
 
-export interface WebTabsDeps {
-  /** The tabs changed (send to this window's renderer). */
-  onChange(state: WebTabsState): void
+function fromStored(tab: StoredWebTab): WebTab {
+  return { id: newTabId(), url: tab.url, title: tab.title, favicon: null, ...(tab.opener === 'agent' ? { opener: 'agent' as const } : {}) }
 }
 
+// ---------------------------------------------------------------------------
+// The conversations' rows (TODO 1329)
+// ---------------------------------------------------------------------------
+
+export interface WebTabRowsDeps {
+  /** The remembered row of a conversation, read the first time the row is used in this launch (null if none). */
+  stored?(threadId: string): readonly StoredWebTab[] | null
+  /** A conversation's row changed (the memory writes it). */
+  save?(threadId: string, tabs: readonly WebTab[]): void
+}
+
+/** One tab row per conversation, shared by every window showing that conversation (TODO 1329). */
+export class WebTabRows {
+  private readonly rows = new Map<string, readonly WebTab[]>()
+  private readonly listeners = new Set<(threadId: string) => void>()
+
+  constructor(private readonly deps: WebTabRowsDeps = {}) {}
+
+  /** The row of `threadId` (restored from the memory the first time). */
+  tabs(threadId: string): readonly WebTab[] {
+    const known = this.rows.get(threadId)
+    if (known !== undefined) return known
+    let stored: readonly StoredWebTab[] | null = null
+    try {
+      stored = this.deps.stored?.(threadId) ?? null
+    } catch {
+      stored = null
+    }
+    const restored = (stored ?? []).map(fromStored)
+    this.rows.set(threadId, restored)
+    return restored
+  }
+
+  /** Replaces a conversation's row. Every window showing it is told (`subscribe`). Nothing happens if it is the same array. */
+  set(threadId: string, tabs: readonly WebTab[]): void {
+    if (this.tabs(threadId) === tabs) return
+    this.rows.set(threadId, tabs)
+    this.deps.save?.(threadId, tabs)
+    for (const listener of [...this.listeners]) listener(threadId)
+  }
+
+  /** The conversation whose row (among the rows used in this launch) holds tab `tabId`. */
+  threadOf(tabId: string): string | null {
+    for (const [threadId, tabs] of this.rows) if (tabs.some((tab) => tab.id === tabId)) return threadId
+    return null
+  }
+
+  /**
+   * TODO 1334 / 1329: the handoff to a lighter conversation copies the source's row to the new one (`thread-workspace.ts`). Only into an
+   * empty row; new tab ids (views stay with the source's tabs); http(s) and blank tabs only (a local HTML page's token is per launch and
+   * per file, so it is not carried); who opened them is not carried (a copy counts as a person's tab, the safe side for TODO 1388).
+   */
+  copy(fromId: string, toId: string): boolean {
+    if (fromId === toId || this.tabs(toId).length > 0) return false
+    const source = this.tabs(fromId).filter((tab) => tab.url === WEB_BLANK_URL || isWebViewerUrl(tab.url))
+    if (source.length === 0) return false
+    this.set(
+      toId,
+      source.map((tab) => ({ id: newTabId(), url: tab.url, title: tab.title, favicon: tab.favicon }))
+    )
+    return true
+  }
+
+  subscribe(listener: (threadId: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// One window's view of the rows
+// ---------------------------------------------------------------------------
+
+export interface WebTabsDeps {
+  /** What the window shows changed (send to this window's renderer). */
+  onChange(state: WebTabsState): void
+  /** The window's own row (shown while it shows no conversation) changed: the memory of `web.tabs` writes it. */
+  onOwnChange?(state: WebTabsState): void
+  /** The conversations' rows (one per app). Absent: a private one (tests of a single window). */
+  rows?: WebTabRows
+}
+
+/** Where a tab lives: the window's own row or a conversation's row. */
+type RowRef = { readonly own: true } | { readonly own: false; readonly threadId: string }
+
 export class WebTabs {
-  private state: WebTabsState = EMPTY_WEB_TABS
+  private readonly rows: WebTabRows
+  /** The conversation this window shows (null = none: its own row is shown). */
+  private threadId: string | null = null
+  /** The window's own row (TODO 1329: only shown while no conversation is; the per-window row of 522). */
+  private own: readonly WebTab[] = []
+  /** The own row's current tab, kept for its memory (`active` of `web.tabs`) while another row is shown. */
+  private ownActive: string | null = null
+  /** This window's current tab in the row it shows (per window; none after a conversation switch). */
+  private activeId: string | null = null
   /** The tab the view is currently loading. If null, notifications from the view are attached to no tab. */
   private viewTabId: string | null = null
   /**
@@ -49,117 +149,174 @@ export class WebTabs {
    * and Chromium does not emit `page-title-updated` when the title does not change, so the title is not emptied.
    */
   private readonly urlReplaced = new Set<string>()
+  private lastSent: WebTabsState | null = null
+  private lastOwnSaved: { tabs: readonly WebTab[]; active: string | null } | null = null
+  private readonly unsubscribe: () => void
 
-  constructor(private readonly deps: WebTabsDeps) {}
+  constructor(private readonly deps: WebTabsDeps) {
+    this.rows = deps.rows ?? new WebTabRows()
+    this.unsubscribe = this.rows.subscribe((threadId) => {
+      if (threadId === this.threadId) this.rowChanged()
+    })
+  }
+
+  /** The conversation this window shows (null = none). */
+  get thread(): string | null {
+    return this.threadId
+  }
 
   get current(): WebTabsState {
-    return this.state
+    return { tabs: this.rowTabs(), activeId: this.activeId, threadId: this.threadId }
+  }
+
+  /** The window's own row with its current tab (what `web.tabs` keeps). */
+  get ownState(): WebTabsState {
+    return { tabs: this.own, activeId: this.ownActive }
   }
 
   get activeTab(): WebTab | null {
-    return this.state.tabs.find((tab) => tab.id === this.state.activeId) ?? null
-  }
-
-  /** Restores from the memory (only the first time). */
-  restore(tabs: readonly { url: string; title: string }[], active: number): WebTabsState {
-    const restored = tabs.map((tab) => ({ id: newTabId(), url: tab.url, title: tab.title, favicon: null }))
-    this.state = { tabs: restored, activeId: restored[active]?.id ?? restored[0]?.id ?? null }
-    return this.state
+    return this.rowTabs().find((tab) => tab.id === this.activeId) ?? null
   }
 
   /**
-   * A new tab (to the right of the current tab, and it becomes the current tab). If `url` is not http(s) or a local HTML page URL
-   * (TODO 1367, only a shape here; the view loads only one main issued), a blank tab. Null at the limit.
+   * TODO 1329: the window now shows `threadId` (null, or anything that is not a conversation id, = none). Its current tab becomes none:
+   * the restore's `load` then picks the tab showing the remembered page (`willLoad`). Returns what the window shows now.
    */
-  open(url: unknown): WebTabsState | null {
+  setThread(threadId: unknown): WebTabsState {
+    const next = isWebRowKey(threadId) ? threadId : null
+    if (next === this.threadId) return this.current
+    this.threadId = next
+    this.activeId = null
+    this.emit()
+    return this.current
+  }
+
+  /** Restores the window's own row from the memory (only the first time). */
+  restore(tabs: readonly StoredWebTab[], active: number): WebTabsState {
+    this.own = tabs.map(fromStored)
+    this.ownActive = this.own[active]?.id ?? this.own[0]?.id ?? null
+    if (this.threadId === null) this.activeId = this.ownActive
+    this.lastOwnSaved = { tabs: this.own, active: this.ownActive }
+    return this.current
+  }
+
+  /**
+   * A new tab in the row the window shows (to the right of the current tab, and it becomes the current tab). If `url` is not http(s)
+   * or a local HTML page URL (TODO 1367, only a shape here; the view loads only one main issued), a blank tab. Null at the limit.
+   * `opener` is main's own finding (`AgentOpenMarks`), never the renderer's.
+   */
+  open(url: unknown, opener?: WebTabOpener): WebTabsState | null {
     const tab: WebTab = {
       id: newTabId(),
       url: isWebPageUrl(url) ? url : WEB_BLANK_URL,
       title: '',
-      favicon: null
+      favicon: null,
+      ...(opener === 'agent' && isWebPageUrl(url) ? { opener } : {})
     }
-    const next = insertTab(this.state, tab)
-    if (next === this.state) return null
-    this.set(next)
-    return next
+    const next = insertTab({ tabs: this.rowTabs(), activeId: this.activeId }, tab)
+    if (next.tabs.length === this.rowTabs().length) return null
+    this.commit(next.tabs, next.activeId)
+    return this.current
   }
 
-  /** Changes the current tab. False for an unknown id. */
+  /** Changes the current tab (only within the row the window shows). False for an unknown id. */
   activate(id: unknown): boolean {
-    if (typeof id !== 'string' || !this.state.tabs.some((tab) => tab.id === id)) return false
-    if (this.state.activeId !== id) this.set({ tabs: this.state.tabs, activeId: id })
+    if (typeof id !== 'string' || !this.rowTabs().some((tab) => tab.id === id)) return false
+    if (this.activeId !== id) {
+      this.activeId = id
+      this.emit()
+    }
     return true
   }
 
   /**
-   * Closes a tab. If the view was showing the closed tab, later notifications from the view are attached to no tab.
-   * Closing the current tab leaves no current tab (TODO 1326, `removeTab`): the renderer picks what to show next.
+   * Closes a tab of the row the window shows (a tab of another row cannot be closed from here). If the view was showing the closed
+   * tab, later notifications from the view are attached to no tab. Closing the current tab leaves no current tab (TODO 1326,
+   * `removeTab`): the renderer picks what to show next. The caller closes that tab's views in every window.
    */
   close(id: unknown): boolean {
     if (typeof id !== 'string') return false
-    const next = removeTab(this.state, id)
-    if (next === this.state) return false
+    const next = removeTab({ tabs: this.rowTabs(), activeId: this.activeId }, id)
+    if (next.tabs.length === this.rowTabs().length) return false
     if (this.viewTabId === id) this.viewTabId = null
     this.urlReplaced.delete(id)
-    this.set(next)
+    this.commit(next.tabs, next.activeId)
     return true
   }
 
   /**
    * Right before making the view load `url` (`web.load`). Copies the URL to the current tab and makes it the destination of the view's notifications.
-   * If there is no current tab, a tab already showing `url` becomes current (TODO 1326: closing the current tab leaves none, and
-   * coming back to a conversation whose page is still open must not open it twice); else a new one is created (when restoring a
-   * thread's memory or opening a page by back / forward).
+   * If there is no current tab, a tab of the row already showing `url` becomes current (TODO 1326: closing the current tab leaves none,
+   * and coming back to a conversation whose page is still open must not open it twice; TODO 1329: a conversation switch leaves none too);
+   * else a new one is created. **A tab made here is never the AI's** (TODO 1329 review: the AI's `openUrl` always opens with `web.newTab`;
+   * a load is a restore, History, the URL field or a tab that lost its current tab - when in doubt, no mark).
    */
   willLoad(url: string): string | null {
     let active = this.activeTab
     if (active === null) {
-      const existing = this.state.tabs.find((tab) => tab.url === url)
-      if (existing !== undefined) this.set({ tabs: this.state.tabs, activeId: existing.id })
-      else if (this.open(url) === null) return null
+      const existing = this.rowTabs().find((tab) => tab.url === url)
+      if (existing !== undefined) {
+        this.activeId = existing.id
+        this.emit()
+      } else if (this.open(url) === null) return null
       active = this.activeTab
       if (active === null) return null
     } else if (active.url !== url) {
       this.urlReplaced.add(active.id)
-      this.set(patchTab(this.state, active.id, { url, title: active.url === WEB_BLANK_URL ? '' : active.title }))
+      const patched = patchTab({ tabs: this.rowTabs(), activeId: this.activeId }, active.id, {
+        url,
+        title: active.url === WEB_BLANK_URL ? '' : active.title
+      })
+      this.commit(patched.tabs, this.activeId)
     }
     this.viewTabId = active.id
     return active.id
   }
 
-  /** The tab with this id (null if none). */
+  /**
+   * TODO 1329 review: whether the AI's `openUrl` of `url` for `threadId`, sent to this window, will make a new tab here - only if main
+   * sees this window on that conversation and its row has no tab for that page (`#` ignored, as `findOpenWebTab` in the renderer).
+   * Otherwise the renderer only moves to the existing tab (perhaps with no IPC at all), and a mark left behind could be taken by a tab
+   * the user opens next.
+   */
+  agentWouldOpen(threadId: string, url: string): boolean {
+    const key = isWebViewerUrl(url) ? webPageKey(url) : null
+    if (key === null || this.threadId !== threadId) return false
+    return !this.rowTabs().some((tab) => webPageKey(tab.url) === key)
+  }
+
+  /** The tab with this id, in the window's own row or in any conversation's row (null if none). */
   tab(id: string | null | undefined): WebTab | null {
     if (id === null || id === undefined) return null
-    return this.state.tabs.find((item) => item.id === id) ?? null
+    const ref = this.locate(id)
+    return ref === null ? null : (this.tabsOf(ref).find((item) => item.id === id) ?? null)
   }
 
   /**
    * The view's main frame navigated. `full` is a per-document navigation (`did-navigate`); false is in-page (`#`, pushState).
-   * `tabId` is that view's tab (TODO 530: a view per tab). If omitted, `viewTabId`.
+   * `tabId` is that view's tab (TODO 530: a view per tab; it may belong to a row the window no longer shows). If omitted, `viewTabId`.
    */
   navigated(url: string, full: boolean, tabId?: string | null): void {
     const id = tabId ?? this.viewTabId
-    const tab = id === null ? undefined : this.state.tabs.find((item) => item.id === id)
-    if (id === null || tab === undefined) return
+    const tab = this.tab(id)
+    if (id === null || tab === null) return
     const sameHost = hostOf(tab.url) === hostOf(url)
     // 598-3: a document navigation to the same URL (a reload) keeps the title. A navigation after `willLoad` changed the URL empties it.
     const reload = full && url === tab.url && !this.urlReplaced.has(id)
     if (full) this.urlReplaced.delete(id)
-    this.set(
-      patchTab(this.state, id, {
-        url,
-        // The title is empty (= show the host name) from when the document changes until the next `page-title-updated`. The favicon, from when the host changes.
-        ...(full && !reload ? { title: '' } : {}),
-        ...(full && !sameHost ? { favicon: null } : {})
-      })
-    )
+    this.patch(id, {
+      url,
+      // The title is empty (= show the host name) from when the document changes until the next `page-title-updated`. The favicon, from when the host changes.
+      ...(full && !reload ? { title: '' } : {}),
+      ...(full && !sameHost ? { favicon: null } : {})
+    })
   }
 
   /** The page title. */
   titled(title: string, tabId?: string | null): void {
     const id = tabId ?? this.viewTabId
-    if (id === null || !this.state.tabs.some((item) => item.id === id)) return
-    this.set(patchTab(this.state, id, { title: cleanWebTitle(title) }))
+    if (id === null || this.tab(id) === null) return
+    this.patch(id, { title: cleanWebTitle(title) })
   }
 
   /**
@@ -172,20 +329,80 @@ export class WebTabs {
 
   /** The favicon (data URL). `forUrl` is the tab's URL at the time of fetching - dropped if the tab moved on while fetching. */
   favicon(tabId: string, forUrl: string, dataUrl: string | null): void {
-    const tab = this.state.tabs.find((item) => item.id === tabId)
-    if (tab === undefined || hostOf(tab.url) !== hostOf(forUrl)) return
-    this.set(patchTab(this.state, tabId, { favicon: dataUrl }))
+    const tab = this.tab(tabId)
+    if (tab === null || hostOf(tab.url) !== hostOf(forUrl)) return
+    this.patch(tabId, { favicon: dataUrl })
   }
 
   /** The tab that is currently the destination of the view's notifications (the marker used when fetching a favicon). */
   get viewTab(): WebTab | null {
-    return this.state.tabs.find((tab) => tab.id === this.viewTabId) ?? null
+    return this.tab(this.viewTabId)
   }
 
-  private set(next: WebTabsState): void {
-    if (next === this.state) return
-    this.state = next
-    this.deps.onChange(next)
+  /** The window closed: stop following the rows. */
+  dispose(): void {
+    this.unsubscribe()
+  }
+
+  private rowTabs(): readonly WebTab[] {
+    return this.threadId === null ? this.own : this.rows.tabs(this.threadId)
+  }
+
+  private locate(id: string): RowRef | null {
+    if (this.own.some((tab) => tab.id === id)) return { own: true }
+    const threadId = this.rows.threadOf(id)
+    return threadId === null ? null : { own: false, threadId }
+  }
+
+  private tabsOf(ref: RowRef): readonly WebTab[] {
+    return ref.own ? this.own : this.rows.tabs(ref.threadId)
+  }
+
+  private patch(id: string, patch: Partial<Omit<WebTab, 'id'>>): void {
+    const ref = this.locate(id)
+    if (ref === null) return
+    const next = patchTab({ tabs: this.tabsOf(ref), activeId: null }, id, patch).tabs
+    if (ref.own) this.writeOwn(next)
+    else this.rows.set(ref.threadId, next)
+  }
+
+  /** Writes the row the window shows and its current tab, then tells the window (once). */
+  private commit(tabs: readonly WebTab[], activeId: string | null): void {
+    this.activeId = activeId
+    if (this.threadId === null) this.writeOwn(tabs)
+    else if (tabs !== this.rows.tabs(this.threadId)) this.rows.set(this.threadId, tabs)
+    this.emit()
+  }
+
+  private writeOwn(tabs: readonly WebTab[]): void {
+    this.own = tabs
+    if (this.threadId === null) this.emit()
+    else this.saveOwn()
+  }
+
+  /** A row this window shows changed (here or in another window): a current tab that is gone becomes none. */
+  private rowChanged(): void {
+    if (this.activeId !== null && !this.rowTabs().some((tab) => tab.id === this.activeId)) this.activeId = null
+    this.emit()
+  }
+
+  private emit(): void {
+    if (this.threadId === null) {
+      this.ownActive = this.activeId
+      this.saveOwn()
+    }
+    const state = this.current
+    const last = this.lastSent
+    if (last !== null && last.tabs === state.tabs && last.activeId === state.activeId && last.threadId === state.threadId) return
+    this.lastSent = state
+    this.deps.onChange(state)
+  }
+
+  private saveOwn(): void {
+    const last = this.lastOwnSaved
+    if (last !== null && last.tabs === this.own && last.active === this.ownActive) return
+    this.lastOwnSaved = { tabs: this.own, active: this.ownActive }
+    this.deps.onOwnChange?.(this.ownState)
   }
 }
 
@@ -198,7 +415,150 @@ function hostOf(url: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Memory (persistence of the tabs)
+// Who opened a tab: the AI's `openUrl` (TODO 1329, for TODO 1388)
+// ---------------------------------------------------------------------------
+
+/** How long a mark of the AI's `openUrl` waits for the window to open its tab. */
+export const AGENT_OPEN_MARK_MS = 10_000
+const MAX_AGENT_OPEN_MARKS = 32
+
+/**
+ * Marks of the gateway's `openUrl` sent to a window (main's own evidence: the `ViewerCommand` it sent). The window's renderer then opens
+ * a new tab for that URL in that conversation's row (`openAgentWebUrl` -> `web.newTab`); the first such tab takes the mark and is the AI's.
+ * One mark, one tab, for 10 seconds. The renderer's word is never asked for. **When in doubt, no mark** (TODO 1329 review: a person's tab
+ * marked as the AI's is worse than the reverse), so a mark is only made when a new tab will follow (`WebTabs.agentWouldOpen`) and is
+ * dropped by anything else that window does with that page or conversation: a load (`drop`), making a tab of the page current (`drop`),
+ * a conversation switch (`forgetView`), the window closing (`forgetView`).
+ */
+export class AgentOpenMarks {
+  private marks: { readonly view: number; readonly threadId: string; readonly key: string; readonly until: number }[] = []
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** The AI's `openUrl` for `url` in `threadId` was sent to window `view` (`webContents.id`). */
+  note(view: number, threadId: string, url: string): void {
+    const key = isWebViewerUrl(url) ? webPageKey(url) : null
+    if (key === null || !isWebRowKey(threadId)) return
+    const now = this.now()
+    this.marks = this.marks.filter((mark) => mark.until > now)
+    this.marks.push({ view, threadId, key, until: now + AGENT_OPEN_MARK_MS })
+    if (this.marks.length > MAX_AGENT_OPEN_MARKS) this.marks.shift()
+  }
+
+  /** Window `view` is making a new tab for `url` in `threadId`'s row: whether that is the AI's (the mark is used up). */
+  take(view: number, threadId: string | null, url: unknown): boolean {
+    if (threadId === null || typeof url !== 'string') return false
+    const key = webPageKey(url)
+    const now = this.now()
+    const at = this.marks.findIndex(
+      (mark) => mark.view === view && mark.threadId === threadId && mark.key === key && mark.until > now
+    )
+    if (at < 0) return false
+    this.marks.splice(at, 1)
+    return true
+  }
+
+  /** Window `view` loaded `url` into a tab of `threadId`'s row, or made such a tab current: no new tab of it will follow. */
+  drop(view: number, threadId: string | null, url: unknown): void {
+    if (typeof url !== 'string') return
+    const key = webPageKey(url)
+    this.marks = this.marks.filter((mark) => !(mark.view === view && mark.threadId === threadId && mark.key === key))
+  }
+
+  /** The window closed, or switched conversations. */
+  forgetView(view: number): void {
+    this.marks = this.marks.filter((mark) => mark.view !== view)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Memory of the conversations' rows (`web.threadTabs`, TODO 1329)
+// ---------------------------------------------------------------------------
+
+export interface WebTabRowsMemoryDeps {
+  read(): readonly StoredWebTabRow[]
+  write(rows: readonly StoredWebTabRow[]): void
+  now?: () => number
+  setTimer?: (fn: () => void, ms: number) => unknown
+  clearTimer?: (handle: unknown) => void
+}
+
+/**
+ * The stored rows of every conversation. Read once (on the first use); main is the only writer, so later writes start from what
+ * it holds. **If the read fails nothing is written in this launch** (writing would replace every stored row with the few changed
+ * ones): the rows work in memory and the stored ones are read again at the next launch.
+ */
+export class WebTabRowsMemory {
+  private rows: readonly StoredWebTabRow[] | null = null
+  private unreadable = false
+  private readonly pending = new Map<string, readonly WebTab[]>()
+  private timer: unknown = null
+  private stopped = false
+
+  constructor(private readonly deps: WebTabRowsMemoryDeps) {}
+
+  /** The stored row of `threadId` (null if none). */
+  stored(threadId: string): readonly StoredWebTab[] | null {
+    return this.load().find((row) => row.threadId === threadId)?.tabs ?? null
+  }
+
+  /** A conversation's row changed (written in batches). */
+  save(threadId: string, tabs: readonly WebTab[]): void {
+    if (this.stopped) return
+    this.pending.set(threadId, tabs)
+    if (this.timer !== null) return
+    const setTimer = this.deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
+    this.timer = setTimer(() => {
+      this.timer = null
+      this.flush()
+    }, WEB_TABS_SAVE_DELAY_MS)
+  }
+
+  /** Flushes pending writes. */
+  flush(): void {
+    if (this.stopped) return
+    const entries = [...this.pending.entries()]
+    this.pending.clear()
+    if (entries.length === 0) return
+    let rows = this.load()
+    if (this.unreadable) return
+    const now = (this.deps.now ?? Date.now)()
+    for (const [threadId, tabs] of entries) {
+      rows = upsertStoredTabRow(rows, threadId, toStoredTabs({ tabs, activeId: null }).tabs, now)
+    }
+    this.rows = rows
+    try {
+      this.deps.write(rows)
+    } catch {
+      // The rows stay in memory; the next change writes them all again.
+    }
+  }
+
+  /** Shutdown (`before-quit`, before the DB is closed). Flushes pending writes and writes nothing afterwards. */
+  shutdown(): void {
+    if (this.timer !== null) {
+      const clear = this.deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
+      clear(this.timer)
+      this.timer = null
+    }
+    this.flush()
+    this.stopped = true
+  }
+
+  private load(): readonly StoredWebTabRow[] {
+    if (this.rows !== null) return this.rows
+    try {
+      this.rows = this.deps.read()
+    } catch {
+      this.unreadable = true
+      this.rows = []
+    }
+    return this.rows
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Memory of the windows' own rows (`web.tabs`, TODO 522)
 // ---------------------------------------------------------------------------
 
 export interface WebTabsMemoryDeps {
@@ -212,6 +572,11 @@ export interface WebTabsMemoryDeps {
 /** Interval for batching writes. A tab's title and favicon change a few times on every load. */
 export const WEB_TABS_SAVE_DELAY_MS = 500
 
+/**
+ * The per-window rows (TODO 522). Since TODO 1329 a window's own row is shown only while it shows no conversation; the shape, the key and the
+ * take-over are unchanged (so an earlier version reads it as before). On its first query (`web.tabs` / `web.setThread`) a window takes over
+ * one ownerless set (`pickStoredTabSet`). The set of a closed window stays with `closedAt` attached, and the next window opened takes it over.
+ */
 export class WebTabsMemory {
   private readonly live = new Set<string>()
   private readonly pending = new Map<string, WebTabsState>()
@@ -322,3 +687,4 @@ export class WebTabsMemory {
     }
   }
 }
+

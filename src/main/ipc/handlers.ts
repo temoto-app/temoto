@@ -93,6 +93,8 @@ import { renameEntry } from '../fs/rename.js'
 import { trashEntries } from '../fs/trash.js'
 import { AppIconCache } from '../fs/app-icon.js'
 import { startFilesDragGuarded } from '../fs/drag.js'
+import { FileDescriber } from '../fs/describe.js'
+import type { FileDescribeResult } from '@shared/file-detail.js'
 import type { CreateEntryResult, NewEntryKind, RenameEntryResult } from '@shared/new-entry.js'
 import { SearchOrigins } from './search-origin.js'
 import { parseReason, reasonError } from '@shared/reason.js'
@@ -842,6 +844,13 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // (`fs/drag.ts`) does its own try / catch (a code-review fix).
   ipcMain.on(IpcChannel.fsStartDrag, (event, uris: unknown) => {
     startFilesDragGuarded(event.sender, uris, { gate: fs })
+  })
+
+  // TODO 1393: the hover detail of a Files tree row. Header-only, no external command; never throws (`skipped` = name only).
+  const describer = new FileDescriber(fs)
+  ipcMain.handle(IpcChannel.fsDescribe, async (_event, uri: unknown): Promise<FileDescribeResult> => {
+    if (typeof uri !== 'string') return { status: 'skipped' }
+    return describer.describe(uri)
   })
 
   ipcMain.handle(IpcChannel.fsStat, (_event, uri: unknown) => {

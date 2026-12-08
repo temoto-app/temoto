@@ -682,7 +682,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
     if (source === 'probe') {
       const cached = this.cache.read(version)
-      if (cached !== null) features = cached
+      // TODO 1378 (6, review): a cached `mcp-config: false` under a provisional table that says true is not trusted. The only way the probe ever wrote it
+      // was "init did not list the gateway" (a start failure, not a property of the version), and it would keep the gateway off (constraint 7) until the
+      // CLI version changed. Drop it and probe again; a row that itself says false (a version that rejects the flag) is untouched.
+      const staleNoGateway = cached !== null && cached['mcp-config'] === false && features['mcp-config'] === true
+      if (staleNoGateway) log.warn('agent.probe.cacheDiscarded', { version, feature: 'mcp-config' })
+      if (cached !== null && !staleNoGateway) features = cached
       else needsProbe = !this.probeAttempted.has(version)
     }
 
@@ -929,17 +934,27 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // `unknown option` (noticed when wiring up item 81).
       const servers = result.init.payload.toolServers
       const mcp = used['mcp-config'] && servers.includes(this.table.mcp.serverName)
+      // TODO 1378 (6): the flag was accepted (init arrived) but the gateway is not among the servers init lists: it did not start (for example the
+      // native relay was missing at that moment). That says nothing about the CLI version, so it must not be remembered as "this version has no
+      // `mcp-config`" (the next conversations would start without the gateway, against constraint 7, until a re-detection). Keep the flag on, write
+      // nothing to the cache, and probe again at the next detection; the conversation's own init reports `agent.mcp.gatewayMissing` if it is still absent.
+      const gatewayAbsent = used['mcp-config'] && !mcp
       const features: AgentFeatureMap = {
         ...used,
         // Whether the gateway connected can be confirmed by the server names init lists. The user's servers
         // may be mixed in (item 110: strict was dropped).
-        'mcp-config': mcp
+        'mcp-config': gatewayAbsent ? true : mcp
       }
-      try {
-        this.cache.write(status.version, features)
-      } catch (err) {
-        // Even if it cannot be written, the result is used in this run (the next launch just probes once more).
-        log.warn('agent.probe.cacheWriteFailed', { message: (err as Error).message })
+      if (gatewayAbsent) {
+        this.probeAttempted.delete(status.version)
+        log.warn('agent.probe.gatewayAbsent', { servers: servers.length })
+      } else {
+        try {
+          this.cache.write(status.version, features)
+        } catch (err) {
+          // Even if it cannot be written, the result is used in this run (the next launch just probes once more).
+          log.warn('agent.probe.cacheWriteFailed', { message: (err as Error).message })
+        }
       }
       this.status = {
         ...base,

@@ -36,7 +36,7 @@ export type InstallLocationVerdict =
   | {
       readonly kind: 'blocked'
       readonly code: ReasonCode
-      /** `parent` (the folder cannot be written), `bundle` (the .app cannot be moved out), `sticky`, `volume`. */
+      /** `parent` (the folder cannot be written), `bundle` (the .app cannot be moved out), `sticky`, `owner` (another non-root user's .app), `volume`. */
       readonly step: string
       readonly errno: string | null
       readonly path: 'parent' | 'link' | 'versions'
@@ -76,6 +76,12 @@ export function judgeInstallLocation(facts: InstallLocationFacts): InstallLocati
     parent.uid !== uid
   ) {
     return blocked('update-location-unwritable', 'sticky', null, 'link')
+  }
+  // Owner decision (2026-12-08): a real .app that belongs to another user who is not root is not swapped even when it is group-writable for this
+  // user — the owner would come and go and the one who installed it could no longer update it. A root-owned .app (a one-person machine, group
+  // writable for the administrator) and an unreadable owner (uid null) stay open: when in doubt, the old behaviour.
+  if (uid !== null && uid !== 0 && link.kind === 'directory' && link.exists === true && link.uid !== null && link.uid !== 0 && link.uid !== uid) {
+    return blocked('update-location-unwritable', 'owner', null, 'link')
   }
   if (parent.dev !== null && facts.versionsDevice !== null && parent.dev !== facts.versionsDevice) {
     return blocked('update-swap-cross-volume', 'volume', 'EXDEV', 'versions')

@@ -47,6 +47,13 @@ export interface TooltipProps {
   readonly className?: string
   /** Called just before showing. If false, it is not shown (e.g. when the summary fits in the field). */
   readonly when?: (anchor: HTMLElement) => boolean
+  /**
+   * TODO 1393: shows the balloon for the child **without the mouse** while true (after `delay`; a keyboard cursor resting on a row),
+   * and hides it again when it turns false. The child must accept a `ref` (a DOM element).
+   */
+  readonly active?: boolean
+  /** TODO 1393: hides the balloon when anything outside it scrolls (a balloon anchored to a row must not float over a scrolled list). */
+  readonly hideOnScroll?: boolean
 }
 
 interface Position {
@@ -90,7 +97,9 @@ export function Tooltip({
   delay = TOOLTIP_DELAY_MS,
   placement = 'bottom',
   className,
-  when
+  when,
+  active = false,
+  hideOnScroll = false
 }: TooltipProps): React.JSX.Element {
   const id = useId()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
@@ -99,6 +108,8 @@ export function Tooltip({
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pointerDown = useRef(false)
   const tip = useRef<HTMLDivElement | null>(null)
+  const node = useRef<HTMLElement | null>(null)
+  const shownByActive = useRef(false)
 
   const clearTimers = useCallback((): void => {
     if (showTimer.current !== null) clearTimeout(showTimer.current)
@@ -113,17 +124,23 @@ export function Tooltip({
     setPosition(null)
   }, [clearTimers])
 
+  // `when` is read through a ref: callers pass an inline arrow (a new function every render), and a changing `scheduleShow`
+  // would re-run the `active` effect below and restart the keyboard timer on every re-render of the row.
+  const whenRef = useRef(when)
+  whenRef.current = when
+
   const scheduleShow = useCallback(
     (target: HTMLElement, wait: number): void => {
       clearTimers()
       showTimer.current = setTimeout(() => {
         showTimer.current = null
         if (!target.isConnected) return
-        if (when !== undefined && !when(target)) return
+        const check = whenRef.current
+        if (check !== undefined && !check(target)) return
         setAnchor(target)
       }, wait)
     },
-    [clearTimers, when]
+    [clearTimers]
   )
 
   const scheduleHide = useCallback((): void => {
@@ -136,6 +153,32 @@ export function Tooltip({
   }, [hide])
 
   useEffect(() => clearTimers, [clearTimers])
+
+  // The keyboard path (TODO 1393): `active` shows the balloon for the child after `delay`, and turning it off hides what it showed.
+  useEffect(() => {
+    if (active) {
+      if (node.current !== null) {
+        shownByActive.current = true
+        scheduleShow(node.current, delay)
+      }
+      return
+    }
+    if (shownByActive.current) {
+      shownByActive.current = false
+      hide()
+    }
+  }, [active, delay, hide, scheduleShow])
+
+  // Scrolling anywhere but inside the balloon itself closes it (opt in: `hideOnScroll`).
+  useEffect(() => {
+    if (!hideOnScroll || anchor === null) return
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && tip.current?.contains(event.target)) return
+      hide()
+    }
+    window.addEventListener('scroll', onScroll, true)
+    return () => window.removeEventListener('scroll', onScroll, true)
+  }, [anchor, hide, hideOnScroll])
 
   // Dismiss with Esc. Listen only while shown. Other Esc jobs (rejecting an approval, etc.) are not stopped.
   useEffect(() => {
@@ -199,10 +242,17 @@ export function Tooltip({
     },
     ...(describedBy === '' ? {} : { 'aria-describedby': describedBy })
   }
+  // Keep the child's own ref working while we hold the node for the keyboard path.
+  const childRef = (props as { ref?: unknown }).ref
+  const mergedRef = (el: HTMLElement | null): void => {
+    node.current = el
+    if (typeof childRef === 'function') (childRef as (e: HTMLElement | null) => void)(el)
+    else if (childRef !== null && typeof childRef === 'object') (childRef as { current: HTMLElement | null }).current = el
+  }
 
   return (
     <>
-      {cloneElement(children, anchorProps)}
+      {cloneElement(children, (active || childRef !== undefined ? { ...anchorProps, ref: mergedRef } : anchorProps) as AnchorProps)}
       {anchor === null
         ? null
         : createPortal(

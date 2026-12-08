@@ -20,6 +20,7 @@ import {
   PAGE_TEXT_WORLD_ID,
   parsePageText,
   pickWebTab,
+  uniqueWebTabs,
   slicePageText,
   tidyPageText,
   type ReadableWebTab,
@@ -668,6 +669,45 @@ describe('getOpenUrlText (TODO 1052)', () => {
     fixture.consent.value = true
     await readText(fixture)
     expect(fixture.reads).toEqual([{ viewId: 8, tabId: 't5' }])
+  })
+
+  it('TODO 1329 review: two windows on the conversation share its row - each tab is listed once (the shown one kept) and read through the window showing it', async () => {
+    const shown = new Map<number, ViewerShownReport>([
+      [7, { threadId: 'th1', kind: 'file', uri: 'file:///tmp/a.md' }],
+      [8, { threadId: 'th1', kind: 'web', uri: 'https://c.example/' }]
+    ])
+    const fixture = setupGateway({ views: [7, 8], shown })
+    const dTab = { tabId: 't6', url: 'https://d.example/', title: 'D' }
+    const cTab = { tabId: 't5', url: 'https://c.example/', title: 'C' }
+    // The same row seen from both windows; each window has its own current tab.
+    fixture.tabs.set(7, [{ ...dTab, active: true }, { ...cTab, active: false }])
+    fixture.tabs.set(8, [{ ...dTab, active: false }, { ...cTab, active: true }])
+    const listed = (await fixture.requests.handle({ sessionId: 's1', kind: 'listOpenFiles', payload: {} } as never)) as {
+      webTabs: (ReadableWebTab & { shown: boolean })[]
+    }
+    expect(listed.webTabs).toEqual([
+      { ...dTab, active: true, shown: false },
+      { ...cTab, active: true, shown: true }
+    ])
+    fixture.consent.value = true
+    await readText(fixture, { url: 'https://c.example/' })
+    await readText(fixture, { tabId: 't6' })
+    expect(fixture.reads).toEqual([
+      { viewId: 8, tabId: 't5' },
+      { viewId: 7, tabId: 't6' }
+    ])
+  })
+
+  it('TODO 1329 review: uniqueWebTabs keeps the first seen order and prefers shown, then active', () => {
+    const tab = (tabId: string, active: boolean, shown?: boolean): ReadableWebTab => ({
+      tabId,
+      url: `https://${tabId}.example/`,
+      title: '',
+      active,
+      ...(shown === undefined ? {} : { shown })
+    })
+    const entries = [tab('a', false), tab('b', true), tab('a', true), tab('b', true, true), tab('a', false, false), tab('c', false)]
+    expect(uniqueWebTabs(entries, (item) => item)).toEqual([tab('a', true), tab('b', true, true), tab('c', false)])
   })
 
   it('TODO 1061 (3): describeInView: a blank tab, a temporary display, closed, and non-file', () => {

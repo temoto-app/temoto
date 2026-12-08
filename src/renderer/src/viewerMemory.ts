@@ -11,24 +11,24 @@
  *
  * Closing (⌘W, a Web tab's close - the heading's X of item 70 went away in TODO 1326) moves to the previous view, or does
  * `select(null)` when nothing is left (TODO 1297), so it is saved through the same path (the previous view, or "that thread's
- * memory = none"). A closed view is not opened again when the user comes back. A page whose tab was closed while another
- * conversation was in front is settled on the way back (`settleClosedWebView`, TODO 1326). The pure part is `viewer-memory.ts`.
+ * memory = none"). A closed view is not opened again when the user comes back. TODO 1329: the Web tab row is per conversation, so a
+ * conversation's page can only be closed from a window showing that conversation, and that close moves its memory on too (the
+ * per-window record of closed pages of TODO 1326 and its settling on the way back are gone). The pure part is `viewer-memory.ts`.
  *
  * TODO 1338 (review Y): an `openDiff` is a temporary view that any `select` closes, so a diff is shown only once the restore of the
- * conversation has settled - synchronously at the end of the effect, or after the asynchronous settling of a closed Web page. Then
+ * conversation has settled (synchronously at the end of the effect). Then
  * the window asks main for the diff that waited while no window showed the conversation (`viewer.pendingDiff`), and a `diff` command
  * that arrives while the restore is still in progress is held until then. Both go through `showViewerDiff`.
  */
 import { useEffect } from 'react'
 import { useStore } from './store.js'
 import { useThreads } from './threadStore.js'
-import { CLOSED_VIEWER, planViewerCommand, recallViewer, ViewerMemoryWriter } from './viewer-memory.js'
+import { planViewerCommand, recallViewer, ViewerMemoryWriter } from './viewer-memory.js'
 import { acceptDraftConflict } from './draft-conflict.js'
 import { planExternalChange } from './viewer-external-change.js'
 import { WEB_BLANK_URL } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
-import { isClosedWebPage, openAgentWebUrl } from './webStore.js'
-import { settleClosedWebView } from './viewerHistory.js'
+import { loadShownWebPage, openAgentWebUrl } from './webStore.js'
 import { jumpToSetting } from './settingsJump.js'
 import { ViewerShownReporter } from './viewer-shown.js'
 import type { DiffPayload } from '@shared/plugin.js'
@@ -154,36 +154,21 @@ export function useViewerMemory(): void {
     // When there is no thread (the last one was deleted, etc.) do not touch anything: there is no owner of the memory.
     if (activeThreadId === null) return
     if (keep) {
+      // TODO 1329: the screen is kept, but a Web page on it is the source conversation's tab: load it in the new conversation's row.
+      loadShownWebPage()
       settleViewerRestore(activeThreadId, seq)
       return
     }
     const memory = recallViewer(useThreads.getState().threadsById, writer.pending, activeThreadId)
     const { selectedUri, highlightQuery, select } = useStore.getState()
-    // TODO 1326: the remembered page's tab was closed in this window (perhaps while another conversation was in front). Do not
-    // load it into whatever tab is current: show nothing, then let the conversation's own history pick (an earlier step still
-    // open, else a later one, else nothing), and remember that.
-    if (memory.uri !== null && isClosedWebPage(memory.uri)) {
-      const threadId = activeThreadId
-      restoring = true
-      try {
-        select(null)
-      } finally {
-        restoring = false
-      }
-      void settleClosedWebView(threadId, memory.uri)
-        .then((ran) => {
-          if (ran && useStore.getState().selectedUri === null) writer.remember(threadId, CLOSED_VIEWER)
-        })
-        .catch(() => undefined)
-        // TODO 1338 (review Y): only now is this restore over (`closeViewerUri` above may `select`, which closes a temporary view).
-        .finally(() => settleViewerRestore(threadId, seq))
-      return
-    }
+    // TODO 1329: the same page as the one on screen - no `select` reloads it, but the view on screen is the previous conversation's tab.
+    if (selectedUri === memory.uri) loadShownWebPage()
     if (selectedUri !== memory.uri || highlightQuery !== memory.highlight) {
       restoring = true
       try {
         // Web pages (TODO 400) are also read. Only the current thread's one page is restored (TODO 812 removed TODO 411's
-        // "do not read on restore" default. If main keeps the view alive, it just swaps what is shown).
+        // "do not read on restore" default. If main keeps the view alive, it just swaps what is shown). TODO 1329: main picks the
+        // conversation's tab showing that page, else makes one in the conversation's row.
         select(memory.uri, memory.highlight === null ? {} : { highlight: memory.highlight })
       } finally {
         restoring = false

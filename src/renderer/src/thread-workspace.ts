@@ -10,7 +10,8 @@
  * This is the one place that lists what is copied (`CARRIERS`). A new kind of per-conversation state adds a line here.
  * What is deliberately not copied, and why, is in `docs/notes/wave105.md` (bundle B):
  * - unsaved viewer drafts are keyed by file, not by conversation (one draft per file in the window), so nothing to copy;
- * - Web tabs, folded viewer, pane ratio, folder open / closed state, the closed-pages memo are per window;
+ * - folded viewer, pane ratio, folder open / closed state are per window (the Web tab row became per conversation in TODO 1329 and is
+ *   copied: `copyWebTabsTo`, main copies it only into an empty row, with new tab ids, without local HTML tabs or who opened them);
  * - the temporary view (diff, Help) is closed on every conversation switch and not remembered.
  *
  * Every URI copied here only reaches main through the existing checked calls (`setViewerState`, `setViewerHistory`, the
@@ -21,6 +22,7 @@ import { copyFilerHistoryTo } from './filerHistory.js'
 import { useThreads } from './threadStore.js'
 import { copyViewerHistoryTo } from './viewerHistory.js'
 import { copyViewerMemoryTo } from './viewerMemory.js'
+import { copyWebTabsTo } from './webStore.js'
 
 interface WorkspaceCarrier {
   readonly name: string
@@ -40,7 +42,8 @@ const CARRIERS: readonly WorkspaceCarrier[] = [
   { name: 'viewerMemory', copy: copyViewerMemoryTo },
   { name: 'viewerHistory', copy: copyViewerHistoryTo },
   { name: 'filerHistory', copy: copyFilerHistoryTo },
-  { name: 'dismissedSelection', copy: copyDismissedSelection }
+  { name: 'dismissedSelection', copy: copyDismissedSelection },
+  { name: 'webTabs', copy: copyWebTabsTo }
 ]
 
 /**

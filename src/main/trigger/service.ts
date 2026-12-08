@@ -13,6 +13,10 @@
  *   writes `failed` and retries through the queue with a gap, up to `TRIGGER_MAX_ATTEMPTS` times. When used up, `gave-up` (the same key is not accepted again).
  * - **Only instances that may run** (`autoRun`, the same judgment as scheduled runs 6.2.4): a proxy-verification copy or `AIOS_DISABLE_AGENT` does not
  *   accept (`unavailable`, nothing is written).
+ * - **Batching (TODO 1392 stage 2)**: a rule with `batchMinutes` > 0 does not start its events one by one. The queue holds them; once `batchMinutes` minutes have passed since the oldest waiting
+ *   event of that rule was accepted, up to `TRIGGER_BATCH_MAX_EVENTS` events (and `TRIGGER_BATCH_MAX_CHARS` characters) of that rule start **one** conversation
+ *   (`composeTriggerBatchPrompt`: one frame per event). The excess stays in the queue for the next one (already past its window, so it starts as soon as the one-at-a-time rule allows).
+ *   Nothing is stored for the window: the waiting events are already persisted rows (`pending`) with their acceptance time, so a restart restores the same wait. `batchMinutes` 0 is the old path.
  * - **Shutdown** (12.9): `stop()` accepts nothing after that, and returns after the result of the one item being started (creating a conversation and sending) has been written.
  *   Items in the queue are restored at the next startup from the contents written to the row when accepted (`pending`, fix V) (`start` -> `TriggerStore.recover`).
  */
@@ -22,8 +26,11 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { errorFields, log } from '../../common/logger.js'
 import {
   checkTriggerEvent,
+  composeTriggerBatchPrompt,
   composeTriggerPrompt,
+  isValidBatchMinutes,
   resolveLocalizedText,
+  sanitizeTriggerTitle,
   startOfLocalDay,
   type LocalizedText,
   type PluginTriggerEvent,
@@ -45,8 +52,22 @@ export const TRIGGER_MAX_ATTEMPTS = 3
 export const TRIGGER_RETRY_DELAY_MS = 5 * 60_000
 /** The interval at which the queue is looked at again (to catch the end of the previous conversation's turn and a free concurrency slot). */
 export const TRIGGER_PUMP_MS = 30_000
-/** The queue limit (the excess is passed over like `daily-cap` - it is hardly ever reached before the daily limit). */
+/** TODO 1392 stage 2: the most events one batched conversation takes. The excess waits for the next batch (nothing is dropped). */
+export const TRIGGER_BATCH_MAX_EVENTS = 10
+/** TODO 1392 stage 2: the most characters (titles + URLs + reference texts of the events) one batched conversation takes. At least one event is always taken. */
+export const TRIGGER_BATCH_MAX_CHARS = 12_000
+/**
+ * The queue limit **per rule** (TODO 1392 review): a rule that collects events for a long window must not use up the queue of the other rules. A rule with batching may hold up to
+ * `max(MAX_TRIGGER_QUEUE, its daily cap)` waiting events (a whole day's worth at its own cap). Over it the event is refused as `unavailable`: the extension carries it over and reports it again
+ * (`daily-cap` would be settled as "skipped" and lost, and it is not about today's cap).
+ */
 export const MAX_TRIGGER_QUEUE = 200
+/** The guard on the whole queue (memory): only a pile of many rules can reach it, since each rule is held to its own limit above. */
+export const MAX_TRIGGER_QUEUE_TOTAL = 2_000
+/** The most waiting events one rule may hold (see `MAX_TRIGGER_QUEUE`). */
+export function triggerQueueLimit(rule: { readonly batchMinutes: number; readonly dailyCap: number }): number {
+  return rule.batchMinutes > 0 ? Math.max(MAX_TRIGGER_QUEUE, rule.dailyCap) : MAX_TRIGGER_QUEUE
+}
 
 /** The part of one tool an extension declared that is needed for editing rules (TODO 1227). */
 export interface TriggerSourceTool {
@@ -168,6 +189,8 @@ interface QueueItem {
   readonly triggerId: string
   /** The contents of the event (no key is held - deduplication is the row's `key_hash`). */
   readonly event: TriggerPayload
+  /** When the event was accepted (the row's `created_at`). The start of a batch's wait. */
+  readonly createdAt: number
   /** The number of attempts (the same as the row's `attempts`). */
   attempts: number
   /** Do not start before this (the gap before a retry). */
@@ -177,6 +200,8 @@ interface QueueItem {
 export class TriggerService {
   private readonly queue: QueueItem[] = []
   private launching: Promise<void> | null = null
+  /** TODO 1392 review: started conversations whose rows could not be marked `started` yet (see `flushUnmarked`). */
+  private unmarked: { ids: number[]; threadId: string }[] = []
   /** The conversation started last. The next is not started until its first turn ends. */
   private activeThreadId: string | null = null
   private timer: unknown = null
@@ -228,13 +253,14 @@ export class TriggerService {
    *  - The extension, declaration or rule is disabled -> **discard** (`failed`, `disabled`, delete the contents). Not picked up even if re-enabled - events during
    *    the disabled period are not shown (the same idea as 1217's "mail from before the time it was enabled is not shown"). If the extension reports again, it is accepted.
    *  - The daily limit: a row accepted on a previous day uses today's allowance (a row accepted today was already counted when accepted). The excess is discarded and counted as "passed over for the limit".
-   *  - The queue limit (`MAX_TRIGGER_QUEUE`). The excess is likewise passed over.
+   *  - The queue limit (`triggerQueueLimit`, per rule; `MAX_TRIGGER_QUEUE_TOTAL` for the whole). The excess is passed over (not counted as a daily-cap skip).
    * `started` (ended after being started) is not returned by `recover` - the conversation already exists, so it is not started twice.
    */
   private restore(rows: readonly PendingTriggerRow[]): void {
     const now = this.now()
     const today = startOfLocalDay(now)
     const revivedOld = new Map<string, number>()
+    const perRule = new Map<string, number>()
     let restored = 0
     for (const row of rows) {
       const scope = { pluginId: row.pluginId, triggerId: row.triggerId }
@@ -260,12 +286,19 @@ export class TriggerService {
       const old = row.createdAt < today
       const overCap =
         old && this.store.acceptedToday(row.pluginId, row.triggerId, now) + (revivedOld.get(scopeKey) ?? 0) >= rule.dailyCap
-      if (overCap || this.queue.length >= MAX_TRIGGER_QUEUE) {
+      if (overCap) {
         this.store.mark(row.id, 'failed', { reason: 'daily-cap', dropPending: true }, now)
         this.store.noteCapped(row.pluginId, row.triggerId, now)
         log.info('trigger.restore.dropped', { ...scope, reason: 'daily-cap' })
         continue
       }
+      // The queue limit is per rule (TODO 1392 review): one rule's pile never costs another rule its rows. Only the guard on the whole queue is shared.
+      if ((perRule.get(scopeKey) ?? 0) >= triggerQueueLimit(rule) || this.queue.length >= MAX_TRIGGER_QUEUE_TOTAL) {
+        this.store.mark(row.id, 'failed', { reason: 'queue-full', dropPending: true }, now)
+        log.info('trigger.restore.dropped', { ...scope, reason: 'queue-full' })
+        continue
+      }
+      perRule.set(scopeKey, (perRule.get(scopeKey) ?? 0) + 1)
       if (old) revivedOld.set(scopeKey, (revivedOld.get(scopeKey) ?? 0) + 1)
       const { key: _key, ...event } = checked
       this.queue.push({
@@ -273,6 +306,7 @@ export class TriggerService {
         pluginId: row.pluginId,
         triggerId: row.triggerId,
         event,
+        createdAt: row.createdAt,
         attempts: row.attempts,
         // Rows that were waiting for a retry get a gap from the previous failure.
         notBefore: row.state === 'failed' ? row.updatedAt + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS) : now
@@ -344,6 +378,11 @@ export class TriggerService {
       this.timer = null
     }
     await this.launching?.catch(() => undefined)
+    // Last chance to write `started` for a conversation whose write failed earlier: after this the DB is closed and the next launch would restore those events (a second conversation).
+    this.flushUnmarked()
+    if (this.unmarked.length > 0) {
+      log.error('trigger.mark.lost', { conversations: this.unmarked.length, events: this.unmarked.reduce((sum, entry) => sum + entry.ids.length, 0) })
+    }
   }
 
   /** Fix X: whether extension identities have been computed (`TriggerServiceOptions.ownersReady`, omitted is true). */
@@ -387,11 +426,18 @@ export class TriggerService {
       return { accepted: false, reason: 'duplicate' }
     }
     // The daily limit (only new keys are counted - a re-accepted row was counted on the day it was accepted). Not carried over; the number passed over is kept.
-    if (existing === null && (this.store.acceptedToday(pluginId, triggerId, now) >= rule.dailyCap || this.queue.length >= MAX_TRIGGER_QUEUE)) {
+    if (existing === null && this.store.acceptedToday(pluginId, triggerId, now) >= rule.dailyCap) {
       this.store.noteCapped(pluginId, triggerId, now)
       log.info('trigger.capped', { pluginId, triggerId, cap: rule.dailyCap })
       this.options.onChanged?.()
       return { accepted: false, reason: 'daily-cap' }
+    }
+    // The queue limit is per rule (TODO 1392 review), so a rule that is collecting events never makes another rule's events be refused. Full = `unavailable`, which the extension
+    // carries over and reports again (it is not today's cap, and `daily-cap` would be settled as skipped).
+    const waiting = this.queue.filter((item) => item.pluginId === pluginId && item.triggerId === triggerId).length
+    if (waiting >= triggerQueueLimit(rule) || this.queue.length >= MAX_TRIGGER_QUEUE_TOTAL) {
+      log.info('trigger.queue.full', { pluginId, triggerId, waiting })
+      return { accepted: false, reason: 'unavailable' }
     }
     // Fix V: the contents are held in the row until started (to put it back in the queue across an app shutdown). The key is not held.
     const { key: _key, ...payload } = event
@@ -404,30 +450,125 @@ export class TriggerService {
       attempts = existing.attempts
       this.store.requeue(rowId, now, payload)
     }
-    this.queue.push({ rowId, pluginId, triggerId, event: payload, attempts, notBefore: now })
+    // A re-accepted failed row keeps its first acceptance time in `created_at` (requeue does not rewrite it), but its wait starts again now.
+    this.queue.push({ rowId, pluginId, triggerId, event: payload, createdAt: now, attempts, notBefore: now })
     log.info('trigger.accepted', { pluginId, triggerId, queued: this.queue.length, retry: existing !== null })
     this.options.onChanged?.()
     this.pump()
     return { accepted: true }
   }
 
-  /** Look at the queue and start one item if possible. May be called any number of times (tick, event, end of a turn). */
+  /** Look at the queue and start one item (or one batch, TODO 1392) if possible. May be called any number of times (tick, event, end of a turn). */
   pump(): void {
-    if (this.stopped || this.launching !== null) return
+    if (this.stopped) return
+    this.flushUnmarked()
+    this.dropUnrunnable()
+    if (this.launching !== null) return
     if (this.activeThreadId !== null && this.runner.isUnattended(this.activeThreadId)) return
     const now = this.now()
-    const index = this.queue.findIndex((item) => item.notBefore <= now)
-    if (index < 0) return
+    const group = this.nextGroup(now)
+    if (group === null) return
     if (!this.runner.hasRoom()) return
-    const [item] = this.queue.splice(index, 1)
-    if (item === undefined) return
-    const launching = this.launch(item).finally(() => {
+    for (const item of group) {
+      const index = this.queue.indexOf(item)
+      if (index >= 0) this.queue.splice(index, 1)
+    }
+    const launching = this.launch(group).finally(() => {
       if (this.launching === launching) this.launching = null
       this.options.onChanged?.()
       // If there were items that could not be started, go on to the next (those that were started wait for the end of the first turn).
       queueMicrotask(() => this.pump())
     })
     this.launching = launching
+  }
+
+  /**
+   * TODO 1392 review: a rule that cannot start anything (the rule is disabled, or the extension is disabled / has no such declaration) must not keep its waiting events for the
+   * length of a batch window (up to a week). Same reasons and same handling as at the time of starting (`launch`): `failed` / `disabled`, contents dropped. **Not before the extension
+   * identities have been computed** (`ownersReady`): right after launch the extension list may still be filling in, which must not look like "the extension is gone".
+   * The one being started (`launching`) is already out of the queue.
+   */
+  private dropUnrunnable(): void {
+    if (this.queue.length === 0 || !this.ownersReady()) return
+    const verdict = new Map<string, boolean>()
+    const now = this.now()
+    let dropped = 0
+    for (let i = this.queue.length - 1; i >= 0; i -= 1) {
+      const item = this.queue[i]
+      if (item === undefined) continue
+      const scope = `${item.pluginId}:${item.triggerId}`
+      let runnable = verdict.get(scope)
+      if (runnable === undefined) {
+        const found = this.declaration(item.pluginId, item.triggerId)
+        runnable = found !== null && found.entry.enabled && this.store.rule(item.pluginId, item.triggerId).enabled
+        verdict.set(scope, runnable)
+      }
+      if (runnable) continue
+      this.queue.splice(i, 1)
+      this.store.mark(item.rowId, 'failed', { reason: 'disabled', dropPending: true }, now)
+      dropped += 1
+    }
+    if (dropped > 0) {
+      log.info('trigger.dropped', { reason: 'disabled', events: dropped, where: 'queue' })
+      this.options.onChanged?.()
+    }
+  }
+
+  /**
+   * TODO 1392 review: rows of a started conversation whose `started` write failed. They are written again at the next look at the queue and at `stop()` (before the DB is closed),
+   * so a restart does not restore them and start the same events twice.
+   */
+  private flushUnmarked(): void {
+    for (let i = this.unmarked.length - 1; i >= 0; i -= 1) {
+      const entry = this.unmarked[i]
+      if (entry === undefined) continue
+      try {
+        this.store.markStartedMany(entry.ids, entry.threadId, this.now())
+        this.unmarked.splice(i, 1)
+      } catch (err) {
+        log.warn('trigger.mark.retry-failed', { events: entry.ids.length, ...errorFields(err) })
+      }
+    }
+  }
+
+  /**
+   * TODO 1392 stage 2: what to start next. The first waiting item (retry gaps respected) of a rule **without batching** starts alone, exactly as before. Items of a rule with
+   * `batchMinutes` > 0 are skipped while their window is open (so they never hold back other rules), and once the oldest of them is `batchMinutes` old the group
+   * (oldest first, within `TRIGGER_BATCH_MAX_EVENTS` / `TRIGGER_BATCH_MAX_CHARS`) starts together. A disabled rule counts as no batching, so its events are dropped at once by `launch`.
+   */
+  private nextGroup(now: number): QueueItem[] | null {
+    const minutesByScope = new Map<string, number>()
+    const collecting = new Set<string>()
+    for (const item of this.queue) {
+      if (item.notBefore > now) continue
+      const scope = `${item.pluginId}:${item.triggerId}`
+      if (collecting.has(scope)) continue
+      let minutes = minutesByScope.get(scope)
+      if (minutes === undefined) {
+        const rule = this.store.rule(item.pluginId, item.triggerId)
+        minutes = rule.enabled && isValidBatchMinutes(rule.batchMinutes) ? rule.batchMinutes : 0
+        minutesByScope.set(scope, minutes)
+      }
+      if (minutes === 0) return [item]
+      const same = this.queue
+        .filter((other) => other.pluginId === item.pluginId && other.triggerId === item.triggerId && other.notBefore <= now)
+        .sort((a, b) => a.createdAt - b.createdAt || a.rowId - b.rowId)
+      const oldest = same[0]
+      if (oldest === undefined || oldest.createdAt + minutes * 60_000 > now) {
+        collecting.add(scope)
+        continue
+      }
+      const group: QueueItem[] = []
+      let chars = 0
+      for (const candidate of same) {
+        const size = candidate.event.title.length + (candidate.event.url?.length ?? 0) + candidate.event.prompt.length
+        if (group.length > 0 && (group.length >= TRIGGER_BATCH_MAX_EVENTS || chars + size > TRIGGER_BATCH_MAX_CHARS)) break
+        group.push(candidate)
+        chars += size
+      }
+      return group
+    }
+    return null
   }
 
   private locale(): Locale {
@@ -438,57 +579,80 @@ export class TriggerService {
     return text === undefined ? null : resolveLocalizedText(text, this.locale())
   }
 
-  private async launch(item: QueueItem): Promise<void> {
-    const found = this.declaration(item.pluginId, item.triggerId)
-    const rule = this.store.rule(item.pluginId, item.triggerId)
+  /** Start one conversation for `items` (one item = the plain path; several = a batch of one rule, TODO 1392). */
+  private async launch(items: readonly QueueItem[]): Promise<void> {
+    const first = items[0]
+    if (first === undefined) return
+    const found = this.declaration(first.pluginId, first.triggerId)
+    const rule = this.store.rule(first.pluginId, first.triggerId)
     // While waiting, the extension or the rule became disabled, or the extension was swapped (fix X): do not start (the contents are discarded. If reported again it is accepted - fix V).
+    // A rule edited while events were waiting is read here, at the time of starting: the new instructions apply to the waiting events.
     if (found === null || !found.entry.enabled || !rule.enabled || !sameOwner(found.entry, rule.ownerIdentity)) {
-      this.store.mark(item.rowId, 'failed', { reason: 'disabled', dropPending: true }, this.now())
-      log.info('trigger.dropped', { pluginId: item.pluginId, triggerId: item.triggerId, reason: 'disabled' })
+      for (const item of items) this.store.mark(item.rowId, 'failed', { reason: 'disabled', dropPending: true }, this.now())
+      log.info('trigger.dropped', { pluginId: first.pluginId, triggerId: first.triggerId, reason: 'disabled', events: items.length })
       return
     }
-    const cwd = this.pickCwd(item.event.cwd ?? null, rule.cwd)
-    const prompt = composeTriggerPrompt({
+    // One event: the event's own working folder (if inside the rule's). Several: only when they all resolve to the same one; otherwise the rule's own.
+    const cwds = items.map((item) => this.pickCwd(item.event.cwd ?? null, rule.cwd))
+    const cwd = cwds.every((value) => value === cwds[0]) ? (cwds[0] ?? null) : this.pickCwd(null, rule.cwd)
+    const common = {
       pluginName: found.entry.pluginName,
       triggerName: found.trigger.name,
       instructions: rule.instructions ?? this.localized(found.trigger.defaultPrompt) ?? '',
       procedure: this.localized(found.trigger.procedure) ?? undefined,
-      locale: this.locale(),
-      event: item.event
-    })
-    item.attempts += 1
+      locale: this.locale()
+    }
+    const prompt =
+      items.length === 1
+        ? composeTriggerPrompt({ ...common, event: first.event })
+        : composeTriggerBatchPrompt({ ...common, events: items.map((item) => item.event) })
+    for (const item of items) item.attempts += 1
+    let threadId: string
     try {
-      const threadId = await this.runner.run({
-        pluginId: item.pluginId,
-        triggerId: item.triggerId,
+      threadId = await this.runner.run({
+        pluginId: first.pluginId,
+        triggerId: first.triggerId,
         triggerName: found.trigger.name,
-        title: item.event.title,
-        url: item.event.url ?? null,
+        title: items.length === 1 ? first.event.title : sanitizeTriggerTitle(`${first.event.title} (+${items.length - 1})`),
+        url: items.length === 1 ? (first.event.url ?? null) : null,
         cwd,
         prompt,
         modelId: rule.modelId,
         thinking: rule.thinking
       })
-      this.activeThreadId = threadId
-      this.store.mark(item.rowId, 'started', { threadId, attempt: true }, this.now())
-      log.info('trigger.started', { pluginId: item.pluginId, triggerId: item.triggerId, threadId })
     } catch (err) {
       const code = parseReason(err instanceof Error ? err.message : '')?.code ?? 'error'
-      const gaveUp = item.attempts >= TRIGGER_MAX_ATTEMPTS || this.stopped
-      this.store.mark(item.rowId, gaveUp && !this.stopped ? 'gave-up' : 'failed', { reason: code, attempt: true }, this.now())
-      log.warn('trigger.failed', {
-        pluginId: item.pluginId,
-        triggerId: item.triggerId,
-        attempts: item.attempts,
-        gaveUp,
-        reason: code,
-        ...errorFields(err)
-      })
-      if (!gaveUp) {
-        item.notBefore = this.now() + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS)
-        this.queue.push(item)
+      // Each event has its own attempt count (a restored row may already have used some), so each is given up or retried on its own. They are retried through the queue,
+      // and a retried batch is collected again (their acceptance times are old, so it starts as soon as the retry gap has passed).
+      for (const item of items) {
+        const gaveUp = item.attempts >= TRIGGER_MAX_ATTEMPTS || this.stopped
+        this.store.mark(item.rowId, gaveUp && !this.stopped ? 'gave-up' : 'failed', { reason: code, attempt: true }, this.now())
+        log.warn('trigger.failed', {
+          pluginId: item.pluginId,
+          triggerId: item.triggerId,
+          attempts: item.attempts,
+          gaveUp,
+          reason: code,
+          events: items.length,
+          ...errorFields(err)
+        })
+        if (!gaveUp) {
+          item.notBefore = this.now() + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS)
+          this.queue.push(item)
+        }
       }
+      return
     }
+    // The conversation exists now. Writing the rows is NOT inside the retry path above: a failure here must never put these events back in the queue (a second conversation for the same events).
+    this.activeThreadId = threadId
+    try {
+      if (items.length === 1) this.store.mark(first.rowId, 'started', { threadId, attempt: true }, this.now())
+      else this.store.markStartedMany(items.map((item) => item.rowId), threadId, this.now())
+    } catch (err) {
+      this.unmarked.push({ ids: items.map((item) => item.rowId), threadId })
+      log.error('trigger.mark.failed', { pluginId: first.pluginId, triggerId: first.triggerId, events: items.length, ...errorFields(err) })
+    }
+    log.info('trigger.started', { pluginId: first.pluginId, triggerId: first.triggerId, threadId, events: items.length })
   }
 
   /**
@@ -626,6 +790,7 @@ export class TriggerService {
       triggerId,
       enabled: rule.enabled,
       cap: rule.dailyCap,
+      batchMinutes: rule.batchMinutes,
       allowedTools: rule.allowedTools.length
     })
     this.options.onChanged?.()

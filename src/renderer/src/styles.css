@@ -1339,6 +1339,15 @@ pre code [data-hl~="emphasis"] { font-style: italic; }
 .tooltip-title { font-weight: 600; }
 .tooltip-dim { color: var(--fg-dim); }
 .tool-hover-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11px; }
+/* TODO 1393: the Files tree row's hover detail (components/FileDetailTip.tsx). To the right of the row, so it covers neither the rows nor the row's
+   hover buttons; it takes no pointer events (nothing in it scrolls), so the pointer moves on to the next row freely. */
+.tooltip.file-detail-tip { pointer-events: none; white-space: normal; max-width: min(420px, calc(100vw - 16px)); }
+.file-detail-name { font-weight: 600; overflow-wrap: anywhere; }
+.file-detail-kind { margin-top: 1px; }
+.file-detail-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 6px 0 0; }
+.file-detail-row { display: contents; }
+.file-detail-row dt { color: var(--fg-dim); }
+.file-detail-row dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 /* A subagent's messages appear nested under the parent's tool call (4.6) */
 .tool-children { margin-left: 14px; padding-left: 8px; border-left: 1px dashed var(--line); }
 
