@@ -65,6 +65,7 @@ import {
   parsePageText,
   type TabTextOutcome
 } from './page-text.js'
+import { agentScrollScript, parseScrollResult, type AgentScrollOutcome, type DebuggerLike } from './agent-snapshot.js'
 
 /** The part of electron's `WebContents` that is used here. */
 export interface WebContentsLike {
@@ -94,7 +95,39 @@ export interface WebContentsLike {
   setAudioMuted?(muted: boolean): void
   /** TODO 1327: whether the page holds the keyboard focus (so hiding it hands the focus back). If absent, treated as false. */
   isFocused?(): boolean
+  /** TODO 1388: the page's debugger (already attached by the chrome shim). Only `AgentCdp` sends to it for the AI. Absent in test fakes. */
+  readonly debugger?: DebuggerLike
+  /** TODO 1388: the view's own history (`browserNavigate` back / forward). Absent in test fakes. */
+  readonly navigationHistory?: NavigationHistoryLike
 }
+
+/** TODO 1388: the part of electron's `webContents.navigationHistory` used for the AI's back / forward. */
+export interface NavigationHistoryLike {
+  canGoBack(): boolean
+  canGoForward(): boolean
+  getActiveIndex(): number
+  getEntryAtIndex(index: number): { readonly url?: string } | null | undefined
+  goBack(): void
+  goForward(): void
+}
+
+/** TODO 1388: the outcome of the AI's back / forward / reload in its tab. */
+export type AgentNavigateOutcome =
+  | { readonly ok: true; readonly url: string; readonly loading: boolean; readonly failed: boolean }
+  | { readonly ok: false; readonly reason: 'not-shown' | 'no-history' | 'not-web' | 'changed' }
+
+/** TODO 1388 (review): the URL back / forward / reload of `contents` would load (reload: the page's own URL). Undefined if none. */
+function historyTargetOf(contents: WebContentsLike, action: 'back' | 'forward' | 'reload'): string | undefined {
+  if (action === 'reload') return contents.getURL()
+  const history = contents.navigationHistory
+  if (history === undefined) return undefined
+  const can = action === 'back' ? history.canGoBack() : history.canGoForward()
+  if (!can) return undefined
+  return history.getEntryAtIndex(history.getActiveIndex() + (action === 'back' ? -1 : 1))?.url
+}
+
+/** TODO 1388: how long a person's input after the AI's own input finished is still counted as the AI's (spike 45 (a): ≤ 0.1 ms late). */
+export const AGENT_INPUT_GRACE_MS = 50
 
 /** The part of electron's `WebContentsView` that is used here. */
 export interface WebViewLike {
@@ -112,8 +145,15 @@ export interface LocalViewSpec {
 }
 
 export interface WebViewHostDeps {
-  /** Create a view and layer it over the window (in the hidden state). `local` makes it in the local HTML session (TODO 1367). */
-  createView(local?: LocalViewSpec): WebViewLike
+  /**
+   * Create a view and layer it over the window (in the hidden state). `local` makes it in the local HTML session (TODO 1367); `agent`
+   * makes it in the AI's own session (TODO 1388, `persist:aios-agent-web`), for a tab the AI opened.
+   */
+  createView(local?: LocalViewSpec, agent?: boolean): WebViewLike
+  /** TODO 1388: whether tab `tabId` is the AI's (`WebTab.opener === 'agent'`, main's own mark). If absent, no tab is. */
+  isAgentTab?(tabId: string): boolean
+  /** TODO 1388 (3.1): a person pressed / typed in the AI's tab, or loaded another address in it. The AI's next operation is told once. */
+  onAgentTabTouched?(tabId: string): void
   /**
    * TODO 1367: whether `url` is a local HTML page main issued in this launch (`LocalHtmlGrants`). If absent, every local URL is refused.
    */
@@ -297,8 +337,154 @@ export class WebViewHost {
    * an input). Lets the one external open that navigation leads to pass whatever the server's delay; dropped when the navigation settles.
    */
   private readonly userNavigation = new WeakMap<WebViewLike, number>()
+  /** TODO 1388: the views made in the AI's own session (for the AI's tabs). A view never changes session; a mismatch makes a new view. */
+  private readonly agentViews = new WeakSet<WebViewLike>()
+  /**
+   * TODO 1388 (7.): views where the AI's input is in flight (count) and when the last one ended. While set, `input-event` is not a
+   * person's input: it neither opens the gate to the OS (`activatedAt`) nor counts as "a person touched the AI's tab".
+   */
+  private readonly agentInput = new WeakMap<WebViewLike, { depth: number; endedAt: number }>()
 
   constructor(private readonly deps: WebViewHostDeps) {}
+
+  /** TODO 1388: whether tab `key` should be shown in the AI's session. */
+  private wantsAgent(key: string): boolean {
+    return key !== NO_TAB && this.deps.isAgentTab?.(key) === true
+  }
+
+  /** TODO 1388: whether `input-event` on `view` now comes from the AI's own input (in flight, or within the grace after it). */
+  private agentInputActive(view: WebViewLike): boolean {
+    const state = this.agentInput.get(view)
+    if (state === undefined) return false
+    if (state.depth > 0) return true
+    const now = this.deps.now?.() ?? Date.now()
+    return now - state.endedAt >= 0 && now - state.endedAt <= AGENT_INPUT_GRACE_MS
+  }
+
+  /**
+   * TODO 1388 (7., ahead of stage 2): runs the AI's input `fn` on tab `tabId`'s view with the "AI's input" mark set. Spike 45 (a): the
+   * `input-event` of a debugger input arrives before its command resolves (mouse / key, ≤ 3.7 ms earlier; a wheel's gesture events up to
+   * 0.1 ms after), so the mark is kept for `AGENT_INPUT_GRACE_MS` after `fn` settles. Null when the tab has no live view.
+   */
+  async withAgentInput<T>(tabId: string, fn: (contents: WebContentsLike) => Promise<T>): Promise<T | null> {
+    const view = this.views.get(tabId)
+    if (view === undefined || view.webContents.isDestroyed()) return null
+    const state = this.agentInput.get(view) ?? { depth: 0, endedAt: 0 }
+    state.depth += 1
+    this.agentInput.set(view, state)
+    try {
+      return await fn(view.webContents)
+    } finally {
+      state.depth -= 1
+      state.endedAt = this.deps.now?.() ?? Date.now()
+    }
+  }
+
+  /**
+   * TODO 1388: the page of the AI's tab `tabId`, **only while it is the view this window shows** (the AI operates where the person can
+   * see it - 7.6.10 3.). Null for a person's tab, a hidden or covered pane, or a closed view.
+   */
+  agentContents(tabId: string): WebContentsLike | null {
+    const view = this.views.get(tabId)
+    if (view === undefined || !this.agentViews.has(view) || view.webContents.isDestroyed()) return null
+    const shown = this.shownContents()
+    return shown !== null && shown.tabId === tabId ? view.webContents : null
+  }
+
+  /** TODO 1388 (review): the `webContents.id` of the AI's view of tab `tabId` in this window (shown or not), or null. */
+  agentContentsId(tabId: string): number | null {
+    const view = this.views.get(tabId)
+    if (view === undefined || !this.agentViews.has(view) || view.webContents.isDestroyed()) return null
+    return view.webContents.id ?? null
+  }
+
+  /**
+   * TODO 1388 (review): where back / forward / reload of the AI's tab `tabId` would go, read from the view's own history **before** it
+   * moves (the gateway judges that URL with the site consent and the secret gate first). Null when there is no such entry, it is not a
+   * Web page, or the tab has no live AI view in this window (then the move is refused: an unknown target is never judged as allowed).
+   */
+  agentHistoryTarget(tabId: string, action: 'back' | 'forward' | 'reload'): string | null {
+    const view = this.views.get(tabId)
+    if (view === undefined || !this.agentViews.has(view) || view.webContents.isDestroyed()) return null
+    const target = historyTargetOf(view.webContents, action)
+    return isWebViewerUrl(target) ? target : null
+  }
+
+  /**
+   * TODO 1388: the AI's back / forward / reload in its shown tab. The target history entry must be a Web page (`isWebViewerUrl`), the same
+   * single decision as every other navigation; nothing goes through `Page.navigate`. Waits for the load to finish (up to `PAGE_LOAD_WAIT_MS`).
+   * `expect` (review): the target the gateway judged (`agentHistoryTarget`); if the entry is another URL now (the person or the page moved
+   * the tab in between), nothing moves (`changed`).
+   */
+  async agentNavigate(tabId: string, action: 'back' | 'forward' | 'reload', expect?: string): Promise<AgentNavigateOutcome> {
+    const contents = this.agentContents(tabId)
+    const view = this.views.get(tabId)
+    if (contents === null || view === undefined) return { ok: false, reason: 'not-shown' }
+    if (action !== 'reload') {
+      const history = contents.navigationHistory
+      if (history === undefined) return { ok: false, reason: 'no-history' }
+      const can = action === 'back' ? history.canGoBack() : history.canGoForward()
+      if (!can) return { ok: false, reason: 'no-history' }
+    }
+    const target = historyTargetOf(contents, action)
+    if (!isWebViewerUrl(target)) return { ok: false, reason: 'not-web' }
+    if (expect !== undefined && target !== expect) return { ok: false, reason: 'changed' }
+    this.failedLoad.delete(view)
+    if (action === 'reload') contents.reload()
+    else if (action === 'back') contents.navigationHistory?.goBack()
+    else contents.navigationHistory?.goForward()
+    return this.agentSettled(tabId, view)
+  }
+
+  /** TODO 1388: the AI's own `load` of `url` in its shown tab (the same `load` as every navigation), then waits for it to finish. */
+  async agentLoad(tabId: string, url: string): Promise<AgentNavigateOutcome> {
+    if (this.agentContents(tabId) === null) return { ok: false, reason: 'not-shown' }
+    if (!isWebViewerUrl(url)) return { ok: false, reason: 'not-web' }
+    if (!this.load(url, tabId)) return { ok: false, reason: 'not-web' }
+    const view = this.views.get(tabId)
+    if (view === undefined) return { ok: false, reason: 'not-shown' }
+    return this.agentSettled(tabId, view)
+  }
+
+  /** TODO 1388: the AI's shown tab once it stopped loading (up to `PAGE_LOAD_WAIT_MS`); null if it is not (or no longer) shown. */
+  async agentReady(tabId: string): Promise<WebContentsLike | null> {
+    let contents = this.agentContents(tabId)
+    for (let waited = 0; contents !== null && contents.isLoading?.() === true && waited < PAGE_LOAD_WAIT_MS; waited += PAGE_SETTLE_INTERVAL_MS) {
+      await this.sleep(PAGE_SETTLE_INTERVAL_MS)
+      contents = this.agentContents(tabId)
+    }
+    return contents
+  }
+
+  /** TODO 1388: scrolls the AI's shown tab with the app's fixed script in the isolated world (no input event is made). */
+  async agentScroll(tabId: string, direction: 'up' | 'down'): Promise<AgentScrollOutcome> {
+    const contents = await this.agentReady(tabId)
+    if (contents === null) return { ok: false, reason: 'not-shown' }
+    const run = contents.executeJavaScriptInIsolatedWorld
+    if (run === undefined) return { ok: false, reason: 'unreadable' }
+    let parsed: ReturnType<typeof parseScrollResult> = null
+    try {
+      parsed = parseScrollResult(await run.call(contents, PAGE_TEXT_WORLD_ID, [{ code: agentScrollScript(direction) }]))
+    } catch {
+      parsed = null
+    }
+    if (parsed === null) return { ok: false, reason: 'unreadable' }
+    return { ok: true, url: contents.getURL(), atTop: parsed.top <= 0, atBottom: parsed.top >= parsed.max }
+  }
+
+  /** Waits until the view stops loading (up to `PAGE_LOAD_WAIT_MS`) and reports where it is. */
+  private async agentSettled(tabId: string, view: WebViewLike): Promise<AgentNavigateOutcome> {
+    const contents = view.webContents
+    // Give the navigation a moment to start (a `reload` / `goBack` sets `isLoading` asynchronously).
+    await this.sleep(PAGE_SETTLE_INTERVAL_MS)
+    for (let waited = 0; contents.isLoading?.() === true && waited < PAGE_LOAD_WAIT_MS; waited += PAGE_SETTLE_INTERVAL_MS) {
+      if (this.closed || contents.isDestroyed() || this.views.get(tabId) !== view) return { ok: false, reason: 'not-shown' }
+      await this.sleep(PAGE_SETTLE_INTERVAL_MS)
+    }
+    if (this.closed || contents.isDestroyed() || this.views.get(tabId) !== view) return { ok: false, reason: 'not-shown' }
+    const url = contents.getURL()
+    return { ok: true, url, loading: contents.isLoading?.() === true, failed: this.failedLoad.has(view) }
+  }
 
   /**
    * TODO 1370: the `webContents.id` of the page the window shows now - the pane is on it and the window's viewer is on the screen.
@@ -403,7 +589,7 @@ export class WebViewHost {
     if (
       kept !== undefined &&
       !kept.webContents.isDestroyed() &&
-      this.kindMatches(kept, url) &&
+      this.kindMatches(kept, url, key) &&
       !this.failedLoad.has(kept) &&
       (this.pending.get(kept) ?? this.target.get(kept)) === url
     ) {
@@ -417,6 +603,8 @@ export class WebViewHost {
     // Never for a local page (its rule stays "one open per input in the view") and never for a background view (the AI's reading).
     this.userNavigation.delete(view)
     if (options?.user === true && !this.localEntry.has(view) && !this.background.has(view)) this.userNavigation.set(view, this.deps.now?.() ?? Date.now())
+    // TODO 1388 (3.1): a person loaded another address in the AI's tab (the URL field, History): the AI is told once.
+    if (options?.user === true && this.agentViews.has(view)) this.deps.onAgentTabTouched?.(key)
     this.pageInitiated.delete(view)
     this.failedLoad.delete(view)
     this.pending.delete(view)
@@ -462,7 +650,7 @@ export class WebViewHost {
     if (this.closed || tabId === NO_TAB) return { ok: false, reason: 'closed' }
     if (!this.loadable(url)) return { ok: false, reason: 'not-web' }
     let view = this.views.get(tabId)
-    if (view !== undefined && (view.webContents.isDestroyed() || !this.kindMatches(view, url))) {
+    if (view !== undefined && (view.webContents.isDestroyed() || !this.kindMatches(view, url, tabId))) {
       this.discard(tabId, view)
       view = undefined
     }
@@ -571,7 +759,7 @@ export class WebViewHost {
     }
     let view: WebViewLike
     try {
-      view = this.makeView(url)
+      view = this.makeView(url, key)
     } catch {
       return null
     }
@@ -868,15 +1056,24 @@ export class WebViewHost {
   }
 
   /** TODO 1367: whether `view` can show `url` (a Web view for a Web page; the view of the same token for a local page). */
-  private kindMatches(view: WebViewLike, url: string): boolean {
+  private kindMatches(view: WebViewLike, url: string, key: string): boolean {
     const entry = this.localEntry.get(view)
-    if (entry === undefined) return !isLocalHtmlUrl(url)
+    // TODO 1388: the AI's tab lives in the AI's session, a person's tab in the person's: never mixed in one view.
+    if (entry === undefined) return !isLocalHtmlUrl(url) && this.agentViews.has(view) === this.wantsAgent(key)
     return localHtmlTokenOf(entry) === localHtmlTokenOf(url)
   }
 
-  /** TODO 1367: create the view for `url` (in the local session for a local page) and remember its kind. */
-  private makeView(url: string): WebViewLike {
-    if (!isLocalHtmlUrl(url)) return this.deps.createView()
+  /**
+   * TODO 1367: create the view for `url` (in the local session for a local page) and remember its kind. TODO 1388: a Web page of the AI's
+   * tab is made in the AI's session.
+   */
+  private makeView(url: string, key: string): WebViewLike {
+    if (!isLocalHtmlUrl(url)) {
+      const agent = this.wantsAgent(key)
+      const view = agent ? this.deps.createView(undefined, true) : this.deps.createView()
+      if (agent) this.agentViews.add(view)
+      return view
+    }
     const view = this.deps.createView({ url })
     this.localEntry.set(view, url)
     return view
@@ -984,7 +1181,7 @@ export class WebViewHost {
 
   private ensureView(key: string, url: string): WebViewLike {
     const kept = this.views.get(key)
-    if (kept !== undefined && !kept.webContents.isDestroyed() && this.kindMatches(kept, url)) {
+    if (kept !== undefined && !kept.webContents.isDestroyed() && this.kindMatches(kept, url, key)) {
       this.showView(key, kept)
       return kept
     }
@@ -996,7 +1193,7 @@ export class WebViewHost {
       log.info('web.view.evicted', {})
     }
     this.exitFullscreen('switch') // TODO 1221: the shown view changes
-    const view = this.makeView(url)
+    const view = this.makeView(url, key)
     this.views.set(key, view)
     this.muteIfSilenced(view)
     this.wire(view, key)
@@ -1051,8 +1248,11 @@ export class WebViewHost {
     contents.on('will-redirect', guard('redirect') as never)
     // Review of TODO 1367 / TODO 1376 (15): electron's navigation events carry no user-gesture flag, so every view records its own
     // presses and keys (`input-event`) as the gesture that lets one link go to the OS.
+    // TODO 1388 (7.): the AI's own input (the debugger's, stage 2) is not a person's: it neither opens the gate nor counts as a touch.
     contents.on('input-event', ((_event: unknown, input: unknown) => {
-      if (isActivationInput(input)) this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
+      if (!isActivationInput(input) || this.agentInputActive(view)) return
+      this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
+      if (this.agentViews.has(view) && tabId !== null && live()) this.deps.onAgentTabTouched?.(tabId)
     }) as never)
 
     // No new windows are created. A plain target=_blank goes to the same view, and Cmd / shift / window.open windows go to the OS browser.
@@ -1093,8 +1293,9 @@ export class WebViewHost {
       // TODO 857: a Google login screen appeared = login is not possible in this Web view (721). Open the URL the navigation started from
       // (including `#compose=…`) in the default browser just once. If already logged in the screen does not appear (822 stays as it is).
       const origin = this.started.get(view)
-      if (origin !== undefined && isEmbedRefusedLogin(url) && this.background.has(view)) {
-        this.started.delete(view) // Background view (the AI's reading): do not open. The reading side returns `login-required`
+      if (origin !== undefined && isEmbedRefusedLogin(url) && (this.background.has(view) || this.agentViews.has(view))) {
+        // Background view (the AI's reading) or the AI's tab (TODO 1388): do not open. The reading side returns `login-required`
+        this.started.delete(view)
       } else if (origin !== undefined && isEmbedRefusedLogin(url)) {
         this.started.delete(view)
         log.info('web.login.external', { host: webHostOf(origin) })

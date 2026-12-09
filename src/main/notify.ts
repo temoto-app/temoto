@@ -85,6 +85,17 @@ export function triggerNotifyText(
 }
 
 /**
+ * TODO 1392 stage 3a: the notification at the end of a trigger conversation's turn that made write proposals (once per turn, not per proposal). Same heading as the trigger's
+ * other notification; the body only counts (no destination, no text).
+ */
+export function proposalNotifyText(triggerName: string, threadTitle: string, count: number, locale: Locale): { title: string; body: string } {
+  return {
+    title: `⚡ ${triggerName} — ${resolveNotifyTitle(threadTitle, locale)}`,
+    body: nativeFormat(locale, 'notify.proposals', { count })
+  }
+}
+
+/**
  * The heading and body of the notification for an outbound operation (TODO 959) awaiting approval. The destination and body are not shown (item 72's "no body is shown").
  * For an unattended turn of a scheduled run the heading is the alarm-clock mark + the thread name. Clicking it opens that thread and the approval frame appears (5.4).
  */

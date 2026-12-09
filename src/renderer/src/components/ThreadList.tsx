@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { threadRecency, type ThreadSummary } from '@shared/thread.js'
 import { displayPath } from '@shared/uri.js'
 import { useThreads } from '../threadStore.js'
+import { proposalCountOf, useProposals } from '../proposalStore.js'
 import { useStore } from '../store.js'
 import { rainbowStyle } from '../rainbow.js'
 import { DeletedThreads } from './DeletedThreads.js'
@@ -679,6 +680,8 @@ export function ThreadRow({
   const attention = attentionOf(summary)
   const badge = rowBadgeOf(summary)
   const pending = summary.runtime.pendingApprovals
+  // TODO 1392 stage 3a: write proposals waiting in this conversation (counted like the approvals, shown on a line of their own).
+  const proposalCount = useProposals((state) => proposalCountOf(state.list, summary.thread.id))
   const awaitingLabel =
     pending > 0 ? t('threads.pending', { count: pending }) : t('threads.awaiting')
   const rowState =
@@ -933,6 +936,7 @@ export function ThreadRow({
           {t('threads.pending', { count: summary.runtime.pendingApprovals })}
         </div>
       ) : null}
+      {proposalCount > 0 ? <div className="thread-row-pending">{t('threads.proposals', { count: proposalCount })}</div> : null}
     </div>
     <ContextMenu point={menuPoint} items={menuItems} onClose={closeMenu} />
     </>

@@ -89,6 +89,7 @@ export type SettingsItemId =
   | 'trustedCertificates'
   | 'webTabReadConsent'
   | 'loginSites'
+  | 'agentBrowserHosts'
   | 'autoUpdate'
   | 'updateStatus'
   | 'releaseNotesAuto'
@@ -195,6 +196,8 @@ export const SETTINGS_ITEMS: readonly SettingsItem[] = [
   item('trustedCertificates', 'web', 'control', null, 'web.trustedCertificates'),
   // TODO 697: delete login information (cookies and site storage). No value is stored; it is a list that reads cookies on the spot.
   item('loginSites', 'web', 'control', null, null),
+  // TODO 1388: the sites the person let the AI operate in its own browser tabs (list and revoke; granting is only from the approval card).
+  item('agentBrowserHosts', 'web', 'control', null, 'web.agentHosts'),
   // TODO 1306: automatic backup (passphrase, folder, newest generation). The values live in main (keychain, `backup.json`); none here.
   item('backup', 'dataTransfer', 'control', null, null),
   // TODO 1088: write threads and settings into 1 file (encrypted with a passphrase) / read them back. Holds no value.

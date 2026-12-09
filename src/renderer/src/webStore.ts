@@ -35,6 +35,7 @@ import {
 } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
 import type { LocalHtmlRefusal } from '@shared/local-html.js'
+import type { AgentOpenSpec } from '@shared/thread.js'
 import { parseReason } from '@shared/reason.js'
 import type { Translate } from './i18n/index.js'
 import { useStore } from './store.js'
@@ -338,12 +339,28 @@ export function openSavedWebUrl(url: string, newTab: boolean, user = false): voi
 /**
  * TODO 822: the AI (the gateway's `openUrl`) opens it. If a tab for the same page exists, just move to it; otherwise a new tab
  * (does not overwrite the tab the user is looking at, and does not add a tab on every request).
+ * TODO 1329 / 1388: `agent` is what main put on the command. Its ticket goes back with the `web.newTab`, which is the only way a tab
+ * becomes the AI's (main checks it; a second window with the same ticket gets the first one's tab). `newTab` always opens a new tab;
+ * `tabId` loads the page into that tab of this conversation's row (an AI tab main checked) and does nothing if this window lacks it.
  */
-export function openAgentWebUrl(url: string): void {
+export function openAgentWebUrl(url: string, agent?: AgentOpenSpec): void {
   if (!isWebViewerUrl(url)) return
-  const existing = findOpenWebTab(useWeb.getState().tabs, url)
-  if (existing === null) openWebUrl(url, true, false)
-  else openSavedWebUrl(url, false, false)
+  clearUserLoad(url)
+  if (agent?.tabId !== undefined) {
+    const tab = useWeb.getState().tabs.tabs.find((item) => item.id === agent.tabId)
+    if (tab === undefined) return
+    void window.aios.web.activateTab(tab.id)
+    useWeb.setState((state) => ({ tabs: { ...state.tabs, activeId: tab.id } }))
+    show(url)
+    return
+  }
+  const existing = agent?.newTab === true ? null : findOpenWebTab(useWeb.getState().tabs, url)
+  if (existing !== null) {
+    openSavedWebUrl(url, false, false)
+    return
+  }
+  void window.aios.web.newTab(url, agent?.ticket)
+  show(url)
 }
 
 /**

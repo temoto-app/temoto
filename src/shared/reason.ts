@@ -284,6 +284,14 @@ export const REASON_CODES = [
   'approval-cancelled-expired',
   // Wave 84 bundle A: in a trigger's unattended read-only turn, writes, outbound operations and tools with side effects were refused without asking (TODO 1216)
   'approval-denied-unattended',
+  // TODO 1392 stage 3a: write proposals (6.2.6.1)
+  'approval-denied-proposal',
+  'proposal-declined',
+  'proposal-failed',
+  'proposal-unknown',
+  'proposal-expired',
+  'proposal-withdrawn',
+  'proposal-invalidated',
   // Wave 68 bundle A: in a conversation with the OS sandbox enabled, a request to run outside the sandbox was refused (TODO 1106)
   'approval-cancelled-os-sandbox',
   // TODO 982: in a drill conversation, a write / command / send was stopped and recorded instead of run

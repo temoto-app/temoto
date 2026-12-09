@@ -164,6 +164,22 @@ export interface PluginToolDeclaration {
   readonly inputSchema: Readonly<Record<string, unknown>>
   /** If it has side effects, the user is asked in the approval box on every call (owner decision 2026-10-15). The default is false (no asking). */
   readonly sideEffect?: boolean
+  /**
+   * TODO 1392 stage 3a (ARCHITECTURE 6.2.6.1): this side-effect tool can be turned into a **proposal** when an unattended trigger conversation calls it:
+   * main freezes the arguments and the extension's own preview and queues them for the person, and only a person's approval runs `proposals.<name>` (phase `execute`).
+   * Honoured for **bundled** extensions only (owner decision 2026-12-09, Q7). Requires `sideEffect: true`.
+   */
+  readonly proposal?: PluginToolProposal
+}
+
+/** The proposal declaration of a tool (TODO 1392 stage 3a). */
+export interface PluginToolProposal {
+  /** The argument (a required string) that holds the trigger event's key (for `aios.gmail` the thread id). main matches its SHA-256 against the events this conversation was started for. */
+  readonly eventKeyArg: string
+  /** The argument (a required string) that holds the AI-written text shown in the approval frame in a labelled box. */
+  readonly bodyArg: string
+  /** Cannot be undone once executed (a send, a post). Such an operation is never retried automatically and a `unknown` result is not re-run. */
+  readonly irreversible?: boolean
 }
 
 /**
@@ -298,7 +314,7 @@ export interface PluginManifest {
  * `task` is a scheduled task (`tasks.<id>` for each `scheduledTasks[].id`, TODO 952 stage 1).
  * `search` is a search section (`search.query` of `searchProvider`, TODO 896).
  */
-export type HostExportKind = 'command' | 'mcp' | 'indexer' | 'task' | 'search'
+export type HostExportKind = 'command' | 'mcp' | 'indexer' | 'task' | 'search' | 'proposal'
 
 /** "The names that were actually exported" which the plugin-host returns after loading (C-4). Main matches them against the declaration. */
 export interface HostExports {
@@ -309,6 +325,8 @@ export interface HostExports {
   readonly tasks?: readonly string[]
   /** Search sections (TODO 896). An old plugin-host does not include it (main reads it as empty). */
   readonly search?: readonly string[]
+  /** Proposal handlers (TODO 1392 stage 3a, `PluginModule.proposals`). An old plugin-host does not include it (main reads it as empty). */
+  readonly proposals?: readonly string[]
 }
 
 /**
@@ -1295,6 +1313,12 @@ export interface PluginModule {
    * (`src/shared/plugin-search.ts`). It is called only when the user searches in the section of the search sidebar.
    */
   search?: { query?: PluginHandler }
+  /**
+   * Proposal handlers (TODO 1392 stage 3a): tool name -> implementation, for the tools that declare `proposal`. The argument is `{ phase: 'preview', args }`
+   * (read-only: returns what the person will see and the material to execute with) or `{ phase: 'execute', args, material }` (only after a person approved;
+   * the values are the ones frozen at preview time). A failure is reported by throwing `Error('proposal:<code>')`.
+   */
+  proposals?: Record<string, PluginHandler>
 }
 
 /** TODO 920: upper limit of the length of a plugin's index source (the length that holds `<plugin id>:<name>`; an id is at most 64). */

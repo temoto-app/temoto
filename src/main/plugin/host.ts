@@ -1708,7 +1708,7 @@ function asHostExports(value: unknown): HostExports | null {
   if (commands === null || mcp === null || indexer === null) return null
   // TODO 952 stage 1: `tasks` is a kind added later. If absent, it is read as empty.
   // TODO 896: `search` is likewise a kind added later.
-  return { commands, mcp, indexer, tasks: names('tasks') ?? [], search: names('search') ?? [] }
+  return { commands, mcp, indexer, tasks: names('tasks') ?? [], search: names('search') ?? [], proposals: names('proposals') ?? [] }
 }
 
 function extensionOf(uri: string): string {

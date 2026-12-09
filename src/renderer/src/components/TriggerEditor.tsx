@@ -90,7 +90,9 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
     modelId: row.rule.modelId ?? settings?.defaultModelId ?? null,
     thinking: row.rule.thinking ?? settings?.defaultThinking ?? null,
     // Drop names not in the current candidates (tools dropped from the declaration) before starting (main refuses anything outside the candidates).
-    allowedTools: row.rule.allowedTools.filter((name) => row.toolChoices.some((tool) => tool.name === name))
+    allowedTools: row.rule.allowedTools.filter((name) => row.toolChoices.some((tool) => tool.name === name)),
+    // TODO 1392 stage 3a: the same for the tools the rule lets the conversation propose.
+    proposalTools: row.rule.proposalTools.filter((name) => row.proposalChoices.some((tool) => tool.name === name))
   }))
 
   useEffect(() => {
@@ -330,6 +332,30 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
                         allowedTools: event.target.checked
                           ? [...draft.allowedTools.filter((name) => name !== tool.name), tool.name]
                           : draft.allowedTools.filter((name) => name !== tool.name)
+                      })
+                    }
+                  />
+                  <span>{tool.title}</span>
+                </label>
+              ))}
+            </div>
+          </ScheduleField>
+        )}
+
+        {row.proposalChoices.length === 0 ? null : (
+          <ScheduleField title={t('trigger.field.proposals')} description={t('trigger.field.proposalsDescription')}>
+            <div className="schedule-field">
+              {row.proposalChoices.map((tool) => (
+                <label key={tool.name} className="schedule-check" title={tool.description}>
+                  <input
+                    type="checkbox"
+                    checked={draft.proposalTools.includes(tool.name)}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        proposalTools: event.target.checked
+                          ? [...draft.proposalTools.filter((name) => name !== tool.name), tool.name]
+                          : draft.proposalTools.filter((name) => name !== tool.name)
                       })
                     }
                   />

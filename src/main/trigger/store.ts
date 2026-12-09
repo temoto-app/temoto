@@ -54,6 +54,8 @@ export interface StoredTriggerRule {
   readonly batchMinutes: number
   /** TODO 1227: names of the extension's own tools that this rule allows in unattended turns (migration 38). */
   readonly allowedTools: readonly string[]
+  /** TODO 1392 stage 3a: names of the extension's own side-effect tools this rule lets an unattended conversation *propose* (stored in the same column, marked `p`). */
+  readonly proposalTools: readonly string[]
   /**
    * TODO 1227 fix X (migration 39): the extension's identity when the rule was written (`PluginHost.identityOf`). Null for old rows and defaults.
    * `TriggerService` compares it with the current identity and, if different, turns the rule back to disabled (`autoDisable`).
@@ -147,6 +149,12 @@ interface RuleRow {
 export interface AllowedToolGrant {
   readonly name: string
   readonly fingerprint: string
+  /**
+   * TODO 1392 stage 3a: the rule lets an unattended conversation *propose* this side-effect tool (the person approves the proposal later) instead of calling it.
+   * Stored as `"p":1` next to the name and fingerprint in the same column, so every narrowing / owner check below applies to it without a second copy.
+   * A grant with this mark never passes `allowsTool` (it is not a permission to call).
+   */
+  readonly propose: boolean
 }
 
 const FINGERPRINT_RE = /^[0-9a-f]{64}$/
@@ -164,10 +172,10 @@ export function decodeAllowedToolGrants(raw: string | null): readonly AllowedToo
     const grants: AllowedToolGrant[] = []
     for (const item of value as unknown[]) {
       if (typeof item !== 'object' || item === null || Array.isArray(item)) return []
-      const { name, fp } = item as Record<string, unknown>
+      const { name, fp, p } = item as Record<string, unknown>
       if (typeof fp !== 'string' || !FINGERPRINT_RE.test(fp)) return []
       names.push(name)
-      grants.push({ name: name as string, fingerprint: fp })
+      grants.push({ name: name as string, fingerprint: fp, propose: p === 1 })
     }
     // Same validation as the renderer's entry point for the shape and number of names (`checkAllowedToolNames`). Duplicates are not read.
     const checked = checkAllowedToolNames(names)
@@ -177,13 +185,20 @@ export function decodeAllowedToolGrants(raw: string | null): readonly AllowedToo
   }
 }
 
-/** Names only (for showing and counting rules on screen). */
+/** Names only (for showing and counting rules on screen). The tools the rule lets the conversation call (not the proposable ones). */
 export function decodeAllowedTools(raw: string | null): readonly string[] {
-  return decodeAllowedToolGrants(raw).map((grant) => grant.name)
+  return decodeAllowedToolGrants(raw).filter((grant) => !grant.propose).map((grant) => grant.name)
+}
+
+/** TODO 1392 stage 3a: names of the tools the rule lets an unattended conversation propose. */
+export function decodeProposalTools(raw: string | null): readonly string[] {
+  return decodeAllowedToolGrants(raw).filter((grant) => grant.propose).map((grant) => grant.name)
 }
 
 function encodeAllowedToolGrants(grants: readonly AllowedToolGrant[]): string | null {
-  return grants.length === 0 ? null : JSON.stringify(grants.map((grant) => ({ name: grant.name, fp: grant.fingerprint })))
+  return grants.length === 0
+    ? null
+    : JSON.stringify(grants.map((grant) => ({ name: grant.name, fp: grant.fingerprint, ...(grant.propose ? { p: 1 } : {}) })))
 }
 
 export class TriggerStore {
@@ -194,6 +209,7 @@ export class TriggerStore {
   private readonly insertEvent: Statement
   private readonly requeueEvent: Statement
   private readonly updateEvent: Statement
+  private readonly touchEvent: Statement
   private readonly countSince: Statement
   private readonly selectLast: Statement
   private readonly countFailed: Statement
@@ -251,6 +267,7 @@ export class TriggerStore {
     this.requeueEvent = db.prepare(
       `UPDATE trigger_events SET state = 'queued', reason = NULL, updated_at = ?, pending = ? WHERE id = ?`
     )
+    this.touchEvent = db.prepare(`UPDATE trigger_events SET updated_at = ? WHERE id = ?`)
     this.updateEvent = db.prepare(`
       UPDATE trigger_events SET state = @state, thread_id = COALESCE(@thread_id, thread_id), reason = @reason,
         attempts = attempts + @attempt, updated_at = @now,
@@ -297,6 +314,7 @@ export class TriggerStore {
       // A value that is not a legal setting (hand-edited row) reads as off: the safe side is the old behaviour.
       batchMinutes: isValidBatchMinutes(row.batch_minutes) ? row.batch_minutes : 0,
       allowedTools: decodeAllowedTools(row.allowed_tools),
+      proposalTools: decodeProposalTools(row.allowed_tools),
       ownerIdentity: row.owner_identity,
       autoDisabled: isTriggerAutoDisabled(row.auto_disabled) ? row.auto_disabled : null
     }
@@ -328,15 +346,26 @@ export class TriggerStore {
     now: number = Date.now(),
     owner: {
       readonly fingerprints?: ReadonlyMap<string, string>
+      /** TODO 1392 stage 3a: name -> fingerprint of the tools a rule may let a conversation propose (`proposableTools`). */
+      readonly proposalFingerprints?: ReadonlyMap<string, string>
       readonly ownerIdentity?: string | null
       readonly autoDisabled?: TriggerAutoDisabled | null
     } = {}
   ): void {
     const fingerprints = owner.fingerprints ?? new Map<string, string>()
-    const grants = rule.allowedTools.flatMap((name) => {
-      const fingerprint = fingerprints.get(name)
-      return fingerprint === undefined || !FINGERPRINT_RE.test(fingerprint) ? [] : [{ name, fingerprint }]
-    })
+    const proposalFingerprints = owner.proposalFingerprints ?? new Map<string, string>()
+    const grants: AllowedToolGrant[] = [
+      ...rule.allowedTools.flatMap((name) => {
+        const fingerprint = fingerprints.get(name)
+        return fingerprint === undefined || !FINGERPRINT_RE.test(fingerprint) ? [] : [{ name, fingerprint, propose: false }]
+      }),
+      ...rule.proposalTools.flatMap((name) => {
+        const fingerprint = proposalFingerprints.get(name)
+        return fingerprint === undefined || !FINGERPRINT_RE.test(fingerprint) || rule.allowedTools.includes(name)
+          ? []
+          : [{ name, fingerprint, propose: true }]
+      })
+    ]
     this.upsertRule.run({
       plugin_id: pluginId,
       trigger_id: triggerId,
@@ -361,7 +390,29 @@ export class TriggerStore {
    */
   allowsTool(pluginId: string, triggerId: string, toolName: string, fingerprint: string): boolean {
     if (!FINGERPRINT_RE.test(fingerprint)) return false
-    return this.grants(pluginId, triggerId).some((grant) => grant.name === toolName && grant.fingerprint === fingerprint)
+    return this.grants(pluginId, triggerId).some((grant) => !grant.propose && grant.name === toolName && grant.fingerprint === fingerprint)
+  }
+
+  /**
+   * TODO 1392 stage 3a: does the rule let an unattended conversation *propose* this side-effect tool? The same match as `allowsTool` (name + fingerprint of the
+   * currently loaded declaration, which includes the extension's identity), on a grant marked `propose`. **Whether the rule is enabled, whether the tool is bundled, has
+   * a `proposal` declaration and is the event's own extension is checked by the caller.**
+   */
+  allowsProposal(pluginId: string, triggerId: string, toolName: string, fingerprint: string): boolean {
+    if (!FINGERPRINT_RE.test(fingerprint)) return false
+    return this.grants(pluginId, triggerId).some((grant) => grant.propose && grant.name === toolName && grant.fingerprint === fingerprint)
+  }
+
+  /**
+   * TODO 1392 stage 3a: the SHA-256 of an event key was one of the events that started this conversation (`trigger_events.thread_id`, written when the conversation
+   * was started, also for a batched one). A key from another conversation, or an event that never ran here, is false. No new storage: the event rows already
+   * carry the conversation and only the hash of the key.
+   */
+  eventStartedThread(pluginId: string, triggerId: string, keyHash: string, threadId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 AS ok FROM trigger_events WHERE plugin_id = ? AND trigger_id = ? AND key_hash = ? AND thread_id = ? LIMIT 1`)
+      .get(pluginId, triggerId, keyHash, threadId) as { ok: number } | undefined
+    return row !== undefined
   }
 
   /**
@@ -372,7 +423,10 @@ export class TriggerStore {
    * transient load failures, and a launch that rolled back to the previous version. No events arrive for them, so they do not run.
    * Returns the number of rows fixed.
    */
-  narrowGrants(allowable: ReadonlyMap<string, ReadonlyMap<string, string>>): number {
+  narrowGrants(
+    allowable: ReadonlyMap<string, ReadonlyMap<string, string>>,
+    proposable: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map()
+  ): number {
     return this.db.transaction(() => {
       const rows = this.db.prepare(`SELECT plugin_id, trigger_id, allowed_tools FROM trigger_rules WHERE allowed_tools IS NOT NULL`).all() as {
         plugin_id: string
@@ -383,9 +437,11 @@ export class TriggerStore {
       let narrowed = 0
       for (const row of rows) {
         const tools = allowable.get(row.plugin_id)
-        if (tools === undefined) continue
+        const proposals = proposable.get(row.plugin_id)
+        if (tools === undefined && proposals === undefined) continue
         const current = decodeAllowedToolGrants(row.allowed_tools)
-        const kept = current.filter((grant) => tools.get(grant.name) === grant.fingerprint)
+        // A proposal grant is kept against the proposable candidates, the others against the allowable ones (an extension not loaded keeps its rows, as before).
+        const kept = current.filter((grant) => (grant.propose ? proposals : tools)?.get(grant.name) === grant.fingerprint)
         const encoded = encodeAllowedToolGrants(kept)
         if (encoded !== row.allowed_tools) {
           narrow.run(encoded, row.plugin_id, row.trigger_id)
@@ -521,6 +577,16 @@ export class TriggerStore {
   markStartedMany(ids: readonly number[], threadId: string, now: number = Date.now()): void {
     this.db.transaction(() => {
       for (const id of ids) this.mark(id, 'started', { threadId, attempt: true }, now)
+    })()
+  }
+
+  /**
+   * TODO 1404 (7): a write probe run **before** a conversation is created. If the database cannot be written, this throws and the caller does not start
+   * (the safe side: a missed start is retried, a second conversation for the same events cannot be taken back). Touches `updated_at` only.
+   */
+  assertWritable(ids: readonly number[], now: number = Date.now()): void {
+    this.db.transaction(() => {
+      for (const id of ids) this.touchEvent.run(now, id)
     })()
   }
 

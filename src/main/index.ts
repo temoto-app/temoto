@@ -98,10 +98,9 @@ import { createSecondaryAdapters } from './session/adapter/registry.js'
 import { SessionManager } from './session/manager.js'
 import { ThreadStore } from './session/store.js'
 import { badgeThreadOf, countBadge, recentThreadRows, trayThreadLists, type BadgeThread } from './session/badge.js'
-import type { ApprovalItem, ViewerCommand } from '@shared/thread.js'
+import { GATEWAY_TOOL_PREFIX, type ApprovalItem, type ViewerCommand } from '@shared/thread.js'
 import { widenPathForGuiLaunch } from './path-env.js'
 import { openExternalChecked } from './open-external.js'
-import { isWebViewerUrl } from '@shared/open-external.js'
 import { navFromAppCommand, navFromSwipe, type ViewerNavCommand } from './navigation-gesture.js'
 import { shouldForwardViewerFind } from './viewer-find-key.js'
 import { installMenus, type InstalledMenus } from './menu.js'
@@ -223,6 +222,10 @@ import { pushDrillChanged, registerRoleHandlers } from './role/ipc.js'
 import { TriggerStore } from './trigger/store.js'
 import { TriggerService } from './trigger/service.js'
 import { pushTriggerOverview, registerTriggerHandlers } from './trigger/ipc.js'
+import { ProposalService } from './proposal/service.js'
+import { ProposalStore } from './proposal/store.js'
+import { proposalNotifyText } from './notify.js'
+import { pushProposals, registerProposalHandlers } from './proposal/ipc.js'
 import { LowPowerModeReader, collectPower } from './os/power.js'
 import { currentThermalState, setDockBadge, windowChromeOptions } from './os/electron.js'
 import { MenuBarTray } from './os/tray.js'
@@ -608,6 +611,8 @@ let usageTracker: UsageTracker | null = null
 let trayUsageTimer: ReturnType<typeof setInterval> | null = null
 /** Triggers (TODO 1216). Stopped on `before-quit` before SessionManager (waits for the one that is about to start). */
 let triggerService: TriggerService | null = null
+/** TODO 1392 stage 3a: the write-proposal service (6.2.6.1). Created after the trigger service. */
+let proposalService: ProposalService | null = null
 /**
  * Export and import (TODO 1088). TODO 1117: `stop()` on `before-quit` (lets the running body exit at a boundary and deletes the half-written
  * thread), before `sessions.stop` and `db.close()`. It is not counted in the quit confirmation (`activityBlocker`)
@@ -1890,7 +1895,31 @@ async function bootstrap(): Promise<void> {
     webTabs: {
       list: (viewId, threadId) => webViews?.listTabs(viewId, threadId) ?? [],
       read: (viewId, tabId, threadId) =>
-        webViews?.readTab(viewId, tabId, threadId) ?? Promise.resolve({ ok: false, reason: 'closed' })
+        webViews?.readTab(viewId, tabId, threadId) ?? Promise.resolve({ ok: false, reason: 'closed' }),
+      // TODO 1329 (a)(b): the ticket put on the AI's `openUrl` command (only its `web.newTab` makes the AI's tab).
+      agentTicket: (threadId, url, viewIds) => webViews?.agentTicket(threadId, url, viewIds) ?? null,
+      agentTicketTab: (ticket, ms) => webViews?.agentTicketTab(ticket, ms) ?? Promise.resolve(null),
+      // TODO 1388: browser control on the AI's own tabs (`browser*`). The consent list is `web.agentHosts`.
+      agent: {
+        tabs: (threadId) => webViews?.agentTabs(threadId) ?? [],
+        shown: (viewId, tabId) => webViews?.agentShown(viewId, tabId) ?? false,
+        snapshot: (viewId, tabId, mode) =>
+          webViews?.agentSnapshot(viewId, tabId, mode) ?? Promise.resolve({ ok: false, reason: 'not-shown' }),
+        navigate: (viewId, tabId, target) =>
+          webViews?.agentNavigate(viewId, tabId, target) ?? Promise.resolve({ ok: false, reason: 'not-shown' }),
+        scroll: (viewId, tabId, direction) =>
+          webViews?.agentScroll(viewId, tabId, direction) ?? Promise.resolve({ ok: false, reason: 'not-shown' }),
+        text: (viewId, tabId) => webViews?.agentText(viewId, tabId) ?? Promise.resolve({ ok: false, reason: 'closed' }),
+        historyTarget: (viewId, tabId, action) => webViews?.agentHistoryTarget(viewId, tabId, action) ?? null,
+        site: (viewId, tabId, url) =>
+          webViews?.agentSite(viewId, tabId, url) ?? Promise.resolve({ ok: false, reason: 'address-unknown' }),
+        innerHosts: (viewId, tabId) => webViews?.agentInnerHosts(viewId, tabId) ?? { keys: [], unknown: true },
+        touched: (tabId) => webViews?.agentTouched(tabId) ?? false,
+        hosts: {
+          has: (key) => webViews?.agentHosts.has(key) ?? false,
+          grant: (key) => webViews?.agentHosts.grant(key)
+        }
+      }
     },
     // TODO 1061 (1): hand the ViewerPane rendering to the AI (`getViewerScreenshot`). For Web, the tab being shown; for file viewers and
     // temporary views, the host captures the window's renderer rectangle (no capability is added to plugins).
@@ -1946,7 +1975,12 @@ async function bootstrap(): Promise<void> {
       },
       // TODO 1216: the end of a trigger's first turn. The heading is the trigger's name and title, the body is the start of the response.
       triggeredTurnEnded: (threadId, triggerName, threadTitle, excerpt) => {
-        const text = triggerNotifyText(triggerName, threadTitle, excerpt, locale.locale)
+        // TODO 1392 stage 3a: when the turn made write proposals, the one notification says so (a count, once per turn) instead of the start of the response.
+        const made = proposalService?.takeMadeCount(threadId) ?? 0
+        const text =
+          made > 0
+            ? proposalNotifyText(triggerName, threadTitle, made, locale.locale)
+            : triggerNotifyText(triggerName, threadTitle, excerpt, locale.locale)
         desktopNotifier.notify(threadId, text.title, text.body)
       },
       // TODO 1216: an unattended turn ended; wake the next one in the queue.
@@ -2020,14 +2054,8 @@ async function bootstrap(): Promise<void> {
       onDeletedThreadsChanged: (items) => pusher.deletedThreads(items),
       // The gateway's openFile / closeFile (item 97). **The destination is only the window showing that thread**
       // (not put on the all-window `pusher`). `webContents.id` is the same value as the key of `ThreadViews`.
-      onViewerCommand: (viewId, command) => {
-        // TODO 1329 (for 1388): an http(s) `open` is the gateway's `openUrl` (main's own evidence of the AI); the tab the window makes
-        // for it is marked as the AI's. Every `open` here comes from a gateway tool, never from a person.
-        if (command.kind === 'open' && isWebViewerUrl(command.uri)) {
-          webViews?.noteAgentOpen(viewId, command.threadId, command.uri)
-        }
-        sendViewerCommand(viewId, command)
-      },
+      // TODO 1329: the gateway's `openUrl` carries its own ticket (`ViewerCommand.agent`), so nothing is noted here.
+      onViewerCommand: (viewId, command) => sendViewerCommand(viewId, command),
       // TODO 982: a drill recorded a stopped operation - the windows fetch that drill's list again (only the id is sent).
       onDrillChanged: (threadId) => pushDrillChanged(threadId, windows.list().map((window) => window.webContents))
     }
@@ -2787,6 +2815,43 @@ async function bootstrap(): Promise<void> {
   })
   registerTriggerHandlers(triggers, (uri) => {
     access.assertAllowed(uri, true)
+  })
+
+  // TODO 1392 stage 3a (6.2.6.1): write proposals. What an unattended trigger conversation asked to write is frozen here and waits for a person; only a person's approval
+  // (the IPC below, from a main window) runs the extension. The service never touches the approval broker.
+  const proposals = new ProposalService({
+    store: new ProposalStore(opened.db),
+    relay: pluginTools,
+    threadAlive: (threadId) => manager.threadAlive(threadId),
+    originOf: (threadId) => manager.triggerOriginOf(threadId),
+    hasReadSecret: (threadId) => manager.hasReadSecret(threadId),
+    isUnattendedReadOnly: (threadId) => manager.isTriggerReadOnlyThread(threadId),
+    // The same owner / fingerprint judgment as 1227, and the rule must still be enabled (a disabled or removed rule leaves its proposals unexecutable).
+    ruleAllowsProposal: (pluginId, triggerId, tool, fingerprint) =>
+      triggerStore.rule(pluginId, triggerId).enabled && triggerStore.allowsProposal(pluginId, triggerId, tool, fingerprint),
+    eventStartedThread: (pluginId, triggerId, keyHash, threadId) => triggerStore.eventStartedThread(pluginId, triggerId, keyHash, threadId),
+    triggerName: (pluginId, triggerId) =>
+      pluginHost.manifestOf(pluginId)?.triggers?.find((trigger) => trigger.id === triggerId)?.name ?? triggerId,
+    extensionsReady: () => triggerOwnersReady,
+    note: (threadId, note) => manager.recordProposalNote(threadId, note),
+    onChanged: () => {
+      if (closingDown) return
+      pushProposals(proposals.list(), windows.list().map((window) => window.webContents))
+    }
+  })
+  proposalService = proposals
+  manager.setProposals(proposals)
+  // A call to a tool that can become a proposal keeps none of its arguments in the timeline (the proposal row is the one copy of the AI's text).
+  threadStore.isProposalTool = (toolName) =>
+    toolName.startsWith(GATEWAY_TOOL_PREFIX) &&
+    pluginTools.lookup(toolName.slice(GATEWAY_TOOL_PREFIX.length))?.declaration.proposal !== undefined
+  // After `triggers.stop` (nothing starts a conversation any more) and before the plugins stop: an execution that is running is waited for.
+  shutdownSteps.add('proposals.stop', 'db', () => proposalService?.stop())
+  // Before any window can press: what a quit or crash left `executing` becomes `unknown` now, not after a run this launch has begun.
+  proposals.recoverInterrupted()
+  registerProposalHandlers(proposals)
+  void pluginHost.identitiesReady().then(() => {
+    if (!closingDown) proposals.start()
   })
 
   // Menus come before windows. The Cmd+N entry is only here (`open` does not add windows).

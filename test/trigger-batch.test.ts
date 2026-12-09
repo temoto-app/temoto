@@ -455,7 +455,46 @@ describe('batchMinutes: a collecting rule does not take the queue of other rules
     const refused = await triggers.emit(PLUGIN, event('f-over'))
     expect(refused).toEqual({ accepted: false, reason: 'unavailable' })
     expect(triggers.overview().triggers.find((row) => row.triggerId === TRIGGER)?.today.capped).toBe(0)
+    // TODO 1404 (8): the refused rule is shown as carried over; the other is not; the note fades after two hours.
+    expect(triggers.overview().triggers.find((row) => row.triggerId === TRIGGER)?.carriedOver).toBe(true)
+    expect(triggers.overview().triggers.find((row) => row.triggerId === OTHER)?.carriedOver).toBe(false)
+    now += 3 * 60 * MIN
+    expect(triggers.overview().triggers.find((row) => row.triggerId === TRIGGER)?.carriedOver).toBe(false)
+    now -= 3 * 60 * MIN
     expect((await triggers.emit(PLUGIN, event('o', { trigger: OTHER }))).accepted).toBe(true)
+  })
+
+  it('TODO 1404 review: the carried-over note follows the real state (limit raised, rule disabled, queue of the whole full)', async () => {
+    const carried = (t: TriggerService): boolean | undefined => t.overview().triggers.find((row) => row.triggerId === TRIGGER)?.carriedOver
+    enable({ batchMinutes: 0, dailyCap: 500 })
+    const triggers = service()
+    for (let i = 0; i < 201; i += 1) await triggers.emit(PLUGIN, event(`c${i}`))
+    expect((await triggers.emit(PLUGIN, event('c-over'))).accepted).toBe(false)
+    expect(carried(triggers)).toBe(true)
+    // The rule's limit went up (room again): no note, and it stays gone.
+    enable({ batchMinutes: 1_440, dailyCap: 500 })
+    expect(carried(triggers)).toBe(false)
+    enable({ batchMinutes: 0, dailyCap: 500 })
+    expect(carried(triggers)).toBe(false)
+    // Refused again, then the rule is turned off and on: the old note does not come back.
+    expect((await triggers.emit(PLUGIN, event('c-over2'))).accepted).toBe(false)
+    expect(carried(triggers)).toBe(true)
+    enable({ enabled: false, batchMinutes: 0, dailyCap: 500 })
+    expect(carried(triggers)).toBe(false)
+    enable({ batchMinutes: 0, dailyCap: 500 })
+    expect(carried(triggers)).toBe(false)
+  })
+
+  it('TODO 1404 review: a refusal because the whole queue is full is not shown as this rule carrying over', async () => {
+    enable({ batchMinutes: 0, dailyCap: 500 })
+    const triggers = service()
+    for (let i = 0; i < 5; i += 1) await triggers.emit(PLUGIN, event(`t${i}`))
+    // Fill the whole queue with another rule's rows (its own limit is higher than its share).
+    ;(triggers as unknown as { queue: unknown[] }).queue.push(
+      ...Array.from({ length: 2_000 }, (_, i) => ({ rowId: 10_000 + i, pluginId: PLUGIN, triggerId: OTHER, event: event(`x${i}`), createdAt: now, attempts: 0, notBefore: now }))
+    )
+    expect(await triggers.emit(PLUGIN, event('t-over'))).toEqual({ accepted: false, reason: 'unavailable' })
+    expect(triggers.overview().triggers.find((row) => row.triggerId === TRIGGER)?.carriedOver).toBe(false)
   })
 
   it('a restart restores another rule\'s rows even when one rule is over its own limit', async () => {
@@ -555,6 +594,34 @@ describe('batchMinutes: the started write fails (review)', () => {
     expect(stateOf('a')).toBe('queued')
     await triggers.stop()
     expect(stateOf('a')).toBe('started')
+    const restarted = service()
+    restarted.start()
+    await flush()
+    expect(launches).toHaveLength(1)
+  })
+})
+
+describe('TODO 1404 (7): rows that cannot be written start nothing', () => {
+  it('a failing write probe creates no conversation, uses no attempt, and starts once the database is writable', async () => {
+    enable({ batchMinutes: 5 })
+    const triggers = service()
+    await triggers.emit(PLUGIN, event('a'))
+    vi.spyOn(store, 'assertWritable').mockImplementationOnce(() => {
+      throw new Error('readonly database')
+    })
+    now += 5 * MIN
+    triggers.pump()
+    await flush()
+    expect(launches).toHaveLength(0)
+    expect(stateOf('a')).toBe('queued')
+    expect(triggers.overview().queued).toBe(1)
+    // After the retry gap the probe succeeds and exactly one conversation starts.
+    now += 6 * MIN
+    triggers.pump()
+    await flush()
+    expect(launches).toHaveLength(1)
+    expect(stateOf('a')).toBe('started')
+    await triggers.stop()
     const restarted = service()
     restarted.start()
     await flush()

@@ -65,7 +65,7 @@ describe('manifest: idle declaration and task export', () => {
     expect(findHandler(plugin, 'task', 'sync')).toBe(sync)
     expect(findHandler(plugin, 'task', 'constructor')).toBeNull()
     expect(findHandler(plugin, 'command', 'sync')).toBeNull()
-    expect(describeExports(plugin)).toEqual({ commands: [], mcp: [], indexer: [], tasks: ['sync'], search: [] })
+    expect(describeExports(plugin)).toEqual({ commands: [], mcp: [], indexer: [], tasks: ['sync'], search: [], proposals: [] })
     expect(readInvoke({ kind: 'task', command: 'sync', arg: 1 })).toEqual({ kind: 'task', name: 'sync', arg: 1 })
   })
 })

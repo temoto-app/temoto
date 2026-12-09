@@ -28,6 +28,7 @@ import type { ConnectionStatus } from '@shared/connection.js'
 import type { ScheduleOverview } from '@shared/schedule.js'
 import type { Role } from '@shared/role.js'
 import type { TriggerOverview } from '@shared/trigger.js'
+import type { ProposalView } from '@shared/proposal.js'
 import type { WebViewEvent } from '@shared/web-view.js'
 import type { WebDataChange, WebTabsState } from '@shared/web-tabs.js'
 import type { KeybindingOverrides } from '@shared/keybindings.js'
@@ -447,6 +448,12 @@ const api: AiosApi = {
       ipcRenderer.invoke(IpcChannel.triggerUpdate, pluginId, triggerId, rule, acknowledged ?? null),
     onChanged: (listener) => subscribe<TriggerOverview>(IpcEvent.triggerChanged, listener)
   },
+  // TODO 1392 stage 3a: write proposals
+  proposals: {
+    list: () => ipcRenderer.invoke(IpcChannel.proposalList),
+    decide: (input) => ipcRenderer.invoke(IpcChannel.proposalDecide, input),
+    onChanged: (listener) => subscribe<readonly ProposalView[]>(IpcEvent.proposalChanged, listener)
+  },
   // Wave 21 bundle A: the ViewerPane web view (TODO 400)
   web: {
     load: (url, options) => ipcRenderer.invoke(IpcChannel.webLoad, url, options?.user === true),
@@ -462,7 +469,7 @@ const api: AiosApi = {
     onEvent: (listener) => subscribe<WebViewEvent>(IpcEvent.webEvent, listener),
     // Wave 26 bundle A: tabs, history, Favorites (TODO 522)
     tabs: () => ipcRenderer.invoke(IpcChannel.webTabs),
-    newTab: (url) => ipcRenderer.invoke(IpcChannel.webNewTab, url),
+    newTab: (url, ticket) => ipcRenderer.invoke(IpcChannel.webNewTab, url, ticket),
     activateTab: (id) => ipcRenderer.invoke(IpcChannel.webActivateTab, id),
     closeTab: (id) => ipcRenderer.invoke(IpcChannel.webCloseTab, id),
     setThread: (threadId) => ipcRenderer.invoke(IpcChannel.webSetThread, threadId),
@@ -494,6 +501,9 @@ const api: AiosApi = {
     // TODO 1055 (2)
     tabReadConsent: () => ipcRenderer.invoke(IpcChannel.webTabReadConsentGet),
     revokeTabReadConsent: () => ipcRenderer.invoke(IpcChannel.webTabReadConsentRevoke),
+    // TODO 1388
+    agentHosts: () => ipcRenderer.invoke(IpcChannel.webAgentHostsList),
+    revokeAgentHost: (domain) => ipcRenderer.invoke(IpcChannel.webAgentHostsRevoke, domain),
     // Wave 33 bundle B (TODO 697)
     loginSites: () => ipcRenderer.invoke(IpcChannel.webLoginSitesList),
     clearLoginSite: (domain) => ipcRenderer.invoke(IpcChannel.webLoginSitesClear, domain),

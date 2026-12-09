@@ -64,9 +64,33 @@ const TOOL = z
       const error = checkToolSchema(schema)
       if (error !== null) ctx.addIssue({ code: z.ZodIssueCode.custom, message: error })
     }),
-    sideEffect: z.boolean().optional()
+    sideEffect: z.boolean().optional(),
+    // TODO 1392 stage 3a: a side-effect tool that an unattended trigger conversation may only *propose* (checked below against the schema).
+    proposal: z
+      .object({
+        eventKeyArg: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/),
+        bodyArg: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,31}$/),
+        irreversible: z.boolean().optional()
+      })
+      .strict()
+      .optional()
   })
   .strict()
+  .superRefine((tool, ctx) => {
+    if (tool.proposal === undefined) return
+    if (tool.sideEffect !== true) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'a tool that declares `proposal` must set sideEffect: true' })
+    const properties = (tool.inputSchema['properties'] ?? {}) as Record<string, unknown>
+    const required = Array.isArray(tool.inputSchema['required']) ? (tool.inputSchema['required'] as unknown[]) : []
+    for (const arg of [tool.proposal.eventKeyArg, tool.proposal.bodyArg]) {
+      const property = properties[arg] as Record<string, unknown> | undefined
+      if (property?.['type'] !== 'string' || !required.includes(arg)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `proposal argument "${arg}" must be a required string property` })
+      }
+    }
+    if (tool.proposal.eventKeyArg === tool.proposal.bodyArg) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'proposal.eventKeyArg and proposal.bodyArg must differ' })
+    }
+  })
 
 /**
  * One settings field (TODO 1225, 7.2.1). A subset of VS Code's `contributes.configuration.properties`: the types are only boolean, string and a table of strings.
@@ -580,6 +604,9 @@ export function isDeclaredExport(manifest: PluginManifest, kind: HostExportKind,
     case 'search':
       // TODO 896: only `search.query` of a plugin that declared `searchProvider`.
       return manifest.searchProvider !== undefined && name === 'query'
+    case 'proposal':
+      // TODO 1392 stage 3a: only the tools that declare `proposal`.
+      return manifest.mcp?.tools?.some((tool) => tool.name === name && tool.proposal !== undefined) ?? false
     default:
       return false
   }
@@ -600,6 +627,9 @@ export function missingExports(manifest: PluginManifest, exports: HostExports): 
     if (!(exports.tasks ?? []).includes(task.id)) missing.push(`task:${task.id}`)
   }
   if (manifest.searchProvider !== undefined && !(exports.search ?? []).includes('query')) missing.push('search:query')
+  for (const tool of manifest.mcp?.tools ?? []) {
+    if (tool.proposal !== undefined && !(exports.proposals ?? []).includes(tool.name)) missing.push(`proposal:${tool.name}`)
+  }
   return missing
 }
 

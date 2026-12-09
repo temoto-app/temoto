@@ -20,6 +20,7 @@ import type {
   PluginToolDeclaration,
   PluginToolListing
 } from '@shared/plugin.js'
+import type { ProposalFailure } from '@shared/proposal.js'
 import { log } from '../../common/logger.js'
 import { pluginToolExposedName } from './manifest.js'
 import type { EnabledPluginTool } from './host.js'
@@ -238,6 +239,39 @@ export class PluginToolRelay {
     return shaped
   }
 
+  /**
+   * TODO 1392 stage 3a: call the extension's `proposals.<tool>` with `{ phase: 'preview', args }` (read-only; what the person will see and the material to execute with).
+   * Goes through the same audit as a normal call. The result is validated by the caller (`ProposalService`), never passed on as is.
+   */
+  previewProposal(tool: ResolvedPluginTool, args: Record<string, unknown>): Promise<ProposalCallResult> {
+    return this.callProposal(tool, { phase: 'preview', args })
+  }
+
+  /**
+   * TODO 1392 stage 3a: call `proposals.<tool>` with `{ phase: 'execute', args, material }` - **only after a person approved**, with the values frozen when the
+   * proposal was made. A timeout or a host exit is `answerLost` (it may have happened).
+   */
+  executeProposal(tool: ResolvedPluginTool, args: Record<string, unknown>, material: unknown): Promise<ProposalCallResult> {
+    return this.callProposal(tool, { phase: 'execute', args, material })
+  }
+
+  private async callProposal(tool: ResolvedPluginTool, arg: unknown): Promise<ProposalCallResult> {
+    const started = this.now()
+    try {
+      const value = await this.deps.source.invoke(tool.pluginId, tool.declaration.name, arg, 'proposal', this.deps.timeoutMs ?? PROPOSAL_CALL_TIMEOUT_MS)
+      this.finish(tool, started, true, null)
+      return { ok: true, value }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const reason = failureReason(message)
+      this.finish(tool, started, false, reason)
+      if (reason === 'timeout') return { ok: false, failure: 'timeout', answerLost: true }
+      if (reason === 'crashed') return { ok: false, failure: 'crashed', answerLost: true }
+      if (reason === 'unavailable') return { ok: false, failure: 'error', answerLost: false }
+      return { ok: false, failure: proposalFailureCode(message), answerLost: false }
+    }
+  }
+
   private finish(tool: ResolvedPluginTool, started: number, ok: boolean, reason: PluginToolDenyReason | null): void {
     const ms = Math.max(0, this.now() - started)
     this.recordAudit(tool.pluginId, tool.declaration.name, ok ? 'allow' : 'deny', reason, ms)
@@ -263,6 +297,36 @@ export class PluginToolRelay {
       ms
     })
   }
+}
+
+/** TODO 1392 stage 3a: upper limit of one proposal call (preview or execute, milliseconds). */
+export const PROPOSAL_CALL_TIMEOUT_MS = 30_000
+
+/** The result of a proposal call (`PluginToolRelay.previewProposal` / `executeProposal`). Nothing here is shown to the model. */
+export type ProposalCallResult =
+  | { readonly ok: true; readonly value: unknown }
+  | {
+      readonly ok: false
+      readonly failure: ProposalFailure
+      /** The extension may have done it before the answer was lost (timeout, host exit). Never retried automatically. */
+      readonly answerLost: boolean
+    }
+
+const PROPOSAL_FAILURES: ReadonlySet<string> = new Set<ProposalFailure>([
+  'not-signed-in',
+  'rate-limited',
+  'transient',
+  'not-found',
+  'no-target',
+  'rejected',
+  'error'
+])
+
+/** The failure code an extension reported by throwing `Error('proposal:<code>')` (any other message is a plain `error`; the text is never kept). */
+export function proposalFailureCode(message: string): ProposalFailure {
+  const match = /^proposal:([a-z-]+)/.exec(message)
+  const code = match?.[1]
+  return code !== undefined && PROPOSAL_FAILURES.has(code) ? (code as ProposalFailure) : 'error'
 }
 
 /**

@@ -1197,6 +1197,38 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE trigger_rules ADD COLUMN batch_minutes INTEGER NOT NULL DEFAULT 0;
     `,
     skipIfColumn: { table: 'trigger_rules', column: 'batch_minutes' }
+  },
+  {
+    version: 53,
+    name: 'write-proposals',
+    up: `
+      -- TODO 1392 stage 3a (ARCHITECTURE 6.2.6.1): the proposals an unattended trigger conversation made instead of writing. One row per proposal, written only by main's
+      -- ProposalStore. payload is the frozen content (the AI's arguments, the extension's preview and execution material) as canonical JSON; it is the one copy of the
+      -- text until the row reaches a final state, then it is set to NULL (only its length stays). It lives in the encrypted DB (constraint 11) and is never logged.
+      -- event_hash is the SHA-256 of the event key (never the key); (plugin_id, tool, event_hash) is what "one proposal per event" and "declined: do not propose again" look at.
+      -- CREATE ... IF NOT EXISTS so the migration can be applied again over a half-applied one.
+      CREATE TABLE IF NOT EXISTS write_proposals (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id     TEXT NOT NULL,
+        plugin_id     TEXT NOT NULL,
+        trigger_id    TEXT NOT NULL,
+        tool          TEXT NOT NULL,
+        tool_fp       TEXT NOT NULL,
+        identity      TEXT NOT NULL,
+        event_hash    TEXT NOT NULL,
+        hash          TEXT NOT NULL,
+        state         TEXT NOT NULL,
+        irreversible  INTEGER NOT NULL DEFAULT 0,
+        payload       TEXT,
+        body_len      INTEGER NOT NULL DEFAULT 0,
+        failure       TEXT,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS write_proposals_thread ON write_proposals (thread_id, state);
+      CREATE INDEX IF NOT EXISTS write_proposals_event ON write_proposals (plugin_id, tool, event_hash);
+    `
   }
 ]
 

@@ -91,6 +91,7 @@ import type { LaterInput, LaterSend, LaterTaken, ResumeReservation, ScheduledJob
 import type { Role, RoleInput } from './role.js'
 import type { DrillReport } from './drill.js'
 import type { TriggerAutoDisabled, TriggerOverview, TriggerRule } from './trigger.js'
+import type { ProposalDecideInput, ProposalDecideResult, ProposalView } from './proposal.js'
 import type { LinkResolution, LinkResolveInput } from './link.js'
 import type { DropLinkCheck, DropTrace } from './drop-link.js'
 import type { CreateEntryResult, RenameEntryResult } from './new-entry.js'
@@ -103,6 +104,7 @@ import type {
   WebViewShortcut
 } from './web-view.js'
 import type { TrustedCertificate, WebCertificateStatus } from './web-certs.js'
+import type { AgentHostConsent } from './agent-browser.js'
 import type { WebMediaAnswer, WebMediaKind, WebMediaSetting, WebSiteMediaInfo } from './web-media.js'
 import type { LocalHtmlOpenResult } from './local-html.js'
 import type { LoginSite } from './web-login-sites.js'
@@ -601,6 +603,9 @@ export const IpcChannel = {
   // TODO 1216: the list of triggers and editing rules.
   triggerList: 'aios:trigger/list',
   triggerUpdate: 'aios:trigger/update',
+  // TODO 1392 stage 3a: write proposals (6.2.6.1) - the waiting list and the person's decision (id + version hash + choice, never content).
+  proposalList: 'aios:proposal/list',
+  proposalDecide: 'aios:proposal/decide',
   // Wave 21 bundle A: the ViewerPane's web view (TODO 400, 5.2.1). The destination is only the view of the calling window.
   webLoad: 'aios:web/load',
   webSetBounds: 'aios:web/setBounds',
@@ -646,6 +651,9 @@ export const IpcChannel = {
   // TODO 1055 (2): confirming and revoking consent for the AI reading the body of a Web tab (the approval section of settings).
   webTabReadConsentGet: 'aios:web/tabReadConsent/get',
   webTabReadConsentRevoke: 'aios:web/tabReadConsent/revoke',
+  // TODO 1388: the sites the person let the AI operate in its own tabs (Settings: list and revoke).
+  webAgentHostsList: 'aios:web/agentHosts/list',
+  webAgentHostsRevoke: 'aios:web/agentHosts/revoke',
   // Wave 33 bundle B: delete login information of the Web view (cookies and site storage) (TODO 697).
   webLoginSitesList: 'aios:web/login/list',
   webLoginSitesClear: 'aios:web/login/clear',
@@ -878,6 +886,8 @@ export const IpcEvent = {
   drillChanged: 'aios:drill/changed',
   /** The list of triggers changed (TODO 1216). The whole list to **all windows**. */
   triggerChanged: 'aios:trigger/changed',
+  /** The waiting write proposals changed (TODO 1392 stage 3a). The whole list to **all windows**. */
+  proposalChanged: 'aios:proposal/changed',
   /** A notice from a web view (TODO 400, `WebViewEvent`). **The destination is only the window that has that view**. */
   webEvent: 'aios:web/event',
   /** A web tab changed (TODO 522, `WebTabsState`). **The destination is only the window that has that tab**. */
@@ -1858,6 +1868,15 @@ export interface AiosApi {
     onChanged(listener: (overview: TriggerOverview) => void): Unsubscribe
   }
   /**
+   * Write proposals (TODO 1392 stage 3a, 6.2.6.1). What an unattended trigger conversation asked to write, waiting for a person. `decide` carries only the id, the version
+   * hash the person saw and the choice: **main runs the frozen content**, so nothing the window sends can change what is executed.
+   */
+  readonly proposals: {
+    list(): Promise<readonly ProposalView[]>
+    decide(input: ProposalDecideInput): Promise<ProposalDecideResult>
+    onChanged(listener: (list: readonly ProposalView[]) => void): Unsubscribe
+  }
+  /**
    * The ViewerPane's web view (TODO 400, 5.2.1, wave 21 bundle A). The page is drawn in main's `WebContentsView` and
    * laid over this window's ViewerPane rectangle. One per window. main re-validates the URL with `isWebViewerUrl`.
    */
@@ -1886,7 +1905,7 @@ export interface AiosApi {
     /** This window's tabs (on the first query it takes over the memory of a previously closed window / of the last quit). */
     tabs(): Promise<WebTabsState>
     /** A new tab (to the right of the current tab, and it becomes the current tab). If `url` is null, a blank tab. It does not load (the renderer selects it). */
-    newTab(url: string | null): Promise<WebTabsState>
+    newTab(url: string | null, ticket?: string): Promise<WebTabsState>
     activateTab(id: string): Promise<WebTabsState>
     closeTab(id: string): Promise<WebTabsState>
     /**
@@ -1944,6 +1963,11 @@ export interface AiosApi {
     tabReadConsent(): Promise<boolean>
     /** Revokes that consent (it will ask again next time it reads). Returns the state after revoking (false). */
     revokeTabReadConsent(): Promise<boolean>
+    // ---- TODO 1388 ----
+    /** The sites the person let the AI operate in its own browser tabs (Settings). */
+    agentHosts(): Promise<readonly AgentHostConsent[]>
+    /** Revokes one site (the AI's next operation there asks again). Returns the remaining list. */
+    revokeAgentHost(domain: string): Promise<readonly AgentHostConsent[]>
     // ---- Wave 33 bundle B (TODO 697) ----
     /** The list of logged-in sites (hosts with cookies, per registrable domain). The settings screen. */
     loginSites(): Promise<readonly LoginSite[]>

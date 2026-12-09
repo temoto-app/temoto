@@ -105,6 +105,22 @@ export async function getJson<T>(api: PluginApi, budget: Budget, url: string, no
   return JSON.parse(response.text) as T
 }
 
+/**
+ * POST a JSON body and return the parsed JSON (TODO 1392 stage 3a: `drafts.create`). The same failure classes as `getJson`. Nothing is sent unless the caller (the approved
+ * proposal's execution) calls this.
+ */
+export async function postJson<T = unknown>(api: PluginApi, budget: Budget, url: string, body: unknown): Promise<T> {
+  const response = await send(api, budget, url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+  const error = classify(response.status, response.text, () => new Error('gmail 404'))
+  if (error !== null) throw error
+  if (response.truncated || response.text === '') return {} as T
+  return JSON.parse(response.text) as T
+}
+
 export interface Profile {
   readonly emailAddress?: string
   readonly historyId?: string

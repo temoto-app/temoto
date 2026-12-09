@@ -26,7 +26,7 @@ import type { AppSettingsStore } from '../../common/settings.js'
 import { WEB_SLACK_TEAMS, WEB_TAB_READ_CONSENT, WEB_TRUSTED_CERTIFICATES } from '../../common/settings-keys.js'
 import { log } from '../../common/logger.js'
 import { registrableDomainOf } from '../../shared/web-login-sites.js'
-import { WEB_PARTITION } from './register.js'
+import { AGENT_WEB_PARTITION, WEB_PARTITION } from './register.js'
 import { SlackTeams } from './slack.js'
 import { CERT_ACCEPT, WebCertificateTrust, certErrorCodeOf } from './certificates.js'
 import { LOGIN_DATA_TYPES, LOGIN_STORAGE_TYPES, WebLoginSites } from './login-sites.js'
@@ -110,9 +110,11 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
       settings.writeTyped(WEB_TRUSTED_CERTIFICATES, list)
     }
   })
+  // TODO 1388 (7.6.10 9.): the AI's own session too - a host whose certificate the person trusted is the same host in the AI's tab.
+  const agentSession = session.fromPartition(AGENT_WEB_PARTITION)
   app.on('certificate-error', (event, contents, url, error, certificate, callback) => {
-    // If it is not the Web view's session, do not interfere (electron's default = refuse. There is no other listener either).
-    if (contents.session !== webSession) return
+    // If it is not a Web view's session, do not interfere (electron's default = refuse. There is no other listener either).
+    if (contents.session !== webSession && contents.session !== agentSession) return
     event.preventDefault()
     let accept = false
     try {

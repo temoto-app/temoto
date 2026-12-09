@@ -162,6 +162,7 @@ td.key { white-space: nowrap; width: 1%; }
     <li><a href="#permissions"><span data-lang="ja">承認と確認</span><span data-lang="en">Permissions</span></a></li>
     <li><a href="#settings"><span data-lang="ja">設定</span><span data-lang="en">Settings</span></a></li>
     <li><a href="#ai-configuration"><span data-lang="ja">AI の設定</span><span data-lang="en">AI Configuration</span></a></li>
+    <li><a href="#triggers"><span data-lang="ja">トリガー</span><span data-lang="en">Triggers</span></a></li>
     <li><a href="#troubleshooting"><span data-lang="ja">困ったとき</span><span data-lang="en">Troubleshooting</span></a></li>
     <li><a href="#shortcuts"><span data-lang="ja">キーボードショートカット</span><span data-lang="en">Keyboard Shortcuts</span></a></li>
   </ol>
@@ -513,6 +514,36 @@ Open the same folder and your existing memory keeps working. API keys for outsid
 <p>A new version of {{app.name}} itself takes over when it quits, while nothing is running, or when you press “Restart to Update”. That button does not wait for what holds the switch: it restarts now (if a conversation is running you are asked once, and it stops). If the restart is called off, or {{app.name}} comes back still on the old version, Settings &gt; Update says why. This restart keeps the text in your prompt boxes and the unsaved edits in a viewer without asking to save them: open the same file after the restart and the edits are still there (if the file changed on disk meanwhile, the conflict band shows). Only when something cannot be kept (a very large edit, for instance) does the automatic switch wait, and “Restart to Update” asks whether to save, as when quitting.</p>
 <p><strong>Where it is installed</strong>: each user installs {{app.name}} into their own <code>~/Applications</code> (the Applications folder in the home folder), and it updates itself there. A {{app.name}}.app in <code>/Applications</code> belongs to the user who put it there; on a Mac with several users, another user cannot replace it. Then {{app.name}} does not download new versions and Settings &gt; Update keeps saying why and how to reinstall (one line in Terminal, or drag it from the DMG into the Applications folder of your home folder). After reinstalling, open the copy in <code>~/Applications</code> and replace the Dock icon. If Open at Login is on, turn it off and on once. Your conversations and settings belong to your account and stay. On a Mac only you use, a copy in <code>/Applications</code> keeps updating as before.</p>
 <p class="dim">{{app.name}} does not show cost figures. To see them, use the CLI’s <code>/cost</code>.</p>
+</div>
+<p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
+</section>
+
+<!-- ============================================================ triggers -->
+<section id="triggers">
+<h2><span data-lang="ja">トリガー</span><span data-lang="en">Triggers</span></h2>
+
+<div data-lang="ja">
+<p>トリガーは、拡張機能が知らせた出来事 (メール 1 スレッド、プルリクエスト 1 件など) ごとに、{{app.name}} が新しいスレッドを起こして下書きやレビューを用意する仕組みです。規則は「定期実行」の「トリガー」の節にあり、<strong>初期はオフ</strong>です。オンにした後に知らされた出来事から起こします。</p>
+<ul>
+  <li><strong>無人の回は読み取り専用</strong>: 起こしたスレッドの最初のターンは、誰も見ていない前提で動きます。ファイルの書き込み・シェル・Web 取得・送信や投稿・副作用のある道具は、聞かずに断ります。続けるにはスレッドを開いて、あなたが話します。同時に起こすのは 1 つで、前のスレッドの最初のターンが終わってから次を起こします。</li>
+  <li><strong>指示</strong>: 空なら拡張機能の既定の指示を使います。出来事の文は「外から来た文」として枠に入れ、指示としては扱いません。作業フォルダは、拡張機能の候補がその規則のフォルダの内側にあるときだけ使います。</li>
+  <li><strong>まとめ起こし (まとめて 1 つの会話にする分数)</strong>: 0 なら出来事 1 件につき 1 スレッドです。5〜10080 分にすると、最初に待った出来事から数えてその分数のあいだに届いたものを 1 つのスレッドにまとめます。1 回に 10 件・約 12,000 字までで、残りは次の回になります。出来事ごとに別の「外から来た文」の枠に入り、無人・読み取り専用であることは変わりません。</li>
+  <li><strong>1 日の上限</strong>: 1 日に受け付ける出来事の数です。超えた分は見送り (翌日へは持ち越しません) で、一覧に「上限で見送った n 件」と出ます。1 スレッドを起こすだけで約 2 万トークンを使うので、上限は控えめに。</li>
+  <li><strong>持ち越し</strong>: 待ち行列が一杯 (1 規則 200 件。まとめる規則は 1 日の上限と 200 の大きい方) のときは、出来事を受け付けず、拡張機能が持ち越して後で知らせ直します。一覧の規則の行に「待ち行列の上限で持ち越し中」と出ます。</li>
+  <li><strong>AI が案として出してよい操作</strong>: 同梱の拡張機能が副作用のある操作 (例: Gmail の返信の下書き) を持つとき、規則の編集でチェックした操作だけ、無人のターンの AI が呼んでも実行せず「案」として積みます。案はスレッドの中の「書き込みの案」の枠に出て、あなたが「下書きを作る」などで実行するか「やめる」で捨てます。承認するまで何も書かず、メールの返信は Gmail の下書きを作るだけで送信はしません。有効期間は 7 日で、過ぎると実行できません。実行に失敗したときは再実行できます。結果が分からないとき (答えが失われた) は、先に相手のサービスを確かめてください。規則や拡張機能が変わった後の案は実行できなくなります。既定は空です。</li>
+</ul>
+</div>
+
+<div data-lang="en">
+<p>A trigger makes {{app.name}} start a new thread for each event an Extension reports (one email thread, one pull request, …) and prepare a draft or a review. The rules are in the “Triggers” section of Scheduled Runs, and they are <strong>off by default</strong>. Threads start from events reported after you turn a rule on.</p>
+<ul>
+  <li><strong>The unattended turn is read-only</strong>: the first turn of a started thread runs as if nobody were watching. File writes, the shell, web fetches, sending or posting, and tools with side effects are denied without asking. Open the thread and talk to continue. Only one is started at a time; the next waits until the previous thread’s first turn ends.</li>
+  <li><strong>Instructions</strong>: empty uses the Extension’s default. The event text is wrapped as text from outside and is never treated as instructions. A working folder suggested by the Extension is used only when it is inside the rule’s folder.</li>
+  <li><strong>Combining into one conversation</strong> (the “Combine into one conversation (minutes)” field): 0 starts one thread per event. From 5 to 10080 minutes, events that arrive within that time of the first waiting one are combined into a single thread (at most 10 events or about 12,000 characters at a time; the rest wait for the next one). Each event stays in its own “text from outside” frame, and the thread is just as unattended and read-only.</li>
+  <li><strong>Daily limit</strong>: how many events a rule accepts per day. Events beyond it are skipped (not carried over to the next day) and the list shows “n skipped by the daily limit”. Starting one thread costs about 20k tokens, so keep it modest.</li>
+  <li><strong>Carried over</strong>: when the waiting queue is full (200 per rule; for a rule that combines events, the larger of 200 and its daily limit), new events are not accepted and the Extension carries them over and reports them again later. The rule’s row in the list shows “Carried over: the queue is full”.</li>
+  <li><strong>Operations the AI may propose</strong>: when a bundled Extension has an operation with side effects (for example a Gmail reply draft), only the operations you tick in the rule are queued as <em>proposals</em> when the AI in the unattended turn calls them; they are not run. A proposal appears as a “Proposed write” panel in the thread, and you either run it (for example “Create the draft”) or dismiss it. Nothing is written until you approve, and a mail reply only creates a Gmail draft; it is never sent. A proposal is valid for 7 days. If a run fails you can run it again; if the result is unknown (the answer was lost), check the service first. A proposal can no longer be run after the rule or the Extension changes. Default: none.</li>
+</ul>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
 </section>

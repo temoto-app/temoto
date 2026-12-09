@@ -14,6 +14,12 @@ describe('link bubble (TODO 995)', () => {
     expect(popoverKindFor('path-denied')).toBeNull()
   })
 
+  it('also reads the wrapped form main actually returns (aios-reason:<code> {json})', () => {
+    expect(popoverKindFor('aios-reason:link-not-found {"name":"a.md"}')).toBe('notFound')
+    expect(popoverKindFor('aios-reason:link-excluded {"name":"a.md"}')).toBe('denied')
+    expect(popoverKindFor('aios-reason:link-ambiguous {"name":"a","count":2}')).toBeNull()
+  })
+
   it("disappears after a few seconds, and one shown afterwards is not cleared by the earlier one's leftover timer", () => {
     vi.useFakeTimers()
     const { show } = useLinkPopover.getState()

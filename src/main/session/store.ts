@@ -1962,6 +1962,12 @@ export class ThreadStore {
    * kinds forbidden from saving do not leak (constraint 10).
    * Returns null when it is not saved.
    */
+  /**
+   * TODO 1392 stage 3a: whether a tool name (as the backend names it) is a tool that can become a write proposal. Set by the composition root once the plugin list exists;
+   * `toPersistable` then keeps none of such a call's arguments (the proposal row is the one copy of the text).
+   */
+  isProposalTool: ((toolName: string) => boolean) | null = null
+
   private toPersistable(event: AiosEvent): { kind: string; payload: JsonValue } | null {
     if (EPHEMERAL_EVENT_KINDS.has(event.kind)) return null
 
@@ -1991,6 +1997,19 @@ export class ThreadStore {
         // A subagent's tool calls (item 257, owner decision 2026-09-30): only the name and a summary
         // (a one-line path or command) are kept. The body of the arguments (contents being written, etc.) is not kept - after reopening,
         // the block needs only a one-liner of "what was read and what was run" (the same granularity as the CLI / VS Code child rows).
+        if (this.isProposalTool?.(event.payload.name) === true) {
+          return {
+            kind: event.kind,
+            payload: {
+              toolUseId: event.payload.toolUseId,
+              name: event.payload.name,
+              summary: '',
+              input: {},
+              truncated: false,
+              ...(event.payload.messageId === undefined ? {} : { messageId: event.payload.messageId })
+            }
+          }
+        }
         if (event.actor === 'subagent') return this.childToolUse(event.payload)
         const redacted = redactJson(event.payload.input)
         const progress = event.payload.progress

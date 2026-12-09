@@ -158,6 +158,8 @@ const ja = {
   'notify.scheduledApproval': '定期実行が承認待ちで止まっています',
   /** TODO 1216: the first turn of a conversation started by a trigger has finished (only when the start of the response is empty). */
   'notify.triggerDone': 'トリガーの下書き・レビューができました',
+  /** TODO 1392 stage 3a: an unattended trigger conversation made write proposals that wait for the person ({count} of them). Nothing was written yet. */
+  'notify.proposals': '案が {count} 件、承認待ちです (まだ何も書いていません)',
   /** TODO 959: awaiting approval of an operation that sends something out (send, post). The recipient and body are not shown (item 72). */
   'notify.outboundApproval': '外へ送る操作の承認待ち',
   'notify.scheduledOutboundApproval': '定期実行が外へ送る操作の承認待ちで止まっています',
@@ -290,6 +292,7 @@ const en: Record<NativeKey, string> = {
   'notify.scheduledDone': 'Scheduled run finished',
   'notify.scheduledApproval': 'Scheduled run is waiting for approval',
   'notify.triggerDone': 'A trigger has prepared a draft or review',
+  'notify.proposals': '{count} proposed write(s) are waiting for your approval (nothing has been written yet)',
   'notify.outboundApproval': 'Waiting for approval to send something outside',
   'notify.scheduledOutboundApproval': 'Scheduled run is waiting for approval to send something outside',
   'notify.reminder': 'Reminder',

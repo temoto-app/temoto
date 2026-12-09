@@ -10,7 +10,7 @@
  *   up to 3 live per window), keyed by tab id; tab ids are unique within a launch across all rows.
  * - `viewTabId` is "the tab the view is currently loading". It keeps navigation or titles coming from the view right after the tab
  *   changes (before the renderer's `load` arrives) from being attached to the new current tab.
- * - `AgentOpenMarks` lets main tell a tab the AI opened (`openUrl`) from one a person opened, from main's own evidence only.
+ * - `AgentOpenTickets` lets main tell a tab the AI opened (`openUrl`) from one a person opened, from main's own evidence only.
  * - On shutdown (`shutdown`) pending writes are flushed and nothing is written afterwards (nothing is written after the DB is closed, 12.9).
  */
 import {
@@ -203,7 +203,7 @@ export class WebTabs {
   /**
    * A new tab in the row the window shows (to the right of the current tab, and it becomes the current tab). If `url` is not http(s)
    * or a local HTML page URL (TODO 1367, only a shape here; the view loads only one main issued), a blank tab. Null at the limit.
-   * `opener` is main's own finding (`AgentOpenMarks`), never the renderer's.
+   * `opener` is main's own finding (`AgentOpenTickets`), never the renderer's.
    */
   open(url: unknown, opener?: WebTabOpener): WebTabsState | null {
     const tab: WebTab = {
@@ -271,18 +271,6 @@ export class WebTabs {
     }
     this.viewTabId = active.id
     return active.id
-  }
-
-  /**
-   * TODO 1329 review: whether the AI's `openUrl` of `url` for `threadId`, sent to this window, will make a new tab here - only if main
-   * sees this window on that conversation and its row has no tab for that page (`#` ignored, as `findOpenWebTab` in the renderer).
-   * Otherwise the renderer only moves to the existing tab (perhaps with no IPC at all), and a mark left behind could be taken by a tab
-   * the user opens next.
-   */
-  agentWouldOpen(threadId: string, url: string): boolean {
-    const key = isWebViewerUrl(url) ? webPageKey(url) : null
-    if (key === null || this.threadId !== threadId) return false
-    return !this.rowTabs().some((tab) => webPageKey(tab.url) === key)
   }
 
   /** The tab with this id, in the window's own row or in any conversation's row (null if none). */
@@ -418,57 +406,117 @@ function hostOf(url: string): string | null {
 // Who opened a tab: the AI's `openUrl` (TODO 1329, for TODO 1388)
 // ---------------------------------------------------------------------------
 
-/** How long a mark of the AI's `openUrl` waits for the window to open its tab. */
-export const AGENT_OPEN_MARK_MS = 10_000
-const MAX_AGENT_OPEN_MARKS = 32
+/** How long a ticket of the AI's `openUrl` waits for a window to open its tab. */
+export const AGENT_OPEN_TICKET_MS = 10_000
+const MAX_AGENT_OPEN_TICKETS = 32
+
+/** What a window's `web.newTab` with a ticket does (`AgentOpenTickets.redeem`). */
+export type AgentTicketUse =
+  /** No valid ticket: a person's tab (the default). */
+  | { readonly kind: 'none' }
+  /** The first window to use the ticket: a new tab, the AI's. */
+  | { readonly kind: 'new' }
+  /** Another window already made the AI's tab for this ticket (the row is shared, TODO 1329): bring that tab to the front instead. */
+  | { readonly kind: 'existing'; readonly tabId: string }
+
+interface AgentOpenTicket {
+  readonly threadId: string
+  readonly key: string
+  readonly views: ReadonlySet<number>
+  readonly until: number
+  tabId: string | null
+  readonly waiters: ((tabId: string | null) => void)[]
+}
 
 /**
- * Marks of the gateway's `openUrl` sent to a window (main's own evidence: the `ViewerCommand` it sent). The window's renderer then opens
- * a new tab for that URL in that conversation's row (`openAgentWebUrl` -> `web.newTab`); the first such tab takes the mark and is the AI's.
- * One mark, one tab, for 10 seconds. The renderer's word is never asked for. **When in doubt, no mark** (TODO 1329 review: a person's tab
- * marked as the AI's is worse than the reverse), so a mark is only made when a new tab will follow (`WebTabs.agentWouldOpen`) and is
- * dropped by anything else that window does with that page or conversation: a load (`drop`), making a tab of the page current (`drop`),
- * a conversation switch (`forgetView`), the window closing (`forgetView`).
+ * Tickets of the gateway's `openUrl` (TODO 1329 (a)(b), replacing the per-window marks of wave 117). Main issues one per call and puts it
+ * on the `open` command it sends to every window showing the conversation (`ViewerCommand.agent`); a window's renderer hands it back with
+ * the `web.newTab` that command makes. Only a `web.newTab` carrying a live ticket can make the AI's tab, so a person's new tab of the same
+ * page in between can never take it (b), and a second window showing the same conversation brings forward the tab the first one made
+ * instead of making another (a: the row is shared). The renderer only echoes a value main sent; main checks the window, the
+ * conversation and the page again. **When in doubt, no mark** (a person's tab marked as the AI's is worse than the reverse).
  */
-export class AgentOpenMarks {
-  private marks: { readonly view: number; readonly threadId: string; readonly key: string; readonly until: number }[] = []
+export class AgentOpenTickets {
+  private readonly tickets = new Map<string, AgentOpenTicket>()
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly newId: () => string,
+    private readonly now: () => number = Date.now,
+    private readonly setTimer: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms)
+  ) {}
 
-  /** The AI's `openUrl` for `url` in `threadId` was sent to window `view` (`webContents.id`). */
-  note(view: number, threadId: string, url: string): void {
+  /** A ticket for the AI's `openUrl` of `url` in `threadId`, sent to windows `views`. Null for anything but an http(s) page. */
+  issue(threadId: string, url: string, views: readonly number[]): string | null {
     const key = isWebViewerUrl(url) ? webPageKey(url) : null
-    if (key === null || !isWebRowKey(threadId)) return
+    if (key === null || !isWebRowKey(threadId) || views.length === 0) return null
+    this.prune()
+    const id = this.newId()
+    this.tickets.set(id, { threadId, key, views: new Set(views), until: this.now() + AGENT_OPEN_TICKET_MS, tabId: null, waiters: [] })
+    while (this.tickets.size > MAX_AGENT_OPEN_TICKETS) {
+      const oldest = this.tickets.keys().next().value
+      if (oldest === undefined) break
+      this.settle(oldest)
+    }
+    return id
+  }
+
+  /** Window `view`, showing `threadId`, makes a new tab of `url` with `ticket` (any value from the renderer). */
+  redeem(ticket: unknown, view: number, threadId: string | null, url: unknown): AgentTicketUse {
+    if (typeof ticket !== 'string' || typeof url !== 'string' || threadId === null) return { kind: 'none' }
+    const entry = this.tickets.get(ticket)
+    if (entry === undefined || entry.until <= this.now()) return { kind: 'none' }
+    if (!entry.views.has(view) || entry.threadId !== threadId || entry.key !== webPageKey(url)) return { kind: 'none' }
+    return entry.tabId === null ? { kind: 'new' } : { kind: 'existing', tabId: entry.tabId }
+  }
+
+  /** The AI's tab of `ticket` was made (by the first window). Wakes `waitTab`. */
+  opened(ticket: string, tabId: string): void {
+    const entry = this.tickets.get(ticket)
+    if (entry === undefined || entry.tabId !== null) return
+    entry.tabId = tabId
+    for (const wake of entry.waiters.splice(0)) wake(tabId)
+  }
+
+  /** The tab made for `ticket`: resolves when a window makes it, or with null after `ms` (or for an unknown or expired ticket). */
+  waitTab(ticket: string, ms: number): Promise<string | null> {
+    const entry = this.tickets.get(ticket)
+    if (entry === undefined || entry.until <= this.now()) return Promise.resolve(null)
+    if (entry.tabId !== null) return Promise.resolve(entry.tabId)
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (tabId: string | null): void => {
+        if (done) return
+        done = true
+        resolve(tabId)
+      }
+      entry.waiters.push(finish)
+      this.setTimer(() => finish(null), ms)
+    })
+  }
+
+  private prune(): void {
     const now = this.now()
-    this.marks = this.marks.filter((mark) => mark.until > now)
-    this.marks.push({ view, threadId, key, until: now + AGENT_OPEN_MARK_MS })
-    if (this.marks.length > MAX_AGENT_OPEN_MARKS) this.marks.shift()
+    for (const [id, entry] of [...this.tickets]) if (entry.until <= now) this.settle(id)
   }
 
-  /** Window `view` is making a new tab for `url` in `threadId`'s row: whether that is the AI's (the mark is used up). */
-  take(view: number, threadId: string | null, url: unknown): boolean {
-    if (threadId === null || typeof url !== 'string') return false
-    const key = webPageKey(url)
-    const now = this.now()
-    const at = this.marks.findIndex(
-      (mark) => mark.view === view && mark.threadId === threadId && mark.key === key && mark.until > now
-    )
-    if (at < 0) return false
-    this.marks.splice(at, 1)
-    return true
+  private settle(id: string): void {
+    const entry = this.tickets.get(id)
+    this.tickets.delete(id)
+    for (const wake of entry?.waiters.splice(0) ?? []) wake(entry?.tabId ?? null)
   }
+}
 
-  /** Window `view` loaded `url` into a tab of `threadId`'s row, or made such a tab current: no new tab of it will follow. */
-  drop(view: number, threadId: string | null, url: unknown): void {
-    if (typeof url !== 'string') return
-    const key = webPageKey(url)
-    this.marks = this.marks.filter((mark) => !(mark.view === view && mark.threadId === threadId && mark.key === key))
-  }
-
-  /** The window closed, or switched conversations. */
-  forgetView(view: number): void {
-    this.marks = this.marks.filter((mark) => mark.view !== view)
-  }
+/**
+ * `web.newTab` of window `view` (TODO 1329): a ticket main issued makes the AI's tab, or brings to the front the one another window
+ * already made for it; anything else is a person's tab. False at the tab limit.
+ */
+export function openTabWithTicket(tabs: WebTabs, tickets: AgentOpenTickets, view: number, url: unknown, ticket: unknown): boolean {
+  const use = tickets.redeem(ticket, view, tabs.thread, url)
+  if (use.kind === 'existing' && tabs.activate(use.tabId)) return true
+  const state = tabs.open(url, use.kind === 'new' ? 'agent' : undefined)
+  if (state === null) return false
+  if (use.kind === 'new' && typeof ticket === 'string' && state.activeId !== null) tickets.opened(ticket, state.activeId)
+  return true
 }
 
 // ---------------------------------------------------------------------------

@@ -40,6 +40,7 @@ import {
 } from '@shared/voice-locale.js'
 import { GMAIL_DRAFT_FONTS, isGmailDraftFont, type GmailDraftFont } from '@shared/gmail-draft-font.js'
 import { shortFingerprint, type TrustedCertificate } from '@shared/web-certs.js'
+import type { AgentHostConsent } from '@shared/agent-browser.js'
 import type { LoginSite } from '@shared/web-login-sites.js'
 import type { ViewerAssociationEntry } from '@shared/plugin.js'
 import { useThreads } from '../threadStore.js'
@@ -567,6 +568,48 @@ function TrustedCertificateList(): React.JSX.Element {
             onClick={() => void window.aios.web.revokeCertificate(entry.host).then(setList)}
           >
             {t('settings.certificates.revoke')}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** TODO 1388: the sites the AI may operate in its own browser tabs, and revoking them (granting is only from the approval card). */
+function AgentBrowserHostList(): React.JSX.Element {
+  const t = useT()
+  const [list, setList] = useState<readonly AgentHostConsent[] | null>(null)
+  useEffect(() => {
+    // Stays empty in a fake window.aios that has no such entry point (the settings editor's tests).
+    if (window.aios.web?.agentHosts === undefined) {
+      setList([])
+      return
+    }
+    let live = true
+    void window.aios.web.agentHosts().then(
+      (next) => {
+        if (live) setList(next)
+      },
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+  }, [])
+  if (list === null) return <></>
+  if (list.length === 0) return <p className="hint">{t('settings.agentHosts.none')}</p>
+  return (
+    <ul className="trusted-certificates">
+      {list.map((entry) => (
+        <li key={entry.domain}>
+          <span className="trusted-certificate-host">{entry.domain}</span>
+          <span className="hint">{t('settings.agentHosts.grantedAt', { date: new Date(entry.grantedAt).toLocaleDateString() })}</span>
+          <button
+            type="button"
+            className="trusted-certificate-revoke"
+            onClick={() => void window.aios.web.revokeAgentHost(entry.domain).then(setList)}
+          >
+            {t('settings.agentHosts.revoke')}
           </button>
         </li>
       ))}
@@ -2099,6 +2142,12 @@ export function Settings(): React.JSX.Element {
         return (
           <SettingsItemView {...common}>
             <LoginSiteList />
+          </SettingsItemView>
+        )
+      case 'agentBrowserHosts':
+        return (
+          <SettingsItemView {...common}>
+            <AgentBrowserHostList />
           </SettingsItemView>
         )
       case 'autoUpdate':

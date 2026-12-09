@@ -15,9 +15,9 @@
  * TODO 1224 (wave 117 bundle F) added the describes after the first one: the unattended read-only launch (1216), the drill launch
  * (982), the gateway's tool list as the backend sees it, and OpenCode's permission rules. **Run the whole file** (`-t` on one test skips
  * the detection and probe tests, and the adapter then has no gateway feature; the new describes probe on their own in that case, at the
- * cost of one more launch). Launches and model turns of a full run, when the installed version is not in the feature table (the sandbox
- * test skips):
- *   - existing: probe 1 launch (2 if the model / thinking retry happens), connector wait 1 launch, sandbox 0 (1 if the table has it).
+ * cost of one more launch). Launches and model turns of a full run. Since TODO 1405 the installed version has a row with os-sandbox
+ * true, so the sandbox test runs (it skips for a version whose row lacks it, and then the count below is one less):
+ *   - existing: probe 1 launch (2 if the model / thinking retry happens), connector wait 1 launch, sandbox 1 (0 when the row lacks it).
  *     All stop at init: no model reply.
  *   - unattended read-only: 2 launches (a normal control and the read-only launch), both stop at init. One model-free control request.
  *   - subagent under the narrowing: 1 launch, one model turn (the parent's Agent call, the subagent's one reply, and possibly the start
@@ -45,7 +45,9 @@ import { makeTestDir } from '../helpers/tmp.js'
 import {
   allowControlGap,
   argsMismatch,
+  bundledPluginToolRows,
   callOutcome,
+  denyCollisions,
   editList,
   eventTrail,
   flagValue,
@@ -58,6 +60,7 @@ import {
   registeredGatewayTools,
   toolOutcome,
   unexpectedTools,
+  type PluginToolRow,
   type SeenApproval,
   type ToolOutcome
 } from './observe.js'
@@ -96,12 +99,16 @@ let adapter: ClaudeCodeAdapter
 /** TODO 1224: every approval that reached the test's gateway, and the tool names a launch's gateway session lets through. */
 const approvals: SeenApproval[] = []
 const allowOnGateway = new Map<string, ReadonlySet<string>>()
+/** TODO 1224 (1392 stage 3a, measurement 2): the extension tool rows a launch's gateway session is told about, and who asked for them. */
+const pluginRowsOnGateway = new Map<string, readonly PluginToolRow[]>()
+const pluginToolsAsked = new Set<string>()
 /**
  * TODO 1224: the verdict of every check the TODO 1224 describes make, printed together at the end (`[contract] summary`). A check
  * that could not be decided records `inconclusive` with its reason instead of failing - it is never passed silently: the summary
  * lists it as "not measured". A check with no verdict at the end failed an expect (see the failure above).
  */
 const CHECKS = [
+  'D os-sandbox launch reaches init (no unavailable signal)',
   'A0 control loads the planted settings / project server',
   'A0 control loads the session plugin server',
   'A0 control loads the user connectors',
@@ -109,6 +116,9 @@ const CHECKS = [
   'A1 read-only init tools',
   'A2 strict MCP leaves only the gateway',
   'C gateway tools as the backend lists them',
+  'C2 extension tools are listed by the backend in the read-only launch',
+  'C3 extension tool names do not hit the read-only deny list',
+  'S1 installed CLI plugin MCP servers are gone under strict MCP',
   'A4 subagent tool set',
   'B1 drill launch accepted',
   'B2 drill init tools / MCP',
@@ -153,6 +163,11 @@ beforeAll(async () => {
       approvals.push({ sessionId: request.sessionId, toolName, toolUseId, inputText: JSON.stringify(request.payload['input'] ?? null) })
       console.log(`[contract] approval asked: ${request.sessionId} ${toolName}`)
       if (allowOnGateway.get(request.sessionId)?.has(toolName) === true) return { allowed: true }
+    }
+    // The gateway asks once at startup for the extension tools it should list (7.6.7). Only a launch that registered rows gets any.
+    if (request.kind === 'pluginTools') {
+      pluginToolsAsked.add(request.sessionId)
+      return { tools: pluginRowsOnGateway.get(request.sessionId) ?? [] }
     }
     return { allowed: false, message: 'contract' }
   })
@@ -254,9 +269,11 @@ describe('contract with the backend CLI', () => {
   it('init arrives even when launched with the OS sandbox enabled (`--settings`) (TODO 1106); not checked for versions not in the feature table', async () => {
     if (!adapter.supports('os-sandbox')) {
       console.log('[contract] skipped: this version has no os-sandbox')
+      inconclusive('D os-sandbox launch reaches init (no unavailable signal)', 'this version has no os-sandbox row in the feature table')
       return
     }
     const events: AiosEvent[] = []
+    let sandboxExit: AgentExit | null = null
     const session = await adapter.spawn(
       {
         sessionId: randomUUID(),
@@ -274,20 +291,39 @@ describe('contract with the backend CLI', () => {
           configDir: join(runtimeDir, 'mcp')
         }
       },
-      { onEvent: (event) => events.push(event), onExit: () => undefined }
+      {
+        onEvent: (event) => events.push(event),
+        onExit: (exit) => {
+          sandboxExit = exit
+        }
+      }
     )
     try {
       const sentAt = Date.now()
       session.send({ text: 'hi' })
       let init: AiosEvent | undefined
       while (Date.now() - sentAt < 30_000 && (init = events.find((e) => e.kind === 'session_started')) === undefined) {
-        if (events.some((e) => e.kind === 'error')) break
+        if (events.some((e) => e.kind === 'error') || sandboxExit !== null) break
         await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      // TODO 1405: what a failure means. The row's os-sandbox is provisional for the versions added without this run; a launch that ended
+      // before init with one of the table's unavailableSignals in its stderr means the sandbox cannot start here (the adapter then also
+      // turns the feature off, asserted below). The line names the one place to undo: os-sandbox in this version's row of compat/.
+      const exitInfo = sandboxExit as AgentExit | null
+      const stderr = `${events.flatMap((e) => (e.kind === 'error' ? [e.payload.message] : [])).join('\n')}\n${exitInfo?.stderr ?? ''}`
+      const signals = (table.osSandbox?.unavailableSignals ?? []).filter((signal) => signal !== '' && stderr.toLowerCase().includes(signal.toLowerCase()))
+      console.log(
+        `[contract] sandbox: init ${init === undefined ? 'MISSING' : 'arrived'}; unavailableSignals in stderr: ${JSON.stringify(signals)}; exit ${exitInfo === null ? 'none' : JSON.stringify({ code: exitInfo.code, stderr: exitInfo.stderr?.slice(-400) })}`
+      )
+      if (init === undefined || signals.length > 0) {
+        console.log('[contract] sandbox: FAILED - set os-sandbox back to false in the row of this version in compat/claude-code.json (the row added by TODO 1405)')
       }
       expect(events.filter((e) => e.kind === 'error')).toEqual([])
       expect(init).toBeDefined()
+      expect(signals).toEqual([])
       // Even with failIfUnavailable: true, the launch does not fail, and no feature is turned off.
       expect(adapter.supports('os-sandbox')).toBe(true)
+      verdicts.set('D os-sandbox launch reaches init (no unavailable signal)', 'passed (init arrived, no unavailableSignals in stderr; whether the sandbox then denies is spikes 37 / 38, not re-run)')
     } finally {
       await session.stop()
     }
@@ -391,7 +427,8 @@ async function startLaunch(
   extra: Partial<SpawnOptions>,
   prompt: string,
   rewrite: ((args: string[]) => string[]) | null = null,
-  allowTools: readonly string[] = []
+  allowTools: readonly string[] = [],
+  pluginRows: readonly PluginToolRow[] = []
 ): Promise<Launch> {
   const launch: Launch = {
     label,
@@ -404,6 +441,7 @@ async function startLaunch(
   }
   // Set before the launch: an approval can arrive as soon as the model answers.
   if (allowTools.length > 0) allowOnGateway.set(launch.gatewaySession, new Set(allowTools))
+  if (pluginRows.length > 0) pluginRowsOnGateway.set(launch.gatewaySession, pluginRows)
   try {
     await ensureProbed()
     spawnHook.command = table.command
@@ -493,6 +531,9 @@ describe('unattended read-only launch (TODO 1216, 1224 A and C)', () => {
   let gatewayTools: string[] | null = null
   let gatewayToolsDetail = '-'
   let pluginDir = ''
+  let pluginRows: PluginToolRow[] = []
+  /** Servers of CLI plugins the user installed (named `plugin:<plugin>:<server>` by the backend) that the control launch loaded. */
+  let installedPluginServers: string[] = []
 
   beforeAll(async () => {
     pluginDir = scratchDir('contract-plugin')
@@ -507,11 +548,17 @@ describe('unattended read-only launch (TODO 1216, 1224 A and C)', () => {
     ])
     await stopLaunch(control)
 
-    readOnly = await startLaunch('read-only', plantedDir('contract-read-only', local, true), { readOnly: true }, 'hi', (args) => [
-      ...args,
-      PLUGIN_DIR_FLAG,
-      pluginDir
-    ])
+    // The bundled extensions' tool names go to the gateway for this launch only (1392 stage 3a measurement 2): no extra launch or turn.
+    pluginRows = bundledPluginToolRows(join(import.meta.dirname, '../../plugins'))
+    readOnly = await startLaunch(
+      'read-only',
+      plantedDir('contract-read-only', local, true),
+      { readOnly: true },
+      'hi',
+      (args) => [...args, PLUGIN_DIR_FLAG, pluginDir],
+      [],
+      pluginRows
+    )
     try {
       // C: the gateway's tools as the backend lists them. `get_context_usage` answers mid-reply without calling the model; `summary`
       // is computed locally, and the table's detail (token counting, not usage) is asked only if `summary` lists no gateway tool.
@@ -565,6 +612,11 @@ describe('unattended read-only launch (TODO 1216, 1224 A and C)', () => {
     const users = (initOf(control)?.mcpServers ?? []).filter((s) => !s.gateway && s.scope === 'global')
     if (users.length > 0) passed('A0 control loads the user connectors', users.map((s) => s.name).join(', '))
     else inconclusive('A0 control loads the user connectors', 'this machine has no user / connector MCP server')
+    // An installed CLI plugin's server (not the test's own --plugin-dir one) is the real case of the S1 check below.
+    installedPluginServers = (initOf(control)?.mcpServers ?? [])
+      .filter((s) => !s.gateway && s.name.startsWith('plugin:') && !s.name.includes(PLUGIN_SERVER))
+      .map((s) => s.name)
+    console.log(`[contract] control: installed CLI plugin servers loaded: ${JSON.stringify(installedPluginServers)}`)
   })
 
   it('a whole-tool deny removes the tool from the init list, with a local allow naming it in place', () => {
@@ -607,6 +659,15 @@ describe('unattended read-only launch (TODO 1216, 1224 A and C)', () => {
     // The project server and the connectors come from the folder and the machine; the plugin only from the argument the test adds.
     const pluginGap = argsMismatch(readOnly.args, PLUGIN_DIR_FLAG, [pluginDir])
     passed('A2 strict MCP leaves only the gateway', pluginGap === null ? '' : `the plugin part not measured: ${pluginGap}`)
+    // S1: no model-free way to stand an installed plugin in (installing writes the user's settings folder, and a --plugin-dir plugin's
+    // MCP is skipped on 2.1.339), so it is measured only when this machine already has one: loaded by the control, absent here.
+    if (installedPluginServers.length > 0) passed('S1 installed CLI plugin MCP servers are gone under strict MCP', installedPluginServers.join(', '))
+    else {
+      inconclusive(
+        'S1 installed CLI plugin MCP servers are gone under strict MCP',
+        'this machine has no installed CLI plugin with an MCP server (the control loaded none); a --plugin-dir plugin cannot stand in on 2.1.339'
+      )
+    }
   })
 
   it('the backend lists every tool registered in the gateway, the reminder tools included (C)', () => {
@@ -623,6 +684,43 @@ describe('unattended read-only launch (TODO 1216, 1224 A and C)', () => {
     console.log(`[contract] read-only: the approval tool (${approve}) is ${seen.has(approve) ? '' : 'not '}in the backend's list`)
     expect(registered.filter((name) => name !== approve && !seen.has(name))).toEqual([])
     passed('C gateway tools as the backend lists them', `${seen.size} tools`)
+  })
+
+  it('the extension tools offered to the gateway are listed by the backend, and no deny entry hits their names (1392 stage 3a)', () => {
+    const listed = 'C2 extension tools are listed by the backend in the read-only launch'
+    const denyId = 'C3 extension tool names do not hit the read-only deny list'
+    const names = pluginRows.map((row) => row.name)
+    if (names.length === 0) {
+      inconclusive(listed, 'no bundled extension declares tools')
+      inconclusive(denyId, 'no bundled extension declares tools')
+      return
+    }
+    // C3 needs no model: the deny list as really passed (captured arguments) against the exposed names.
+    const denied = (readOnly.args === null ? '' : (flagValue(readOnly.args, flagName('disallowedTools')) ?? '')).split(',').filter((name) => name !== '')
+    if (denied.length === 0) inconclusive(denyId, 'the read-only launch arguments (the deny list) were not captured')
+    else {
+      expect(denyCollisions(names, denied, gatewayToolPrefix)).toEqual([])
+      passed(denyId, `${names.length} names against ${denied.length} deny entries`)
+    }
+    // C2: the names the gateway was told about must be in the backend's own list - the init tools (2.1.339 lists the gateway's tools there)
+    // or the context usage (which lists them by server). Both come from the one read-only launch.
+    if (!pluginToolsAsked.has(readOnly.gatewaySession)) {
+      inconclusive(listed, 'the gateway never asked for the extension tool listing, so none was offered')
+      return
+    }
+    const strip = (name: string): string => (name.startsWith(gatewayToolPrefix) ? name.slice(gatewayToolPrefix.length) : name)
+    const fromInit = new Set((initOf(readOnly)?.tools ?? []).filter((name) => name.startsWith(gatewayToolPrefix)).map(strip))
+    const fromUsage = new Set((gatewayTools ?? []).map(strip))
+    if (gatewayTools === null && fromInit.size === 0) {
+      inconclusive(listed, 'neither the init tools nor the context usage listed any gateway tool, so the extension names cannot be looked up')
+      return
+    }
+    const missing = names.filter((name) => !fromInit.has(name) && !fromUsage.has(name))
+    console.log(
+      `[contract] read-only: extension tools offered ${names.length}; in init ${names.filter((n) => fromInit.has(n)).length}, in context usage ${names.filter((n) => fromUsage.has(n)).length}, missing ${JSON.stringify(missing)}`
+    )
+    expect(missing).toEqual([])
+    passed(listed, `${names.length} of ${names.length}`)
   })
 })
 

@@ -88,6 +88,7 @@ import { ScheduleIcon } from '../icons/ScheduleIcon.js'
 import { ScheduleList } from './ScheduleList.js'
 import { ComposeIcon } from '../icons/ComposeIcon.js'
 import { initSchedule, scheduleDot, useSchedule } from '../scheduleStore.js'
+import { initProposals } from '../proposalStore.js'
 import { initTriggers } from '../triggerStore.js'
 import { initRoles } from '../roleStore.js'
 import { describeReason, useT, type MessageKey, type Translate } from '../i18n/index.js'
@@ -207,6 +208,7 @@ export function Sidebar(): React.JSX.Element {
   // Subscription to the scheduled-run list (one per window). It keeps receiving even while the list is not visible, for the dot (TODO 372).
   useEffect(() => {
     initSchedule()
+    initProposals()
     // TODO 1216: the trigger list is likewise one per window.
     initTriggers()
     // TODO 972: the role (Teammate) list too (the thread list's role headings and the Teammates section look at it).

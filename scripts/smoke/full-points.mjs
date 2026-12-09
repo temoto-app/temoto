@@ -92,6 +92,33 @@ const typeInEditor = (marker) => `(() => {
   return document.execCommand('insertText', false, ${JSON.stringify(marker)})
 })()`
 
+/**
+ * TODO 1404 (1): how long a step that follows an app restart may wait. Under load (another `npm test` running) a restart and the
+ * extension list coming back take 20 s or more, so the 10 s that fitted an idle machine fell short. This is only the upper bound of
+ * a polling wait: the wait ends the moment its signal is there, so an idle machine is not slower.
+ */
+const AFTER_RESTART_MS = 40_000
+/** The most one of these checks spends on waits after restarts, all together (its own time limit is 240 s, restarts included). */
+const AFTER_RESTART_BUDGET_MS = 90_000
+
+/**
+ * A shared budget for the waits of one check: each call of the returned function gives the time to wait now, at most `AFTER_RESTART_MS` and
+ * never more than what is left. So when the app is stuck, the wait that names the missing signal fails (with its own message) before the
+ * check's overall time limit hides which one it was.
+ */
+const restartBudget = () => {
+  const end = Date.now() + AFTER_RESTART_BUDGET_MS
+  return () => Math.max(2_000, Math.min(AFTER_RESTART_MS, end - Date.now()))
+}
+
+/**
+ * Wait until the app, freshly restarted, lists the extension `id` (`window.aios.plugins.list()`), and return that entry. `start()` of the
+ * harness only waits for the screen to render; the extension host loads the outside extensions after that, so a read made right after a
+ * restart used to depend on how fast that was.
+ */
+const extensionListed = (d, id, timeoutMs = AFTER_RESTART_MS) =>
+  eventually(`the restarted app lists ${id}`, async () => (await d.evaluate(`(async () => (await window.aios.plugins.list()).find((p) => p.id === ${JSON.stringify(id)}) ?? null)()`)) ?? undefined, timeoutMs)
+
 /** Press the Extensions item of the activity bar (every call, so a bar that was not drawn yet right after a restart is retried). */
 const openExtensions = (d) =>
   d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
@@ -137,6 +164,62 @@ function gatewayJson(text) {
   } catch {
     return JSON.parse(inner.replace(/\\"/g, '"'))
   }
+}
+
+/** TODO 1388: the password value the fixture page carries; it must never reach the AI. */
+const BROWSER_FIXTURE_SECRET = 'SMOKE-SECRET-1388'
+
+/**
+ * TODO 1388: a page served from the smoke process on 127.0.0.1 (a random port): a heading, a link, a text field with a value and a
+ * password field with a value. Nothing is sent anywhere else; the server is closed by the check that started it.
+ */
+async function browserFixture() {
+  const { createServer } = await import('node:http')
+  const page = `<!doctype html><html><head><title>Smoke form</title></head><body><main><h1>Smoke heading</h1>
+<a href="/next">Next page</a>
+<form onsubmit="return false"><label>User <input name="user" value="alice"></label>
+<label>Password <input type="password" name="pw" value="${BROWSER_FIXTURE_SECRET}"></label>
+<button type="button">Go</button></form></main></body></html>`
+  const server = createServer((request, response) => {
+    if (request.method !== 'GET') {
+      response.writeHead(405).end()
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(request.url === '/next' ? '<!doctype html><title>Next</title><h1>Next heading</h1>' : page)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  return { port: typeof address === 'object' && address !== null ? address.port : 0, close: () => server.close() }
+}
+
+/**
+ * TODO 1388: call a browser tool; if `answer` is set, the site card must appear (it names `site`) and is answered (allow = the first row,
+ * refuse = the second row + Enter); if null, no card may appear. Returns the tool's printed result.
+ */
+async function browserToolAnswering(d, name, args, answer, site) {
+  const marker = `ptool ${name}:`
+  const before = countOccurrences(await d.evaluate(bodyText), marker)
+  await d.typeAndSend(`ptool =${name} ${JSON.stringify(args)}`)
+  const cards = `(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`
+  if (answer !== null) {
+    await eventually('the site card appears', async () => ((await d.evaluate(cards)) > 0 ? true : undefined))
+    const card = await d.evaluate(`(() => document.querySelector('.approval-prompt')?.innerText ?? '')()`)
+    if (!card.includes(site)) throw new Error(`the card does not name the site ${site}: ${card.slice(0, 300)}`)
+    if (answer === 'allow') {
+      if (!(await answerPending(d))) throw new Error('no allow row on the card')
+    } else {
+      const picked = await d.evaluate(`(() => { const rows = [...document.querySelectorAll('.approval-prompt .question-choice')]; if (rows.length < 2) return false; rows[1].click(); return true })()`)
+      if (!picked) throw new Error('no refuse row on the card')
+      const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+      await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter })
+      await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...enter })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+    }
+  }
+  const text = await d.until(`the result of ${name} appears`, bodyText, (t) => countOccurrences(t, marker) > before && /result=.*\}\]\}/.test(t.slice(t.lastIndexOf(marker))), 25_000)
+  if (answer === null && (await d.evaluate(cards)) > 0) throw new Error('a card appeared although the site was already allowed')
+  return text.slice(text.lastIndexOf(marker))
 }
 
 /**
@@ -456,7 +539,7 @@ export const POINTS = Object.freeze([
       await openThroughLink(d, missing)
       await eventually('the not-found note appears', async () => {
         const t = await d.evaluate(bodyText)
-        return t.includes('Not found') || t.includes('見つかりません') ? true : undefined
+        return t.toLowerCase().includes('not found') || t.includes('見つかりません') ? true : undefined
       }, 8_000)
       const frames = await d.evaluate(`(() => document.querySelectorAll('iframe.viewer-frame').length)()`)
       if (frames > 0) throw new Error('a viewer frame opened for a missing file')
@@ -865,9 +948,11 @@ export const POINTS = Object.freeze([
   },
   {
     id: 'external-extension-enable-state',
+    timeoutMs: 240_000,
     ref: 'TODO 1237 / 1246: an outside extension stays disabled when its contents change, and stays enabled when it is enabled',
     title: 'an extension placed in userData/plugins loads, can be turned off and on, and its enabled state survives a change of its files and a restart',
     async run(d) {
+      const left = restartBudget()
       const dir = join(d.userData, 'plugins', 'ext.smoke')
       mkdirSync(join(dir, 'viewer'), { recursive: true })
       const manifest = { id: 'ext.smoke', name: 'Smoke', version: '1.0.0', displayName: 'Smoke Ext', description: 'smoke', publisher: 'smoke', capabilities: { fs: { read: [] } }, viewer: { entry: 'viewer/index.html', extensions: ['smk'], editable: false, priority: 10 } }
@@ -878,13 +963,14 @@ export const POINTS = Object.freeze([
       const entry = () => d.evaluate(`(async () => (await window.aios.plugins.list()).find((p) => p.id === 'ext.smoke') ?? null)()`)
       place('one')
       await d.restart()
-      const first = await entry()
+      const first = await extensionListed(d, 'ext.smoke', left())
       if (first === null || first.bundled !== false || first.enabled !== true) throw new Error(`the extension after the first start: ${JSON.stringify(first)}`)
       await d.evaluate(`window.aios.plugins.setEnabled('ext.smoke', false)`)
       if ((await entry())?.enabled !== false) throw new Error('turning it off did not show in the list')
       // Its files change while it is off (a different identity), then the app starts again: it must stay off (TODO 1237).
       place('two')
       await d.restart()
+      await extensionListed(d, 'ext.smoke', left())
       const stillOff = await entry()
       if (stillOff === null || stillOff.enabled !== false) throw new Error(`after its files changed it came back as: ${JSON.stringify(stillOff)}`)
       // The detail says why (TODO 1237): the API flag and the note on the Extensions detail screen.
@@ -900,12 +986,13 @@ export const POINTS = Object.freeze([
       await eventually('the extension row is listed', async () => {
         await openExtensions(d)
         return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.smoke"]'))) ? true : undefined
-      }, 10_000)
-      await d.until('the "stays off" note is shown on the detail screen', `(() => !!document.querySelector('[data-testid="extension-enabled-reset"]'))()`, (v) => v === true, 10_000)
+      }, left())
+      await d.until('the "stays off" note is shown on the detail screen', `(() => !!document.querySelector('[data-testid="extension-enabled-reset"]'))()`, (v) => v === true, left())
       await d.evaluate(`window.aios.plugins.setEnabled('ext.smoke', true)`)
       if ((await entry())?.enabled !== true) throw new Error('turning it on did not show in the list')
       // Enabled stays enabled across a restart (TODO 1246).
       await d.restart()
+      await extensionListed(d, 'ext.smoke', left())
       const on = await entry()
       if (on === null || on.enabled !== true) throw new Error(`after a restart it is: ${JSON.stringify(on)}`)
       await showThreadsMode(d)
@@ -914,9 +1001,11 @@ export const POINTS = Object.freeze([
   },
   {
     id: 'extension-settings-fields',
+    timeoutMs: 240_000,
     ref: 'TODO 1225 / 1227 / 1237: the settings fields a manifest declares, a saved value, and the "defaults apply" note after its contents change',
     title: 'three declared fields show on the detail screen, a saved value is kept, and after the files change the note says the defaults apply',
     async run(d) {
+      const left = restartBudget()
       const dir = join(d.userData, 'plugins', 'ext.cfg')
       mkdirSync(join(dir, 'viewer'), { recursive: true })
       mkdirSync(join(dir, 'host'), { recursive: true })
@@ -938,6 +1027,7 @@ export const POINTS = Object.freeze([
       const view = () => d.evaluate(`(async () => { const v = await window.aios.pluginSettings.get('ext.cfg'); return { fields: v.fields.map((f) => ({ name: f.name, value: f.value })), reset: v.reset === true } })()`)
       place('one')
       await d.restart()
+      await extensionListed(d, 'ext.cfg', left())
       const first = await view()
       if (first.fields.length !== 3) throw new Error(`fields: ${JSON.stringify(first)}`)
       await d.evaluate(`window.aios.pluginSettings.save('ext.cfg', 'loud', true).then(() => true)`)
@@ -948,28 +1038,31 @@ export const POINTS = Object.freeze([
       await eventually('the extension row is listed', async () => {
         await openExtensions(d)
         return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined
-      }, 10_000)
-      await d.until('the three fields are drawn', `(() => document.querySelectorAll('.extension-setting').length)()`, (n) => n === 3, 10_000)
+      }, left())
+      await d.until('the three fields are drawn', `(() => document.querySelectorAll('.extension-setting').length)()`, (n) => n === 3, left())
       // Its files change: the saved values belong to the old contents, so the defaults apply and the note is shown.
       place('two')
       await d.restart()
+      await extensionListed(d, 'ext.cfg', left())
       const after = await view()
       if (after.reset !== true || after.fields.find((f) => f.name === 'loud')?.value !== false) throw new Error(`after a change of contents: ${JSON.stringify(after)}`)
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
       await eventually('the extension row is listed again', async () => {
         await openExtensions(d)
         return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.cfg"]'))) ? true : undefined
-      }, 10_000)
-      await d.until('the "defaults apply" note is shown', `(() => !!document.querySelector('[data-testid="plugin-settings-reset"]'))()`, (v) => v === true, 10_000)
+      }, left())
+      await d.until('the "defaults apply" note is shown', `(() => !!document.querySelector('[data-testid="plugin-settings-reset"]'))()`, (v) => v === true, left())
       await showThreadsMode(d)
       rmSync(dir, { recursive: true, force: true })
     }
   },
   {
     id: 'extension-triggers-consent-toggle',
+    timeoutMs: 240_000,
     ref: 'TODO 1237 (4) / 1216: the consent row of the `triggers` capability can be granted and revoked on the detail screen',
     title: 'an extension that declares triggers shows a triggers permission row; Grant and Revoke work and the grant survives a restart',
     async run(d) {
+      const left = restartBudget()
       const dir = join(d.userData, 'plugins', 'ext.trg')
       mkdirSync(join(dir, 'viewer'), { recursive: true })
       mkdirSync(join(dir, 'host'), { recursive: true })
@@ -986,27 +1079,29 @@ export const POINTS = Object.freeze([
       const state = `(() => { const r = document.querySelector(${JSON.stringify(row)}); return r ? r.querySelector('.extension-consent')?.classList.contains('granted') ? 'granted' : 'denied' : 'no row' })()`
       const consented = () => d.evaluate(`(async () => { const v = await window.aios.plugins.detail('ext.trg'); return (v?.permissions ?? []).find((p) => p.capability === 'triggers')?.consented ?? null })()`)
       await d.restart()
+      await extensionListed(d, 'ext.trg', left())
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
       await eventually('the extension row is listed', async () => {
         await openExtensions(d)
         return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined
-      }, 10_000)
+      }, left())
       await eventually('the permissions tab is clickable', async () => ((await d.evaluate(clickSelector('#extension-tab-permissions'))) ? true : undefined), 10_000)
-      await d.until('the triggers permission row is drawn as denied', state, (v) => v === 'denied', 10_000)
+      await d.until('the triggers permission row is drawn as denied', state, (v) => v === 'denied', left())
       if ((await d.evaluate(clickSelector(`${row} .extension-consent-toggle`))) !== true) throw new Error('no Grant button on the triggers row')
-      await d.until('the triggers row shows granted', state, (v) => v === 'granted', 10_000)
+      await d.until('the triggers row shows granted', state, (v) => v === 'granted', left())
       if ((await consented()) !== true) throw new Error('the grant is not in the detail')
       await d.restart()
+      await extensionListed(d, 'ext.trg', left())
       if ((await consented()) !== true) throw new Error('the grant did not survive a restart')
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); item?.click(); return true })()`)
       await eventually('the extension row is listed again', async () => {
         await openExtensions(d)
         return (await d.evaluate(clickSelector('.extension-row[data-plugin-id="ext.trg"]'))) ? true : undefined
-      }, 10_000)
+      }, left())
       await eventually('the permissions tab is clickable', async () => ((await d.evaluate(clickSelector('#extension-tab-permissions'))) ? true : undefined), 10_000)
-      await d.until('the triggers row shows granted after the restart', state, (v) => v === 'granted', 10_000)
+      await d.until('the triggers row shows granted after the restart', state, (v) => v === 'granted', left())
       await d.evaluate(clickSelector(`${row} .extension-consent-toggle`))
-      await d.until('the triggers row shows denied after Revoke', state, (v) => v === 'denied', 10_000)
+      await d.until('the triggers row shows denied after Revoke', state, (v) => v === 'denied', left())
       await showThreadsMode(d)
       rmSync(dir, { recursive: true, force: true })
     }
@@ -1123,6 +1218,41 @@ export const POINTS = Object.freeze([
       const listed = gatewayJson(await gatewayTool(d, 'listOpenFiles', '{}'))
       // "In view" is the part that says what the user is looking at; `files` alone only says it is open.
       if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === file)) throw new Error(`the file is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
+    }
+  },
+  {
+    id: 'viewer-address-elides-long-path',
+    ref: 'TODO 1402: a path longer than the address bar keeps its file name and drops its start with an ellipsis; typing shows the full text',
+    title: 'a long path shows as "…" + its tail when the address bar is idle, in full while it has focus, and the bar reaches the buttons',
+    async run(d) {
+      const dir = join(d.work, '拡張機能のスクリプト編集と画像差し替えの確認手順', 'とても長いフォルダ名の例', 'さらに深い階層のフォルダ')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, '確認手順-final.txt')
+      writeFileSync(file, 'long path\n')
+      await d.newThread('full-address-elide')
+      await gatewayTool(d, 'openFile', JSON.stringify({ path: file }))
+      const read = `(() => {
+        const input = document.querySelector('.viewer-header input.viewer-address')
+        if (!input) return null
+        const header = input.closest('.viewer-header')
+        const style = getComputedStyle(input)
+        const rect = input.getBoundingClientRect()
+        const after = [...header.children].filter((c) => c.getBoundingClientRect().left >= rect.right - 1 && c.getBoundingClientRect().width > 0)
+        const nextLeft = after.length ? Math.min(...after.map((c) => c.getBoundingClientRect().left)) : header.getBoundingClientRect().right
+        return { value: input.value, title: input.title, focused: document.activeElement === input, inner: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), scroll: input.scrollWidth, client: input.clientWidth, width: Math.round(rect.width), gapToNext: Math.round(nextLeft - rect.right), headerWidth: Math.round(header.getBoundingClientRect().width), selected: input.selectionEnd - input.selectionStart }
+      })()`
+      const idle = await d.until('the address bar shows the path', read, (v) => v !== null && v.title.endsWith('確認手順-final.txt') && v.value !== '', 15_000)
+      const numbers = JSON.stringify({ ...idle, title: undefined })
+      if (idle.value === idle.title) throw new Error(`the path was not shortened (it fits, or the check is too short): ${numbers}`)
+      if (!idle.value.startsWith('…') || !idle.value.endsWith('確認手順-final.txt')) throw new Error(`the shortened path should be "…" + the tail: ${numbers}`)
+      if (idle.scroll > idle.client + 1) throw new Error(`the shortened text still overflows the field: ${numbers}`)
+      if (!idle.title.endsWith(idle.value.slice(1))) throw new Error(`the shortened text is not a tail of the path: ${numbers}`)
+      await d.evaluate(`(() => { document.querySelector('.viewer-header input.viewer-address').focus(); return true })()`)
+      const typing = await d.until('the full path is shown while the field has focus', read, (v) => v !== null && v.focused && v.value === v.title, 5_000)
+      if (typing.selected !== typing.value.length) throw new Error(`the full text should be selected on focus: ${JSON.stringify(typing)}`)
+      await d.evaluate(`(() => { document.querySelector('.viewer-header input.viewer-address').blur(); return true })()`)
+      await d.until('the shortened text comes back after blur', read, (v) => v !== null && !v.focused && v.value.startsWith('…'), 5_000)
+      return numbers
     }
   },
   {
@@ -1333,6 +1463,74 @@ export const POINTS = Object.freeze([
       await d.newThread('full-sjis')
       await openThroughLink(d, file)
       await d.untilViewer('the Japanese cell is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('りんご'))
+    }
+  },
+  {
+    id: 'browser-consent-read-screenshot',
+    ref: 'TODO 1388 stage 1: the AI opens its own tab, the site is asked once, the snapshot hides the password, the screenshot needs no second ask',
+    title: 'openUrl newTab -> browserSnapshot asks the site (allowed) and returns the page without the password -> browserScreenshot returns an image without asking',
+    async run(d) {
+      const server = await browserFixture()
+      try {
+        const site = `127.0.0.1:${server.port}`
+        await d.newThread('full-browser-read')
+        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/form`, newTab: true })))
+        if (opened.opened !== true || typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
+        const known = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
+        const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId, mode: 'outline' }, known.includes(site) ? null : 'allow', site)
+        const snapshot = gatewayJson(read)
+        if (typeof snapshot.text !== 'string' || !snapshot.text.includes('Smoke heading')) throw new Error(`the snapshot misses the page: ${JSON.stringify(snapshot).slice(0, 400)}`)
+        if (!snapshot.text.includes('[protected]')) throw new Error(`the password field is not [protected]: ${snapshot.text.slice(0, 400)}`)
+        if (read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('the password value reached the AI')
+        const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
+        if (!hosts.includes(site)) throw new Error(`the site was not remembered: ${JSON.stringify(hosts)}`)
+        const shot = await browserToolAnswering(d, 'browserScreenshot', { tabId: opened.tabId }, null, site)
+        if (!/image\/(png|jpeg)/.test(shot)) throw new Error(`no image in the screenshot result: ${shot.slice(0, 300)}`)
+        return `site ${site}, ${snapshot.total_bytes} bytes`
+      } finally {
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'browser-refuses-site-without-consent',
+    ref: 'TODO 1388 stage 1: a site the person refuses is not read, and is not remembered',
+    title: 'browserSnapshot on a site without consent shows the site card; refusing returns needsConsent and no page text',
+    async run(d) {
+      const server = await browserFixture()
+      try {
+        // `localhost:<port>` is a key of its own (an address never shares a consent), so this asks even after the check above.
+        const site = `localhost:${server.port}`
+        await d.newThread('full-browser-refuse')
+        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/form`, newTab: true })))
+        if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
+        const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, 'refuse', site)
+        if (!read.includes('needsConsent')) throw new Error(`the refusal does not say needsConsent: ${read.slice(0, 300)}`)
+        if (read.includes('Smoke heading') || read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('page content was returned after a refusal')
+        const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
+        if (hosts.includes(site)) throw new Error('a refused site was remembered')
+      } finally {
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'browser-refuses-person-tab',
+    ref: 'TODO 1388 stage 1: a tab the person opened is never operated by the AI',
+    title: "browserSnapshot with the tabId of a tab the person opened is refused (no card, no read)",
+    async run(d) {
+      const server = await browserFixture()
+      try {
+        await d.newThread('full-browser-person')
+        const state = await d.evaluate(`window.aios.web.newTab(${JSON.stringify(`http://127.0.0.1:${server.port}/form`)})`)
+        const mine = (state?.tabs ?? []).find((tab) => tab.url.includes(`:${server.port}/form`) && tab.opener === undefined)
+        if (mine === undefined) throw new Error(`no person tab was made: ${JSON.stringify(state).slice(0, 300)}`)
+        const read = await gatewayTool(d, 'browserSnapshot', JSON.stringify({ tabId: mine.id }))
+        if (!read.includes('opened by the user')) throw new Error(`a person's tab was not refused: ${read.slice(0, 300)}`)
+        await d.evaluate(`window.aios.web.closeTab(${JSON.stringify(mine.id)})`)
+      } finally {
+        server.close()
+      }
     }
   },
   {

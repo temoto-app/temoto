@@ -13,7 +13,8 @@
  *   to the cwd) and one "Search Google for …" row. Rules in `viewer-address-suggest.ts`. ↑ / ↓ pick, Enter opens the
  *   picked row (nothing picked = what was typed, as before; TODO 1362: exactly one file row is picked automatically, never opened by itself), Esc first closes the drop-down and keeps the input.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { viewerAddressTarget } from '@shared/viewer-address.js'
 import { displayPath } from '@shared/uri.js'
 import type { FileSearchResult } from '@shared/types.js'
@@ -30,6 +31,7 @@ import {
   moveAddressCursor,
   type AddressSuggestion
 } from '../viewer-address-suggest.js'
+import { elideAddressHead } from '../viewer-address-elide.js'
 
 /** Delay from the last keystroke to the lookup (same as the `@` completion). */
 const SUGGEST_DEBOUNCE_MS = 120
@@ -74,6 +76,45 @@ function useAddressFileRows(
   return query === null || cwdUri === null ? { rows: [], answered: null } : state
 }
 
+/**
+ * TODO 1402: the path as drawn while the field is not being edited. When it does not fit the field's inner width, the start is
+ * replaced by `…` so the file name at the end stays visible. Measured with a canvas in the field's own font (full-width
+ * characters included). `width` is null until the field has been measured (the full text is shown then).
+ */
+function useElidedPath(input: React.RefObject<HTMLInputElement | null>, text: string, active: boolean): string {
+  // The field's inner width and font; they change only on a resize / theme change, not on every render of the parent.
+  const [box, setBox] = useState<{ readonly width: number; readonly font: string } | null>(null)
+  useLayoutEffect(() => {
+    const el = input.current
+    if (el === null) return
+    const read = (): void => {
+      const style = getComputedStyle(el)
+      const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      setBox((old) => (old !== null && old.width === width && old.font === style.font ? old : { width, font: style.font }))
+    }
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(read)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [input])
+  // Measured again only when the path, the width or the font changes (the canvas context is shared).
+  return useMemo(() => {
+    if (!active || box === null || box.width <= 0) return text
+    const context = measureContext()
+    if (context === null) return text
+    context.font = box.font
+    return elideAddressHead(text, (candidate) => context.measureText(candidate).width <= box.width)
+  }, [active, box, text])
+}
+
+let sharedContext: CanvasRenderingContext2D | null | undefined
+/** One canvas for the whole app (null when the environment has none). */
+function measureContext(): CanvasRenderingContext2D | null {
+  if (sharedContext === undefined) sharedContext = document.createElement('canvas').getContext('2d')
+  return sharedContext
+}
+
 export function ViewerAddressBar({
   uri,
   homeUri,
@@ -89,6 +130,9 @@ export function ViewerAddressBar({
   const [address, setAddress] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
   const shown = displayPath(uri, homeUri)
+  // TODO 1402: while the field has focus the full text is shown (it is selected and editable); otherwise it may be shortened for display.
+  const [focused, setFocused] = useState(false)
+  const drawn = useElidedPath(input, shown, !focused && address === null)
   // TODO 1298: the completion drop-down. `menuClosed` is Esc's first press (the input stays); typing opens it again.
   const cwdUri = useThreads(selectActiveCwd)
   const [menuClosed, setMenuClosed] = useState(false)
@@ -159,7 +203,7 @@ export function ViewerAddressBar({
         ref={input}
         type="text"
         className={`viewer-path viewer-address${invalid ? ' invalid' : ''}`}
-        value={address ?? shown}
+        value={address ?? (focused ? shown : drawn)}
         title={shown}
         placeholder={t('viewer.address.placeholder')}
         aria-label={t('viewer.address.label')}
@@ -171,14 +215,22 @@ export function ViewerAddressBar({
         aria-activedescendant={picked === undefined ? undefined : `${listId}-${cursor}`}
         spellCheck={false}
         autoComplete="off"
-        onFocus={(event) => event.currentTarget.select()}
+        onFocus={(event) => {
+          // The full text replaces the shortened one before it is selected (flushSync: the value must be the long one when `select()` runs).
+          const el = event.currentTarget
+          flushSync(() => setFocused(true))
+          el.select()
+        }}
         onChange={(event) => {
           setAddress(event.target.value)
           setInvalid(false)
           setMenuClosed(false)
           setUserCursor({ cursor: -1, moved: false })
         }}
-        onBlur={reset}
+        onBlur={() => {
+          setFocused(false)
+          reset()
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return
           if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && menuOpen) {

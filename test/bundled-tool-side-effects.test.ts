@@ -27,7 +27,9 @@ const EXPECTED: Record<string, { readonly sideEffect: boolean; readonly does: st
   'aios.git/command:status': { sideEffect: false, does: 'git status of the opened folder (read-only)' },
   'aios.git/command:compare': { sideEffect: false, does: 'files that differ between two versions (read-only)' },
   'aios.git/command:log': { sideEffect: false, does: 'recent commits (read-only)' },
-  'aios.git/command:sides': { sideEffect: false, does: 'both versions of one changed file (read-only)' }
+  'aios.git/command:sides': { sideEffect: false, does: 'both versions of one changed file (read-only)' },
+  // TODO 1392 stage 3a: creates a Gmail draft (never sends). Unattended, it is only a proposal a person approves.
+  'aios.gmail/createReplyDraft': { sideEffect: true, does: 'drafts.create of a reply (a draft, never sent); a proposal when unattended' }
 }
 
 function declared(): Record<string, boolean> {

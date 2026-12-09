@@ -210,6 +210,7 @@ const EXPECTED_ORDER = [
   'dataTransfer.stop',
   'jobScheduler.stop',
   'triggers.stop',
+  'proposals.stop',
   'agentUpdates.stop',
   'sessions.stop',
   'plugins.stop',

@@ -1455,6 +1455,55 @@ function drillLaunchable(table: CompatTable, supports: (feature: AgentFeature) =
   )
 }
 
+/** Why the connector wait of the first message ended (TODO 869 / 1405). Logged as `agent.mcp.waitEnded`. */
+export type ConnectorWaitEnd =
+  | 'none-pending'
+  | 'empty-list-gave-up'
+  | 'max-wait'
+  | 'no-response'
+  | 'refused'
+  | 'released'
+  | 'exited'
+
+/** What one `mcp_status` answer held: status words with counts (`connected:1,pending:4`), and the same without the gateway's row. */
+export interface ConnectorWaitAnswer {
+  readonly total: number
+  readonly others: number
+  readonly words: string
+  readonly otherWords: string
+}
+
+function countWords(words: readonly string[]): string {
+  const counts = new Map<string, number>()
+  for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1)
+  return [...counts.entries()].map(([word, n]) => `${word}:${n}`).join(',')
+}
+
+/** Counts the status words of one `mcp_status` answer. Names and values are only compared (to find the gateway's row), never kept. */
+export function summarizeConnectorAnswer(servers: readonly unknown[], statusField: string, gatewayName: string): ConnectorWaitAnswer {
+  const rows = servers.map((v) => {
+    const row = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null
+    return { word: row === null ? '?' : String(row[statusField]), gateway: row !== null && row['name'] === gatewayName }
+  })
+  const others = rows.filter((r) => !r.gateway)
+  return {
+    total: rows.length,
+    others: others.length,
+    words: countWords(rows.map((r) => r.word)),
+    otherWords: countWords(others.map((r) => r.word))
+  }
+}
+
+/** The log fields of one answer (`first` / `last`), or `-` when no answer came. */
+export function connectorAnswerFields(prefix: 'first' | 'last', answer: ConnectorWaitAnswer | null): Record<string, string | number> {
+  return {
+    [`${prefix}Total`]: answer?.total ?? -1,
+    [`${prefix}Others`]: answer?.others ?? -1,
+    [`${prefix}Words`]: answer?.words ?? '-',
+    [`${prefix}OtherWords`]: answer?.otherWords ?? '-'
+  }
+}
+
 /**
  * TODO 1216: the value passed to `--disallowedTools` when starting read-only (one comma-separated argument). null if the flag or table is absent
  * (the flag is not attached, and protection is only by the approval choke point). Connector sending tools (`outbound.tools`) are added too.
@@ -1934,11 +1983,27 @@ class LiveSession implements AgentSession {
     )
     let waited = false
     let announced = 0
+    // TODO 1405: one `agent.mcp.waitEnded` line however the wait ends (a wait that ended at the first answer used to leave no line, and
+    // 2.1.340 was seen to do so with 4 connectors still pending at init). Only the backend's status words and counts are logged, never
+    // server names or values; the gateway's own row is counted apart (it is connected early and could end the wait alone).
+    let endReason: ConnectorWaitEnd = 'released'
+    let queries = 0
+    let first: ConnectorWaitAnswer | null = null
+    let last: ConnectorWaitAnswer | null = null
+    const gatewayName = this.table.mcp.serverName
     try {
       for (;;) {
-        if (this.exited || this.connectorWaitReleased) return
+        if (this.exited) {
+          endReason = 'exited'
+          break
+        }
+        if (this.connectorWaitReleased) break
+        queries += 1
         const reply = await this.writeControlRequest(vocab.subtype, {}, vocab.timeoutMs)
-        if (reply === null || !reply.ok) break
+        if (reply === null || !reply.ok) {
+          endReason = reply === null ? 'no-response' : 'refused'
+          break
+        }
         const body = reply.response
         const raw =
           typeof body === 'object' && body !== null ? (body as Record<string, unknown>)[vocab.serversField] : undefined
@@ -1950,8 +2015,16 @@ class LiveSession implements AgentSession {
             pendingNames.has(String((v as Record<string, unknown>)[vocab.statusField]))
         ).length
         const now = Date.now()
-        if (pending === 0 && (servers.length > 0 || now - this.startedAt >= vocab.minWaitMs)) break
-        if (now - began >= vocab.maxWaitMs) break
+        last = summarizeConnectorAnswer(servers, vocab.statusField, gatewayName)
+        first ??= last
+        if (pending === 0 && (servers.length > 0 || now - this.startedAt >= vocab.minWaitMs)) {
+          endReason = servers.length > 0 ? 'none-pending' : 'empty-list-gave-up'
+          break
+        }
+        if (now - began >= vocab.maxWaitMs) {
+          endReason = 'max-wait'
+          break
+        }
         if (this.connectorWaitReleased) break
         waited = true
         // TODO 869 plan C: while waiting, show the number connecting on the heading badge (a notice that is not saved).
@@ -1964,8 +2037,16 @@ class LiveSession implements AgentSession {
     } finally {
       // Whatever way it exits (including release during the wait, and exit), restore the heading's "connecting".
       if (announced > 0) this.announceConnecting(0)
+      log.info('agent.mcp.waitEnded', {
+        sessionId: this.sessionId,
+        reason: endReason,
+        waited,
+        ms: Date.now() - began,
+        queries,
+        ...connectorAnswerFields('first', first),
+        ...connectorAnswerFields('last', last)
+      })
     }
-    if (waited) log.info('agent.mcp.waited', { sessionId: this.sessionId, ms: Date.now() - began })
   }
 
   /**

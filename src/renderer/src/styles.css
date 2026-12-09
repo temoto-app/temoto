@@ -540,7 +540,9 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
  * TODO 1298: the address bar's completion drop-down. The wrapper takes the field's place in the heading (it is the flex
  * item now; the field fills it), and the list hangs below the heading over the viewer. Same look as the `@` candidates.
  */
-.viewer-address-wrap { flex: 1 1 auto; min-width: 0; display: flex; position: relative; }
+/* TODO 1402: the field's own border and padding already keep the text off its neighbours, so the heading's 10px gap on each side is pulled in by 4px
+   (the field gets 8px wider; `min-width: 8px` keeps the margin box from going negative, so a very narrow heading never overlaps its neighbours; the path is shortened from its start when it still does not fit, see `viewer-address-elide.ts`). */
+.viewer-address-wrap { flex: 1 1 auto; min-width: 8px; display: flex; position: relative; margin: 0 -4px; }
 .viewer-address-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -5032,6 +5034,8 @@ label.schedule-field { align-items: stretch; }
 .web-row.drop-target { box-shadow: inset 0 2px 0 var(--accent); }
 .web-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .web-row-time { flex: 0 0 auto; font-size: 11px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+/* TODO 1388: the mark of a tab the AI opened. */
+.web-tab-agent { flex: 0 0 auto; font-size: 10px; line-height: 14px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--fg-dim); }
 /* TODO 722: show a favicon on history and Favorite rows too (shared with tabs). */
 .web-row-icon { flex: 0 0 14px; width: 14px; height: 14px; display: inline-flex; color: var(--fg-dim); }
 .web-row-icon img { width: 14px; height: 14px; object-fit: contain; }
@@ -5378,3 +5382,13 @@ label.schedule-field { align-items: stretch; }
 /* Source that could not be drawn (bad LaTeX, too long): the original characters, never an error render. */
 .markdown .math-raw { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 0.92em; }
 .markdown div.math-raw { margin: 0.8em 0; }
+
+/* TODO 1392 stage 3a: the write-proposal frame (ProposalPrompt). Colours are variables only. */
+.proposal-frame .proposal-label { font-size: 11px; font-weight: 600; color: var(--fg-dim); }
+.proposal-event { margin: 0 0 4px; font-size: 12px; }
+.proposal-fields { margin: 4px 0; display: grid; gap: 2px; font-size: 12px; }
+.proposal-field { display: grid; grid-template-columns: 90px 1fr; gap: 8px; }
+.proposal-field dt { color: var(--fg-dim); }
+.proposal-field dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono, monospace); }
+.proposal-body-box { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
+.proposal-body { margin: 2px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono, monospace); font-size: 12px; }

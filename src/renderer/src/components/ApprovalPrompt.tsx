@@ -65,6 +65,8 @@ import { useT, type Translate } from '../i18n/index.js'
 import { approvalReasonMessage } from '../approval-reason.js'
 import { useSchedule } from '../scheduleStore.js'
 import { Composer } from './Composer.js'
+import { ProposalPrompt } from './ProposalPrompt.js'
+import { useProposals } from '../proposalStore.js'
 import { QuestionPrompt } from './QuestionPrompt.js'
 import { ToolInput } from './ToolInput.js'
 import { redactText } from '@shared/redact.js'
@@ -91,14 +93,22 @@ export function ApprovalOrComposer({
   const mine = useMemo(() => all.filter((item) => item.threadId === threadId), [all, threadId])
   const first = mine[0] ?? null
   const waiting = mine.length - 1
+  // TODO 1392 stage 3a: a write proposal does not stop the conversation, so a real approval or question is shown first; the oldest proposal takes the place when there is none.
+  const allProposals = useProposals((state) => state.list)
+  const proposals = useMemo(
+    () => allProposals.filter((view) => view.threadId === threadId && (view.state === 'pending' || view.state === 'executing' || view.state === 'failed' || view.state === 'unknown')),
+    [allProposals, threadId]
+  )
+  const proposal = first === null ? (proposals[0] ?? null) : null
   return (
     <>
+      {proposal === null ? null : <ProposalPrompt key={proposal.id} view={proposal} waiting={proposals.length - 1} />}
       {first === null ? null : first.questions !== null ? (
         <QuestionPrompt item={first} waiting={waiting} />
       ) : (
         <ApprovalPrompt item={first} waiting={waiting} />
       )}
-      <Composer threadId={threadId} hidden={first !== null || composerHidden} />
+      <Composer threadId={threadId} hidden={first !== null || proposal !== null || composerHidden} />
     </>
   )
 }

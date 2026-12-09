@@ -48,7 +48,7 @@ export const FAVICON_RETRY_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
  * Who opened a tab (TODO 1329, for TODO 1388). Absent = a person (the default, and the safe side: the AI may act only on its own tabs).
- * `'agent'` is set only by main from its own evidence (the gateway's `openUrl` command it sent to that window, `AgentOpenMarks`),
+ * `'agent'` is set only by main from its own evidence (a ticket main put on the gateway's `openUrl` command, `AgentOpenTickets`),
  * never from a renderer's claim.
  */
 export type WebTabOpener = 'agent'
@@ -298,7 +298,7 @@ export function patchTab(state: WebTabsState, id: string, patch: Partial<Omit<We
 
 /**
  * The key "the same page" is matched by (TODO 560 / 1329): the URL without its `#` part. null if it cannot be parsed. Used by the
- * renderer's `findOpenWebTab` and by main's marks of the AI's `openUrl` (`AgentOpenMarks`).
+ * renderer's `findOpenWebTab` and by main's tickets of the AI's `openUrl` (`AgentOpenTickets`).
  */
 export function webPageKey(url: string): string | null {
   try {

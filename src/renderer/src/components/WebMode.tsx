@@ -463,6 +463,12 @@ function TabList({ openMenu }: { readonly openMenu: OpenMenu }): React.JSX.Eleme
               {tab.favicon === null ? <WebIcon size={14} /> : <img src={tab.favicon} alt="" width={14} height={14} />}
             </span>
             <span className="web-row-title">{label}</span>
+            {/* TODO 1388: a tab the AI opened (its own session; only such a tab can be operated by the AI). */}
+            {tab.opener === 'agent' ? (
+              <span className="web-tab-agent" title={t('web.tabs.agent')}>
+                AI
+              </span>
+            ) : null}
             <Tooltip content={t('web.tabs.close')}>
               <button
                 type="button"

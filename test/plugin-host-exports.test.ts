@@ -151,13 +151,13 @@ describe('inside plugin-host (dispatch.ts)', () => {
     const named = toPluginModule({ commands: { a: () => 1 } })
     expect(Object.keys(named.commands ?? {})).toEqual(['a'])
     const viaDefault = toPluginModule({ default: { indexer: { sync: () => 1 } }, commands: { ignored: () => 0 } })
-    expect(describeExports(viaDefault)).toEqual({ commands: [], mcp: [], indexer: ['sync'], tasks: [], search: [] })
+    expect(describeExports(viaDefault)).toEqual({ commands: [], mcp: [], indexer: ['sync'], tasks: [], search: [], proposals: [] })
     expect(toPluginModule(null)).toEqual({})
   })
 
   it('describeExports counts only functions', () => {
     const odd = { commands: { a: () => 1, b: 'not a function' } } as unknown as PluginModule
-    expect(describeExports(odd)).toEqual({ commands: ['a'], mcp: [], indexer: [], tasks: [], search: [] })
+    expect(describeExports(odd)).toEqual({ commands: ['a'], mcp: [], indexer: [], tasks: [], search: [], proposals: [] })
   })
 
   it('invoke internals: a missing kind is command (old main), an unknown kind is dropped', () => {

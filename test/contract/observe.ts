@@ -9,7 +9,7 @@
  * which ranks above the user's file. See `docs/notes/wave117.md` (bundle F) for why passing with the local file implies passing with the
  * user's file, and what it does not show.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AiosEvent } from '../../src/shared/agent.js'
 
@@ -272,4 +272,62 @@ export function plantPlugin(dir: string, manifestDirName: string, pluginName: st
     JSON.stringify({ name: pluginName, version: '0.0.0', description: 'aios contract test plugin (one MCP server that exits at once)' }, null, 2)
   )
   writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { [serverName]: { command: '/usr/bin/false', args: [] } } }, null, 2))
+}
+
+/** One tool row as the gateway's `pluginTools` request wants it (the same shape as `PluginToolListing` in `src/shared/plugin.ts`). */
+export interface PluginToolRow {
+  readonly name: string
+  readonly title: string
+  readonly description: string
+  readonly inputSchema: Readonly<Record<string, unknown>>
+}
+
+/**
+ * TODO 1224 (1392 stage 3a, measurement 2): the tools the bundled extensions declare, as the gateway would list them
+ * (`<id with . as _>__<tool>`, the same rule as `pluginToolExposedName`). Read from `<pluginsDir>/<id>/manifest.json`'s `mcp.tools`.
+ * The rows carry an empty-object schema: the check is about the name reaching the backend's tool list, not about calling it.
+ * An unreadable manifest is skipped (the caller reports an empty list as "not measured").
+ */
+export function bundledPluginToolRows(pluginsDir: string): PluginToolRow[] {
+  const rows: PluginToolRow[] = []
+  if (!existsSync(pluginsDir)) return rows
+  for (const entry of readdirSync(pluginsDir).sort()) {
+    const file = join(pluginsDir, entry, 'manifest.json')
+    if (!existsSync(file)) continue
+    try {
+      const manifest = JSON.parse(readFileSync(file, 'utf8')) as { id?: unknown; mcp?: { tools?: unknown } }
+      if (typeof manifest.id !== 'string' || !Array.isArray(manifest.mcp?.tools)) continue
+      for (const tool of manifest.mcp.tools as unknown[]) {
+        const name = typeof tool === 'object' && tool !== null ? (tool as Record<string, unknown>)['name'] : null
+        if (typeof name !== 'string') continue
+        rows.push({
+          name: `${manifest.id.replace(/\./g, '_')}__${name}`,
+          title: name,
+          description: 'aios contract test: a bundled extension tool name (never called)',
+          inputSchema: { type: 'object', properties: {} }
+        })
+      }
+    } catch {
+      continue
+    }
+  }
+  return rows
+}
+
+/**
+ * The exposed plugin tool names a `--disallowedTools` list would hit. A deny entry hits a tool when it is the bare exposed name, the
+ * full `<prefix><name>` name, the whole gateway (`<prefix without the trailing __>` or with `*`), or a `Name(...)` rule over either name.
+ * The list the adapter passes is bare built-in names, so this should be empty; it is a pure check that also runs in `npm test`.
+ */
+export function denyCollisions(names: readonly string[], denied: readonly string[], gatewayToolPrefix: string): string[] {
+  const server = gatewayToolPrefix.replace(/__$/, '')
+  const whole = new Set([server, `${server}__*`, `${gatewayToolPrefix}*`])
+  const hit = new Set<string>()
+  for (const entry of denied.map((d) => d.trim()).filter((d) => d !== '')) {
+    const base = entry.replace(/\(.*\)$/, '')
+    for (const name of names) {
+      if (base === name || base === `${gatewayToolPrefix}${name}` || whole.has(base)) hit.add(name)
+    }
+  }
+  return [...hit].sort()
 }

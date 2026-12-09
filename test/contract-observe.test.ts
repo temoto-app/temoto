@@ -10,7 +10,9 @@ import type { AiosEvent } from '../src/shared/agent.js'
 import {
   allowControlGap,
   argsMismatch,
+  bundledPluginToolRows,
   callOutcome,
+  denyCollisions,
   editList,
   eventTrail,
   flagValue,
@@ -218,5 +220,26 @@ describe('contract helpers: planted folders', () => {
     expect(JSON.parse(readFileSync(join(dir, '.manifest', 'plugin.json'), 'utf8'))).toMatchObject({ name: 'p' })
     expect(JSON.parse(readFileSync(join(dir, '.mcp.json'), 'utf8'))).toEqual({ mcpServers: { srv: { command: '/usr/bin/false', args: [] } } })
     expect(existsSync(join(dir, '.manifest'))).toBe(true)
+  })
+})
+
+describe('contract helpers: extension tools in the read-only launch (1392 stage 3a measurement)', () => {
+  it('reads the bundled extensions tool names in the gateway form', () => {
+    const rows = bundledPluginToolRows(new URL('../plugins', import.meta.url).pathname)
+    const names = rows.map((r) => r.name)
+    expect(names).toEqual(expect.arrayContaining(['aios_reddit__fetchRedditThread', 'aios_calendar__listEvents']))
+    expect(new Set(names).size).toBe(names.length)
+    for (const row of rows) expect(row.name).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]*__[A-Za-z][A-Za-z0-9_-]*$/)
+    expect(bundledPluginToolRows('/nonexistent-aios-plugins-dir')).toEqual([])
+  })
+
+  it('finds a deny entry that would hit an extension tool, and none for ordinary built-in names', () => {
+    const prefix = 'mcp__aios__'
+    const names = ['aios_reddit__fetchRedditThread']
+    expect(denyCollisions(names, ['Bash', 'Write(*)', 'Task'], prefix)).toEqual([])
+    expect(denyCollisions(names, ['aios_reddit__fetchRedditThread'], prefix)).toEqual(names)
+    expect(denyCollisions(names, ['mcp__aios__aios_reddit__fetchRedditThread(x)'], prefix)).toEqual(names)
+    expect(denyCollisions(names, ['mcp__aios'], prefix)).toEqual(names)
+    expect(denyCollisions(names, ['mcp__aios__*'], prefix)).toEqual(names)
   })
 })

@@ -43,8 +43,12 @@ import { windowOfView } from '../viewer-capture.js'
 import { log } from '../../common/logger.js'
 import { reasonError } from '@shared/reason.js'
 import type { AppSettingsStore } from '../../common/settings.js'
-import { UI_WEB_SECTIONS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
-import { WebViewHost, type WebViewLike } from './host.js'
+import { UI_WEB_SECTIONS, WEB_AGENT_HOSTS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
+import { WebViewHost, type AgentNavigateOutcome, type WebViewLike } from './host.js'
+import { readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
+import { AgentHostConsents, agentCookieUrlOf, agentSiteForgetPlan } from './agent-hosts.js'
+import { AgentAddressBook, type AgentInnerHosts, type AgentSiteResult } from './agent-address.js'
+import { agentTabsOf, type AgentTab, type AgentNavigateTarget } from './agent-tabs.js'
 import type { ReadableWebTab, TabTextOutcome } from './page-text.js'
 import { encodeScreenshot, type NativeImageLike, type ScreenshotOutcome } from '../session/viewer-screenshot.js'
 import { installChromeShim } from './chrome-shim.js'
@@ -56,7 +60,7 @@ import {
   type FaviconFetch
 } from './favicon.js'
 import { faviconHop, faviconResolve } from './favicon-hop.js'
-import { AgentOpenMarks, WebTabRows, WebTabRowsMemory, WebTabs, WebTabsMemory } from './tabs.js'
+import { AgentOpenTickets, WebTabRows, WebTabRowsMemory, WebTabs, WebTabsMemory, openTabWithTicket } from './tabs.js'
 import { chromeBookmarksBaseDir, importChromeBookmarks, listChromeProfiles } from './chrome-import.js'
 import { chromeAppBundlePath, loadChromeAppIcon } from './chrome-bookmarks.js'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
@@ -97,6 +101,69 @@ let configured: Session | null = null
 
 /** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host ('no-view' if no host owns the page). */
 let downloadHandoff: ((contentsId: number, url: string) => 'opened' | 'blocked' | 'no-view') | null = null
+
+/**
+ * TODO 1388 (7.6.10 9., owner decision 2026-12-09): the AI's own persistent session. Tabs the AI opened (`opener === 'agent'`) are shown
+ * here, so what an instruction planted in a page can reach is only what a person signed in to **in the AI's tabs**, never the person's own
+ * Web view logins. `persist:`, so a login made for the AI stays across launches.
+ */
+export const AGENT_WEB_PARTITION = 'persist:aios-agent-web'
+
+let agentConfigured: Session | null = null
+
+/**
+ * TODO 1388 (review, DNS rebinding): the addresses the AI's pages really received responses from, fed by the AI's session below. The
+ * resolver is the same `dns.lookup` (all answers) as the favicon guard; the decision is the Broker's (`pickAddress` / `isBlockedAddress`).
+ */
+const agentAddresses = new AgentAddressBook({ resolve: faviconResolve })
+
+/**
+ * Sets up the AI's session exactly once: every permission refused (no microphone / camera / fullscreen question can reach a person from
+ * the AI's page), downloads dropped (the AI never downloads), the same plain user agent as the Web view.
+ */
+function agentWebSession(productName: string): Session {
+  if (agentConfigured !== null) return agentConfigured
+  const ses = session.fromPartition(AGENT_WEB_PARTITION)
+  refuseAllPermissions(ses)
+  ses.on('will-download', (event, item) => {
+    event.preventDefault()
+    log.warn('web.agent.download.refused', { host: webHostOf(item.getURL()) })
+  })
+  ses.setUserAgent(plainUserAgent(ses.getUserAgent(), productName))
+  // TODO 1388 (review): every response's real address. Not blocking: it only records. electron's type for this event has no `ip`,
+  // but spike 45 (d) saw it on every response here (main frame, XHR, redirect target, reload, and a cached one with its old address).
+  // A WebSocket handshake does reach this event (resourceType `webSocket`, with `webContentsId`) but without `ip` (spike 45 (d2)):
+  // `note` judges its host instead and marks the page unknown for a name.
+  ses.webRequest.onResponseStarted((details) => {
+    const ip = (details as { readonly ip?: unknown }).ip
+    agentAddresses.note(details.webContentsId ?? null, details.url, typeof ip === 'string' ? ip : undefined, details.resourceType === 'mainFrame')
+  })
+  agentConfigured = ses
+  return ses
+}
+
+/**
+ * Review X-1: signs a revoked site out of the AI's session (`agentSiteForgetPlan`). Best effort: a failure is logged and the revoke
+ * itself still stands (the consent list is what the gateway checks).
+ */
+async function forgetAgentSite(ses: Session, key: unknown): Promise<void> {
+  const plan = agentSiteForgetPlan(key)
+  if (plan === null) return
+  try {
+    const cookies = await ses.cookies.get({ domain: plan.cookieDomain })
+    for (const cookie of cookies) {
+      const url = agentCookieUrlOf(cookie)
+      if (url !== null) await ses.cookies.remove(url, cookie.name)
+    }
+    await ses.clearData({
+      origins: [...plan.origins],
+      dataTypes: ['localStorage', 'indexedDB', 'serviceWorkers', 'cache', 'fileSystems', 'webSQL']
+    })
+    log.info('web.agent.siteForgotten', { cookies: cookies.length })
+  } catch (error) {
+    log.warn('web.agent.siteForget.failed', { reason: error instanceof Error ? error.name : 'unknown' })
+  }
+}
 
 /** Sets up the page session exactly once. */
 function webSession(productName: string): Session {
@@ -224,10 +291,38 @@ export interface WebViewHandle {
    */
   readTab(viewId: number, tabId: string, threadId?: string): Promise<TabTextOutcome>
   /**
-   * TODO 1329 (for 1388): the gateway's `openUrl` for `url` in `threadId` was sent to window `viewId`. The new tab that window makes for that
-   * URL in that conversation's row within 10 seconds is marked as the AI's (`WebTab.opener`). Main's own evidence; see `AgentOpenMarks`.
+   * TODO 1329 (a)(b): a ticket for the gateway's `openUrl` of `url` in `threadId`, put on the `open` command sent to windows `viewIds`. The new
+   * tab a window makes with it is the AI's (`WebTab.opener`); a second window brings that tab forward instead of making another. Null for
+   * anything but an http(s) page. Main's own evidence; see `AgentOpenTickets`.
    */
-  noteAgentOpen(viewId: number, threadId: string, url: string): void
+  agentTicket(threadId: string, url: string, viewIds: readonly number[]): string | null
+  /** TODO 1329: the tab made for `ticket` (null if no window made one within `ms`). */
+  agentTicketTab(ticket: string, ms: number): Promise<string | null>
+  /** TODO 1388: the AI's own tabs (`opener === 'agent'`, http(s)) of `threadId`'s row, in row order. */
+  agentTabs(threadId: string): readonly AgentTab[]
+  /** TODO 1388: whether window `viewId` shows the AI's tab `tabId` now (pane on the Web, that tab in front, not covered). */
+  agentShown(viewId: number, tabId: string): boolean
+  /** TODO 1388: `browserSnapshot` on the AI's tab shown in window `viewId`. */
+  agentSnapshot(viewId: number, tabId: string, mode: SnapshotMode): Promise<AgentSnapshotOutcome>
+  /** TODO 1388: `browserNavigate` (a URL through `WebViewHost.load`, or back / forward / reload) on the AI's shown tab. */
+  agentNavigate(viewId: number, tabId: string, target: AgentNavigateTarget): Promise<AgentNavigateOutcome>
+  /** TODO 1388: `browserScroll` on the AI's shown tab. */
+  agentScroll(viewId: number, tabId: string, direction: 'up' | 'down'): Promise<AgentScrollOutcome>
+  /** TODO 1388 (review X-1): `getOpenUrlText` on the AI's shown tab (the 1052 text read, after the browser tools' gates). */
+  agentText(viewId: number, tabId: string): Promise<TabTextOutcome>
+  /** TODO 1388 (review): where back / forward / reload of the AI's tab in window `viewId` would go, before it moves (null: unknown). */
+  agentHistoryTarget(viewId: number, tabId: string, action: 'back' | 'forward' | 'reload'): string | null
+  /**
+   * TODO 1388 (review, DNS rebinding): the consent key of `url`, looking at the address the AI's page really connected to (`viewId` /
+   * `tabId` null: a target not loaded yet, judged by name resolution). See `AgentAddressBook`.
+   */
+  agentSite(viewId: number | null, tabId: string | null, url: string): Promise<AgentSiteResult>
+  /** TODO 1388 (review): the inner hosts the AI's page in window `viewId` received responses from (each needs its exact consent). */
+  agentInnerHosts(viewId: number, tabId: string): AgentInnerHosts
+  /** TODO 1388 (3.1): whether a person touched the AI's tab since the last call (the mark is used up). */
+  agentTouched(tabId: string): boolean
+  /** TODO 1388 (6.): the sites the person let the AI operate (`web.agentHosts`). */
+  readonly agentHosts: { has(key: string | null): boolean; grant(key: string): void }
   /**
    * TODO 1061 (1): captures the rendering of the window's tab `tabId`. **Only when the view currently shown is that tab** (`WebViewHost.shownContents`).
    * For a background tab or while hidden it is `hidden`. The image is only returned, never kept.
@@ -391,8 +486,29 @@ export function registerWebViewHandlers(
     stored: (threadId) => rowsMemory?.stored(threadId) ?? null,
     save: (threadId, tabs: readonly WebTab[]) => rowsMemory?.save(threadId, tabs)
   })
-  const agentOpens = new AgentOpenMarks()
+  const agentTickets = new AgentOpenTickets(() => randomBytes(12).toString('hex'))
   let stopped = false
+  // ---- TODO 1388: the AI's browser control (its own tabs, its own session, the sites the person allowed) ----
+  const agentHosts = new AgentHostConsents({
+    read: () => settings?.readTyped(WEB_AGENT_HOSTS) ?? [],
+    write: (list) => {
+      // After quit (after the DB is closed) nothing is written (12.9).
+      if (stopped || settings === null) return
+      settings.writeTyped(WEB_AGENT_HOSTS, list)
+    }
+  })
+  /** The AI's tabs a person pressed / typed in since the AI's last operation (memory only, used up by `agentTouched`). */
+  const touchedAgentTabs = new Set<string>()
+  ipcMain.handle(IpcChannel.webAgentHostsList, () => agentHosts.list())
+  ipcMain.handle(IpcChannel.webAgentHostsRevoke, async (_event, domain: unknown) => {
+    const before = agentHosts.list().length
+    const after = agentHosts.revoke(domain)
+    log.info('web.agent.hostRevoked', { count: after.length })
+    // Review X-1: a revoked site is also signed out of the AI's own session (its cookies and stored data), so a revoke takes the AI out of
+    // that account even if the person consents to the site again later. The person's own Web view is not touched.
+    if (after.length < before) await forgetAgentSite(agentWebSession(productName), domain)
+    return after
+  })
 
   // ---- TODO 1367: isolated local HTML pages (their own in-memory session) ----
   const localAccess = stores.localHtml
@@ -593,7 +709,6 @@ export function registerWebViewHandlers(
     // Do not write changes made after the window closed and returned to the memory (e.g. a favicon fetch that arrives late) - writing would put it back in `live`
     // and the next window could no longer take it over (code-review 2026-10-08).
     let released = false
-    const viewId = window.webContents.id
     const tabs = new WebTabs({
       rows,
       onChange: (state: WebTabsState) => {
@@ -615,7 +730,6 @@ export function registerWebViewHandlers(
       released = true
       memory?.release(owner, tabs.ownState)
       tabs.dispose()
-      agentOpens.forgetView(viewId)
       tabsByWindow.delete(windowId)
     })
     return tabs
@@ -640,7 +754,27 @@ export function registerWebViewHandlers(
     const tabs = tabsFor(window)
     const hint = fullscreenHintFor(window, currentLocale)
     const host = new WebViewHost({
-      createView: (local) => {
+      createView: (local, agent) => {
+        if (local === undefined && agent === true) {
+          // TODO 1388: the AI's tab, in the AI's own session (no microphone / camera owner: every permission is refused there).
+          const view = new WebContentsView({
+            webPreferences: {
+              session: agentWebSession(productName),
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+              spellcheck: false,
+              disableHtmlFullscreenWindowResize: true
+            }
+          })
+          const ready = installChromeShim(view.webContents)
+          const agentContentsId = view.webContents.id
+          view.webContents.once('destroyed', () => agentAddresses.forget(agentContentsId))
+          view.setVisible(false)
+          window.contentView.addChildView(view)
+          return Object.assign(view, { ready }) as unknown as WebViewLike
+        }
         if (local !== undefined) {
           // TODO 1367: an isolated local HTML page. Its own session; no chrome shim, no microphone / camera owner.
           const view = new WebContentsView({
@@ -692,6 +826,12 @@ export function registerWebViewHandlers(
         if (!window.isDestroyed()) window.contentView.removeChildView(view as unknown as WebContentsView)
       },
       isLocalPage: (url) => localGrants.forUrl(url) !== null,
+      // TODO 1388: the AI's tab is main's own mark (`opener`), wherever its row is.
+      isAgentTab: (tabId) => tabs.tab(tabId)?.opener === 'agent',
+      onAgentTabTouched: (tabId) => {
+        touchedAgentTabs.add(tabId)
+        log.info('web.agent.touched', {})
+      },
       openExternal: (url) => {
         void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
       },
@@ -787,11 +927,9 @@ export function registerWebViewHandlers(
     const window = windowOf(event)
     if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url, null, { user: user === true }) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
-    // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab, and it uses
-    // up a mark of that page (the page is in a tab now, so no new tab of the AI's `openUrl` follows).
+    // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab.
     const tabs = tabsFor(window)
     const tabId = tabs.willLoad(url)
-    agentOpens.drop(event.sender.id, tabs.thread, url)
     return host.load(url, tabId, { user: user === true })
   })
   ipcMain.handle(IpcChannel.webSetBounds, (event, bounds: unknown) => hostFor(event, false)?.setBounds(bounds))
@@ -849,20 +987,17 @@ export function registerWebViewHandlers(
     return window === null ? EMPTY_WEB_TABS : tabsFor(window).current
   }
   ipcMain.handle(IpcChannel.webTabs, (event) => tabsState(event))
-  ipcMain.handle(IpcChannel.webNewTab, (event, url: unknown) => {
+  ipcMain.handle(IpcChannel.webNewTab, (event, url: unknown, ticket: unknown) => {
     const window = windowOf(event)
-    if (window !== null) {
-      const tabs = tabsFor(window)
-      // TODO 1329: the AI's tab only on main's own mark of its `openUrl` to this window and conversation (the renderer is not asked).
-      tabs.open(url, agentOpens.take(event.sender.id, tabs.thread, url) ? 'agent' : undefined)
-    }
+    // TODO 1329 (a)(b): the AI's tab only with a ticket main put on its `openUrl` command to this window and conversation; a second window
+    // with the same ticket brings that tab forward instead of making another. The renderer's word alone never marks a tab.
+    if (window !== null) openTabWithTicket(tabsFor(window), agentTickets, event.sender.id, url, ticket)
     return tabsState(event)
   })
   // TODO 1329: the conversation the window shows now (null = none). The window sees that conversation's row from here on.
+  // A ticket stays bound to its conversation, so one sent before the switch cannot mark a tab of the next conversation.
   ipcMain.handle(IpcChannel.webSetThread, (event, threadId: unknown) => {
     const window = windowOf(event)
-    // TODO 1329 review: an `openUrl` sent before the switch is not followed any more (the renderer ignores another conversation's command).
-    agentOpens.forgetView(event.sender.id)
     return window === null ? EMPTY_WEB_TABS : tabsFor(window).setThread(threadId)
   })
   // TODO 1329 / 1334: the handoff to a lighter conversation copies the source's row (only into an empty row; `WebTabRows.copy`).
@@ -872,19 +1007,14 @@ export function registerWebViewHandlers(
   })
   ipcMain.handle(IpcChannel.webActivateTab, (event, id: unknown) => {
     const window = windowOf(event)
-    if (window !== null) {
-      const tabs = tabsFor(window)
-      // TODO 1329 review: the page is in front in an existing tab, so no new tab of the AI's `openUrl` of it follows. A tab main does not
-      // have (the renderer's copy was behind) tells nothing of the page: drop every mark of the window (when in doubt, no mark).
-      if (tabs.activate(id)) agentOpens.drop(event.sender.id, tabs.thread, tabs.activeTab?.url)
-      else agentOpens.forgetView(event.sender.id)
-    }
+    if (window !== null) tabsFor(window).activate(id)
     return tabsState(event)
   })
   ipcMain.handle(IpcChannel.webCloseTab, (event, id: unknown) => {
     const window = windowOf(event)
     // TODO 530: also close that tab's view. TODO 1329: in every window - another window showing the same conversation may have one.
     if (window !== null && tabsFor(window).close(id)) for (const host of hosts.values()) host.dropTab(id)
+    if (typeof id === 'string') touchedAgentTabs.delete(id)
     return tabsState(event)
   })
   ipcMain.handle(IpcChannel.webHistoryList, () => guarded('history', () => data?.listHistory() ?? [], []))
@@ -990,7 +1120,9 @@ export function registerWebViewHandlers(
       const activeId = threadId === undefined || tabs.thread === threadId ? state.activeId : null
       return listed.flatMap((tab) => {
         const active = tab.id === activeId
-        if (isWebViewerUrl(tab.url)) return [{ tabId: tab.id, url: tab.url, title: tab.title, active }]
+        if (isWebViewerUrl(tab.url)) {
+          return [{ tabId: tab.id, url: tab.url, title: tab.title, active, ...(tab.opener === 'agent' ? { agent: true } : {}) }]
+        }
         // TODO 1367: a local page is listed by its `file:` URI (the token URL is never shown to the AI).
         const grant = localGrants.forUrl(tab.url)
         if (grant === null) return []
@@ -1005,6 +1137,9 @@ export function registerWebViewHandlers(
       const listed = tabs === undefined ? [] : threadId === undefined ? tabs.current.tabs : rows.tabs(threadId)
       const tab = listed.find((item) => item.id === tabId) ?? null
       if (window === null || tab === null) return { ok: false, reason: 'closed' }
+      // TODO 1388 (review X-1): the AI's own tab is never read here (in the background, without its site consent); the gateway reads
+      // it through `agentText` after the browser tools' gates. A second line under the gateway's routing.
+      if (tab.opener === 'agent') return { ok: false, reason: 'unreadable' }
       const host = hostForWindow(window, true)
       if (host === null) return { ok: false, reason: 'closed' }
       const outcome = await host.readTabText(tab.id, tab.url)
@@ -1034,13 +1169,56 @@ export function registerWebViewHandlers(
       if (window.isDestroyed()) return false
       return hostForWindow(window, false)?.toggleContentFullscreen() ?? false
     },
-    noteAgentOpen: (viewId, threadId, url) => {
-      if (stopped) return
-      // TODO 1329 review: a mark only when a new tab will follow (main sees the window on that conversation, and no tab of its row shows
-      // the page - else the renderer only moves to that tab, perhaps without any IPC, and the mark would wait for the user's next tab).
+    agentTicket: (threadId, url, viewIds) => (stopped ? null : agentTickets.issue(threadId, url, viewIds)),
+    agentTicketTab: (ticket, ms) => agentTickets.waitTab(ticket, ms),
+    agentTabs: (threadId) => (stopped || !isWebRowKey(threadId) ? [] : agentTabsOf(rows.tabs(threadId))),
+    agentShown: (viewId, tabId) => {
       const window = windowOfView(viewId)
-      const tabs = window === null ? undefined : tabsByWindow.get(window.id)
-      if (tabs?.agentWouldOpen(threadId, url) === true) agentOpens.note(viewId, threadId, url)
+      return !stopped && window !== null && (hostForWindow(window, false)?.agentContents(tabId) ?? null) !== null
+    },
+    agentSnapshot: async (viewId, tabId, mode) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      const contents = host === null ? null : await host.agentReady(tabId)
+      if (contents === null) return { ok: false, reason: 'not-shown' }
+      return readAgentSnapshot(contents, mode)
+    },
+    agentNavigate: async (viewId, tabId, target) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      if (host === null) return { ok: false, reason: 'not-shown' }
+      return 'url' in target ? host.agentLoad(tabId, target.url) : host.agentNavigate(tabId, target.action, target.expect)
+    },
+    agentScroll: async (viewId, tabId, direction) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      return host === null ? { ok: false, reason: 'not-shown' } : host.agentScroll(tabId, direction)
+    },
+    agentText: async (viewId, tabId) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      const contents = host === null ? null : await host.agentReady(tabId)
+      if (host === null || contents === null) return { ok: false, reason: 'closed' }
+      return host.readTabText(tabId, contents.getURL())
+    },
+    agentHistoryTarget: (viewId, tabId, action) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      return host?.agentHistoryTarget(tabId, action) ?? null
+    },
+    agentSite: (viewId, tabId, url) => {
+      const window = viewId === null ? null : windowOfView(viewId)
+      const contentsId = window === null || tabId === null ? null : (hostForWindow(window, false)?.agentContentsId(tabId) ?? null)
+      return agentAddresses.siteOf(contentsId, url)
+    },
+    agentInnerHosts: (viewId, tabId) => {
+      const window = windowOfView(viewId)
+      return agentAddresses.innerHosts(window === null ? null : (hostForWindow(window, false)?.agentContentsId(tabId) ?? null))
+    },
+    agentTouched: (tabId) => touchedAgentTabs.delete(tabId),
+    agentHosts: {
+      has: (key) => !stopped && agentHosts.has(key),
+      grant: (key) => agentHosts.grant(key)
     },
     setViewerShown: (viewId, shown) => {
       const window = windowOfView(viewId)

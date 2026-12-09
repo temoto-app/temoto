@@ -18,6 +18,7 @@
 import { linkAction } from '@shared/link.js'
 import { parseThreadLink, threadLinkStep, type ThreadLinkStep, type ThreadLinkTarget } from '@shared/thread-link.js'
 import { isWebViewerUrl, webLinkTarget, type LinkClickModifiers } from '@shared/open-external.js'
+import { parseReason } from '@shared/reason.js'
 import { slackMessageOf } from '@shared/slack-link.js'
 import { useStore } from './store.js'
 import { revealFolderInFiles } from './shortcut-actions.js'
@@ -142,7 +143,7 @@ export function openLinkHref(
       if (result.ok && result.directory === true) revealFolderInFiles(result.uri)
       else if (result.ok) {
         useStore.getState().select(result.uri, { line: result.line ?? null, column: result.column ?? null })
-      } else if (onNotFound !== undefined && result.reason === 'link-not-found') {
+      } else if (onNotFound !== undefined && parseReason(result.reason)?.code === 'link-not-found') {
         onNotFound()
       } else if (hasLinkNextSteps(result)) {
         // The candidate list, the tried paths, "search by name", and the hand-off entry point (TODO 808 / 816) go to the band (`LinkNotice`).

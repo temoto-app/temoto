@@ -169,7 +169,11 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   listReminders: {},
   cancelReminder: { id: 'r1' },
   pluginTools: {},
-  pluginTool: { name: 'readThing', arguments: {} }
+  pluginTool: { name: 'readThing', arguments: {} },
+  browserSnapshot: {},
+  browserScreenshot: {},
+  browserNavigate: { url: 'https://example.test/' },
+  browserScroll: {}
 }
 
 /** The decided row of every kind in a drill: reads pass (the trigger's read-only allowlist), everything else is stopped and recorded. */
@@ -196,7 +200,11 @@ const DRILL: Readonly<Record<string, 'passes' | 'stopped'>> = {
   listReminders: 'stopped',
   cancelReminder: 'stopped',
   pluginTools: 'passes',
-  pluginTool: 'passes'
+  pluginTool: 'passes',
+  browserSnapshot: 'stopped',
+  browserScreenshot: 'stopped',
+  browserNavigate: 'stopped',
+  browserScroll: 'stopped'
 }
 
 function pluginTool(over: Partial<ResolvedPluginTool>): ResolvedPluginTool {

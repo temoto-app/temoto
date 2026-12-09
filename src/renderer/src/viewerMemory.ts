@@ -238,7 +238,7 @@ export function useViewerMemory(): void {
         // TODO 822: the gateway's openUrl arrives as an http(s) URL. Like a link in an answer, open it in a Web view tab
         // (if a tab for the same page exists just move to it, otherwise a new tab - do not add a tab on every request).
         if (plan.uri !== null && isWebViewerUrl(plan.uri)) {
-          openAgentWebUrl(plan.uri)
+          openAgentWebUrl(plan.uri, command.kind === 'open' ? command.agent : undefined)
           return
         }
         // The line (item 273) is only passed as a one-shot instruction and is not written to the memory (the subscription does not look at lines).

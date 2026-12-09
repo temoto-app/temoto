@@ -9,6 +9,7 @@
  */
 import { create } from 'zustand'
 import type { LinkFailure } from '@shared/link.js'
+import { parseReason } from '@shared/reason.js'
 
 interface LinkNoticeState {
   readonly notice: LinkFailure | null
@@ -82,7 +83,9 @@ export const useLinkPopover = create<LinkPopoverStore>((set, get) => ({
 
 /** The reasons to show a bubble (not found / refused for an excluded location). Other cases (several candidates, etc.) get only the band. */
 export function popoverKindFor(reason: string): LinkPopoverState['kind'] | null {
-  if (reason === 'link-not-found') return 'notFound'
-  if (reason === 'link-excluded') return 'denied'
+  // `reason` arrives in the wrapped form (`aios-reason:<code> {json}`), so take the code out first (a bare code is accepted too).
+  const code = parseReason(reason)?.code
+  if (code === 'link-not-found') return 'notFound'
+  if (code === 'link-excluded') return 'denied'
   return null
 }

@@ -20,6 +20,7 @@ import { PassThrough, Writable } from 'node:stream'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setLogSink } from '../src/common/logger.js'
 import type { AiosEvent, ThinkingLevel } from '../src/shared/agent.js'
 import type { GatewayEndpoint } from '../src/main/session/types.js'
 
@@ -42,13 +43,26 @@ class FakeChild extends EventEmitter {
 
   /** The answer to `mcp_status` (TODO 869). Each query uses one element; once they run out, the last element is returned. */
   mcpStatuses: string[][] = [['connected']]
+  /** TODO 1405: `silent` never answers `mcp_status`, `refuse` answers with an error. A status written `aios/<word>` is the gateway's own row. */
+  mcpMode: 'answer' | 'silent' | 'refuse' = 'answer'
   private mcpAsked = 0
   private answerMcpStatus(line: string): void {
     const parsed = JSON.parse(line) as { request_id?: string; request?: { subtype?: string } }
     if (parsed.request?.subtype !== 'mcp_status') return
+    if (this.mcpMode === 'silent') return
+    if (this.mcpMode === 'refuse') {
+      setImmediate(() =>
+        this.stdout.write(
+          `${JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: parsed.request_id, error: 'refused' } })}\n`
+        )
+      )
+      return
+    }
     const statuses = this.mcpStatuses[Math.min(this.mcpAsked, this.mcpStatuses.length - 1)] ?? []
     this.mcpAsked += 1
-    const mcpServers = statuses.map((status, i) => ({ name: `s${i}`, status }))
+    const mcpServers = statuses.map((status, i) =>
+      status.startsWith('aios/') ? { name: 'aios', status: status.slice(5) } : { name: `s${i}`, status }
+    )
     setImmediate(() =>
       this.stdout.write(
         `${JSON.stringify({
@@ -657,6 +671,155 @@ describe('Adapter: waiting for connectors before the first message (TODO 869)', 
     await session.stop()
   })
 })
+
+describe('Adapter: the one log line of the connector wait (TODO 1405)', () => {
+  const lines: Record<string, unknown>[] = []
+  beforeEach(() => {
+    lines.length = 0
+    setLogSink((line) => {
+      const parsed = JSON.parse(line) as Record<string, unknown>
+      // Sessions of earlier tests may still end their waits later: keep only this describe's session id.
+      if (parsed['event'] === 'agent.mcp.waitEnded' && parsed['sessionId'] === '00000000-0000-4000-8000-000000000002') lines.push(parsed)
+    })
+  })
+  afterEach(() => {
+    setLogSink(null)
+    vi.useRealTimers()
+  })
+
+  const begin = async (): Promise<{ child: FakeChild; session: Awaited<ReturnType<InstanceType<typeof ClaudeCodeAdapter>['spawn']>> }> => {
+    const adapter = new ClaudeCodeAdapter()
+    await adapter.getStatus()
+    const session = await adapter.spawn(
+      {
+        sessionId: '00000000-0000-4000-8000-000000000002',
+        threadId: 't',
+        cwd: dir,
+        allowedDirs: [],
+        resumeBackendSessionId: null,
+        modelId: null,
+        thinking: null,
+        gateway: gateway()
+      },
+      { onEvent: () => undefined, onExit: () => undefined }
+    )
+    const child = children().at(-1)
+    if (child === undefined) throw new Error('no child')
+    return { child, session }
+  }
+  const one = async (): Promise<Record<string, unknown>> => {
+    await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0), { timeout: 4000 })
+    expect(lines.length).toBe(1)
+    return lines[0] ?? {}
+  }
+
+  it('none-pending: an answer holding only the gateway row ends the wait at once, and the line says the others were 0 (the 2.1.340 suspicion)', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected'], ['aios/connected', 'pending', 'pending']]
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({
+      reason: 'none-pending',
+      waited: false,
+      queries: 1,
+      firstTotal: 1,
+      firstOthers: 0,
+      firstWords: 'connected:1',
+      firstOtherWords: '',
+      lastOthers: 0
+    })
+    expect(JSON.stringify(line)).not.toContain('"s0"')
+    await session.stop()
+  })
+
+  it('none-pending after a real wait: counts the queries and the first / last answers apart from the gateway', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected', 'pending', 'pending'], ['aios/connected', 'connected', 'needs-auth']]
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({
+      reason: 'none-pending',
+      waited: true,
+      queries: 2,
+      firstTotal: 3,
+      firstOthers: 2,
+      firstWords: 'connected:1,pending:2',
+      firstOtherWords: 'pending:2',
+      lastTotal: 3,
+      lastOthers: 2,
+      lastOtherWords: 'connected:1,needs-auth:1'
+    })
+    await session.stop()
+  })
+
+  it('empty-list-gave-up: an empty list past minWaitMs from startup', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [[]]
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3000 })
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'empty-list-gave-up', waited: false, queries: 1, firstTotal: 0, lastTotal: 0 })
+    await session.stop()
+  })
+
+  it('max-wait: pending that outlasts maxWaitMs', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected', 'pending']]
+    session.send({ text: 'hi' })
+    await vi.waitFor(() => expect(kindsOf(child)).toContain('mcp_status'), { timeout: 2000 })
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10_000 })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'max-wait', waited: true, lastOthers: 1, lastOtherWords: 'pending:1' })
+    await session.stop()
+  })
+
+  it('refused: an error answer', async () => {
+    const { child, session } = await begin()
+    child.mcpMode = 'refuse'
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'refused', waited: false, queries: 1, firstTotal: -1, firstWords: '-' })
+    await session.stop()
+  })
+
+  it('no-response: no answer within the control timeout', async () => {
+    const { child, session } = await begin()
+    child.mcpMode = 'silent'
+    session.send({ text: 'hi' })
+    await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0), { timeout: 4000 })
+    expect(lines[0]).toMatchObject({ reason: 'no-response', waited: false, queries: 1, firstTotal: -1 })
+    await session.stop()
+  }, 8000)
+
+  it('released: an interrupt cuts the wait short', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected', 'pending']]
+    session.send({ text: 'hi' })
+    await vi.waitFor(() => expect(kindsOf(child)).toContain('mcp_status'), { timeout: 2000 })
+    void session.interrupt().catch(() => undefined)
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'released', waited: true })
+    await session.stop()
+  })
+
+  it('exited: the process ended while waiting', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected', 'pending']]
+    session.send({ text: 'hi' })
+    await vi.waitFor(() => expect(kindsOf(child)).toContain('mcp_status'), { timeout: 2000 })
+    await session.stop()
+    const line = await one()
+    expect(['exited', 'no-response']).toContain(line['reason'])
+    expect(line['waited']).toBe(true)
+  })
+})
+
+function kindsOf(child: FakeChild): string[] {
+  return child.written.map((w) => {
+    const m = JSON.parse(w) as { type: string; request?: { subtype: string } }
+    return m.type === 'user' ? 'user' : (m.request?.subtype ?? m.type)
+  })
+}
 
 describe('Adapter: initialize control request (items 91 / 92)', () => {
   const fixture = readFileSync(new URL('./fixtures/initialize-response.json', import.meta.url), 'utf8')

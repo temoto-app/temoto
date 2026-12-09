@@ -3,6 +3,32 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.118.1] - 2026-12-10
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.118.0 as a build; there are no other user-visible changes.
+
+## [0.118.0] - 2026-12-10
+
+### Added
+
+- The AI can read pages in the built-in web view on its own tabs: open a page in a new tab, read it, take a screenshot, scroll, and move to another page. It asks once per site before it touches a site, and you can withdraw a site under Settings > Web view > "Sites the AI Can Operate". The AI's tabs are marked "AI", use their own sign-ins (separate from yours), and cannot touch tabs you opened. It cannot click or type yet. Scheduled tasks and triggers cannot use this.
+- Triggers can let the AI propose a write instead of doing it: a rule lists the operations the AI may propose (none by default), the unattended conversation shows the proposal with its recipient, subject and body, and nothing leaves until you press Run. The first operation is a Gmail reply draft (a draft only, never sent). Proposals expire after 7 days.
+- Help has a section on triggers.
+
+### Changed
+
+- The path field above the viewer is a little wider, and a path that does not fit now drops its beginning and keeps the file name visible. Click the field to see and edit the whole path.
+- A trigger rule whose queue is full shows "Carried over: the queue is full" on its row in the Scheduled view while it is waiting.
+
+### Fixed
+
+- With the current CLI versions (2.1.339 and 2.1.340), scheduled tasks, triggers and drills started without the OS sandbox because Temoto did not know those versions. They run sandboxed again.
+- The popover for a Markdown link whose file does not exist did not appear.
+- Typing a file name that does not exist (for example `notes.md`) into the path field no longer opens a website of that name.
+- A trigger no longer starts a second conversation for the same event when its record could not be written.
+
 ## [0.117.2] - 2026-12-09
 
 ### Changed

@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { viewerAddressTarget } from '../src/shared/viewer-address.js'
+import { looksLikeFileName, viewerAddressTarget } from '../src/shared/viewer-address.js'
 import { ViewerAddressBar } from '../src/renderer/src/components/ViewerAddressBar.js'
 import { useStore } from '../src/renderer/src/store.js'
 import { useThreads } from '../src/renderer/src/threadStore.js'
@@ -38,11 +38,23 @@ describe('viewerAddressTarget (TODO 970)', () => {
     expect(viewerAddressTarget('192.168.1.10')).toEqual({ kind: 'web', url: 'https://192.168.1.10' })
   })
 
-  it('a word that looks like a file name (including ones not in the extension table, with a line, or with an anchor) is hostOrPath, with path resolution first', () => {
-    for (const name of ['README.md', 'App.vue', 'notes.org', 'paper.tex', 'main.dart', 'x.ipynb', 'config.bak', 'main.ts:42', 'README.md#L10']) {
-      expect(viewerAddressTarget(name)).toEqual({ kind: 'hostOrPath', href: name, url: `https://${name}` })
+  it('a name that ends in a known file extension is a path only (never the Web); other dotted names are still hostOrPath', () => {
+    for (const name of ['README.md', 'notes.md', 'main.py', 'run.sh', 'README.mdd'.replace('mdd', 'md'), 'main.ts:42', 'README.md#L10', 'a.md/b', 'x.py:8000', 'NOTES.MD', 'app.rs']) {
+      expect(viewerAddressTarget(name)).toEqual({ kind: 'path', href: name })
+    }
+    for (const name of ['App.vue2', 'notes.orgx', 'x.ipynbb', 'config.bakk']) {
+      expect(viewerAddressTarget(name)).toMatchObject({ kind: 'hostOrPath', href: name })
     }
     expect(viewerAddressTarget('main.ts:42:5')).toEqual({ kind: 'path', href: 'main.ts:42:5' })
+  })
+
+  it('looksLikeFileName: a table of file-like and host-like names', () => {
+    for (const name of ['notes.md', 'main.py', 'run.sh', 'a.RS', 'index.html', 'photo.jpg', 'doc.pdf', 'x.tar.zip', 'config.yaml', 'main.ts:42']) {
+      expect(looksLikeFileName(name), name).toBe(true)
+    }
+    for (const name of ['example.com', 'docs.example.co.jp', 'foo.org', 'github.io', 'example.dev', 'a.b.net', 'localhost', 'example.com:8080', 'ｎｏｔｅｓ.ｍｄ', 'www.example.app']) {
+      expect(looksLikeFileName(name), name).toBe(false)
+    }
   })
 
   it('anything that is not a hostname shape is a path', () => {

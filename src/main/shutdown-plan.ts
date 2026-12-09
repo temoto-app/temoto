@@ -61,6 +61,7 @@ export const SHUTDOWN_PLAN = [
       'dataTransfer.stop',
       'jobScheduler.stop',
       'triggers.stop',
+      'proposals.stop',
       'agentUpdates.stop'
     ]
   },

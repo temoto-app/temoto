@@ -12,13 +12,15 @@
  *   double colon such as `std::vector` is not taken as a scheme.
  * - No scheme, no whitespace, and the first element is a **dotted host name** (`example.com`, `docs.example.co.jp/path`), an IPv4 address, or
  *   `localhost` (with a port too) -> Web. `https://` is supplied (`http://` for `localhost` / `127.x` / `[::1]`).
- *   But the shape of a dotted host name **can also be a file name** (`README.md`, `App.vue`, `main.ts:42`), so it is not decided by an extension table;
- *   it is returned as `{ kind: 'hostOrPath' }`. The caller **resolves it as a path first** (the same `openLinkHref` as links in an answer, with line and anchor handled the same way),
+ *   But the shape of a dotted host name **can also be a file name** (`App.vue`, `report.v2`, `main.ts:42`). A name ending in a **known file extension** (`looksLikeFileName`:
+ *   `notes.md`, `main.py`, `run.sh` - several are real country domains) is a path only, never sent to the Web. Any other dotted name is
+ *   returned as `{ kind: 'hostOrPath' }`. The caller **resolves it as a path first** (the same `openLinkHref` as links in an answer, with line and anchor handled the same way),
  *   and opens the Web through `url` if it does not exist. `localhost` / IPv4 go straight to the Web.
  * - Anything else (`docs/a.md`, a name with spaces and non-ASCII characters, `foo`) -> path (if relative, the folder of the file being shown is the base; main resolves it).
  */
 import { isWebViewerUrl } from './open-external.js'
 import { isLocalPathInput } from './web-tabs.js'
+import { RECENT_EXTENSION_SET } from './recent-files.js'
 
 export type ViewerAddressTarget =
   | { readonly kind: 'none' }
@@ -34,6 +36,23 @@ const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/
 /** A dotted host name (with a port too). The last label starts with a letter and has 2 or more characters. */
 const DOTTED_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+([a-z][a-z0-9-]*[a-z0-9])(?::(\d+))?$/i
 
+/** Source / config / text extensions that `RECENT_EXTENSION_SET` (documents, images, video, audio, archives) does not cover. Many are also real country domains (`.md`, `.py`, `.sh`, `.rs`, `.pl`). */
+const CODE_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...['py', 'sh', 'md', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'json', 'yaml', 'yml', 'toml', 'rs', 'go', 'rb', 'php', 'java', 'kt', 'swift'],
+  ...['c', 'h', 'cpp', 'hpp', 'cs', 'css', 'scss', 'html', 'htm', 'xml', 'sql', 'lua', 'pl', 'txt', 'log', 'ini', 'cfg', 'conf', 'vue', 'svelte'],
+  ...['zsh', 'bash', 'ps1', 'bat', 'lock', 'env', 'tex', 'ipynb', 'dart']
+])
+
+/**
+ * TODO 995 review: whether the host part (`name.ext`, with an optional `:port`) ends in a known **file** extension. Such an input that is not found must not be sent to the Web
+ * (a typo like `notes.md` or `main.py` would otherwise connect to a real country domain). Case-insensitive; only ASCII dotted names reach here (full-width never matches `DOTTED_HOST`).
+ */
+export function looksLikeFileName(hostPart: string): boolean {
+  const match = DOTTED_HOST.exec(hostPart)
+  const label = match?.[1]?.toLowerCase()
+  return label !== undefined && (CODE_FILE_EXTENSIONS.has(label) || RECENT_EXTENSION_SET.has(label))
+}
+
 export function viewerAddressTarget(input: string): ViewerAddressTarget {
   const text = input.trim()
   if (text === '') return { kind: 'none' }
@@ -48,6 +67,8 @@ export function viewerAddressTarget(input: string): ViewerAddressTarget {
     if (local || IPV4_HOST.test(hostPart) || dotted) {
       const url = `${local ? 'http' : 'https'}://${text}`
       if (!isWebViewerUrl(url)) return dotted && !local ? { kind: 'path', href: text } : { kind: 'unsupported' }
+      // A name that ends in a known file extension is only ever a path (a not-found shows the band; it never goes to the Web).
+      if (dotted && !local && looksLikeFileName(hostPart)) return { kind: 'path', href: text }
       return dotted && !local ? { kind: 'hostOrPath', href: text, url } : { kind: 'web', url }
     }
   }

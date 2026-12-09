@@ -153,6 +153,12 @@ export interface ReadableWebTab {
    * The gateway adds it from the window's notification. Treated as false if absent.
    */
   readonly shown?: boolean
+  /**
+   * TODO 1388 (review X-1): one of the AI's own tabs (`opener === 'agent'`). Such a tab is read and captured only through the browser
+   * tools' gates (site consent, shown in the window, unattended turns refused), never by the plain 1052 read; its url and title are
+   * listed only for a consented site.
+   */
+  readonly agent?: boolean
 }
 
 /**

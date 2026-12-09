@@ -150,7 +150,7 @@ describe('the exception applies only to the Web display session (TODO 547, sourc
       return statSync(full).isDirectory() ? walk(full) : /\.(ts|tsx)$/.test(name) ? [full] : []
     })
 
-  it("598-2: only web/extras.ts's certificate-error decides, and it is limited to webContents of the Web display session; proc is not used", () => {
+  it("598-2: only web/extras.ts's certificate-error decides, and it is limited to webContents of the Web display sessions (the person's and the AI's, TODO 1388); proc is not used", () => {
     const files = walk(join(__dirname, '..', 'src'))
     // The proc's result is cached by the network service and is not discarded even when attached again (measured, Electron 44). Trust and revocation stop working.
     expect(files.filter((file) => readFileSync(file, 'utf8').includes('.setCertificateVerifyProc('))).toEqual([])
@@ -158,11 +158,14 @@ describe('the exception applies only to the Web display session (TODO 547, sourc
     expect(users.map((file) => file.slice(file.indexOf('src')))).toEqual([join('src', 'main', 'web', 'extras.ts')])
     const extras = readFileSync(join(__dirname, '..', 'src', 'main', 'web', 'extras.ts'), 'utf8')
     expect(extras).toContain('session.fromPartition(WEB_PARTITION)')
+    // TODO 1388: the AI's own session gets the same exceptions (a host the person trusted is the same host in the AI's tab); nothing else does.
+    expect(extras).toContain('session.fromPartition(AGENT_WEB_PARTITION)')
     expect(extras).not.toMatch(/session\.defaultSession/)
     // Does not touch the webContents of other sessions (goes back before preventDefault)
     const handler = extras.slice(extras.indexOf("app.on('certificate-error'"))
-    expect(handler.indexOf('if (contents.session !== webSession) return')).toBeGreaterThan(0)
-    expect(handler.indexOf('if (contents.session !== webSession) return')).toBeLessThan(handler.indexOf('event.preventDefault()'))
+    const guard = 'if (contents.session !== webSession && contents.session !== agentSession) return'
+    expect(handler.indexOf(guard)).toBeGreaterThan(0)
+    expect(handler.indexOf(guard)).toBeLessThan(handler.indexOf('event.preventDefault()'))
   })
 
   it('598-2: the certificate-error name → number mapping has only the 3 that may be made exceptions', () => {

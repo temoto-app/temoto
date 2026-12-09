@@ -54,6 +54,7 @@ import {
 import { sanitizeSlackTeams, type SlackTeamMap } from '@shared/slack-link.js'
 import { sanitizeTrustedCertificates, type TrustedCertificate } from '@shared/web-certs.js'
 import { sanitizeWebMediaSites, type StoredWebMediaSite } from '@shared/web-media.js'
+import { sanitizeAgentHostConsents, type AgentHostConsent } from '@shared/agent-browser.js'
 import {
   DEFAULT_AUTO_SAVE_DELAY_MS,
   DEFAULT_AUTO_SAVE_MODE,
@@ -1519,6 +1520,19 @@ export const WEB_TAB_READ_CONSENT = defineKey<boolean>(
   'web.tabReadConsent',
   'main',
   (raw) => parseJsonRaw(raw) === true,
+  (v) => JSON.stringify(v)
+)
+
+/**
+ * TODO 1388 stage 1 (ARCHITECTURE 7.6.10): the sites the person let the AI operate in its own browser tabs (`browser*` tools). One list for
+ * the whole app (owner decision 2026-12-09), keyed by registrable domain (an IP / `localhost` / a single label keeps host + port). **Default empty.**
+ * Revoked from Settings. Not in the agent's settings tool (the AI cannot allow itself). The owner is main (`AgentHostConsents` in
+ * `src/main/web/agent-hosts.ts` is the only writer, through `web/register.ts`).
+ */
+export const WEB_AGENT_HOSTS = defineKey<readonly AgentHostConsent[]>(
+  'web.agentHosts',
+  'main',
+  (raw) => sanitizeAgentHostConsents(parseJsonRaw(raw)),
   (v) => JSON.stringify(v)
 )
 

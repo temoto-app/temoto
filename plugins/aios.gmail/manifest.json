@@ -1,18 +1,39 @@
 {
   "id": "aios.gmail",
   "name": "Gmail",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "displayName": "Gmail",
   "description": "Adds a Gmail icon to the Activity Bar (opens Gmail in your default browser) and, after you sign in, keeps a local encrypted copy of your mail for search while Temoto is idle.",
   "icon": "icon.svg",
   "publisher": "aios",
   "capabilities": {
-    "credentials": { "oauth": ["google:gmail.modify"] },
-    "network": { "hosts": ["gmail.googleapis.com"] },
-    "index": { "write": ["aios.gmail"] }
+    "credentials": {
+      "oauth": [
+        "google:gmail.modify"
+      ]
+    },
+    "network": {
+      "hosts": [
+        "gmail.googleapis.com"
+      ]
+    },
+    "index": {
+      "write": [
+        "aios.gmail"
+      ]
+    }
   },
-  "host": { "entry": "host/index.js" },
-  "scheduledTasks": [{ "id": "sync", "name": "Gmail を取り込む", "defaultInterval": 15, "idle": true }],
+  "host": {
+    "entry": "host/index.js"
+  },
+  "scheduledTasks": [
+    {
+      "id": "sync",
+      "name": "Gmail を取り込む",
+      "defaultInterval": 15,
+      "idle": true
+    }
+  ],
   "triggers": [
     {
       "id": "new-mail",
@@ -79,7 +100,10 @@
     "properties": {
       "allowFrom": {
         "type": "array",
-        "items": { "type": "string", "format": "email-or-domain" },
+        "items": {
+          "type": "string",
+          "format": "email-or-domain"
+        },
         "default": [],
         "maxLength": 254,
         "maxItems": 100,
@@ -102,5 +126,41 @@
         "description": "既定は ON。Gmail が付けた送信者の認証 (DMARC / DKIM / SPF) が通ったメールだけを扱います。危険: OFF にすると差出人を偽ったメール (なりすまし) でも会話が起き、その文が AI に読まれます。OFF にするのは、認証の記録を持たない相手から届くときに、許可表で送信元を絞ったうえでだけにしてください。"
       }
     }
+  },
+  "mcp": {
+    "tools": [
+      {
+        "name": "createReplyDraft",
+        "title": "Create a reply draft",
+        "description": "Create a Gmail DRAFT reply to a mail thread. Give the thread id (the part of the Ref's uri between gmail:// and the next /) and the reply text. The recipient, subject and threading are decided by aios from the mail itself; do not put them in the text. In an unattended conversation this does NOT create anything: it queues a proposal that the user approves later. A draft is never sent.",
+        "sideEffect": true,
+        "proposal": {
+          "eventKeyArg": "threadId",
+          "bodyArg": "body"
+        },
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "threadId": {
+              "type": "string",
+              "description": "The Gmail thread id.",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "body": {
+              "type": "string",
+              "description": "The reply text (plain text, in the language of the original mail).",
+              "minLength": 1,
+              "maxLength": 20000
+            }
+          },
+          "required": [
+            "threadId",
+            "body"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
   }
 }

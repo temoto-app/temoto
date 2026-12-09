@@ -568,7 +568,8 @@
       "readOnlyTools are also the built-in tools the approval gate (src/main/session/gateway-requests.ts) may pass without asking. Subagents (Task / Agent) are not included (whether the child's tool set follows --tools is unmeasured). ToolSearch is included because it only loads tool descriptions (needed when gateway tools are deferred).",
       "Measured (2026-11-13, CLI 2.1.322, without calling the model: no user line sent, only get_context_usage summary): with --tools 'Read,TodoWrite,ToolSearch', System tools 4,193 + deferred 15,823 -> 1,640 (the deferred and Skills categories disappear); adding Grep,Glob gives 2,978 (they exist in 2.1.322 too); an unknown name (Nope) is silently ignored and startup does not fail. --strict-mcp-config + an empty --mcp-config removes the claude.ai connectors (MCP tools 27k). Startup was accepted with all three flags together.",
       "Measured (2026-12-08, CLI 2.1.339, npm run test:contract, TODO 1224; the user's permissions.allow stood in by the throwaway folder's local settings, which rank above the user file): the read-only launch's system/init tools were Glob, Grep, Read, ToolSearch plus the gateway's mcp__aios__* (TodoWrite is not listed by 2.1.339; 2.1.339 lists MCP tools in init, 2.1.322 did not) even with a local allow for Bash / Write / Edit / WebFetch / WebSearch / Agent / Task; under --strict-mcp-config only the gateway is listed and connected (a project .mcp.json server and the claude.ai connectors the normal launch loads are gone); a whole-tool --disallowedTools removes the tool from init, with a local allow naming it in place (this shows the list removal only: the tool would be absent without the allow too).",
-      "Still unmeasured: the MCP servers of installed CLI plugins under --strict-mcp-config (2.1.339 skips the MCP config of --plugin-dir session plugins, so the test cannot stand one in), the user's settings file itself (only the local file above), the subagent's tool set (the first run could not decide it), and a per-call deny over an allow that is shown to work (needs a model turn; a candidate for a later run).",
+      "Measured again (2026-12-09, CLI 2.1.340, npm run test:contract, TODO 1224 / 1405): the same results (init tools Glob, Grep, Read, ToolSearch plus the gateway; only the gateway connected under --strict-mcp-config; a whole-tool deny removes the tool from init). New: the extension tools the gateway was told about (7 names of the bundled extensions, aios_<id>__<tool>) are listed in init and in get_context_usage under --tools and --strict-mcp-config, and none of the 29 --disallowedTools entries hits their names.",
+      "Still unmeasured (2026-12-09): the MCP servers of installed CLI plugins under --strict-mcp-config (this machine has none, and a --plugin-dir session plugin's MCP is not loaded, so nothing can stand one in), the user's settings file itself (only the local file above), the subagent's tool set (2.1.340: the parent never called the subagent tool, so it is still undecided), and a per-call deny over an allow that is shown to work (needs a model turn; a candidate for a later run).",
       "Pass the value as one comma-separated argument (<tools...> is variadic, so it is combined into one to avoid swallowing the following flags)."
     ],
     "readOnlyTools": ["Read", "Grep", "Glob", "TodoWrite", "ToolSearch"],
@@ -604,7 +605,8 @@
       "(because a user's connector tools may have an allow that never reaches approval, and a send cannot be undone; no record can be taken).",
       "In addition, recordTools are put in permissions.ask of --settings so that aios is asked even when the user's permissions.allow exists (the documentation says they take effect in the order deny -> ask -> allow.",
       "Measured (2026-12-08, CLI 2.1.339, npm run test:contract, TODO 1224): the drill launch with --tools, --disallowedTools, --strict-mcp-config and --settings (permissions.ask only; 2.1.339 has no os-sandbox row, so a drill gets no sandbox there) is accepted; init lists only the allow list plus the gateway (TodoWrite and MultiEdit are not in 2.1.339 and an unknown name are ignored); with the folder's local settings allowing Write and Edit, Write was asked, and so was Bash pwd (a command the CLI treats as read-only; the first run's local allow did not name Bash, the run after the review of 1224 adds Bash(pwd)). That the local allow alone would have passed Write was not measured, so this shows 'asked with an allow in place', not yet 'ask beats a working allow'.",
-      "Still unmeasured: permissions.ask in the same single --settings argument as the sandbox JSON (needs a version whose row has os-sandbox), the user's settings file itself, and ask over an allow shown to work (the review of 1224 added a control in the same launch and turn - two reads outside the folder, one named by the local allow - not run yet).",
+      "Measured (2026-12-09, CLI 2.1.340, npm run test:contract, TODO 1224 / 1405): permissions.ask in the same single --settings argument as the sandbox JSON is accepted (the drill launch carried the sandbox, because the 2.1.340 row has os-sandbox) and reached init; the allow list, the unknown name, strict MCP and the ask results are the same as on 2.1.339. The control shows the local allow works (a read outside the folder named by the allow ran without asking, the unnamed one was asked), so ask beats a working allow for Write and for Bash pwd.",
+      "Still unmeasured (2026-12-09): the user's settings file itself (only the local settings file above), and whether the sandbox then denies inside a drill (spikes 37 / 38 measured it on 2.1.317 only).",
       "--permission-mode is fixed to aios's default (manual) and Plan is not applied. On a backend where the flags or the table cannot be built, the drill is not started (fail closed).",
       "Wave 101 fix Y (code-review + automatic security review): a deny list alone leaves tools not in the table (tools of newer versions, workflow / team / task kinds), so, as for the unattended run,",
       "it was made an **allow list**: --tools (flags.tools) is given unattended.readOnlyTools union recordTools union questionTools as one comma-separated argument, and --disallowedTools stays as a second layer.",
@@ -1005,6 +1007,56 @@
         "live-settings": true,
         "rewind": true,
         "os-sandbox": false,
+        "standing-instructions": true
+      }
+    },
+    "2.1.339": {
+      "$comment": [
+      "TODO 1405 (wave 118 bundle A). PROVISIONAL row: the version the local CLI had on 2026-12-08, added because a version missing from this table falls to unknownVersionDefaults (os-sandbox false), which silently turned the OS sandbox off for scheduled jobs, triggers and drills.",
+      "MEASURED on 2.1.339 (2026-12-08, npm run test:contract of wave 117): the three original tests (flags accepted and the gateway visible as MCP, the connector wait, and the probe) passed while the version was not in the table; the unattended read-only launch and the drill launch (with --tools, --disallowedTools, --strict-mcp-config and --settings permissions.ask) were accepted and reached init. Details in the unattended / drill $comment.",
+      "INFERRED, not measured on 2.1.339: live-settings, rewind (the flag --replay-user-messages was accepted, rewind_files itself was not re-run) and standing-instructions are carried over from 2.1.322; subagent-text stays false.",
+      "os-sandbox is true because it was measured on 2.1.340 (2026-12-09: init arrives with the sandbox in --settings, no unavailableSignals); 2.1.339 itself was never launched with the sandbox settings, so this row's value is carried from 2.1.340 / 2.1.317. If a launch on 2.1.339 ever fails, set it back to false here."
+    ],
+      "verifiedAt": "2026-12-08",
+      "features": {
+        "structured-io": true,
+        "image-input": true,
+        "permission-prompt-tool": true,
+        "permission-mode": true,
+        "resume": true,
+        "extra-dirs": true,
+        "mcp-config": true,
+        "partial-messages": true,
+        "subagent-text": false,
+        "model-select": true,
+        "thinking-level": true,
+        "live-settings": true,
+        "rewind": true,
+        "os-sandbox": true,
+        "standing-instructions": true
+      }
+    },
+    "2.1.340": {
+      "$comment": [
+      "TODO 1405 (wave 118 bundle A). PROVISIONAL row: `--version` of the local CLI on 2026-12-09 (it auto-updated from 2.1.339). MEASURED on 2.1.340 (2026-12-09, npm run test:contract, TODO 1224 / 1405; load was high because other bundles ran): the init of a launch with the sandbox in --settings arrived and the stderr had none of unavailableSignals, so os-sandbox is true on this version (spikes 37 / 38 measured only that the OS then denies, on 2.1.317); the drill launch carried ask and the sandbox in one --settings argument; the unattended and drill checks of the 2.1.339 row repeated with the same results. NOT measured: live-settings and rewind_files (carried over from 2.1.322), subagent-text stays false. One of the three original tests failed: the connector wait of TODO 869 did not hold (see docs/notes/wave118.md, bundle A), which is not a property of this row.",
+      "os-sandbox is true (measured on 2.1.340, 2026-12-09, as above)."
+    ],
+      "verifiedAt": "2026-12-09",
+      "features": {
+        "structured-io": true,
+        "image-input": true,
+        "permission-prompt-tool": true,
+        "permission-mode": true,
+        "resume": true,
+        "extra-dirs": true,
+        "mcp-config": true,
+        "partial-messages": true,
+        "subagent-text": false,
+        "model-select": true,
+        "thinking-level": true,
+        "live-settings": true,
+        "rewind": true,
+        "os-sandbox": true,
         "standing-instructions": true
       }
     }

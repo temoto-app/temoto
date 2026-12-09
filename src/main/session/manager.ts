@@ -24,6 +24,7 @@ import type {
   AgentStatus,
   AiosEvent,
   AiosEventBatch,
+  ApprovalOutcome,
   AuthFailureKind,
   BackendStatusRow,
   McpGlobalReport,
@@ -191,6 +192,7 @@ import { OutsideWriteTracker, type OutsideWriteHit } from './outside-writes.js'
 // TODO 578 (d): receiving and recording events was split out into this module.
 import { EventRecorder } from './event-recorder.js'
 import type { AgentSettings } from '../agent-settings.js'
+import type { ProposalService } from '../proposal/service.js'
 
 export { scheduledExcerpt } from './event-recorder.js'
 import { SubtaskWorktrees, type SubtaskWorktreeDeps } from './subtask-worktrees.js'
@@ -839,6 +841,8 @@ export class SessionManager {
   })
   /** TODO 1060: the entry point for aios's own settings tools (`setAppSettings`). Until connected, the gateway's settings tools are refused. */
   private appSettings: AgentSettings | null = null
+  /** TODO 1392 stage 3a: the write-proposal service (6.2.6.1). Created by the composition root after this manager, so connected later with `setProposals`. */
+  private proposals: ProposalService | null = null
   /** TODO 1265: the entry for the gateway's reminder tools (`setAiReminders`). Until connected, the three tools refuse. */
   private aiReminders: AiReminderGate | null = null
   /** Subscriptions to the adapter's model-list changes (item 91). Removed in `stop()`. */
@@ -1034,6 +1038,14 @@ export class SessionManager {
       // TODO 1060: aios's own settings tools (7.6.8). The composition root connects it later with `setAppSettings`.
       appSettings: () => this.appSettings,
       aiReminders: () => this.aiReminders,
+      // TODO 1392 stage 3a: write proposals. Not the approval inbox (the broker never sees them); until the service is connected nothing can be proposed.
+      proposals: {
+        canPropose: (threadId, tool) => this.proposals?.canPropose(threadId, tool) === true,
+        propose: (threadId, tool, args) =>
+          this.proposals === null
+            ? Promise.resolve({ kind: 'refused' as const, reason: 'unavailable' as const })
+            : this.proposals.propose(threadId, tool, args)
+      },
       // TODO 959 / 1289: an unattended turn's approval lasts until a little before the job's next scheduled time (a trigger or a bundle: a
       // fixed wait), fixed at the start of the turn; the first turn and every later unattended one (`approvalDeadlineOf`).
       approvalDeadline: (threadId) => {
@@ -1803,6 +1815,70 @@ export class SessionManager {
    */
   setAppSettings(settings: AgentSettings | null): void {
     this.appSettings = settings
+  }
+
+  /** TODO 1392 stage 3a: connect the write-proposal service (created after this manager). */
+  setProposals(service: ProposalService | null): void {
+    this.proposals = service
+  }
+
+  /** TODO 1392 stage 3a: the trigger that started this conversation, or null (a conversation not started by a trigger makes no proposal). */
+  triggerOriginOf(threadId: string): { readonly pluginId: string; readonly triggerId: string } | null {
+    const origin = this.store.getThread(threadId)?.triggerOrigin
+    return origin === undefined ? null : { pluginId: origin.pluginId, triggerId: origin.triggerId }
+  }
+
+  /** TODO 1392 stage 3a: the conversation is a trigger's unattended read-only one right now (`isTriggerReadOnly`). */
+  isTriggerReadOnlyThread(threadId: string): boolean {
+    return this.isTriggerReadOnly(threadId)
+  }
+
+  /** TODO 1392 stage 3a: whether the conversation read a secret (1043). */
+  hasReadSecret(threadId: string): boolean {
+    return this.broker.hasReadSecret(threadId)
+  }
+
+  /** TODO 1392 stage 3a: the conversation exists and is not deleted. */
+  threadAlive(threadId: string): boolean {
+    return this.store.getThread(threadId) !== null
+  }
+
+  /**
+   * TODO 1392 stage 3a: one line in the timeline for how a write proposal ended. The same two-row shape as an unattended refusal (asked, then decided); an execution the
+   * person approved is `allowed` by the user, a decline is `denied` by the user, anything else is the system's. The text is a reason code (`reason.<code>`) with no content.
+   */
+  recordProposalNote(threadId: string, note: { readonly kind: string; readonly operation: string; readonly failure: string | null }): void {
+    if (this.stopped) return
+    const eventId = randomUUID()
+    const at = Date.now()
+    const live = this.live.get(threadId)
+    const summary = note.failure === null ? note.operation : `${note.operation} (${note.failure})`
+    const base = {
+      id: eventId,
+      sessionId: live?.sessionId ?? '',
+      threadId,
+      ts: at,
+      actor: 'main' as const,
+      kind: 'permission_request' as const,
+      payload: {
+        requestId: eventId,
+        toolUseId: null,
+        toolName: 'proposal',
+        summary: summary.slice(0, 200),
+        input: {},
+        requestedAt: at,
+        decidedAt: null as number | null,
+        outcome: { kind: 'pending' } as ApprovalOutcome
+      }
+    }
+    const outcome: ApprovalOutcome =
+      note.kind === 'executed'
+        ? { kind: 'allowed', by: 'user' }
+        : note.kind === 'declined'
+          ? { kind: 'denied', by: 'user', message: 'proposal-declined', reply: 'stop' }
+          : { kind: 'denied', by: 'system', message: `proposal-${note.kind}` }
+    this.record(threadId, base)
+    this.record(threadId, { ...base, payload: { ...base.payload, decidedAt: at, outcome } })
   }
 
   /** TODO 1265 (7.6.9): connect the gateway's reminder tools to the scheduler (created after this manager, so connected later). */

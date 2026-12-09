@@ -223,7 +223,8 @@ function TriggerSection(): React.JSX.Element | null {
 /** "3 / 20 today" (+ n skipped because of the limit). */
 export function describeTriggerToday(t: ReturnType<typeof useT>, row: TriggerRow): string {
   const base = t('trigger.today', { count: row.today.accepted, cap: row.rule.dailyCap })
-  return row.today.capped > 0 ? `${base} · ${t('trigger.capped', { count: row.today.capped })}` : base
+  const capped = row.today.capped > 0 ? `${base} · ${t('trigger.capped', { count: row.today.capped })}` : base
+  return row.carriedOver ? `${capped} · ${t('trigger.carriedOver')}` : capped
 }
 
 function ScheduleItem({

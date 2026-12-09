@@ -785,7 +785,7 @@ describe('TODO 1227: tools of outside extensions allowed in an unattended turn, 
     expect(store.allowsTool(PLUGIN, TRIGGER, 'readThing', read)).toBe(false)
     triggers.updateRule(PLUGIN, TRIGGER, { ...DEFAULT_TRIGGER_RULE, enabled: true, allowedTools: ['readThing'] })
     expect(store.rule(PLUGIN, TRIGGER).allowedTools).toEqual(['readThing'])
-    expect(store.grants(PLUGIN, TRIGGER)).toEqual([{ name: 'readThing', fingerprint: read }])
+    expect(store.grants(PLUGIN, TRIGGER)).toEqual([{ name: 'readThing', fingerprint: read, propose: false }])
     expect(store.allowsTool(PLUGIN, TRIGGER, 'readThing', read)).toBe(true)
     // Fix X: a tool with a different declaration (changed by an update, or another extension with the same id) does not pass even with the same name.
     expect(store.allowsTool(PLUGIN, TRIGGER, 'readThing', fp('readThing v2'))).toBe(false)

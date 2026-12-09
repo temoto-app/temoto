@@ -139,7 +139,9 @@ function sectionOf(plugin: PluginModule, kind: HostExportKind): Record<string, u
           ? plugin.tasks
           : kind === 'search'
             ? plugin.search
-            : plugin.indexer
+            : kind === 'proposal'
+              ? plugin.proposals
+              : plugin.indexer
   return typeof section === 'object' && section !== null ? (section as Record<string, unknown>) : null
 }
 
@@ -166,7 +168,8 @@ export function describeExports(plugin: PluginModule): HostExports {
     mcp: names('mcp'),
     indexer: names('indexer'),
     tasks: names('task'),
-    search: names('search')
+    search: names('search'),
+    proposals: names('proposal')
   }
 }
 
@@ -197,6 +200,6 @@ export function readInvoke(payload: unknown): { kind: HostExportKind; name: stri
   const record = payload as { kind?: unknown; command?: unknown; arg?: unknown }
   if (typeof record.command !== 'string') return null
   const kind = record.kind ?? 'command'
-  if (kind !== 'command' && kind !== 'mcp' && kind !== 'indexer' && kind !== 'task' && kind !== 'search') return null
+  if (kind !== 'command' && kind !== 'mcp' && kind !== 'indexer' && kind !== 'task' && kind !== 'search' && kind !== 'proposal') return null
   return { kind, name: record.command, arg: record.arg }
 }

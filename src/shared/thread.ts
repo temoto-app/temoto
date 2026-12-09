@@ -1333,6 +1333,12 @@ export type ViewerCommand =
        * `viewer.replyCommand`, and main puts that in the return value of the gateway's `openFile` (so it does not lie with `opened: true`).
        */
       readonly replyId?: string
+      /**
+       * TODO 1329 (a)(b) / 1388: only on the gateway's `openUrl` (an http(s) `uri`). The renderer hands `ticket` back with the `web.newTab`
+       * it makes, and only that tab becomes the AI's (main re-checks the ticket). `newTab` asks for a new AI tab even when a tab of
+       * the page is open; `tabId` loads `uri` into that AI tab of the conversation's row instead.
+       */
+      readonly agent?: AgentOpenSpec
     }
   /** If `uri` is null, close whatever is open. Otherwise, close only if that one is open. */
   | { readonly kind: 'close'; readonly threadId: string; readonly uri: string | null }
@@ -1364,6 +1370,16 @@ export type ViewerCommand =
    * It does not change values. It is not a ViewerPane instruction, but the destination "only the windows showing that conversation" is the same, so it rides on this route.
    */
   | { readonly kind: 'settings'; readonly threadId: string; readonly name: SettingValueKey }
+
+/** TODO 1329 / 1388: what the gateway's `openUrl` asks of a window's Web tabs (`ViewerCommand` `open`). */
+export interface AgentOpenSpec {
+  /** Main's ticket for this call (`AgentOpenTickets`). Absent when the command only brings an AI tab to the front (`tabId`). */
+  readonly ticket?: string
+  /** A new AI tab even when a tab of the page is already open (TODO 1388, `openUrl` with `newTab`). */
+  readonly newTab?: boolean
+  /** TODO 1388: bring this AI tab of the conversation's row to the front (main checked it is the AI's) before a `browser*` operation. */
+  readonly tabId?: string
+}
 
 /**
  * TODO 1338 (review Y): an `openDiff` that came while no window showed the conversation, handed to the window that asks for it once

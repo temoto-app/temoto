@@ -26,11 +26,13 @@ function row(overrides: Partial<TriggerRow> = {}): TriggerRow {
     pluginEnabled: true,
     bundled: false,
     toolChoices: [],
+    proposalChoices: [],
     rule: { ...DEFAULT_TRIGGER_RULE },
     today: { accepted: 3, capped: 1 },
     lastAcceptedAt: null,
     lastThreadId: null,
     failedRecent: 0,
+    carriedOver: false,
     autoDisabled: null,
     ...overrides
   }

@@ -1,6 +1,6 @@
 /**
  * TODO 1329: main's per-conversation tab rows (`WebTabRows`), one window's view of them (`WebTabs.setThread`), their memory
- * (`web.threadTabs`, `WebTabRowsMemory`), the marks of the AI's `openUrl` (`AgentOpenMarks`), and what an earlier version reads
+ * (`web.threadTabs`, `WebTabRowsMemory`), the tickets of the AI's `openUrl` (`AgentOpenTickets`), and what an earlier version reads
  * (`web.tabs` with the earlier parser, copied below). Neither the model nor electron is used.
  */
 import { describe, expect, it } from 'vitest'
@@ -18,8 +18,9 @@ import {
   type WebTabsState
 } from '../src/shared/web-tabs.js'
 import {
-  AGENT_OPEN_MARK_MS,
-  AgentOpenMarks,
+  AGENT_OPEN_TICKET_MS,
+  AgentOpenTickets,
+  openTabWithTicket,
   WebTabRows,
   WebTabRowsMemory,
   WebTabs,
@@ -166,133 +167,138 @@ describe('main/web/tabs: one row per conversation (TODO 1329)', () => {
 })
 
 describe('main/web/tabs: who opened a tab (TODO 1329, for 1388)', () => {
-  it("a mark of the AI's openUrl is used once, by the same window, conversation and page (ignoring #), within 10 seconds", () => {
-    let now = 1_000
-    const marks = new AgentOpenMarks(() => now)
-    marks.note(7, 'th', `${A}#x`)
-    expect(marks.take(8, 'th', A)).toBe(false)
-    expect(marks.take(7, 'other', A)).toBe(false)
-    expect(marks.take(7, null, A)).toBe(false)
-    expect(marks.take(7, 'th', B)).toBe(false)
-    expect(marks.take(7, 'th', A)).toBe(true)
-    expect(marks.take(7, 'th', A)).toBe(false)
-    marks.note(7, 'th', A)
-    now += AGENT_OPEN_MARK_MS
-    expect(marks.take(7, 'th', A)).toBe(false)
-    marks.note(7, 'th', A)
-    marks.forgetView(7)
-    expect(marks.take(7, 'th', A)).toBe(false)
-    // Only http(s) pages are marked.
-    marks.note(7, 'th', 'file:///etc/passwd')
-    expect(marks.take(7, 'th', 'file:///etc/passwd')).toBe(false)
+  const ticketsAt = (clock: { now: number }): AgentOpenTickets => {
+    let serial = 0
+    return new AgentOpenTickets(() => `k${(serial += 1)}`, () => clock.now, () => 0)
+  }
+
+  it("a ticket of the AI's openUrl works only for the windows it was sent to, that conversation and that page (ignoring #), for 10 seconds", () => {
+    const clock = { now: 1_000 }
+    const tickets = ticketsAt(clock)
+    const ticket = tickets.issue('th', `${A}#x`, [7, 9]) ?? ''
+    expect(ticket).not.toBe('')
+    expect(tickets.redeem(ticket, 8, 'th', A)).toEqual({ kind: 'none' })
+    expect(tickets.redeem(ticket, 7, 'other', A)).toEqual({ kind: 'none' })
+    expect(tickets.redeem(ticket, 7, null, A)).toEqual({ kind: 'none' })
+    expect(tickets.redeem(ticket, 7, 'th', B)).toEqual({ kind: 'none' })
+    expect(tickets.redeem('forged', 7, 'th', A)).toEqual({ kind: 'none' })
+    expect(tickets.redeem(42, 7, 'th', A)).toEqual({ kind: 'none' })
+    expect(tickets.redeem(ticket, 7, 'th', A)).toEqual({ kind: 'new' })
+    tickets.opened(ticket, 't-ai')
+    // A second window with the same ticket gets the tab the first one made.
+    expect(tickets.redeem(ticket, 9, 'th', A)).toEqual({ kind: 'existing', tabId: 't-ai' })
+    clock.now += AGENT_OPEN_TICKET_MS
+    expect(tickets.redeem(ticket, 9, 'th', A)).toEqual({ kind: 'none' })
+    // Only http(s) pages of a conversation, sent to some window, get a ticket.
+    expect(tickets.issue('th', 'file:///etc/passwd', [7])).toBeNull()
+    expect(tickets.issue('th', 'aios-local://0123456789abcdef0123456789abcdef/page.html', [7])).toBeNull()
+    expect(tickets.issue('th', A, [])).toBeNull()
+    expect(tickets.issue('', A, [7])).toBeNull()
   })
 
-  /**
-   * The order of `src/main/web/register.ts`: `noteAgentOpen` (from the `openUrl` sent to window 7) notes only if `agentWouldOpen`;
-   * `web.newTab` takes; `web.load` drops after `willLoad`; `web.activateTab` drops the activated tab's page; `web.setThread` forgets the
-   * window's marks.
-   */
-  function mainOf(): {
-    rows: WebTabRows
-    tabs: WebTabs
-    marks: AgentOpenMarks
-    openUrl: (threadId: string, url: string) => void
-    newTab: (url: string | null) => void
-    load: (url: string) => void
-    activate: (id: string) => void
-    setThread: (threadId: string | null) => void
-  } {
-    const rows = new WebTabRows()
-    const { tabs } = windowOn(rows)
-    const marks = new AgentOpenMarks()
-    return {
-      rows,
-      tabs,
-      marks,
-      openUrl: (threadId, url) => {
-        if (tabs.agentWouldOpen(threadId, url)) marks.note(7, threadId, url)
-      },
-      newTab: (url) => {
-        tabs.open(url, marks.take(7, tabs.thread, url) ? 'agent' : undefined)
-      },
-      load: (url) => {
-        tabs.willLoad(url)
-        marks.drop(7, tabs.thread, url)
-      },
-      activate: (id) => {
-        if (tabs.activate(id)) marks.drop(7, tabs.thread, tabs.activeTab?.url)
-        else marks.forgetView(7)
-      },
-      setThread: (threadId) => {
-        marks.forgetView(7)
-        tabs.setThread(threadId)
-      }
-    }
-  }
+  it('waitTab resolves with the tab a window made, or null after the wait', async () => {
+    const clock = { now: 0 }
+    const timers: (() => void)[] = []
+    let serial = 0
+    const tickets = new AgentOpenTickets(() => `k${(serial += 1)}`, () => clock.now, (fn) => timers.push(fn))
+    const made = tickets.issue('th', A, [7]) ?? ''
+    const waiting = tickets.waitTab(made, 3_000)
+    tickets.opened(made, 't5')
+    await expect(waiting).resolves.toBe('t5')
+    await expect(tickets.waitTab(made, 3_000)).resolves.toBe('t5')
+    const never = tickets.issue('th', B, [7]) ?? ''
+    const late = tickets.waitTab(never, 3_000)
+    for (const fire of timers) fire()
+    await expect(late).resolves.toBeNull()
+    await expect(tickets.waitTab('unknown', 3_000)).resolves.toBeNull()
+  })
 
   const openers = (rows: WebTabRows, threadId: string): [string, string | undefined][] =>
     rows.tabs(threadId).map((tab) => [tab.url, tab.opener])
 
-  it("the AI's openUrl that opens a new tab marks that tab (and only that one)", () => {
+  /** Two windows (`webContents.id` 7 and 9) and main's tickets, wired as `src/main/web/register.ts` does (`web.newTab` -> `openTabWithTicket`). */
+  function mainOf(): {
+    rows: WebTabRows
+    w7: WebTabs
+    w9: WebTabs
+    tickets: AgentOpenTickets
+    newTab: (view: 7 | 9, url: string | null, ticket?: string) => void
+  } {
+    const rows = new WebTabRows()
+    const w7 = windowOn(rows).tabs
+    const w9 = windowOn(rows).tabs
+    const tickets = ticketsAt({ now: 0 })
+    return {
+      rows,
+      w7,
+      w9,
+      tickets,
+      newTab: (view, url, ticket) => {
+        openTabWithTicket(view === 7 ? w7 : w9, tickets, view, url, ticket)
+      }
+    }
+  }
+
+  it("the AI's openUrl makes the AI's tab only through its ticket; the user's next tab of the page is theirs", () => {
     const main = mainOf()
-    main.setThread('th')
-    main.openUrl('th', A)
-    main.newTab(A)
-    main.load(A)
-    // The user's next tab of the same page is theirs.
-    main.newTab(A)
+    main.w7.setThread('th')
+    const ticket = main.tickets.issue('th', A, [7]) ?? ''
+    main.newTab(7, A, ticket)
+    main.w7.willLoad(A)
+    main.newTab(7, A)
     expect(openers(main.rows, 'th')).toEqual([
       [A, 'agent'],
       [A, undefined]
     ])
   })
 
-  it('review: openUrl of a page the row already shows moves to that tab and leaves no mark for the user\'s next new tab', () => {
+  it("1329 (b): a person's new tab of the same page made between the command and the renderer's newTab stays the person's", () => {
     const main = mainOf()
-    main.setThread('th')
-    main.load(A)
-    const human = main.tabs.activeTab?.id ?? ''
-    main.newTab(B)
-    // (a) The renderer activates the existing tab and loads it.
-    main.openUrl('th', A)
-    main.activate(human)
-    main.load(A)
-    main.newTab(A)
-    // (b) The tab is already in front: the renderer sends nothing at all.
-    main.openUrl('th', A)
-    main.newTab(A)
-    expect(main.marks.take(7, 'th', A)).toBe(false)
-    expect(openers(main.rows, 'th').every(([, opener]) => opener === undefined)).toBe(true)
-    expect(main.rows.tabs('th')).toHaveLength(4)
+    main.w7.setThread('th')
+    const ticket = main.tickets.issue('th', A, [7]) ?? ''
+    // The person opens the page in a new tab (no ticket) before the renderer acts on the AI's command.
+    main.newTab(7, A)
+    main.newTab(7, A, ticket)
+    expect(openers(main.rows, 'th')).toEqual([
+      [A, undefined],
+      [A, 'agent']
+    ])
   })
 
-  it('review: the mark is not made, or is dropped, whenever no new tab of that openUrl follows', () => {
+  it('1329 (a): two windows on one conversation make one AI tab between them; the second brings it to its front', () => {
     const main = mainOf()
-    // Main does not see the window on that conversation (another one, or none yet).
-    main.setThread('other')
-    main.openUrl('th', A)
-    main.setThread('th')
-    main.newTab(A)
-    // Sent, then the window switched conversations before the renderer acted on it: back again, the user's tab is theirs.
-    main.openUrl('th', B)
-    main.setThread('other')
-    main.setThread('th')
-    main.newTab(B)
-    // Sent, but the page arrived by a load (a restore, History, the URL field): never the AI's, and the mark is used up.
-    main.openUrl('th', C)
-    main.load(C)
-    main.newTab(C)
-    // The renderer moved to a tab main no longer has (its copy was behind): no mark survives.
-    main.openUrl('th', 'https://d.example/')
-    main.activate('t-gone')
-    main.newTab('https://d.example/')
-    // `#` does not make it another page.
-    main.openUrl('th', `${A}#x`)
-    expect(main.marks.take(7, 'th', A)).toBe(false)
-    expect(openers(main.rows, 'th').every(([, opener]) => opener === undefined)).toBe(true)
-    // A file or a local page is never marked.
-    expect(main.tabs.agentWouldOpen('th', 'file:///etc/hosts')).toBe(false)
-    expect(main.tabs.agentWouldOpen('th', 'aios-local://0123456789abcdef0123456789abcdef/page.html')).toBe(false)
+    main.w7.setThread('th')
+    main.w9.setThread('th')
+    const ticket = main.tickets.issue('th', A, [7, 9]) ?? ''
+    main.newTab(9, A, ticket)
+    main.newTab(7, A, ticket)
+    expect(openers(main.rows, 'th')).toEqual([[A, 'agent']])
+    const id = main.rows.tabs('th')[0]?.id
+    expect(main.w7.activeTab?.id).toBe(id)
+    expect(main.w9.activeTab?.id).toBe(id)
+  })
+
+  it('when in doubt no mark: another conversation, a closed AI tab, a forged or missing ticket', () => {
+    const main = mainOf()
+    // Sent for 'th', but the window shows another conversation by the time it acts.
+    main.w7.setThread('other')
+    const early = main.tickets.issue('th', A, [7]) ?? ''
+    main.newTab(7, A, early)
+    expect(openers(main.rows, 'other')).toEqual([[A, undefined]])
+    // The AI tab of a ticket was closed before the second window acted: that window's tab is a person's.
+    main.w7.setThread('th')
+    main.w9.setThread('th')
+    const ticket = main.tickets.issue('th', B, [7, 9]) ?? ''
+    main.newTab(7, B, ticket)
+    main.w7.close(main.w7.activeTab?.id)
+    main.newTab(9, B, ticket)
+    main.newTab(9, C, 'forged')
+    main.newTab(9, `${C}#x`)
+    expect(openers(main.rows, 'th')).toEqual([
+      [B, undefined],
+      [C, undefined],
+      [`${C}#x`, undefined]
+    ])
   })
 
   it('a person is the default; the agent mark is kept only on a page tab, through the memory', () => {

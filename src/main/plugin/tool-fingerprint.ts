@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import type { PluginManifest, PluginToolDeclaration } from '@shared/plugin.js'
 
 /** Turn a JSON value into a string with the object keys sorted (the same declaration gives the same string). */
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
   if (typeof value === 'object' && value !== null) {
     const record = value as Record<string, unknown>
@@ -44,7 +44,9 @@ export function pluginToolFingerprint(
     title: tool.title ?? null,
     description: tool.description,
     inputSchema: tool.inputSchema,
-    sideEffect: tool.sideEffect === true
+    sideEffect: tool.sideEffect === true,
+    // TODO 1392 stage 3a: only when declared, so the fingerprint of every tool without a proposal stays what it was (saved rule permissions keep working).
+    ...(tool.proposal === undefined ? {} : { proposal: tool.proposal })
   })
   return createHash('sha256').update(material, 'utf8').digest('hex')
 }

@@ -50,6 +50,7 @@ import {
   type StartBundlesResult
 } from './bundles.js'
 import type { AgentAdapter } from './types.js'
+import type { ProposeResult } from '../proposal/service.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
 import { checkSettingName, isGatedSettingName, type AgentSettings } from '../agent-settings.js'
 import { consentSummary, type PluginToolRelay, type ResolvedPluginTool } from '../plugin/tools.js'
@@ -70,6 +71,16 @@ import {
   type TabTextFailure,
   type TabTextOutcome
 } from '../web/page-text.js'
+import {
+  BROWSER_KINDS,
+  BROWSER_READ_KINDS,
+  BROWSER_TEXT_KIND,
+  BROWSER_UNATTENDED_MESSAGE,
+  listedAgentTab,
+  runBrowserTool,
+  type BrowserToolDeps,
+  type GatewayAgentBrowser
+} from './gateway-browser.js'
 
 /** The gateway's ViewerPane tools (7.6.2). Handled through a different entry point from the search tools. */
 const GATEWAY_VIEWER_KINDS: ReadonlySet<string> = new Set([
@@ -293,6 +304,16 @@ export interface GatewayRequestHost {
    */
   unattendedPluginToolAllowed?(threadId: string, pluginId: string, toolName: string, fingerprint: string): boolean
   /**
+   * TODO 1392 stage 3a (6.2.6.1): write proposals. In an unattended trigger conversation, a side-effect tool of a bundled extension that declares `proposal` and that the
+   * rule lets the conversation propose is **not run**: `propose` freezes the call for a person to approve (outside the approval inbox: the broker, its default allow-all,
+   * Always allowed, role tables and full delegation never see it). `canPropose` is the no-I/O part of the judgment, used by the approval stage to let the call reach the tool stage.
+   * Omitted means no proposals (such a tool is refused as before).
+   */
+  proposals?: {
+    canPropose(threadId: string, tool: ResolvedPluginTool): boolean
+    propose(threadId: string, tool: ResolvedPluginTool, args: Record<string, unknown>): Promise<ProposeResult>
+  }
+  /**
    * TODO 1225 (7.6.1): the extension sources `search` can narrow by with `source`. Only those that a currently enabled extension declared in the manifest's `index.write`
    * and that are in its own namespace (`indexSourceOwnedBy`). Narrowing only narrows the result (a search without narrowing already returns extension documents too).
    * Omitted means none (only the three built-in ones).
@@ -374,6 +395,17 @@ export const UNATTENDED_OPEN_URL_ACTION = 'open-url'
 /** TODO 1216: the reason code of the refusal (shown in the timeline row, `reason.<code>`). */
 export const UNATTENDED_DENIED_REASON = 'approval-denied-unattended'
 
+/**
+ * TODO 1392 stage 3a: what the model is told for a write proposal (fixed English sentences, handled like TODO 567). A queued proposal is **not executed**: the model must not
+ * say it was done. A refusal is plain and the same whatever the reason (the model is not told which line it hit beyond the short code).
+ */
+export const PROPOSAL_QUEUED_MESSAGE =
+  'Your request was NOT executed. It was queued as a proposal for the user, who can approve or decline it later in this conversation. Do not say it was done. Carry on without waiting for the result.'
+export const PROPOSAL_REFUSED_MESSAGE = 'This write could not be proposed, so it was NOT done and nothing was queued. Put the text in your answer instead.'
+export const PROPOSAL_DECLINED_BEFORE_MESSAGE = 'The user declined a proposal for this item before. It was NOT proposed again and nothing was done. Do not try again.'
+/** The reason code in the timeline row for a proposal that was refused before it was made. */
+export const PROPOSAL_REFUSED_REASON = 'approval-denied-proposal'
+
 /** TODO 982: the reason code of a drill's stop (the timeline row). The model gets the Adapter's text for `cancelled: drill`. */
 export const DRILL_DENIED_REASON = 'approval-cancelled-drill'
 
@@ -410,6 +442,15 @@ const SCREENSHOT_ERRORS: Readonly<Record<ScreenshotFailure, string>> = {
 export interface GatewayWebTabs {
   list(viewId: number, threadId: string): readonly ReadableWebTab[]
   read(viewId: number, tabId: string, threadId: string): Promise<TabTextOutcome>
+  /**
+   * TODO 1329 (a)(b): a ticket for the AI's `openUrl` of `url`, put on the `open` command to windows `viewIds`; only the `web.newTab` that
+   * hands it back makes the AI's tab. Absent or null: the command carries none (the tab is a person's).
+   */
+  agentTicket?(threadId: string, url: string, viewIds: readonly number[]): string | null
+  /** TODO 1329: the tab a window made for `ticket` (null if none within `ms`). */
+  agentTicketTab?(ticket: string, ms: number): Promise<string | null>
+  /** TODO 1388: the AI's own tabs (browser control, `gateway-browser.ts`). Absent: the `browser*` tools refuse. */
+  readonly agent?: GatewayAgentBrowser
 }
 
 /**
@@ -659,6 +700,8 @@ export class GatewayRequests {
     // TODO 1289: in an unattended turn the tool stage refuses `setSetting` and asks about `openUrl` itself (`handleSetSetting` /
     // `handleViewerRequest`); asking here too would ask twice, or ask about a change that is refused anyway.
     if ((bare === SET_SETTING_TOOL || bare === 'openUrl') && this.unattendedTurn(threadId)) return true
+    // TODO 1388: the tool stage refuses browser control in an unattended turn without asking (`handleBrowser`).
+    if (BROWSER_KINDS.has(bare) && this.unattendedTurn(threadId)) return true
     if (bare === SET_SETTING_TOOL) {
       return isGatedSettingName((input as Record<string, unknown> | null | undefined)?.['name'])
     }
@@ -680,7 +723,11 @@ export class GatewayRequests {
       const bare = toolName.slice(GATEWAY_TOOL_PREFIX.length)
       if (UNATTENDED_GATEWAY_READ_TOOLS.has(bare)) return true
       const pluginTool = this.host.pluginTools?.lookup(bare) ?? null
-      return pluginTool !== null && this.unattendedPluginToolPasses(threadId, pluginTool)
+      if (pluginTool === null) return false
+      // TODO 1392 stage 3a: a proposable side-effect tool passes the approval stage **to reach the tool stage**, where it is turned into a proposal and never run. Never in a drill
+      // (a drill stops everything outside the read-only list), and only when the rule permits (`canPropose` is the same judgment the tool stage makes).
+      if (!this.drill(threadId) && this.host.proposals?.canPropose(threadId, pluginTool) === true) return true
+      return this.unattendedPluginToolPasses(threadId, pluginTool)
     }
     if ((adapter?.outboundAction?.(toolName, input) ?? null) !== null) return false
     return adapter?.unattendedReadOnlyTool?.(toolName, input) === true
@@ -837,6 +884,8 @@ export class GatewayRequests {
     if (!toolName.startsWith(GATEWAY_TOOL_PREFIX)) return false
     const bare = toolName.slice(GATEWAY_TOOL_PREFIX.length)
     if (bare === 'getOpenUrlText') return true
+    // TODO 1388: reading the AI's tab asks the site consent at the tool stage (the approve stage still judges rules and the choke point).
+    if (BROWSER_READ_KINDS.has(bare)) return true
     if (bare !== 'getViewerScreenshot') return false
     // The same way of deciding as the window the tool stage (`getViewerScreenshot`) captures: the notice of the first window that has something in front.
     for (const viewId of this.host.viewsOf(threadId)) {
@@ -888,6 +937,7 @@ export class GatewayRequests {
     // The search tools (7.6.1). **The `exposure` decision is made by IndexService, not the gateway**,
     // so this only forwards and holds no state.
     if (GATEWAY_VIEWER_KINDS.has(request.kind)) return this.handleViewerRequest(request)
+    if (BROWSER_KINDS.has(request.kind)) return this.handleBrowser(request)
     if (request.kind === 'approveCancelled') return this.handleApproveCancelled(request)
     if (request.kind === 'startBundles') return this.handleStartBundles(request)
     if (request.kind === 'pluginTools') return this.handlePluginTools()
@@ -1151,6 +1201,11 @@ export class GatewayRequests {
       )
       return { error: this.drillMessage(threadId) }
     }
+    // TODO 1392 stage 3a: in an unattended trigger turn, a tool the rule lets the conversation propose is turned into a proposal. **It is never run here and never
+    // asked in the inbox**; whatever it hits (a secret read, an event of another conversation, a cap ...) is a refusal, not a question.
+    if (!this.drill(threadId) && this.unattended(threadId) && this.host.proposals?.canPropose(threadId, tool) === true) {
+      return this.handleProposal(request, threadId, tool, args)
+    }
     // TODO 1216: an unattended read-only turn refuses, without asking, a call that would need asking (even if the `approve` stage was skipped).
     // TODO 1227: tools of extensions that are neither bundled nor allowed by a rule are also refused (the same decision as the approval stage, `unattendedPluginToolPasses`).
     if (this.unattended(threadId) && (secretAsk || !this.unattendedPluginToolPasses(threadId, tool))) {
@@ -1196,6 +1251,38 @@ export class GatewayRequests {
       if (needsConsent && !relay.grantConsent(tool)) return { error: 'this tool needs a consent aios cannot record' }
     }
     return relay.run(tool, args)
+  }
+
+  /**
+   * TODO 1392 stage 3a (6.2.6.1): an unattended call that the rule lets be proposed. The mark the approval stage held is released, the call is frozen by `ProposalService`
+   * (nothing is sent anywhere), and the model is told it was queued, **not executed**. A refusal leaves the same two timeline rows as an unattended refusal
+   * (`by: 'system'`) and tells the model a fixed sentence.
+   */
+  private async handleProposal(
+    request: GatewayRequest,
+    threadId: string,
+    tool: ResolvedPluginTool,
+    args: Record<string, unknown>
+  ): Promise<unknown> {
+    const { host } = this
+    const toolName = `${GATEWAY_TOOL_PREFIX}${tool.exposedName}`
+    const sent = request.payload['toolUseId']
+    const toolUseId = this.takeDeferredToolUse(threadId, toolName, typeof sent === 'string' && sent !== '' ? sent : null)
+    const proposals = host.proposals
+    if (proposals === undefined) return { error: UNATTENDED_DENIED_MESSAGE }
+    let result: ProposeResult
+    try {
+      result = await proposals.propose(threadId, tool, args)
+    } catch (err) {
+      log.error('gateway.proposal.failed', { threadId, message: err instanceof Error ? err.message : String(err) })
+      result = { kind: 'refused', reason: 'unavailable' }
+    }
+    if (result.kind === 'refused') {
+      // No arguments: the AI's text is kept in a proposal row only, never in the timeline.
+      this.recordUnattendedDenial(request, threadId, toolName, {}, toolUseId, PROPOSAL_REFUSED_REASON)
+      return { error: result.reason === 'declined-before' ? PROPOSAL_DECLINED_BEFORE_MESSAGE : PROPOSAL_REFUSED_MESSAGE, executed: false }
+    }
+    return { proposed: result.id, executed: false, ...(result.kind === 'duplicate' ? { duplicate: true } : {}), message: PROPOSAL_QUEUED_MESSAGE }
   }
 
   /**
@@ -1674,7 +1761,7 @@ export class GatewayRequests {
         if (!result.allowed) {
           return { opened: false, error: this.deniedMessage(thread, result, 'The user did not allow opening this URL. It was NOT opened.') }
         }
-        return this.openUrl(threadId, url)
+        return this.openUrl(threadId, url, payload['newTab'] === true)
       }
       // TODO 1043: in a conversation that read a secret, ask in the approval inbox before opening (the target is a Web view with logged-in
       // cookies, so a GET of `?d=<secret>` would be a way to leak it). A conversation without the mark is not asked, as before (owner decision 2026-10-15).
@@ -1682,7 +1769,7 @@ export class GatewayRequests {
         const denied = await this.askSecretEgress(request, threadId, thread, 'openUrl', { url: typeof payload['url'] === 'string' ? payload['url'] : null }, 'open-url')
         if (denied !== null) return { opened: false, error: denied }
       }
-      return this.openUrl(threadId, payload['url'])
+      return this.openUrl(threadId, payload['url'], payload['newTab'] === true)
     }
     if (request.kind === 'openDiff') return this.openDiff(threadId, cwd, payload)
     if (request.kind === 'getOpenUrlText') return this.getOpenUrlText(request, threadId, thread)
@@ -1960,17 +2047,23 @@ export class GatewayRequests {
    * The memory (item 63) goes through `setViewerState` (a URL that reveals a secret is not remembered there). To the window it delivers the same `open`
    * instruction as `openFile`, and the renderer looks at the URL and routes it to a Web tab (`viewerMemory.ts`).
    */
-  private openUrl(threadId: string, raw: unknown): unknown {
+  private async openUrl(threadId: string, raw: unknown, newTab = false): Promise<unknown> {
     const { host } = this
     const url = typeof raw === 'string' ? raw.trim() : ''
     if (!isWebViewerUrl(url)) return { opened: false, error: 'only http and https URLs can be opened' }
     host.setViewerState(threadId, url, null)
     this.supersedePendingDiff(threadId)
     const views = host.viewsOf(threadId)
-    for (const viewId of views) host.onViewerCommand(viewId, { kind: 'open', threadId, uri: url, highlight: null })
-    log.info('gateway.viewer.openUrl', { threadId, windows: views.length })
+    // TODO 1329 (a)(b): one ticket for every window of this call: the first window's new tab is the AI's, a second window brings it forward.
+    const ticket = host.webTabs?.agentTicket?.(threadId, url, views) ?? null
+    // TODO 1388: `newTab` opens a new AI tab even when a tab of the page is open (only an AI tab can be operated with `browser*`).
+    const agent = ticket === null ? {} : { agent: newTab ? { ticket, newTab: true } : { ticket } }
+    for (const viewId of views) host.onViewerCommand(viewId, { kind: 'open', threadId, uri: url, highlight: null, ...agent })
+    log.info('gateway.viewer.openUrl', { threadId, windows: views.length, newTab })
+    // TODO 1388: with `newTab`, wait (up to 3 s) for the window to make the tab, and return its id for the `browser*` tools.
+    const tabId = newTab && ticket !== null && views.length > 0 ? ((await host.webTabs?.agentTicketTab?.(ticket, WEB_TAB_MATCH_WAIT_MS)) ?? null) : null
     return views.length > 0
-      ? { opened: true, url, windows: views.length }
+      ? { opened: true, url, windows: views.length, ...(tabId === null ? {} : { tabId }) }
       : {
           opened: true,
           url,
@@ -2141,22 +2234,54 @@ export class GatewayRequests {
     }
     // Fetch once per window and use it for both `inView` and `webTabs` (58-6).
     const tabsByView = ownViews.map((viewId) => ({ viewId, tabs: tabsOf(viewId) }))
-    const inView = tabsByView.map(({ viewId, tabs }) => describeInView(shownIn(viewId, threadId), tabs))
+    // Review X-3 (TODO 1388): one of the AI's own tabs on a site without the person's consent is listed by its site only (no url / title).
+    const agentListed = new Map<string, Record<string, unknown>>()
+    for (const { tabs } of tabsByView) {
+      for (const tab of tabs) if (tab.agent === true) agentListed.set(tab.tabId, this.listedWebTab(tab))
+    }
+    const inView = tabsByView.map(({ viewId, tabs }) => {
+      const entry = describeInView(shownIn(viewId, threadId), tabs)
+      const listed = entry.kind === 'web' && entry.tabId !== null ? agentListed.get(entry.tabId) : undefined
+      return listed === undefined ? entry : { kind: 'web', ...listed }
+    })
     const result: Record<string, unknown> = { files }
     // TODO 1329 (review): windows showing this conversation share its row - each tab once (the shown / front one kept).
     if (web !== undefined) {
       result['webTabs'] = uniqueWebTabs(
         tabsByView.flatMap(({ tabs }) => tabs),
         (tab) => tab
-      )
+      ).map((tab) => {
+        const listed = agentListed.get(tab.tabId)
+        if (listed === undefined) return tab
+        return { ...listed, active: tab.active, shown: tab.shown }
+      })
     }
     // With no window there is nothing "in front" either (the same shape as before).
     if (ownViews.length > 0) result['inView'] = inView
     return result
   }
 
-  /** TODO 1052: only one read at a time (a view may be created without being shown). */
-  private webTabReads: Promise<unknown> = Promise.resolve()
+  /**
+   * TODO 1052: only one read at a time (a view may be created without being shown). Review X-2 (TODO 1388): **one queue per conversation**,
+   * not one for the app - a read or a browser operation waits in it while its consent card is open (an attended approval has no
+   * deadline), and a card left open in conversation A must not stall conversation B's reads. What needs the order is within one
+   * conversation: its reads go through the windows showing it (each window shows one conversation, so two conversations touch different
+   * `WebViewHost`s), and its browser operations move and read the same tabs one after another.
+   */
+  private readonly webTabReads = new Map<string, Promise<unknown>>()
+
+  private enqueueWebTabRead<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.webTabReads.get(threadId) ?? Promise.resolve()).then(fn)
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.webTabReads.set(threadId, settled)
+    void settled.then(() => {
+      if (this.webTabReads.get(threadId) === settled) this.webTabReads.delete(threadId)
+    })
+    return run
+  }
 
   /**
    * The gateway's `getOpenUrlText` (TODO 1052, 7.6.2). Returns the body (text only) of **a Web tab the user opened, in a window showing this conversation**.
@@ -2165,9 +2290,7 @@ export class GatewayRequests {
    * A long body is cut and returned the same way as `getDocumentText` (UTF-8 byte position, `next_offset`).
    */
   private getOpenUrlText(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
-    const run = this.webTabReads.then(() => this.readOpenUrlText(request, threadId, thread))
-    this.webTabReads = run.catch(() => undefined)
-    return run
+    return this.enqueueWebTabRead(threadId, () => this.readOpenUrlText(request, threadId, thread))
   }
 
   private async readOpenUrlText(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
@@ -2215,6 +2338,13 @@ export class GatewayRequests {
     if (want.url === null && collect().length === 0) {
       return { error: 'No web page is open in the viewer of this conversation. Open it with openUrl first.' }
     }
+    // Review X-1 (TODO 1388): one of the AI's own tabs is read only through the browser tools' gates (its site's consent, shown in the
+    // window, refused in an unattended turn), never by the 1052 read below - and so 1052's consent is not asked for it.
+    const early = pickWebTab(
+      collect().map((entry) => entry.tab),
+      want
+    )
+    if (early.ok && early.tab.agent === true) return this.readAgentTabText(request, threadId, thread, early.tab.tabId, rawOffset, rawLength)
 
     // First-time consent (owner decision 2026-10-29: only once, like the `browser` of 848. Not asked afterwards).
     const consent = host.webTabReadConsent
@@ -2246,7 +2376,7 @@ export class GatewayRequests {
       )
     }
     if (!picked.ok) {
-      const tabs = entries.map(({ tab }) => ({ tabId: tab.tabId, url: tab.url, title: tab.title }))
+      const tabs = entries.map(({ tab }) => this.listedWebTab(tab))
       if (picked.reason === 'no-such-tab') {
         return { error: 'No open web tab has that tabId. Call listOpenFiles to see the open web tabs.', tabs }
       }
@@ -2259,6 +2389,8 @@ export class GatewayRequests {
       return { error: 'No web page is open in the viewer of this conversation. Open it with openUrl first.' }
     }
     const { tab } = picked
+    // Review X-1: the tab that appeared after waiting (right after `openUrl`) is usually the AI's own.
+    if (tab.agent === true) return this.readAgentTabText(request, threadId, thread, tab.tabId, rawOffset, rawLength)
     const viewId = entries.find((entry) => entry.tab === tab)?.viewId
     if (viewId === undefined) return { error: TAB_TEXT_ERRORS.closed }
 
@@ -2269,9 +2401,42 @@ export class GatewayRequests {
       outcome = { ok: false, reason: 'unreadable' }
     }
     if (host.isStopped()) return { error: 'aios is shutting down' }
+    return this.presentTabText(threadId, tab.tabId, outcome, rawOffset, rawLength)
+  }
+
+  /**
+   * Review X-1 (TODO 1388): `getOpenUrlText` on one of the AI's own tabs - the browser tools' gates (`runBrowserTool` with
+   * `BROWSER_TEXT_KIND`), then the same text read and the same response. Runs inside the conversation's read queue already.
+   */
+  private readAgentTabText(
+    request: GatewayRequest,
+    threadId: string,
+    thread: Thread,
+    tabId: string,
+    offset: number,
+    length: number
+  ): Promise<unknown> {
+    const refused = this.browserUnattendedRefusal(threadId, request.kind)
+    if (refused !== null) return Promise.resolve(refused)
+    const present = (outcome: TabTextOutcome, id: string): Record<string, unknown> =>
+      this.presentTabText(threadId, id, outcome, offset, length)
+    return runBrowserTool(this.browserDeps(request, threadId, thread, present), BROWSER_TEXT_KIND, threadId, { tabId })
+  }
+
+  /**
+   * Review X-3: a tab as `getOpenUrlText` / `listOpenFiles` list it. One of the AI's own tabs shows its url and title only for a consented
+   * site (`listedAgentTab`, the same decision as the browser tools' refusals).
+   */
+  private listedWebTab<T extends ReadableWebTab>(tab: T): Record<string, unknown> {
+    if (tab.agent !== true) return { tabId: tab.tabId, url: tab.url, title: tab.title }
+    return { ...listedAgentTab(this.host.webTabs?.agent?.hosts ?? { has: () => false }, tab), agent: true }
+  }
+
+  /** TODO 1052: the response of `getOpenUrlText` for a text read (sliced by UTF-8 bytes; the body is not logged). */
+  private presentTabText(threadId: string, tabId: string, outcome: TabTextOutcome, rawOffset: number, rawLength: number): Record<string, unknown> {
     if (!outcome.ok) {
-      log.info('gateway.web.readText.failed', { threadId, host: webHostOf(tab.url), reason: outcome.reason })
-      return { error: TAB_TEXT_ERRORS[outcome.reason], tabId: tab.tabId }
+      log.info('gateway.web.readText.failed', { threadId, reason: outcome.reason })
+      return { error: TAB_TEXT_ERRORS[outcome.reason], tabId }
     }
     const slice = slicePageText(tidyPageText(outcome.text), rawOffset, rawLength)
     // Do not log the body. Only the host name and the size.
@@ -2290,7 +2455,7 @@ export class GatewayRequests {
     return {
       url: outcome.url,
       title: outcome.title,
-      tabId: tab.tabId,
+      tabId,
       offset: slice.offset,
       bytes: slice.bytes,
       total_bytes: slice.total,
@@ -2311,9 +2476,7 @@ export class GatewayRequests {
    * The image is neither saved nor logged (the log goes only as far as kind, size, format and host name). It is queued in the read queue (`webTabReads`).
    */
   private getViewerScreenshot(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
-    const run = this.webTabReads.then(() => this.captureViewer(request, threadId, thread))
-    this.webTabReads = run.catch(() => undefined)
-    return run
+    return this.enqueueWebTabRead(threadId, () => this.captureViewer(request, threadId, thread))
   }
 
   private async captureViewer(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
@@ -2351,7 +2514,15 @@ export class GatewayRequests {
     if (report.kind === 'web') {
       const activeTab = (): ReadableWebTab | undefined => (host.webTabs?.list(viewId, threadId) ?? []).find((item) => item.active)
       const emptyTab = { error: 'The viewer pane shows an empty browser tab. Open a page with openUrl first.' }
-      if (activeTab() === undefined) return emptyTab
+      const front = activeTab()
+      if (front === undefined) return emptyTab
+      // Review X-1 (TODO 1388): one of the AI's own tabs is captured only through the browser tools' gates (`browserScreenshot`: its
+      // site's consent, refused in an unattended turn), not with 1052's consent.
+      if (front.agent === true) {
+        const refused = this.browserUnattendedRefusal(threadId, request.kind)
+        if (refused !== null) return refused
+        return runBrowserTool(this.browserDeps(request, threadId, thread), 'browserScreenshot', threadId, { tabId: front.tabId })
+      }
       // It may include logged-in pages, so it goes through the same first-time consent as reading the body (1052).
       if (host.webTabReadConsent?.granted() !== true) {
         const denied = await this.askWebTabReadConsent(request, threadId, thread, 'getViewerScreenshot')
@@ -2362,6 +2533,12 @@ export class GatewayRequests {
       // Waiting for consent can take minutes, so even if the tab changed in the meantime, capture the tab that is in front now (58-2).
       const tab = activeTab()
       if (tab === undefined) return emptyTab
+      // Review X-1: the front tab may have become one of the AI's while the card was open; it is not captured without its own gates.
+      if (tab.agent === true) {
+        const refused = this.browserUnattendedRefusal(threadId, request.kind)
+        if (refused !== null) return refused
+        return runBrowserTool(this.browserDeps(request, threadId, thread), 'browserScreenshot', threadId, { tabId: tab.tabId })
+      }
       described = { kind: 'web', tabId: tab.tabId, url: tab.url, title: tab.title }
       try {
         outcome = await capture.web(viewId, tab.tabId)
@@ -2416,6 +2593,76 @@ export class GatewayRequests {
       height: outcome.height,
       ...(scaled ? { note: `Scaled down from ${outcome.originalWidth}x${outcome.originalHeight}.` } : {}),
       image: { data: outcome.data, mimeType: outcome.mimeType }
+    }
+  }
+
+  /**
+   * TODO 1388 stage 1 (7.6.10): the `browser*` tools on the AI's own tabs (`gateway-browser.ts`). Refused in every unattended turn
+   * (a trigger's read-only turn is already refused by the allowlist in `handle`). Queued in the conversation's read queue
+   * (`webTabReads`): one page operation at a time per conversation.
+   */
+  private handleBrowser(request: GatewayRequest): Promise<unknown> {
+    const { host } = this
+    if (host.isStopped()) return Promise.resolve({ error: 'aios is shutting down' })
+    const threadId = host.threadIdForSession(request.sessionId)
+    if (threadId === undefined) throw new Error('unknown session')
+    const thread = host.getThread(threadId)
+    if (thread === null) throw new Error('unknown thread')
+    const refused = this.browserUnattendedRefusal(threadId, request.kind)
+    if (refused !== null) return Promise.resolve(refused)
+    return this.enqueueWebTabRead(threadId, () =>
+      runBrowserTool(this.browserDeps(request, threadId, thread), request.kind, threadId, request.payload)
+    )
+  }
+
+  /** TODO 1388 (7.6.10 8.): browser control (and reading the AI's own tabs, review X-1) is refused in any unattended turn. */
+  private browserUnattendedRefusal(threadId: string, kind: string): { error: string } | null {
+    if (!this.unattendedTurn(threadId)) return null
+    log.info('gateway.browser.unattended', { threadId, kind })
+    return { error: BROWSER_UNATTENDED_MESSAGE }
+  }
+
+  /**
+   * What `runBrowserTool` needs for one request (the browser tools, and review X-1's reads of the AI's own tabs through
+   * `getOpenUrlText` / `getViewerScreenshot`). `presentText` turns the text read into `getOpenUrlText`'s response.
+   */
+  private browserDeps(
+    request: GatewayRequest,
+    threadId: string,
+    thread: Thread,
+    presentText?: (outcome: TabTextOutcome, tabId: string) => Record<string, unknown>
+  ): BrowserToolDeps {
+    const { host } = this
+    const web = host.webTabs
+    return {
+      browser: web?.agent,
+      rowTabIds: (viewId, id) => (web?.list(viewId, id) ?? []).map((tab) => tab.tabId),
+      viewsOf: (id) => host.viewsOf(id),
+      primaryViewOf: (id) => host.primaryViewOf(id),
+      onViewerCommand: (viewId, command) => host.onViewerCommand(viewId, command),
+      ...(host.viewerCapture === undefined ? {} : { capture: (viewId: number, tabId: string) => host.viewerCapture!.web(viewId, tabId) }),
+      sleep: host.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
+      isStopped: () => host.isStopped(),
+      askConsent: async (site, url, summary) => {
+        const result = await this.askInInbox(request, threadId, thread, {
+          toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
+          summary,
+          input: { site, url },
+          toolUseId: null,
+          subtask: false,
+          ask: { alwaysAsk: true }
+        })
+        if (result.allowed) return null
+        return this.deniedMessage(thread, result, `The user did not allow operating pages of ${site}. Nothing was done there.`)
+      },
+      // Review fix (7.6.10 12.): a navigation in a conversation that read a secret passes the very gate `openUrl` passes (TODO 1043):
+      // the same function, the same route name (`open-url`), so full delegation, "don't ask in this conversation" and a Teammate's
+      // table decide it exactly as they decide `openUrl` - whether or not the target site has the person's consent.
+      secretEgress: (url) =>
+        host.hasReadSecret?.(threadId) === true
+          ? this.askSecretEgress(request, threadId, thread, request.kind, { url }, 'open-url')
+          : Promise.resolve(null),
+      ...(presentText === undefined ? {} : { presentText })
     }
   }
 

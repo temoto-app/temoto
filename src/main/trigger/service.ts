@@ -46,6 +46,9 @@ import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
 import { reasonError, parseReason } from '@shared/reason.js'
 import { hashTriggerKey, type PendingTriggerRow, type TriggerPayload, type TriggerStore } from './store.js'
 
+/** TODO 1404 (8): how long the "carried over" note stays after the last refusal for the queue limit. */
+export const TRIGGER_CARRIED_OVER_MS = 2 * 60 * 60_000
+
 /** How many times one item that could not be started is tried (including the first). */
 export const TRIGGER_MAX_ATTEMPTS = 3
 /** The gap before a retry. */
@@ -75,6 +78,8 @@ export interface TriggerSourceTool {
   readonly title?: string
   readonly description: string
   readonly sideEffect?: boolean
+  /** TODO 1392 stage 3a: the manifest's `proposal` declaration (a bundled extension's side-effect tool a rule can let a conversation propose). */
+  readonly proposal?: unknown
   /**
    * TODO 1227 (fix X): the fingerprint of the tool declaration (`pluginToolFingerprint`). A rule's permission is kept as a pair of the name and this fingerprint, and the choke point compares it
    * with the current fingerprint at the time of use. A tool without one (empty) is not offered as a candidate.
@@ -132,6 +137,29 @@ export function allowableTools(entry: TriggerSourceEntry): ReadonlyMap<string, s
     out.set(tool.name, tool.fingerprint)
   }
   return out
+}
+
+/**
+ * TODO 1392 stage 3a (owner decisions 2026-12-09, Q3 / Q7): the name of a tool a rule can let a conversation *propose* -> the fingerprint of the current declaration.
+ * **Only a bundled extension's** side-effect tools that declare `proposal`, and only with a readable fingerprint (the identity is in it).
+ */
+export function proposableTools(entry: TriggerSourceEntry): ReadonlyMap<string, string> {
+  const out = new Map<string, string>()
+  if (entry.bundled !== true) return out
+  for (const tool of entry.tools ?? []) {
+    if (tool.sideEffect !== true || tool.proposal === undefined) continue
+    if (tool.fingerprint === undefined || tool.fingerprint === '' || out.has(tool.name)) continue
+    out.set(tool.name, tool.fingerprint)
+  }
+  return out
+}
+
+/** TODO 1392 stage 3a: the choices shown in a rule's editor for `proposableTools`. */
+export function triggerProposalChoices(entry: TriggerSourceEntry): readonly TriggerToolChoice[] {
+  return [...proposableTools(entry).keys()].flatMap((name) => {
+    const tool = entry.tools?.find((item) => item.name === name)
+    return tool === undefined ? [] : [{ name: tool.name, title: tool.title ?? tool.name, description: tool.description }]
+  })
 }
 
 /** The shape passed to `SessionManager.runTriggered`. The working folder is a path (null means no affiliation). */
@@ -201,6 +229,8 @@ export class TriggerService {
   private readonly queue: QueueItem[] = []
   private launching: Promise<void> | null = null
   /** TODO 1392 review: started conversations whose rows could not be marked `started` yet (see `flushUnmarked`). */
+  /** TODO 1404 (8): when each rule last refused an event for the queue limit (memory only; the extension reports it again). */
+  private readonly carriedOver = new Map<string, number>()
   private unmarked: { ids: number[]; threadId: string }[] = []
   /** The conversation started last. The next is not started until its first turn ends. */
   private activeThreadId: string | null = null
@@ -364,8 +394,12 @@ export class TriggerService {
 
   private narrowRuleTools(): void {
     const allowable = new Map<string, ReadonlyMap<string, string>>()
-    for (const entry of this.source.entries()) allowable.set(entry.pluginId, allowableTools(entry))
-    const narrowed = this.store.narrowGrants(allowable)
+    const proposable = new Map<string, ReadonlyMap<string, string>>()
+    for (const entry of this.source.entries()) {
+      allowable.set(entry.pluginId, allowableTools(entry))
+      proposable.set(entry.pluginId, proposableTools(entry))
+    }
+    const narrowed = this.store.narrowGrants(allowable, proposable)
     if (narrowed > 0) log.info('trigger.rules.narrowed', { narrowed })
   }
 
@@ -437,6 +471,9 @@ export class TriggerService {
     const waiting = this.queue.filter((item) => item.pluginId === pluginId && item.triggerId === triggerId).length
     if (waiting >= triggerQueueLimit(rule) || this.queue.length >= MAX_TRIGGER_QUEUE_TOTAL) {
       log.info('trigger.queue.full', { pluginId, triggerId, waiting })
+      // Only the rule's own limit is shown as "carried over" (a full whole queue is not this rule's doing).
+      if (waiting >= triggerQueueLimit(rule)) this.carriedOver.set(`${pluginId}\u0000${triggerId}`, now)
+      this.options.onChanged?.()
       return { accepted: false, reason: 'unavailable' }
     }
     // Fix V: the contents are held in the row until started (to put it back in the queue across an app shutdown). The key is not held.
@@ -452,6 +489,7 @@ export class TriggerService {
     }
     // A re-accepted failed row keeps its first acceptance time in `created_at` (requeue does not rewrite it), but its wait starts again now.
     this.queue.push({ rowId, pluginId, triggerId, event: payload, createdAt: now, attempts, notBefore: now })
+    this.carriedOver.delete(`${pluginId}\u0000${triggerId}`)
     log.info('trigger.accepted', { pluginId, triggerId, queued: this.queue.length, retry: existing !== null })
     this.options.onChanged?.()
     this.pump()
@@ -606,6 +644,18 @@ export class TriggerService {
       items.length === 1
         ? composeTriggerPrompt({ ...common, event: first.event })
         : composeTriggerBatchPrompt({ ...common, events: items.map((item) => item.event) })
+    // TODO 1404 (7): probe that the rows can be written before a conversation exists. If not, start nothing (retry later, no attempt used): the `started` write after
+    // the start could otherwise fail for good and the next launch would start the same events again.
+    try {
+      this.store.assertWritable(items.map((item) => item.rowId), this.now())
+    } catch (err) {
+      log.error('trigger.mark.unwritable', { pluginId: first.pluginId, triggerId: first.triggerId, events: items.length, ...errorFields(err) })
+      for (const item of items) {
+        item.notBefore = this.now() + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS)
+        this.queue.push(item)
+      }
+      return
+    }
     for (const item of items) item.attempts += 1
     let threadId: string
     try {
@@ -701,12 +751,14 @@ export class TriggerService {
           pluginEnabled: entry.enabled,
           bundled: entry.bundled === true,
           toolChoices: triggerToolChoices(entry),
+          proposalChoices: triggerProposalChoices(entry),
           rule: this.viewRule(entry, trigger.id),
           autoDisabled: this.pendingOwnerReason(entry, trigger.id),
           today: { accepted: stats.accepted, capped: stats.capped },
           lastAcceptedAt: stats.lastAcceptedAt,
           lastThreadId: stats.lastThreadId,
-          failedRecent: stats.failedRecent
+          failedRecent: stats.failedRecent,
+          carriedOver: this.isCarriedOver(entry, trigger.id, now)
         })
       }
     }
@@ -717,16 +769,31 @@ export class TriggerService {
    * The rule passed to the renderer. Tool permissions show only those whose fingerprint matches the current candidates (a permission that stopped taking effect because the declaration changed
    * is not shown as "allowed" - including changes by an update after startup, after the startup narrowing).
    */
+  /**
+   * TODO 1404 review: the note is shown only while it matches the state: a refusal for this rule's own limit within `TRIGGER_CARRIED_OVER_MS`, the rule is still enabled for the same
+   * extension, and its queue is still at the limit. Otherwise the stale entry is dropped (so enabling again later shows nothing old).
+   */
+  private isCarriedOver(entry: TriggerSourceEntry, triggerId: string, now: number): boolean {
+    const key = `${entry.pluginId}\u0000${triggerId}`
+    const at = this.carriedOver.get(key)
+    if (at === undefined) return false
+    const rule = this.store.rule(entry.pluginId, triggerId)
+    const waiting = this.queue.filter((item) => item.pluginId === entry.pluginId && item.triggerId === triggerId).length
+    const live = now - at < TRIGGER_CARRIED_OVER_MS && entry.enabled && rule.enabled && sameOwner(entry, rule.ownerIdentity) && waiting >= triggerQueueLimit(rule)
+    if (!live) this.carriedOver.delete(key)
+    return live
+  }
+
   private viewRule(entry: TriggerSourceEntry, triggerId: string): TriggerRule {
     const rule = this.store.ruleForView(entry.pluginId, triggerId)
     // Fix X: if it is a different extension from when the rule was written, do not show it as enabled or as having permissions (events are not accepted, and the choke point's fingerprint includes the identity too).
-    if (!sameOwner(entry, this.store.rule(entry.pluginId, triggerId).ownerIdentity)) return { ...rule, enabled: false, allowedTools: [] }
+    if (!sameOwner(entry, this.store.rule(entry.pluginId, triggerId).ownerIdentity)) return { ...rule, enabled: false, allowedTools: [], proposalTools: [] }
     const allowable = allowableTools(entry)
-    const live = this.store
-      .grants(entry.pluginId, triggerId)
-      .filter((grant) => allowable.get(grant.name) === grant.fingerprint)
-      .map((grant) => grant.name)
-    return { ...rule, allowedTools: live }
+    const proposable = proposableTools(entry)
+    const grants = this.store.grants(entry.pluginId, triggerId)
+    const live = grants.filter((grant) => !grant.propose && allowable.get(grant.name) === grant.fingerprint).map((grant) => grant.name)
+    const liveProposals = grants.filter((grant) => grant.propose && proposable.get(grant.name) === grant.fingerprint).map((grant) => grant.name)
+    return { ...rule, allowedTools: live, proposalTools: liveProposals }
   }
 
   /**
@@ -761,9 +828,15 @@ export class TriggerService {
       log.warn('trigger.rule.tools.rejected', { pluginId, triggerId })
       throw reasonError('invalid-value', { field: 'allowedTools' })
     }
+    // TODO 1392 stage 3a: the proposable tools are checked the same way (a bundled extension's declared proposal tool; the renderer's value is not trusted).
+    const proposable = proposableTools(found.entry)
+    if (rule.proposalTools.some((name) => !proposable.has(name))) {
+      log.warn('trigger.rule.proposals.rejected', { pluginId, triggerId })
+      throw reasonError('invalid-value', { field: 'proposalTools' })
+    }
     // Fix X: permissions are kept as pairs of the name and the fingerprint of the current declaration (the choke point compares at the time of use).
     // A rule of an extension whose identity cannot be read cannot be enabled (even if written, it would revert to disabled at the next startup or event - refusing is better than silently reverting).
-    if ((found.entry.identity ?? null) === null && (rule.enabled || rule.allowedTools.length > 0)) {
+    if ((found.entry.identity ?? null) === null && (rule.enabled || rule.allowedTools.length > 0 || rule.proposalTools.length > 0)) {
       log.warn('trigger.rule.owner.unknown', { pluginId, triggerId })
       throw reasonError('invalid-value', { field: 'plugin' })
     }
@@ -773,17 +846,17 @@ export class TriggerService {
     // and the mark and the previous owner are kept (consent is not silently moved to a different thing).
     this.reconcileOwners()
     const pending = this.pendingOwnerReason(found.entry, triggerId)
-    const reenabling = rule.enabled || rule.allowedTools.length > 0
+    const reenabling = rule.enabled || rule.allowedTools.length > 0 || rule.proposalTools.length > 0
     if (pending !== null && !(reenabling && acknowledged === pending)) {
       if (reenabling) log.warn('trigger.rule.owner.unacknowledged', { pluginId, triggerId, reason: pending })
-      rule = { ...rule, enabled: false, allowedTools: [] }
+      rule = { ...rule, enabled: false, allowedTools: [], proposalTools: [] }
       this.store.setRule(pluginId, triggerId, rule, this.now(), {
         ownerIdentity: this.store.rule(pluginId, triggerId).ownerIdentity,
         autoDisabled: pending
       })
     } else {
       // Also keep the identity of the extension at the time of writing (if it becomes a different extension, it reverts to disabled).
-      this.store.setRule(pluginId, triggerId, rule, this.now(), { fingerprints: choices, ownerIdentity: found.entry.identity ?? null })
+      this.store.setRule(pluginId, triggerId, rule, this.now(), { fingerprints: choices, proposalFingerprints: proposable, ownerIdentity: found.entry.identity ?? null })
     }
     log.info('trigger.rule.updated', {
       pluginId,
@@ -791,7 +864,8 @@ export class TriggerService {
       enabled: rule.enabled,
       cap: rule.dailyCap,
       batchMinutes: rule.batchMinutes,
-      allowedTools: rule.allowedTools.length
+      allowedTools: rule.allowedTools.length,
+      proposalTools: rule.proposalTools.length
     })
     this.options.onChanged?.()
     return this.overview()

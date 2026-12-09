@@ -175,6 +175,12 @@ export interface TriggerRule {
    * against the declaration (`TriggerService.updateRule`). The default is empty (nothing passes).
    */
   readonly allowedTools: readonly string[]
+  /**
+   * TODO 1392 stage 3a (owner decision 2026-12-09, Q3): names of the extension's own side-effect tools (`mcp.tools[].name` with a `proposal` declaration) that an unattended
+   * conversation of this rule may *propose*: the call is not run but queued as a proposal a person approves or declines (ARCHITECTURE 6.2.6.1). Only tools of a **bundled**
+   * extension can be chosen (Q7); main re-checks them (`TriggerService.updateRule`). The default is empty (nothing can be proposed).
+   */
+  readonly proposalTools: readonly string[]
 }
 
 export const DEFAULT_TRIGGER_RULE: TriggerRule = {
@@ -185,7 +191,8 @@ export const DEFAULT_TRIGGER_RULE: TriggerRule = {
   thinking: null,
   dailyCap: DEFAULT_TRIGGER_DAILY_CAP,
   batchMinutes: 0,
-  allowedTools: []
+  allowedTools: [],
+  proposalTools: []
 }
 
 /** One tool selectable when editing a rule (TODO 1227). A tool of an outside extension that has no `sideEffect`. */
@@ -217,6 +224,8 @@ export interface TriggerRow {
   readonly bundled: boolean
   /** TODO 1227: tools a rule can allow in an unattended turn (tools without `sideEffect` of a non-bundled extension; empty if bundled). */
   readonly toolChoices: readonly TriggerToolChoice[]
+  /** TODO 1392 stage 3a: the side-effect tools of a bundled extension this rule can let a conversation propose (empty for a non-bundled extension). */
+  readonly proposalChoices: readonly TriggerToolChoice[]
   readonly rule: TriggerRule
   /**
    * TODO 1227 fix X: why aios turned the rule back to disabled (the extension was not found, was replaced, or was updated). It goes back to null once the user
@@ -231,6 +240,8 @@ export interface TriggerRow {
   readonly lastThreadId: string | null
   /** Count given up on without starting a conversation (the last 7 days). */
   readonly failedRecent: number
+  /** TODO 1404 (8): an event was refused for the queue limit (`unavailable`) recently, so the extension is carrying it over. In memory only. */
+  readonly carriedOver: boolean
 }
 
 /**
@@ -278,7 +289,10 @@ export function checkTriggerRuleInput(raw: unknown): TriggerRule | null {
   const allowedTools = checkAllowedToolNames(record['allowedTools'])
   // TODO 1392: a value from an older renderer has no `batchMinutes`, which means off.
   const batchMinutes = record['batchMinutes'] === undefined ? 0 : record['batchMinutes']
-  if (allowedTools === null || !isValidBatchMinutes(batchMinutes)) return null
+  // TODO 1392 stage 3a: a value from an older renderer has no `proposalTools`, which means none.
+  const proposalTools = record['proposalTools'] === undefined ? [] : checkAllowedToolNames(record['proposalTools'])
+  if (allowedTools === null || proposalTools === null || !isValidBatchMinutes(batchMinutes)) return null
+  if (proposalTools.some((name) => allowedTools.includes(name))) return null
   if (typeof enabled !== 'boolean') return null
   if (instructions !== null && (typeof instructions !== 'string' || instructions.length > TRIGGER_LIMITS.instructions)) {
     return null
@@ -298,7 +312,8 @@ export function checkTriggerRuleInput(raw: unknown): TriggerRule | null {
     thinking: thinking as ThinkingLevel | null,
     dailyCap,
     batchMinutes,
-    allowedTools
+    allowedTools,
+    proposalTools
   }
 }
 
