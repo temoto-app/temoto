@@ -209,6 +209,7 @@ function TriggerSection(): React.JSX.Element | null {
                 <span className="schedule-item-name">{row.name}</span>
                 <span className="schedule-item-meta">{row.pluginName}</span>
                 <span className="schedule-item-meta">{describeTriggerToday(t, row)}</span>
+                {row.lastSandboxMissing === true ? <SandboxMissingMark /> : null}
                 {row.pluginEnabled ? null : <span className="schedule-item-meta">{t('trigger.pluginDisabled')}</span>}
                 {row.autoDisabled === null ? null : <span className="schedule-item-meta">{t('trigger.autoDisabled.short')}</span>}
               </button>
@@ -217,6 +218,16 @@ function TriggerSection(): React.JSX.Element | null {
         })}
       </ul>
     </section>
+  )
+}
+
+/** TODO 1405 (3): the last run wanted the OS sandbox but ran without it (a mark on the row, not a dialog; color is a token). */
+export function SandboxMissingMark(): React.JSX.Element {
+  const t = useT()
+  return (
+    <span className="schedule-item-meta sandbox-missing" title={t('sandbox.missing.title')} data-sandbox-missing="true">
+      {t('sandbox.missing.badge')}
+    </span>
   )
 }
 
@@ -286,6 +297,7 @@ function ScheduleItem({
         {/* TODO 527: a summary of how the time is written ("Mon, Wed, Fri 09:00", "weekdays 08:00"). */}
         <span className="schedule-item-meta schedule-item-spec">{describeSpec(t, job.spec)}</span>
         <span className="schedule-item-meta">{describeNext(t, job, autoRun, now)}</span>
+        {job.lastSandboxMissing === true ? <SandboxMissingMark /> : null}
         {outcome === null ? null : (
           <span className={`schedule-item-meta${job.lastOutcome === 'failed' ? ' denied' : ''}`}>{outcome}</span>
         )}

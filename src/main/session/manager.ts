@@ -1014,6 +1014,7 @@ export class SessionManager {
       requestApproval: (input) => this.broker.request(input),
       hasReadSecret: (threadId) => this.broker.hasReadSecret(threadId),
       cancelApprovalRequest: (threadId, match, reason) => this.broker.cancelRequest(threadId, match, reason),
+      approvalCancelEpoch: (threadId) => this.broker.cancelEpoch(threadId),
       viewsOf: (threadId) => this.views.viewsOf(threadId),
       primaryViewOf: (threadId) => this.views.primaryViewOf(threadId),
       allViewEntries: () => this.views.entries(),
@@ -2285,6 +2286,10 @@ export class SessionManager {
       ...(internal.triggerOrigin === undefined ? {} : { triggerOrigin: internal.triggerOrigin }),
       ...(role === null ? {} : { roleId: role.id })
     })
+    // TODO 1405 (3): the sandbox was wanted (default for a job / Teammate, or asked for by a trigger / drill / parent) and the backend could not
+    // use it: the conversation runs without. Remembered so the job / trigger list can say so. A conversation the user chose to create with
+    // the sandbox OFF (`wantSandbox` false) is never marked.
+    if (wantSandbox && !osSandbox) this.store.setSandboxMissing(id, true)
     // TODO 982: the drill mark goes on before anything can send to the conversation (this is synchronous after the insert).
     if (internal.drill === true) this.store.markDrill(id)
     const created = internal.drill === true ? (this.store.getThread(id) ?? thread) : thread
@@ -2616,6 +2621,11 @@ export class SessionManager {
    * Whether the thread is still running (for a scheduled run's "skip if the previous one is still running"). Any
    * of: in the middle of a send, responding, a reservation remains, awaiting approval, in the middle of a restart.
    */
+  /** TODO 1405 (3): whether the conversation wanted the OS sandbox and started without it (for the job / trigger lists' mark). */
+  isSandboxMissing(threadId: string): boolean {
+    return this.store.isSandboxMissing(threadId)
+  }
+
   isThreadBusy(threadId: string): boolean {
     const queue = this.sendQueue.get(threadId)
     if (queue !== undefined && (queue.dispatching || queue.awaitingResult || queue.items.length > 0)) {
@@ -4344,6 +4354,8 @@ export class SessionManager {
     // Returning silently would only make the renderer's checkbox revert with no visible reason. Refuse with a reason code (same for not yet probed).
     if (on && !this.supportsOsSandbox(thread.backend)) throw reasonError('os-sandbox-unsupported')
     this.store.setOsSandbox(threadId, on)
+    // TODO 1405 (3): the sandbox is ON now, so "started without the sandbox it wanted" no longer describes the conversation.
+    if (on) this.store.setSandboxMissing(threadId, false)
     log.info('thread.osSandbox', { threadId, on })
     this.emitThread(threadId)
   }
@@ -4682,7 +4694,10 @@ export class SessionManager {
     queue.interrupting = true
     log.info('session.interrupt', { threadId, pendingApprovals: live.pendingApprovals.size })
     const done = session.interrupt()
+    // TODO 1388 review fix 2-1: the calls of the interrupted turn are stale whether or not a card is open (a press waiting in the queue,
+    // an operation window, a preview being read). Bumped before waiting, like the cancel (the next turn's calls note the new epoch).
     if (live.pendingApprovals.size > 0) this.broker.cancelThread(threadId, 'interrupt')
+    else this.broker.bumpCancelEpoch(threadId)
     try {
       await done
     } catch (err) {
@@ -5063,7 +5078,9 @@ export class SessionManager {
       subtasks: live.subtasks.size
     })
     const done = session.interrupt()
+    // TODO 1388 review fix 2-1: as in `requestInterrupt` - the stopped turn's calls are stale even with no card open.
     if (live.pendingApprovals.size > 0) this.broker.cancelThread(threadId, 'stop')
+    else this.broker.bumpCancelEpoch(threadId)
     // TODO 1153: the interrupt stops only the parent's turn. If background subagents remain, stop the whole process after the grace period.
     if (live.subtasks.size > 0) this.armSubtaskStop(threadId, live)
     try {

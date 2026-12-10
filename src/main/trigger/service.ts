@@ -180,6 +180,8 @@ export interface TriggerRunner {
   run(launch: TriggerLaunch): Promise<string>
   /** Whether that conversation's first (unattended) turn has not ended yet. */
   isUnattended(threadId: string): boolean
+  /** TODO 1405 (3): whether that conversation wanted the OS sandbox but started without it. Omitted = never (tests). */
+  isSandboxMissing?(threadId: string): boolean
   /** Whether one more session can be started now. */
   hasRoom(): boolean
 }
@@ -757,6 +759,7 @@ export class TriggerService {
           today: { accepted: stats.accepted, capped: stats.capped },
           lastAcceptedAt: stats.lastAcceptedAt,
           lastThreadId: stats.lastThreadId,
+          ...(stats.lastThreadId !== null && this.runner.isSandboxMissing?.(stats.lastThreadId) === true ? { lastSandboxMissing: true } : {}),
           failedRecent: stats.failedRecent,
           carriedOver: this.isCarriedOver(entry, trigger.id, now)
         })

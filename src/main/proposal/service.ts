@@ -132,7 +132,7 @@ function* stringsOf(value: unknown): Generator<string> {
 }
 
 /** The preview an extension returned, validated and bounded. Null if anything is off (the proposal is then not made). */
-function checkPreview(value: unknown): { heading: string; fields: ProposalField[]; material: unknown } | null {
+export function checkPreview(value: unknown): { heading: string; fields: ProposalField[]; material: unknown } | null {
   if (!isPlainRecord(value)) return null
   const { heading, fields, material } = value
   if (typeof heading !== 'string' || !Array.isArray(fields) || fields.length > PROPOSAL_LIMITS.fields) return null

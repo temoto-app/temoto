@@ -3,6 +3,32 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.119.1] - 2026-12-11
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.119.0 as a build; there are no other user-visible changes.
+
+## [0.119.0] - 2026-12-11
+
+### Added
+
+- The AI can now click, type, choose from lists and press keys on its own tabs in the built-in web view. It asks once per site before it operates a site (separately from reading it, and also in conversations where you delegated everything), and it asks before a page sends what it typed or clicked (the page's own form posts and same-site requests). An approval covers only the requests shown in the card. The AI does not type into password fields.
+- "Stop" next to the AI mark on a web tab takes the tab away from the AI. The page is not loaded with your sign-in until you press Load yourself, and the AI cannot read the tab until then.
+- Settings > Web view > "Sites the AI Can Operate" shows whether a site is allowed for reading only or for operating, and lets you withdraw only the operating permission. "Signed-in Sites" has a section for the AI's browser.
+- Scheduled tasks and triggers show "No sandbox" on their row when a run that should have been sandboxed ran without the OS sandbox.
+
+### Changed
+
+- When the AI asks to create a Gmail reply draft in a conversation you are in, the approval shows the recipient and subject read from the original mail.
+- With a CLI version newer than the ones Temoto knows, scheduled tasks, triggers and drills now start with the OS sandbox instead of without it.
+- The installed app ignores the `--remote-debugging-port` family of switches and the `ELECTRON_RENDERER_URL` variable.
+
+### Fixed
+
+- The first message of a conversation could be sent before connectors such as Gmail had loaded, so the AI answered that they were not connected. Temoto now waits for them (up to 2.5 seconds when there are none).
+- Stopping or interrupting a conversation now also cancels tool calls that were waiting to ask for approval.
+
 ## [0.118.1] - 2026-12-10
 
 ### Changed

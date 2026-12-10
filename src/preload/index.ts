@@ -503,7 +503,11 @@ const api: AiosApi = {
     revokeTabReadConsent: () => ipcRenderer.invoke(IpcChannel.webTabReadConsentRevoke),
     // TODO 1388
     agentHosts: () => ipcRenderer.invoke(IpcChannel.webAgentHostsList),
-    revokeAgentHost: (domain) => ipcRenderer.invoke(IpcChannel.webAgentHostsRevoke, domain),
+    revokeAgentHost: (domain, level) => ipcRenderer.invoke(IpcChannel.webAgentHostsRevoke, domain, level),
+    releaseAgentTab: (id) => ipcRenderer.invoke(IpcChannel.webReleaseAgentTab, id),
+    agentLoginSites: () => ipcRenderer.invoke(IpcChannel.webAgentLoginSitesList),
+    clearAgentLoginSite: (domain) => ipcRenderer.invoke(IpcChannel.webAgentLoginSitesClear, domain),
+    clearAllAgentLoginSites: () => ipcRenderer.invoke(IpcChannel.webAgentLoginSitesClearAll),
     // Wave 33 bundle B (TODO 697)
     loginSites: () => ipcRenderer.invoke(IpcChannel.webLoginSitesList),
     clearLoginSite: (domain) => ipcRenderer.invoke(IpcChannel.webLoginSitesClear, domain),

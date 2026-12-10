@@ -275,6 +275,14 @@ export async function closeWebTab(id: string): Promise<void> {
 }
 
 /**
+ * TODO 1388 stage 2: the AI badge's "Stop" - the AI's tab becomes the person's (main checks the tab is the AI's, closes the AI's view and
+ * reloads the page in the person's own session if it is shown). The AI can no longer read or operate it.
+ */
+export async function releaseAgentWebTab(id: string): Promise<void> {
+  acceptWebTabs(await window.aios.web.releaseAgentTab(id))
+}
+
+/**
  * Closes of the shown tab waiting for main (TODO 1326 review Y3). While one is in flight, a `navigated` from the view can only be the
  * closing tab's own (a redirect or pushState that main sent just before it dropped the view - main forwards events from the shown
  * view only, and that view is the closing tab's). Taking it would `select` the closing page's new URL, so `closeWebTab` would

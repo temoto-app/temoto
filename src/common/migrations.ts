@@ -1229,6 +1229,17 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS write_proposals_thread ON write_proposals (thread_id, state);
       CREATE INDEX IF NOT EXISTS write_proposals_event ON write_proposals (plugin_id, tool, event_hash);
     `
+  },
+  {
+    version: 54,
+    name: 'thread-sandbox-missing',
+    up: `
+      -- TODO 1405 (3, ARCHITECTURE 4.2.4): 1 = the conversation was created with the OS sandbox wanted (a scheduled job, a trigger, a Teammate or a
+      -- drill) but the backend could not use it, so it started WITHOUT. The scheduled-job and trigger lists show a small mark for the last run's
+      -- conversation. Written only by main's ThreadStore; cleared when the sandbox is turned ON later. Not exported. Existing rows get 0.
+      ALTER TABLE threads ADD COLUMN sandbox_missing INTEGER NOT NULL DEFAULT 0;
+    `,
+    skipIfColumn: { table: 'threads', column: 'sandbox_missing' }
   }
 ]
 

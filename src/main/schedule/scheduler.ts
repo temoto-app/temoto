@@ -154,6 +154,8 @@ export interface JobRunner {
   isThreadInterrupted(threadId: string): boolean
   /** Whether the thread is still running (responding, awaiting approval, or in the middle of sending). */
   isThreadBusy(threadId: string): boolean
+  /** TODO 1405 (3): whether the thread wanted the OS sandbox but started without it. Omitted = never (tests). */
+  isSandboxMissing?(threadId: string): boolean
   /** Whether one more session can be started now (the limit is not hit, or one can be evicted). */
   hasRoom(): boolean
 }
@@ -1069,7 +1071,8 @@ export class JobScheduler {
       maxRuns: job.maxRuns,
       runCount: job.runCount,
       snoozedUntil: isReminderJob(job) ? job.snoozeAt : null,
-      ...(isReminderJob(job) && job.action.origin !== undefined ? { byAi: true } : {})
+      ...(isReminderJob(job) && job.action.origin !== undefined ? { byAi: true } : {}),
+      ...(job.lastThreadId !== null && this.runner.isSandboxMissing?.(job.lastThreadId) === true ? { lastSandboxMissing: true } : {})
     }
   }
 

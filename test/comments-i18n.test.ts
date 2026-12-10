@@ -26,8 +26,13 @@ let dir: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'comments-i18n-'))
 })
-afterEach(() => {
+afterEach(async () => {
   rmSync(dir, { recursive: true, force: true })
+  // TODO 1407 item 12.1: every test here blocks the worker in `spawnSync`, and a run of synchronous tests never lets the event loop run a
+  // macrotask. Measured: 0 timer ticks over 6 s of back-to-back sync tests. Vitest's reporting RPC (`onTaskUpdate`, 60 s timeout) is
+  // serviced by that loop, so a file that takes more than a minute under load fails with `Timeout calling "onTaskUpdate"` although every
+  // test passed. One real macrotask turn per test lets the pending messages through.
+  await new Promise((resolve) => setTimeout(resolve, 0))
 })
 
 const write = (name: string, text: string) => {

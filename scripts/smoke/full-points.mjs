@@ -194,6 +194,35 @@ async function browserFixture() {
 }
 
 /**
+ * TODO 1388 stage 2: a page on 127.0.0.1 whose button (a span inside a button, so the hit test sees a descendant) sends the text
+ * field's value with a same-origin `fetch` POST. The server only counts the POSTs and keeps the last body (no page text is logged).
+ */
+async function browserSendFixture() {
+  const { createServer } = await import('node:http')
+  const page = `<!doctype html><html><head><title>Smoke send</title></head><body><main><h1>Smoke send</h1>
+<label>Message <input name="message" value=""></label>
+<button type="button" onclick="fetch('/submit', { method: 'POST', body: document.querySelector('input').value }).then(() => { document.querySelector('output').textContent = 'sent' }, () => { document.querySelector('output').textContent = 'failed' })"><span>Send it</span></button>
+<output></output></main></body></html>`
+  const posts = []
+  const server = createServer((request, response) => {
+    if (request.method === 'POST' && request.url === '/submit') {
+      let body = ''
+      request.on('data', (chunk) => (body += chunk))
+      request.on('end', () => {
+        posts.push(body)
+        response.writeHead(204).end()
+      })
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(page)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  return { port: typeof address === 'object' && address !== null ? address.port : 0, posts, close: () => server.close() }
+}
+
+/**
  * TODO 1388: call a browser tool; if `answer` is set, the site card must appear (it names `site`) and is answered (allow = the first row,
  * refuse = the second row + Enter); if null, no card may appear. Returns the tool's printed result.
  */
@@ -1509,6 +1538,42 @@ export const POINTS = Object.freeze([
         if (read.includes('Smoke heading') || read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('page content was returned after a refusal')
         const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
         if (hosts.includes(site)) throw new Error('a refused site was remembered')
+      } finally {
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'browser-type-click-send',
+    ref: 'TODO 1388 stage 2 / 1407 (3): the operate consent is its own card; a press that makes the page POST to its site is asked every time',
+    title: 'browserType asks the operate level (allowed) and types; browserClick holds the page POST: allowed -> the server gets the text, refused -> nothing arrives',
+    async run(d) {
+      const server = await browserSendFixture()
+      try {
+        const site = `127.0.0.1:${server.port}`
+        await d.newThread('full-browser-operate')
+        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/`, newTab: true })))
+        if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
+        const snapshot = gatewayJson(await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, 'allow', site))
+        const field = /textbox "Message"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
+        const button = /button "Send it"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
+        if (field === undefined || button === undefined) throw new Error(`no refs in the snapshot: ${String(snapshot.text).slice(0, 400)}`)
+        // A site with only the read consent: the operate level is its own card.
+        const typed = gatewayJson(await browserToolAnswering(d, 'browserType', { tabId: opened.tabId, ref: field, text: 'smoke-typed' }, 'allow', site))
+        if (typed.ok !== true) throw new Error(`browserType failed: ${JSON.stringify(typed)}`)
+        const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).filter((e) => e.operate === true).map((e) => e.domain))()`)
+        if (!hosts.includes(site)) throw new Error(`the operate level was not remembered: ${JSON.stringify(hosts)}`)
+        // The result is read as text: the timeline may escape the inner quotes from the URL on, which `gatewayJson` cannot undo.
+        // Review fix 2-5: `sent` also carries how many went out and how many were refused.
+        const sentAs = (text) =>
+          /"sent":\{"count":(\d+),"allowed":(true|false),"passed":(\d+),"refused":(\d+)\}/.exec(text.replace(/\\"/g, '"'))?.slice(1).join(':') ?? 'none'
+        const sent = await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'allow', site)
+        if (sentAs(sent) !== '1:true:1:0' || server.posts.length !== 1 || server.posts[0] !== 'smoke-typed') {
+          throw new Error(`the allowed send did not arrive: ${sentAs(sent)} posts=${server.posts.length} body=${server.posts[0] === 'smoke-typed'}`)
+        }
+        const refused = await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'refuse', site)
+        if (sentAs(refused) !== '1:false:0:1' || server.posts.length !== 1) throw new Error(`a refused send arrived: ${sentAs(refused)} posts=${server.posts.length}`)
+        return `site ${site}, 1 POST allowed, 1 refused`
       } finally {
         server.close()
       }

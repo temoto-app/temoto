@@ -31,6 +31,7 @@ import {
   type StoredWebTabSet,
   type WebTab,
   type WebTabOpener,
+  storedWebTabOpener,
   type WebTabsState
 } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
@@ -44,7 +45,8 @@ function newTabId(): string {
 }
 
 function fromStored(tab: StoredWebTab): WebTab {
-  return { id: newTabId(), url: tab.url, title: tab.title, favicon: null, ...(tab.opener === 'agent' ? { opener: 'agent' as const } : {}) }
+  const opener = storedWebTabOpener(tab.opener)
+  return { id: newTabId(), url: tab.url, title: tab.title, favicon: null, ...(opener !== null ? { opener } : {}) }
 }
 
 // ---------------------------------------------------------------------------
@@ -97,7 +99,8 @@ export class WebTabRows {
   /**
    * TODO 1334 / 1329: the handoff to a lighter conversation copies the source's row to the new one (`thread-workspace.ts`). Only into an
    * empty row; new tab ids (views stay with the source's tabs); http(s) and blank tabs only (a local HTML page's token is per launch and
-   * per file, so it is not carried); who opened them is not carried (a copy counts as a person's tab, the safe side for TODO 1388).
+   * per file, so it is not carried). An AI tab (or one taken back from the AI) is copied as `'released'` (TODO 1388 review fix 1: the
+   * AI's page is not loaded in the person's session and not read by the AI until the person loads it); other tabs are a person's.
    */
   copy(fromId: string, toId: string): boolean {
     if (fromId === toId || this.tabs(toId).length > 0) return false
@@ -105,7 +108,13 @@ export class WebTabRows {
     if (source.length === 0) return false
     this.set(
       toId,
-      source.map((tab) => ({ id: newTabId(), url: tab.url, title: tab.title, favicon: tab.favicon }))
+      source.map((tab) => ({
+        id: newTabId(),
+        url: tab.url,
+        title: tab.title,
+        favicon: tab.favicon,
+        ...(tab.opener !== undefined && tab.url !== WEB_BLANK_URL ? { opener: 'released' as const } : {})
+      }))
     )
     return true
   }
@@ -271,6 +280,61 @@ export class WebTabs {
     }
     this.viewTabId = active.id
     return active.id
+  }
+
+  /**
+   * TODO 1388 review fix 1: `willLoad` for the renderer's `web.load`. A tab taken back from the AI (`'released'`) loads only on a load
+   * the person started (`person`: the "Load" button, the URL field) and then becomes a person's tab; anything else (a restore, a
+   * conversation switch, a selection the renderer made by itself) is refused (false) and the tab is left as it is.
+   */
+  willLoadBy(url: string, person: boolean): string | null | false {
+    if (!person && this.activeTab?.opener === 'released') return false
+    if (!person && this.activeTab === null) {
+      // With no current tab (a conversation switch, a restart), `willLoad` would pick the tab of the row already showing `url`. A
+      // released one is not loaded, but it becomes the current tab (review fix 2-2), so the window shows its address and "Load" (a
+      // person's load from there - the button, the URL field, reload - goes through as one).
+      const target = this.rowTabs().find((tab) => tab.url === url) ?? null
+      if (target?.opener === 'released') {
+        this.activeId = target.id
+        this.emit()
+        return false
+      }
+    }
+    const tabId = this.willLoad(url)
+    if (person && tabId !== null) this.clearReleased(tabId)
+    return tabId
+  }
+
+  /**
+   * TODO 1388 stage 2 (the badge's "Stop"): a tab of the row the window shows that the AI opened is taken back from the AI. Review
+   * fix 1: it becomes `'released'`, not a plain person's tab - the AI's page is not loaded in the person's session (with the person's
+   * logins) until the person loads it, and the AI reads nothing of it meanwhile. False if the window's row has no such tab of the AI.
+   * The caller drops the tab's views (the AI's session) and what main kept for the AI about it.
+   */
+  releaseAgent(id: unknown): boolean {
+    if (typeof id !== 'string') return false
+    const tabs = this.rowTabs()
+    const index = tabs.findIndex((tab) => tab.id === id)
+    if (index < 0 || tabs[index]!.opener !== 'agent') return false
+    const next = tabs.map((tab, at) => (at === index ? { ...tab, opener: 'released' as const } : tab))
+    this.commit(next, this.activeId)
+    return true
+  }
+
+  /**
+   * TODO 1388 review fix 1: the person loaded something in a tab taken back from the AI (a load they started: the "Load" button, the
+   * URL field). It is a person's tab from now on. False if the tab is not in the window's row or has no `'released'` mark.
+   */
+  clearReleased(id: string): boolean {
+    const tabs = this.rowTabs()
+    const index = tabs.findIndex((tab) => tab.id === id)
+    if (index < 0 || tabs[index]!.opener !== 'released') return false
+    const { opener: _opener, ...personal } = tabs[index]!
+    this.commit(
+      tabs.map((tab, at) => (at === index ? personal : tab)),
+      this.activeId
+    )
+    return true
   }
 
   /** The tab with this id, in the window's own row or in any conversation's row (null if none). */

@@ -1,7 +1,7 @@
 {
   "name": "aios",
   "productName": "aios",
-  "version": "0.118.1",
+  "version": "0.119.1",
   "description": "AI ネイティブなデスクトップシェル",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -21,6 +21,7 @@
     "lint:index": "node scripts/lint-index-boundaries.mjs",
     "lint:os": "node scripts/lint-os-boundaries.mjs",
     "lint:settings-owner": "node scripts/lint-settings-owner.mjs",
+    "lint:toc": "node scripts/lint-arch-toc-size.mjs",
     "lint:docs": "node scripts/check-doc-shrink.mjs",
     "lint:comments": "node scripts/lint-comments.mjs",
     "lint:test-names": "node scripts/test-names-i18n.mjs check test",

@@ -44,7 +44,7 @@ vi.mock('node:child_process', () => ({
 const { ClaudeCodeAdapter } = await import('../src/main/session/adapter/index.js')
 const { spawn: spawnProcess } = await import('node:child_process')
 const { sandboxLaunch, isUnsandboxedRequest, isSandboxUnavailableText } = await import('../src/main/session/adapter/os-sandbox.js')
-const { loadCompatTable } = await import('../src/main/session/adapter/compat.js')
+const { loadCompatTable, featuresForVersion, isNewerThanTable } = await import('../src/main/session/adapter/compat.js')
 
 let dir: string
 const gateway = (): GatewayEndpoint => ({
@@ -242,5 +242,92 @@ describe('sandboxLaunch (how spike 38 narrows it)', () => {
     expect(isSandboxUnavailableText(table, 'Error: Sandbox Required But Unavailable: x')).toBe(true)
     expect(isSandboxUnavailableText(table, 'sandbox is enabled but cannot start here: missing dep')).toBe(true)
     expect(isSandboxUnavailableText(table, 'Error: unknown option')).toBe(false)
+  })
+})
+
+describe('Adapter: os-sandbox for a version missing from the table (TODO 1405 (2))', () => {
+  const sandboxJson = (): { sandbox: { enabled: boolean; failIfUnavailable: boolean } } | null => {
+    const args = lastArgs()
+    const at = args.indexOf('--settings')
+    return at < 0 ? null : (JSON.parse(args[at + 1] as string) as { sandbox: { enabled: boolean; failIfUnavailable: boolean } })
+  }
+  const dropOnSignal = async (adapter: InstanceType<typeof ClaudeCodeAdapter>): Promise<void> => {
+    const exited = new Promise<void>((resolve) => {
+      void adapter.spawn(options({ osSandbox: POLICY }), { onEvent: () => undefined, onExit: () => resolve() })
+    })
+    await vi.waitFor(() => expect(state.children.length).toBeGreaterThan(0))
+    const child = state.children.at(-1) as FakeChild
+    child.stderr.write('Error: sandbox required but unavailable: bubblewrap is not installed\n')
+    await new Promise((resolve) => setImmediate(resolve))
+    child.emit('close', 1, null)
+    await exited
+  }
+
+  it('a version newer than every row: os-sandbox is true and a sandbox request is launched with failIfUnavailable', async () => {
+    state.version = '2.1.999'
+    const adapter = new ClaudeCodeAdapter()
+    const status = await adapter.getStatus()
+    expect(status.source).toBe('probe')
+    expect(adapter.supports('os-sandbox')).toBe(true)
+    await adapter.spawn(options({ osSandbox: POLICY }), { onEvent: () => undefined, onExit: () => undefined })
+    expect(sandboxJson()?.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true })
+  })
+
+  it('a version older than the newest row, or in a gap, keeps the false default and refuses a sandbox request (never runs without)', async () => {
+    for (const version of ['2.1.100', '2.1.330']) {
+      state.version = version
+      vi.mocked(spawnProcess).mockClear()
+      const adapter = new ClaudeCodeAdapter()
+      await adapter.getStatus()
+      expect(adapter.supports('os-sandbox')).toBe(false)
+      await expect(adapter.spawn(options({ osSandbox: POLICY }), { onEvent: () => undefined, onExit: () => undefined })).rejects.toThrow(
+        /os-sandbox-blocked/
+      )
+      expect(spawnProcess).not.toHaveBeenCalled()
+    }
+  })
+
+  it('safety net: a newer version whose sandbox cannot start fails that launch once, then the feature is false for the run and requests are refused', async () => {
+    state.version = '2.1.999'
+    const adapter = new ClaudeCodeAdapter()
+    await adapter.getStatus()
+    await dropOnSignal(adapter)
+    expect(state.children).toHaveLength(1)
+    const status = await adapter.getStatus()
+    expect(status.features['os-sandbox']).toBe(false)
+    expect(status.degradations.find((entry) => entry.feature === 'os-sandbox')?.code).toMatch(/os-sandbox-failed/)
+    // No silent launch without the sandbox, and no repeated failing launch: the next request is refused before any process starts.
+    await expect(adapter.spawn(options({ osSandbox: POLICY }), { onEvent: () => undefined, onExit: () => undefined })).rejects.toThrow(
+      /os-sandbox-blocked/
+    )
+    expect(state.children).toHaveLength(1)
+    // A launch that asked for no sandbox is unaffected.
+    await adapter.spawn(options({}), { onEvent: () => undefined, onExit: () => undefined })
+    expect(state.children).toHaveLength(2)
+    expect(sandboxJson()).toBeNull()
+  })
+
+  it('re-detect (getStatus(true)) gives the newer version one more try', async () => {
+    state.version = '2.1.999'
+    const adapter = new ClaudeCodeAdapter()
+    await adapter.getStatus()
+    await dropOnSignal(adapter)
+    expect(adapter.supports('os-sandbox')).toBe(false)
+    await adapter.getStatus(true)
+    expect(adapter.supports('os-sandbox')).toBe(true)
+  })
+
+  it('only os-sandbox differs between a version newer than the table and one in a gap', () => {
+    const table = loadCompatTable()
+    expect(isNewerThanTable(table, '2.1.341')).toBe(true)
+    expect(isNewerThanTable(table, '2.2.0')).toBe(true)
+    expect(isNewerThanTable(table, '2.1.340')).toBe(false)
+    expect(isNewerThanTable(table, '2.1.330')).toBe(false)
+    expect(isNewerThanTable(table, '2.1.100')).toBe(false)
+    expect(isNewerThanTable(table, 'not-a-version')).toBe(false)
+    const newer = featuresForVersion(table, '2.1.341').features as Record<string, boolean>
+    const gap = featuresForVersion(table, '2.1.330').features as Record<string, boolean>
+    expect(Object.keys(newer).filter((key) => newer[key] !== gap[key])).toEqual(['os-sandbox'])
+    expect(featuresForVersion(table, null).features['os-sandbox']).toBe(false)
   })
 })

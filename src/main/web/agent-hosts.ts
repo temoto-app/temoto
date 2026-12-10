@@ -7,9 +7,19 @@
  *   address inside the network is keyed exactly too (`agent-address.ts`, the DNS rebinding review).
  * - `AgentHostConsents`: the remembered list (`web.agentHosts`, one per app). Granting happens only in the gateway's tool stage after the
  *   person answered the approval card; revoking only from Settings. Neither electron nor the DB is touched here (tests pass fakes).
+ * - TODO 1407 (3) (7.6.10 13.): two levels per site. `read` (snapshot, screenshot, navigate, scroll) and `operate` (press, type, pick, key -
+ *   it includes reading). An entry without `operate: true` (every entry stored by stage 1) is read only. Granting never lowers a level;
+ *   revoking `operate` keeps reading, revoking without a level forgets the site.
  */
 import { isIP } from 'node:net'
-import { MAX_AGENT_HOSTS, isAgentHostKey, sanitizeAgentHostConsents, type AgentHostConsent } from '../../shared/agent-browser.js'
+import {
+  MAX_AGENT_HOSTS,
+  agentHostLevelOf,
+  isAgentHostKey,
+  sanitizeAgentHostConsents,
+  type AgentHostConsent,
+  type AgentHostLevel
+} from '../../shared/agent-browser.js'
 import { isWebViewerUrl } from '../../shared/open-external.js'
 import { registrableDomainOf } from '../../shared/web-login-sites.js'
 
@@ -39,6 +49,26 @@ export function agentHostPartsOf(url: unknown): { readonly hostname: string; rea
   const hostname = raw.endsWith('.') ? raw.slice(0, -1) : raw
   if (hostname === '' || hostname.endsWith('.')) return null
   return { hostname, port: parsed.port, secure: parsed.protocol === 'https:' }
+}
+
+/**
+ * Whether two URLs are on the same host (the same canonical name as the keys use - lowercase, without the trailing dot, IDN as
+ * punycode, IPv6 in brackets - the same port and the same scheme). False when either is not a page the Web view may show.
+ * Security review (3rd): every host comparison of the operate path goes through this, never through a raw `URL.host`.
+ */
+export function sameAgentHost(a: unknown, b: unknown): boolean {
+  const left = agentHostPartsOf(a)
+  const right = agentHostPartsOf(b)
+  return left !== null && right !== null && left.hostname === right.hostname && left.port === right.port && left.secure === right.secure
+}
+
+/**
+ * Whether the consent of `url` is by its exact host (an address, `localhost`, a single label), judged on the canonical name. True for
+ * anything that is not a page the Web view may show (the caller then asks, never lets it pass as a public site).
+ */
+export function isExactAgentHostUrl(url: unknown): boolean {
+  const parts = agentHostPartsOf(url)
+  return parts === null || isExactAgentHost(parts.hostname)
 }
 
 /** A key that the stored list would keep (`isAgentHostKey`), else null - a key that is dropped on saving would be asked about every time. */
@@ -108,23 +138,40 @@ export class AgentHostConsents {
     }
   }
 
-  has(key: string | null): boolean {
+  /**
+   * Whether `key` has a consent of at least `level` (TODO 1407 (3)): any consent reads; only an `operate` one presses and types.
+   */
+  has(key: string | null, level: AgentHostLevel = 'read'): boolean {
     if (key === null) return false
-    return this.list().some((entry) => entry.domain === key)
+    const entry = this.list().find((item) => item.domain === key)
+    if (entry === undefined) return false
+    return level === 'read' || agentHostLevelOf(entry) === 'operate'
   }
 
-  /** Records `key` (after the person allowed it). The oldest entry is dropped past `MAX_AGENT_HOSTS`. */
-  grant(key: string): void {
-    const kept = this.list().filter((entry) => entry.domain !== key)
-    const next = sanitizeAgentHostConsents([...kept, { domain: key, grantedAt: this.deps.now?.() ?? Date.now() }])
+  /**
+   * Records `key` at `level` (after the person allowed it). Granting `read` never lowers an existing `operate`. The oldest entry is dropped
+   * past `MAX_AGENT_HOSTS`.
+   */
+  grant(key: string, level: AgentHostLevel = 'read'): void {
+    const current = this.list()
+    const operate = level === 'operate' || current.some((entry) => entry.domain === key && agentHostLevelOf(entry) === 'operate')
+    const kept = current.filter((entry) => entry.domain !== key)
+    const entry: AgentHostConsent = { domain: key, grantedAt: this.deps.now?.() ?? Date.now(), ...(operate ? { operate: true as const } : {}) }
+    const next = sanitizeAgentHostConsents([...kept, entry])
     this.deps.write(next.slice(-MAX_AGENT_HOSTS))
   }
 
-  /** Removes `key` (Settings). Returns the list after the change. Anything that is not a stored key changes nothing. */
-  revoke(key: unknown): readonly AgentHostConsent[] {
+  /**
+   * Removes `key` (Settings). With `level` `operate` only the operate level is taken back (the site stays readable); anything else removes
+   * the whole consent. Returns the list after the change. Anything that is not a stored key (or a level that is not stored) changes nothing.
+   */
+  revoke(key: unknown, level?: unknown): readonly AgentHostConsent[] {
     const current = this.list()
     if (typeof key !== 'string' || !current.some((entry) => entry.domain === key)) return current
-    const next = current.filter((entry) => entry.domain !== key)
+    const next =
+      level === 'operate'
+        ? current.map((entry) => (entry.domain === key ? { domain: entry.domain, grantedAt: entry.grantedAt } : entry))
+        : current.filter((entry) => entry.domain !== key)
     this.deps.write(next)
     return next
   }

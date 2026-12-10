@@ -4646,6 +4646,7 @@ label.schedule-field { align-items: stretch; }
   color: var(--fg-dim);
   vertical-align: 1px;
 }
+.schedule-item-meta.sandbox-missing { color: var(--warn-fg); cursor: help; }
 .schedule-plugin-id { font-family: var(--font-mono); font-size: 12px; }
 /* TODO 1265: reminders (notification only). The bell in list rows and in the kind field, and the snooze row of the summary. */
 .schedule-reminder-mark { display: inline-flex; margin-right: 4px; color: var(--fg-dim); vertical-align: -1px; }
@@ -4800,6 +4801,7 @@ label.schedule-field { align-items: stretch; }
 .trusted-certificates { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 2px; }
 .trusted-certificates li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
 .trusted-certificate-host { font-weight: 600; }
+.agent-host-level { font-size: 11px; color: var(--fg-dim); }
 .trusted-certificate-fingerprint { font-family: var(--font-mono); color: var(--fg-dim); }
 .trusted-certificate-revoke { margin-left: auto; }
 /* TODO 907: the list of viewers per extension (the same shape as the certificate list). */
@@ -4841,6 +4843,7 @@ label.schedule-field { align-items: stretch; }
 .web-site-reload button { font-size: 11px; padding: 0 6px; }
 /* TODO 697: the settings list of "signed-in sites" (the same layout as trusted certificates). */
 .login-sites { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 2px; }
+.login-sites-section { margin: 14px 0 2px; font-size: 12px; font-weight: 600; }
 .login-sites li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
 .login-site-domain { font-weight: 600; }
 .login-site-clear { margin-left: auto; }
@@ -5036,6 +5039,8 @@ label.schedule-field { align-items: stretch; }
 .web-row-time { flex: 0 0 auto; font-size: 11px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 /* TODO 1388: the mark of a tab the AI opened. */
 .web-tab-agent { flex: 0 0 auto; font-size: 10px; line-height: 14px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--fg-dim); }
+.web-tab-agent-stop { flex: 0 0 auto; font: inherit; font-size: 10px; line-height: 14px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: transparent; color: var(--fg-dim); cursor: pointer; }
+.web-tab-agent-stop:hover { color: var(--fg); border-color: var(--fg-dim); }
 /* TODO 722: show a favicon on history and Favorite rows too (shared with tabs). */
 .web-row-icon { flex: 0 0 14px; width: 14px; height: 14px; display: inline-flex; color: var(--fg-dim); }
 .web-row-icon img { width: 14px; height: 14px; object-fit: contain; }

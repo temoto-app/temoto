@@ -713,22 +713,57 @@ describe('Adapter: the one log line of the connector wait (TODO 1405)', () => {
     return lines[0] ?? {}
   }
 
-  it('none-pending: an answer holding only the gateway row ends the wait at once, and the line says the others were 0 (the 2.1.340 suspicion)', async () => {
+  it('TODO 1408: an answer holding only the gateway row does not end the wait; the connectors listed later are waited for', async () => {
     const { child, session } = await begin()
-    child.mcpStatuses = [['aios/connected'], ['aios/connected', 'pending', 'pending']]
+    child.mcpStatuses = [['aios/connected'], ['aios/connected', 'pending', 'pending'], ['aios/connected', 'connected', 'connected']]
     session.send({ text: 'hi' })
+    await flush()
+    expect(kindsOf(child)).not.toContain('user')
     const line = await one()
     expect(line).toMatchObject({
       reason: 'none-pending',
-      waited: false,
-      queries: 1,
+      waited: true,
+      queries: 3,
       firstTotal: 1,
       firstOthers: 0,
       firstWords: 'connected:1',
       firstOtherWords: '',
-      lastOthers: 0
+      lastOthers: 2,
+      lastOtherWords: 'connected:2'
     })
+    expect(kindsOf(child)).toContain('user')
     expect(JSON.stringify(line)).not.toContain('"s0"')
+    await session.stop()
+  })
+
+  it('TODO 1408: a pending gateway row keeps the wait going, and the wait ends once the connectors are listed and connected', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/pending'], ['aios/connected', 'connected']]
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'none-pending', waited: true, queries: 2, firstOthers: 0, lastOthers: 1 })
+    await session.stop()
+  })
+
+  it('TODO 1408: a connector that failed or needs auth is a listed connector (the wait does not run to minWaitMs)', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected', 'needs-auth']]
+    session.send({ text: 'hi' })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'none-pending', waited: false, queries: 1, firstOthers: 1 })
+    await session.stop()
+  })
+
+  it('TODO 1408 gateway-only-gave-up: no connector ever listed, the wait lasts until minWaitMs from startup and then ends', async () => {
+    const { child, session } = await begin()
+    child.mcpStatuses = [['aios/connected']]
+    session.send({ text: 'hi' })
+    await flush()
+    expect(kindsOf(child)).not.toContain('user')
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3000 })
+    const line = await one()
+    expect(line).toMatchObject({ reason: 'gateway-only-gave-up', waited: true, firstTotal: 1, firstOthers: 0, lastOthers: 0 })
+    expect(kindsOf(child)).toContain('user')
     await session.stop()
   })
 

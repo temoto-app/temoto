@@ -238,6 +238,8 @@ export interface TriggerRow {
   readonly lastAcceptedAt: number | null
   /** The last conversation that was started (null if none). */
   readonly lastThreadId: string | null
+  /** TODO 1405 (3): the last conversation wanted the OS sandbox but started without it (shown as a small mark on the row). Absent otherwise. */
+  readonly lastSandboxMissing?: boolean
   /** Count given up on without starting a conversation (the last 7 days). */
   readonly failedRecent: number
   /** TODO 1404 (8): an event was refused for the queue limit (`unavailable`) recently, so the extension is carrying it over. In memory only. */

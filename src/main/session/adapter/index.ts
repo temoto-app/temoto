@@ -687,7 +687,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       // CLI version changed. Drop it and probe again; a row that itself says false (a version that rejects the flag) is untouched.
       const staleNoGateway = cached !== null && cached['mcp-config'] === false && features['mcp-config'] === true
       if (staleNoGateway) log.warn('agent.probe.cacheDiscarded', { version, feature: 'mcp-config' })
-      if (cached !== null && !staleNoGateway) features = cached
+      // TODO 1405 (2): the probe never measures the sandbox (it launches without one), so a cached `os-sandbox` is only a copy of what the table said when it
+      // was written (false before the newer-version default existed). Take the table's value; a sandbox that cannot start is caught at launch.
+      if (cached !== null && !staleNoGateway) features = { ...cached, 'os-sandbox': features['os-sandbox'] }
       else needsProbe = !this.probeAttempted.has(version)
     }
 
@@ -1459,6 +1461,7 @@ function drillLaunchable(table: CompatTable, supports: (feature: AgentFeature) =
 export type ConnectorWaitEnd =
   | 'none-pending'
   | 'empty-list-gave-up'
+  | 'gateway-only-gave-up'
   | 'max-wait'
   | 'no-response'
   | 'refused'
@@ -1971,7 +1974,7 @@ class LiveSession implements AgentSession {
 
   /**
    * Before the first message, waits for the MCP connectors to connect (TODO 869). Queries `mcp_status` every `pollMs`, and
-   * finishes when nothing is pending and the list is not empty. If the list stays empty it gives up at `minWaitMs` from startup; if pending remains, at
+   * finishes when nothing is pending and at least one server other than the gateway is listed (TODO 1408). If none is listed it gives up at `minWaitMs` from startup; if pending remains, at
    * `maxWaitMs` from when waiting began. **Does not throw** - if no response comes, it is refused or the process ended, it goes on without waiting.
    */
   private async waitForConnectors(vocab: McpStatusVocabulary): Promise<void> {
@@ -2017,8 +2020,12 @@ class LiveSession implements AgentSession {
         const now = Date.now()
         last = summarizeConnectorAnswer(servers, vocab.statusField, gatewayName)
         first ??= last
-        if (pending === 0 && (servers.length > 0 || now - this.startedAt >= vocab.minWaitMs)) {
-          endReason = servers.length > 0 ? 'none-pending' : 'empty-list-gave-up'
+        // TODO 1408: the gateway's own row does not count. It is connected early, so an answer holding only that row used to end the
+        // wait at once while the connectors had not been listed yet (2.1.340: init at 613 ms with 4 connectors pending). With no
+        // connector listed the wait lasts until `minWaitMs` from startup; the accepted cost is up to 2.5 s for a user with none.
+        const hasConnectors = last.others > 0
+        if (pending === 0 && (hasConnectors || now - this.startedAt >= vocab.minWaitMs)) {
+          endReason = hasConnectors ? 'none-pending' : servers.length > 0 ? 'gateway-only-gave-up' : 'empty-list-gave-up'
           break
         }
         if (now - began >= vocab.maxWaitMs) {

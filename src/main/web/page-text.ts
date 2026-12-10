@@ -159,6 +159,11 @@ export interface ReadableWebTab {
    * listed only for a consented site.
    */
   readonly agent?: boolean
+  /**
+   * TODO 1388 review fix 1: a tab the person took back from the AI ("Stop") and has not loaded since. Neither read nor captured (the AI
+   * chose its URL; loading it in the person's session waits for the person).
+   */
+  readonly released?: boolean
 }
 
 /**

@@ -517,6 +517,11 @@ export interface CompatTable {
     Record<string, { readonly verifiedAt?: string; readonly features: Partial<AgentFeatureMap> }>
   >
   readonly unknownVersionDefaults: Partial<AgentFeatureMap>
+  /**
+   * TODO 1405: overrides applied on top of `unknownVersionDefaults` only for a version NEWER than every row of `versions` (the CLI
+   * auto-updates, so the table is always a little behind). Versions older than the newest row, or in a gap, keep `unknownVersionDefaults`.
+   */
+  readonly newerVersionDefaults?: Partial<AgentFeatureMap>
 }
 
 /**
@@ -705,7 +710,16 @@ export function featuresForVersion(table: CompatTable, version: string | null): 
   if (entry !== undefined) {
     return { features: completeMap(entry.features, false), source: 'known-version' }
   }
-  return { features: completeMap(table.unknownVersionDefaults, false), source: 'probe' }
+  const newer = version !== null && isNewerThanTable(table, version) ? table.newerVersionDefaults : undefined
+  return { features: completeMap({ ...table.unknownVersionDefaults, ...newer }, false), source: 'probe' }
+}
+
+/** TODO 1405: true when `version` (`2.1.341` form) is strictly newer than every version row of the table. A malformed row is ignored. */
+export function isNewerThanTable(table: CompatTable, version: string): boolean {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false
+  const rows = Object.keys(table.versions).filter((key) => /^\d+\.\d+\.\d+$/.test(key))
+  if (rows.length === 0) return false
+  return rows.every((key) => key !== version && versionAtLeast(version, key))
 }
 
 /** Extracts the version number from the output of `--version`. The form is `"2.1.207 (Claude Code)\n"` (spike 6). */

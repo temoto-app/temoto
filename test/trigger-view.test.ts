@@ -106,6 +106,16 @@ describe('the "Triggers" section (ScheduleList)', () => {
     expect(item?.textContent).not.toMatch(/\$|USD|cost/i)
   })
 
+  it('TODO 1405 (3): the row shows a small mark only when the last conversation started without the sandbox it wanted', async () => {
+    await act(async () => root.render(createElement(ScheduleList)))
+    expect(container.querySelector('[data-trigger] [data-sandbox-missing]')).toBeNull()
+    useTriggers.setState({ overview: { ...overview, triggers: [row({ lastThreadId: 't1', lastSandboxMissing: true })] } })
+    await act(async () => undefined)
+    const mark = container.querySelector('[data-trigger] [data-sandbox-missing]')
+    expect(mark?.textContent).toBe(en['sandbox.missing.badge'])
+    expect(mark?.getAttribute('title')).toBe(en['sandbox.missing.title'])
+  })
+
   it('does not show the whole section when there is no declaration', async () => {
     useTriggers.setState({ overview: { autoRun: true, queued: 0, triggers: [] } })
     await act(async () => root.render(createElement(ScheduleList)))

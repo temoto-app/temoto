@@ -19,8 +19,10 @@
  *   Origins seen = open tabs, places navigated to in this launch (`seenOrigins`, memory only), and history. "Clear all" is
  *   `clearData` (no origins). After clearing, the webContents showing that domain (only those of the page session) are
  *   reloaded. The certificate exceptions of 547, the Slack memory of 553, history, Favorites, and the tab memory are not touched (a different app_settings key / DB table).
+ *   TODO 1388 stage 2: the same list and clearing for the AI's own session (`persist:aios-agent-web`, the "AI's browser" section of
+ *   Settings) - its own seen origins, never mixed with the person's; the history is the person's, so it is not used there.
  */
-import { app, ipcMain, session, webContents as allWebContents, type WebContents } from 'electron'
+import { app, ipcMain, session, webContents as allWebContents, type Session, type WebContents } from 'electron'
 import { IpcChannel } from '@shared/ipc.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { WEB_SLACK_TEAMS, WEB_TAB_READ_CONSENT, WEB_TRUSTED_CERTIFICATES } from '../../common/settings-keys.js'
@@ -59,7 +61,10 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
 
   // TODO 697: the origins seen in this launch (including the port). The targets for clearing storage when clearing only one site.
   const seenOrigins = new Set<string>()
-  const noteOrigin = (url: unknown): void => {
+  // TODO 1388 stage 2: the same for the AI's own session (kept apart: clearing one session never looks at the other's pages).
+  const agentSeenOrigins = new Set<string>()
+  const agentSession = session.fromPartition(AGENT_WEB_PARTITION)
+  const noteOrigin = (seenOrigins: Set<string>, url: unknown): void => {
     if (typeof url !== 'string') return
     try {
       const { origin, protocol } = new URL(url)
@@ -76,6 +81,11 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
   }
 
   const watch = (contents: WebContents): void => {
+    if (contents.session === agentSession) {
+      contents.on('did-navigate', (_event, url) => noteOrigin(agentSeenOrigins, url))
+      contents.on('did-frame-navigate', (_event, url) => noteOrigin(agentSeenOrigins, url))
+      return
+    }
     if (contents.session !== webSession) return
     const id = contents.id
     const seen = (url: unknown): void => {
@@ -83,13 +93,13 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
     }
     contents.on('did-navigate', (_event, url) => {
       seen(url)
-      noteOrigin(url)
+      noteOrigin(seenOrigins, url)
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) seen(url)
     })
     // The origin of an embedded frame (such as a login iframe) also has storage (TODO 697).
-    contents.on('did-frame-navigate', (_event, url) => noteOrigin(url))
+    contents.on('did-frame-navigate', (_event, url) => noteOrigin(seenOrigins, url))
     contents.once('destroyed', () => slack.forget(id))
   }
   app.on('web-contents-created', (_event, contents) => {
@@ -111,7 +121,6 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
     }
   })
   // TODO 1388 (7.6.10 9.): the AI's own session too - a host whose certificate the person trusted is the same host in the AI's tab.
-  const agentSession = session.fromPartition(AGENT_WEB_PARTITION)
   app.on('certificate-error', (event, contents, url, error, certificate, callback) => {
     // If it is not a Web view's session, do not interfere (electron's default = refuse. There is no other listener either).
     if (contents.session !== webSession && contents.session !== agentSession) return
@@ -153,53 +162,52 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
   })
 
   // ---- TODO 697: clear login data (cookies and site storage) ----
-  const reloadLoginSite = (domain: string | null): void => {
-    for (const contents of allWebContents.getAllWebContents()) {
-      if (contents.session !== webSession || contents.isDestroyed()) continue
-      if (domain === null) {
-        contents.reload()
-        continue
-      }
-      try {
-        if (registrableDomainOf(new URL(contents.getURL()).hostname) === domain) contents.reload()
-      } catch {
-        // There is no URL (a blank tab), etc. — do not reload.
+  // TODO 1388 stage 2: one list per session - the person's Web view and the AI's own browser.
+  const loginSitesOf = (ses: Session, seen: ReadonlySet<string>, historyUrls: () => readonly string[]): WebLoginSites => {
+    const pages = (): WebContents[] => allWebContents.getAllWebContents().filter((contents) => contents.session === ses && !contents.isDestroyed())
+    const reload = (domain: string | null): void => {
+      for (const contents of pages()) {
+        if (domain === null) {
+          contents.reload()
+          continue
+        }
+        try {
+          if (registrableDomainOf(new URL(contents.getURL()).hostname) === domain) contents.reload()
+        } catch {
+          // There is no URL (a blank tab), etc. — do not reload.
+        }
       }
     }
+    return new WebLoginSites({
+      listCookies: async () =>
+        (await ses.cookies.get({})).map((cookie) => ({
+          domain: cookie.domain ?? '',
+          name: cookie.name,
+          path: cookie.path ?? '/',
+          secure: cookie.secure === true
+        })),
+      removeCookie: (url, name) => ses.cookies.remove(url, name),
+      clearOriginStorage: (origin) => ses.clearStorageData({ origin, storages: [...LOGIN_STORAGE_TYPES] }),
+      knownUrls: () => [...pages().map((contents) => contents.getURL()), ...seen, ...historyUrls()],
+      clearAll: () => ses.clearData({ dataTypes: [...LOGIN_DATA_TYPES] }),
+      reload
+    })
   }
-  const openUrls = (): string[] => {
-    const urls: string[] = []
-    for (const contents of allWebContents.getAllWebContents()) {
-      if (contents.session !== webSession || contents.isDestroyed()) continue
-      urls.push(contents.getURL())
+  const loginSites = loginSitesOf(webSession, seenOrigins, () => {
+    try {
+      return options.historyUrls?.() ?? []
+    } catch (err) {
+      log.warn('web.login.historyUnavailable', { message: err instanceof Error ? err.message : String(err) })
+      return []
     }
-    return urls
-  }
-  const loginSites = new WebLoginSites({
-    listCookies: async () =>
-      (await webSession.cookies.get({})).map((cookie) => ({
-        domain: cookie.domain ?? '',
-        name: cookie.name,
-        path: cookie.path ?? '/',
-        secure: cookie.secure === true
-      })),
-    removeCookie: (url, name) => webSession.cookies.remove(url, name),
-    clearOriginStorage: (origin) => webSession.clearStorageData({ origin, storages: [...LOGIN_STORAGE_TYPES] }),
-    knownUrls: () => {
-      let history: readonly string[] = []
-      try {
-        history = options.historyUrls?.() ?? []
-      } catch (err) {
-        log.warn('web.login.historyUnavailable', { message: err instanceof Error ? err.message : String(err) })
-      }
-      return [...openUrls(), ...seenOrigins, ...history]
-    },
-    clearAll: () => webSession.clearData({ dataTypes: [...LOGIN_DATA_TYPES] }),
-    reload: reloadLoginSite
   })
   ipcMain.handle(IpcChannel.webLoginSitesList, () => loginSites.list())
   ipcMain.handle(IpcChannel.webLoginSitesClear, (_event, domain: unknown) => loginSites.clear(domain))
   ipcMain.handle(IpcChannel.webLoginSitesClearAll, () => loginSites.clearAll())
+  const agentLoginSites = loginSitesOf(agentSession, agentSeenOrigins, () => [])
+  ipcMain.handle(IpcChannel.webAgentLoginSitesList, () => agentLoginSites.list())
+  ipcMain.handle(IpcChannel.webAgentLoginSitesClear, (_event, domain: unknown) => agentLoginSites.clear(domain))
+  ipcMain.handle(IpcChannel.webAgentLoginSitesClearAll, () => agentLoginSites.clearAll())
 
   return {
     shutdown: () => {

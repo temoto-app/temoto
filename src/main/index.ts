@@ -18,7 +18,7 @@
  */
 import { join } from 'node:path'
 import { SCRATCH_FOLDER } from './session/scratch.js'
-import { readFileSync, readlinkSync, rmSync } from 'node:fs'
+import { lstatSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import {
   app,
@@ -237,6 +237,27 @@ import { chooseAppIdentity, defaultInstallRootFor, homeDataDir, initAppIdentity,
 import { APP_BUNDLE_NAME, bundleOfExecutable } from '../common/os/app-bundle.js'
 import { parseInstallManifest } from './update/layout.js'
 import { appEntrancePaths } from './fs/trash.js'
+import { FORCE_DISTRIBUTED_ENV, dropDebugSwitches, isDistributedBuild } from './debug-port-guard.js'
+
+// TODO 1407 item 13 (ARCHITECTURE 8.4.2): a distributed build ignores the Chromium remote-debugging switches. This must stay the first statement
+// that runs in main (before the single-instance lock and the identity), and before `ready`, when Chromium reads the switches.
+const DISTRIBUTION_FACTS = {
+  isPackaged: app.isPackaged,
+  appPathIsSymlink: ((): boolean | null => {
+    try {
+      return lstatSync(app.getAppPath()).isSymbolicLink()
+    } catch {
+      return null
+    }
+  })(),
+  forced: process.env[FORCE_DISTRIBUTED_ENV] === '1'
+}
+/** Whether this is a distributed build (the dev server variable does not count here: see `isDistributedBuild`). */
+const IS_DISTRIBUTED_BUILD = isDistributedBuild(DISTRIBUTION_FACTS)
+{
+  const dropped = dropDebugSwitches(DISTRIBUTION_FACTS, process.argv.slice(1), app.commandLine)
+  if (dropped.removed.length > 0) log.warn('app.debug-switch.ignored', { switches: dropped.removed.join(',') })
+}
 
 /**
  * Electron's app name (separated from the public name in TODO 1254). userData (`~/Library/Application Support/<name>`),
@@ -1323,7 +1344,10 @@ function createWindow(
     log.warn('viewer.frame.navigationBlocked', { scheme, from: frameUrl.startsWith('aios-plugin:') ? new URL(frameUrl).hostname : null })
   })
 
-  const devServer = process.env['ELECTRON_RENDERER_URL']
+  // TODO 1407 item 13 review: a distributed build never loads a page named by the environment (the window has the preload, `window.aios`).
+  const requestedDevServer = process.env['ELECTRON_RENDERER_URL']
+  if (IS_DISTRIBUTED_BUILD && requestedDevServer !== undefined) log.warn('app.renderer-url.ignored', {})
+  const devServer = IS_DISTRIBUTED_BUILD ? undefined : requestedDevServer
   // Wave 106 review Z5: the boot notice mentions the keychain on macOS only (decided here, through the OS entry point).
   const bootOs: BootOs = isMac() ? 'mac' : 'other'
   if (devServer !== undefined) {
@@ -1915,9 +1939,13 @@ async function bootstrap(): Promise<void> {
           webViews?.agentSite(viewId, tabId, url) ?? Promise.resolve({ ok: false, reason: 'address-unknown' }),
         innerHosts: (viewId, tabId) => webViews?.agentInnerHosts(viewId, tabId) ?? { keys: [], unknown: true },
         touched: (tabId) => webViews?.agentTouched(tabId) ?? false,
+        // TODO 1388 stage 2: press / type / pick / key on the AI's shown tab.
+        pageUrl: (viewId, tabId) => webViews?.agentPageUrl(viewId, tabId) ?? null,
+        operate: (viewId, tabId, op, guard, allowedPage) =>
+          webViews?.agentOperate(viewId, tabId, op, guard, allowedPage) ?? Promise.resolve({ ok: false, reason: 'not-shown' }),
         hosts: {
-          has: (key) => webViews?.agentHosts.has(key) ?? false,
-          grant: (key) => webViews?.agentHosts.grant(key)
+          has: (key, level) => webViews?.agentHosts.has(key, level) ?? false,
+          grant: (key, level) => webViews?.agentHosts.grant(key, level)
         }
       }
     },
@@ -2664,6 +2692,7 @@ async function bootstrap(): Promise<void> {
       },
       isThreadInterrupted: (threadId) => manager.isThreadInterrupted(threadId),
       isThreadBusy: (threadId) => manager.isThreadBusy(threadId),
+      isSandboxMissing: (threadId) => manager.isSandboxMissing(threadId),
       hasRoom: () => manager.hasSessionRoom()
     },
     {
@@ -2781,6 +2810,7 @@ async function bootstrap(): Promise<void> {
     {
       run: (launch) => manager.runTriggered(launch),
       isUnattended: (threadId) => manager.isUnattendedTurn(threadId),
+      isSandboxMissing: (threadId) => manager.isSandboxMissing(threadId),
       hasRoom: () => manager.hasSessionRoom()
     },
     {

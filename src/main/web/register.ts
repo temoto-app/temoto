@@ -45,8 +45,17 @@ import { reasonError } from '@shared/reason.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { UI_WEB_SECTIONS, WEB_AGENT_HOSTS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
 import { WebViewHost, type AgentNavigateOutcome, type WebViewLike } from './host.js'
-import { readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
-import { AgentHostConsents, agentCookieUrlOf, agentSiteForgetPlan } from './agent-hosts.js'
+import { AgentCdp, AgentCdpError, readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
+import { AgentHostConsents, agentCookieUrlOf, agentHostKeyOf, agentSiteForgetPlan } from './agent-hosts.js'
+import {
+  refPageUrl,
+  runAgentOperation,
+  type AgentOperateOutcome,
+  type AgentOperation,
+  type AgentOperationGuard,
+  type AgentRefTable
+} from './agent-operate.js'
+import type { AgentHostLevel } from '@shared/agent-browser.js'
 import { AgentAddressBook, type AgentInnerHosts, type AgentSiteResult } from './agent-address.js'
 import { agentTabsOf, type AgentTab, type AgentNavigateTarget } from './agent-tabs.js'
 import type { ReadableWebTab, TabTextOutcome } from './page-text.js'
@@ -321,8 +330,18 @@ export interface WebViewHandle {
   agentInnerHosts(viewId: number, tabId: string): AgentInnerHosts
   /** TODO 1388 (3.1): whether a person touched the AI's tab since the last call (the mark is used up). */
   agentTouched(tabId: string): boolean
-  /** TODO 1388 (6.): the sites the person let the AI operate (`web.agentHosts`). */
-  readonly agentHosts: { has(key: string | null): boolean; grant(key: string): void }
+  /** TODO 1388 stage 2: the URL of the AI's tab shown in window `viewId` now (null if it is not shown). */
+  agentPageUrl(viewId: number, tabId: string): string | null
+  /** TODO 1388 stage 2: press / type / pick / key on the AI's tab shown in window `viewId` (`agent-operate.ts`). */
+  agentOperate(
+    viewId: number,
+    tabId: string,
+    op: AgentOperation,
+    guard: AgentOperationGuard,
+    allowedPage: (url: string) => boolean
+  ): Promise<AgentOperateOutcome | { readonly ok: false; readonly reason: 'not-shown' }>
+  /** TODO 1388 (6.): the sites the person let the AI operate (`web.agentHosts`). TODO 1407 (3): `read` or `operate`. */
+  readonly agentHosts: { has(key: string | null, level?: AgentHostLevel): boolean; grant(key: string, level?: AgentHostLevel): void }
   /**
    * TODO 1061 (1): captures the rendering of the window's tab `tabId`. **Only when the view currently shown is that tab** (`WebViewHost.shownContents`).
    * For a background tab or while hidden it is `hidden`. The image is only returned, never kept.
@@ -499,11 +518,15 @@ export function registerWebViewHandlers(
   })
   /** The AI's tabs a person pressed / typed in since the AI's last operation (memory only, used up by `agentTouched`). */
   const touchedAgentTabs = new Set<string>()
+  /** TODO 1388 stage 2: the refs of each AI tab's last snapshot (memory only; dropped with the tab or when it goes back to the person). */
+  const agentRefs = new Map<string, AgentRefTable>()
   ipcMain.handle(IpcChannel.webAgentHostsList, () => agentHosts.list())
-  ipcMain.handle(IpcChannel.webAgentHostsRevoke, async (_event, domain: unknown) => {
+  ipcMain.handle(IpcChannel.webAgentHostsRevoke, async (_event, domain: unknown, level: unknown) => {
     const before = agentHosts.list().length
-    const after = agentHosts.revoke(domain)
-    log.info('web.agent.hostRevoked', { count: after.length })
+    // TODO 1407 (3): only the literal 'operate' takes back pressing and typing alone; anything else from the renderer forgets the site.
+    const operateOnly = level === 'operate'
+    const after = operateOnly ? agentHosts.revoke(domain, 'operate') : agentHosts.revoke(domain)
+    log.info('web.agent.hostRevoked', { count: after.length, operateOnly })
     // Review X-1: a revoked site is also signed out of the AI's own session (its cookies and stored data), so a revoke takes the AI out of
     // that account even if the person consents to the site again later. The person's own Web view is not touched.
     if (after.length < before) await forgetAgentSite(agentWebSession(productName), domain)
@@ -928,9 +951,14 @@ export function registerWebViewHandlers(
     if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url, null, { user: user === true }) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
     // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab.
-    const tabs = tabsFor(window)
-    const tabId = tabs.willLoad(url)
-    return host.load(url, tabId, { user: user === true })
+    const person = user === true
+    // TODO 1388 review fix 1: a tab taken back from the AI loads only on the person's own load (`willLoadBy`).
+    const tabId = tabsFor(window).willLoadBy(url, person)
+    if (tabId === false) {
+      host.hide()
+      return false
+    }
+    return host.load(url, tabId, { user: person })
   })
   ipcMain.handle(IpcChannel.webSetBounds, (event, bounds: unknown) => hostFor(event, false)?.setBounds(bounds))
   ipcMain.handle(IpcChannel.webSetVisible, async (event, visible: unknown, snapshot: unknown) => {
@@ -1014,7 +1042,27 @@ export function registerWebViewHandlers(
     const window = windowOf(event)
     // TODO 530: also close that tab's view. TODO 1329: in every window - another window showing the same conversation may have one.
     if (window !== null && tabsFor(window).close(id)) for (const host of hosts.values()) host.dropTab(id)
-    if (typeof id === 'string') touchedAgentTabs.delete(id)
+    if (typeof id === 'string') {
+      touchedAgentTabs.delete(id)
+      agentRefs.delete(id)
+    }
+    return tabsState(event)
+  })
+  // TODO 1388 stage 2 (owner decision 2026-12-10): the badge's "Stop". Only a tab of the calling window's own row that main itself marked
+  // as the AI's; the renderer's id is only a name to look up. The AI's views of the tab (in its own session) are closed in every window,
+  // and the window showing it loads the same address again in the person's session. From here on the gateway no longer sees the tab.
+  ipcMain.handle(IpcChannel.webReleaseAgentTab, (event, id: unknown) => {
+    const window = windowOf(event)
+    if (stopped || window === null || typeof id !== 'string') return tabsState(event)
+    const tabs = tabsFor(window)
+    const url = tabs.tab(id)?.url ?? null
+    if (!tabs.releaseAgent(id)) return tabsState(event)
+    touchedAgentTabs.delete(id)
+    agentRefs.delete(id)
+    for (const host of hosts.values()) host.dropTab(id)
+    // Review fix 1: not loaded again in the person's session (the AI chose the URL): the tab shows the URL and waits for the person.
+    if (tabs.current.activeId === id) hostForWindow(window, false)?.hide()
+    log.info('web.agent.tabReleased', { host: url === null ? null : webHostOf(url) })
     return tabsState(event)
   })
   ipcMain.handle(IpcChannel.webHistoryList, () => guarded('history', () => data?.listHistory() ?? [], []))
@@ -1121,7 +1169,15 @@ export function registerWebViewHandlers(
       return listed.flatMap((tab) => {
         const active = tab.id === activeId
         if (isWebViewerUrl(tab.url)) {
-          return [{ tabId: tab.id, url: tab.url, title: tab.title, active, ...(tab.opener === 'agent' ? { agent: true } : {}) }]
+          return [
+            {
+              tabId: tab.id,
+              url: tab.url,
+              title: tab.title,
+              active,
+              ...(tab.opener === 'agent' ? { agent: true } : tab.opener === 'released' ? { released: true } : {})
+            }
+          ]
         }
         // TODO 1367: a local page is listed by its `file:` URI (the token URL is never shown to the AI).
         const grant = localGrants.forUrl(tab.url)
@@ -1139,7 +1195,8 @@ export function registerWebViewHandlers(
       if (window === null || tab === null) return { ok: false, reason: 'closed' }
       // TODO 1388 (review X-1): the AI's own tab is never read here (in the background, without its site consent); the gateway reads
       // it through `agentText` after the browser tools' gates. A second line under the gateway's routing.
-      if (tab.opener === 'agent') return { ok: false, reason: 'unreadable' }
+      // Review fix 1: a tab taken back from the AI is not read either, until the person loads it.
+      if (tab.opener === 'agent' || tab.opener === 'released') return { ok: false, reason: 'unreadable' }
       const host = hostForWindow(window, true)
       if (host === null) return { ok: false, reason: 'closed' }
       const outcome = await host.readTabText(tab.id, tab.url)
@@ -1151,7 +1208,9 @@ export function registerWebViewHandlers(
       if (stopped) return { ok: false, reason: 'closed' }
       const window = windowOfView(viewId)
       const host = window === null ? null : hostForWindow(window, false)
-      if (host === null) return { ok: false, reason: 'closed' }
+      if (host === null || window === null) return { ok: false, reason: 'closed' }
+      // Review fix 1: a tab taken back from the AI is not captured until the person loads it.
+      if (tabsFor(window).tab(tabId)?.opener === 'released') return { ok: false, reason: 'hidden' }
       const shown = host.shownContents()
       if (shown === null || shown.tabId !== tabId) return { ok: false, reason: 'hidden' }
       try {
@@ -1181,7 +1240,62 @@ export function registerWebViewHandlers(
       const host = stopped || window === null ? null : hostForWindow(window, false)
       const contents = host === null ? null : await host.agentReady(tabId)
       if (contents === null) return { ok: false, reason: 'not-shown' }
-      return readAgentSnapshot(contents, mode)
+      const outcome = await readAgentSnapshot(contents, mode)
+      if (!outcome.ok) return outcome
+      // TODO 1388 stage 2: the refs stay in main (the latest snapshot of the tab only); the gateway gets the text.
+      const { refs, loaderId, ...shown } = outcome
+      agentRefs.set(tabId, { loaderId: loaderId ?? null, url: refPageUrl(outcome.url), refs: refs ?? new Map() })
+      return shown
+    },
+    agentPageUrl: (viewId, tabId) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      return host?.agentContents(tabId)?.getURL() ?? null
+    },
+    agentOperate: async (viewId, tabId, op, guard, allowedPage) => {
+      const window = windowOfView(viewId)
+      const host = stopped || window === null ? null : hostForWindow(window, false)
+      const contents = host === null ? null : await host.agentReady(tabId)
+      if (host === null || contents === null) return { ok: false, reason: 'not-shown' }
+      const target = contents.debugger
+      if (target === undefined || target.on === undefined || target.removeListener === undefined) return { ok: false, reason: 'detached' }
+      // The page may have moved to another site between the gateway's consent check and now.
+      if (!allowedPage(contents.getURL())) return { ok: false, reason: 'stale' }
+      const on = target.on.bind(target)
+      const off = target.removeListener.bind(target)
+      return runAgentOperation(
+        {
+          cdp: new AgentCdp(target),
+          onEvent: (listener) => {
+            const forward = (_event: unknown, method: unknown, params: unknown): void => {
+              if (typeof method !== 'string') return
+              try {
+                listener(method, typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {})
+              } catch (err) {
+                log.warn('web.agent.event.failed', { reason: err instanceof Error ? err.name : 'unknown' })
+              }
+            }
+            on('message', forward)
+            return () => off('message', forward)
+          },
+          getURL: () => (contents.isDestroyed() ? '' : contents.getURL()),
+          isLoading: () => !contents.isDestroyed() && contents.isLoading?.() === true,
+          withInput: async (fn) => {
+            const done = await host.withAgentInput(tabId, async () => ({ value: await fn() }))
+            if (done === null) throw new AgentCdpError('detached')
+            return done.value
+          },
+          sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+          now: () => Date.now(),
+          sameSite: (url, pageUrl) => {
+            const key = agentHostKeyOf(url)
+            return key !== null && key === agentHostKeyOf(pageUrl)
+          }
+        },
+        agentRefs.get(tabId) ?? null,
+        op,
+        guard
+      )
     },
     agentNavigate: async (viewId, tabId, target) => {
       const window = windowOfView(viewId)
@@ -1217,8 +1331,8 @@ export function registerWebViewHandlers(
     },
     agentTouched: (tabId) => touchedAgentTabs.delete(tabId),
     agentHosts: {
-      has: (key) => !stopped && agentHosts.has(key),
-      grant: (key) => agentHosts.grant(key)
+      has: (key, level) => !stopped && agentHosts.has(key, level),
+      grant: (key, level) => agentHosts.grant(key, level)
     },
     setViewerShown: (viewId, shown) => {
       const window = windowOfView(viewId)

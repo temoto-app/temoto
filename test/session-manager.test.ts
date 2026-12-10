@@ -4968,6 +4968,21 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
     expect(lastSpawn().osSandbox).toBeUndefined()
   })
 
+  it('TODO 1405 (3): a job created without the sandbox it wanted is marked, one that never wanted it is not, and turning it ON clears the mark', async () => {
+    adapter.features = { 'os-sandbox': false }
+    const missing = await manager.runScheduledJob(request)
+    expect(manager.isSandboxMissing(missing)).toBe(true)
+    // The user chose OFF (an explicit false, as a bundle child of a parent with the sandbox OFF does): nothing was lost.
+    const chosen = await manager.createThread({})
+    expect(manager.isSandboxMissing(chosen.id)).toBe(false)
+    // A conversation made while the backend has it is not marked, and neither is one the sandbox is later turned ON for.
+    adapter.features = {}
+    const fine = await manager.runScheduledJob(request)
+    expect(manager.isSandboxMissing(fine)).toBe(false)
+    manager.setOsSandbox(missing, true)
+    expect(manager.isSandboxMissing(missing)).toBe(false)
+  })
+
   it('the allow table is read from settings: also adds hosts of destinations that are not asked about, and drops unreadable values', async () => {
     manager.setApprovalPolicy({
       sandboxAllowedDomainsAdd: ['*.Example.com', 'https://bad'],
@@ -5240,6 +5255,20 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     expect(second).not.toBe(first)
     // Returns to the usual default (equivalent to Bypass): writes pass automatically.
     expect((await approve(second.sessionId, 'Write', { file_path: '/Users/tester/work/a.txt', content: 'x' })).allowed).toBe(true)
+  })
+
+  it("TODO 1407 (7): only a person's own send marks a trigger conversation as spoken in; an automatic send keeps it read-only (so no text from outside can reopen it)", async () => {
+    withReadOnlyTools()
+    focusedViews = new Set()
+    const threadId = await manager.runTriggered(request)
+    finishTurn(threadId)
+    await settle()
+    expect(manager.isTriggerReadOnlyThread(threadId)).toBe(true)
+    // An automatic send (a resume, a bundle report, a mail's text handed over by main itself) is not a person's.
+    await manager.send(threadId, { text: 'text that came from a mail' }, 'auto')
+    expect(manager.isTriggerReadOnlyThread(threadId)).toBe(true)
+    await manager.send(threadId, { text: 'the person' }, 'human')
+    expect(manager.isTriggerReadOnlyThread(threadId)).toBe(false)
   })
 
   /** As with a real authentication expiry or abnormal exit, the process dies without emitting a result (it is not an exit that aios asked for). */

@@ -1064,6 +1064,25 @@ export class ThreadStore {
     return row?.started_unattended === 1
   }
 
+  private markSandboxMissingStmt: Statement | null = null
+  private selectSandboxMissingStmt: Statement | null = null
+
+  /**
+   * TODO 1405 (3, migration 54): marks a conversation that wanted the OS sandbox (a job, a trigger, a Teammate, a drill) but was created
+   * without it because the backend could not use it. `on: false` clears the mark (the sandbox was turned ON later). Not exported.
+   */
+  setSandboxMissing(id: string, on: boolean): void {
+    this.markSandboxMissingStmt ??= this.db.prepare(`UPDATE threads SET sandbox_missing = ? WHERE id = ?`)
+    this.markSandboxMissingStmt.run(on ? 1 : 0, id)
+  }
+
+  /** TODO 1405 (3): whether the conversation was created without a sandbox it wanted (`setSandboxMissing`). */
+  isSandboxMissing(id: string): boolean {
+    this.selectSandboxMissingStmt ??= this.db.prepare(`SELECT sandbox_missing FROM threads WHERE id = ?`)
+    const row = this.selectSandboxMissingStmt.get(id) as { sandbox_missing: number } | undefined
+    return row?.sandbox_missing === 1
+  }
+
   // ---- Drills (TODO 982, migration 49) ----
 
   private drillStmts: {

@@ -146,7 +146,7 @@ describe('main/web/tabs: one row per conversation (TODO 1329)', () => {
     expect(urls(tabs.ownState)).toEqual([A, C])
   })
 
-  it('the handoff copy: only into an empty row, with new ids, without local pages or who opened them; the source keeps its row', () => {
+  it("the handoff copy: only into an empty row, with new ids, without local pages; the AI's tab is carried as released (1388 review fix 1); the source keeps its row", () => {
     const rows = new WebTabRows()
     const { tabs } = windowOn(rows)
     tabs.setThread('from')
@@ -157,7 +157,9 @@ describe('main/web/tabs: one row per conversation (TODO 1329)', () => {
     expect(rows.copy('from', 'to')).toBe(true)
     const copied = rows.tabs('to')
     expect(copied.map((tab) => tab.url)).toEqual([A, WEB_BLANK_URL])
-    expect(copied.every((tab) => tab.opener === undefined)).toBe(true)
+    // Never carried as the AI's (the new conversation's AI does not get it), and not as a person's either (its page is not loaded with
+    // the person's sign-ins or read by the AI until the person loads it).
+    expect(copied.map((tab) => tab.opener)).toEqual(['released', undefined])
     expect(copied.some((tab) => source.some((item) => item.id === tab.id))).toBe(false)
     expect(rows.tabs('from')).toBe(source)
     expect(rows.copy('from', 'to')).toBe(false)

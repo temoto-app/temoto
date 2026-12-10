@@ -35,7 +35,7 @@ import { onKeybindingsChanged, webViewKeyLabel, webViewShortcuts } from '../shor
 import { keyPlatformOf } from '../composer-keys.js'
 import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
-import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress } from '@shared/web-tabs.js'
+import { WEB_BLANK_URL, isLocalPathInput, isReleasedFront, normalizeAddress } from '@shared/web-tabs.js'
 import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
 import { markUserLoad, takeUserLoad } from '../user-load.js'
@@ -103,6 +103,12 @@ export function WebViewerPane({
   const homeUri = useStore((state) => state.appInfo?.homeUri ?? '')
   const favorite = useWeb((state) => isFavoriteUrl(state.favorites, uri))
   const activeTabId = useWeb((state) => state.tabs.activeId)
+  /**
+   * TODO 1388 review fix 1: the front tab was taken back from the AI ("Stop") and still shows the AI's page: nothing is loaded (main
+   * refuses a load the person did not start) until the person presses "Load" or goes elsewhere from the URL field.
+   */
+  const released = useWeb((state) => isReleasedFront(state.tabs, uri))
+  const waiting = deferred || released
   const focusAddress = useWeb((state) => state.focusAddress)
   const addressInput = useRef<HTMLInputElement | null>(null)
   /** What was being typed in the URL field (null = not typing; show the current URL). */
@@ -129,7 +135,7 @@ export function WebViewerPane({
   const lastRect = useRef<Rect | null>(null)
   const visible = useRef(false)
   const blocked = useRef(true)
-  blocked.current = deferred || transient !== null || blank
+  blocked.current = waiting || transient !== null || blank
   /** TODO 1221: whether the Web content is full screen (main's `fullscreen` notice). The overlay decision is made for the whole window. */
   const fullscreen = useRef(false)
 
@@ -200,7 +206,7 @@ export function WebViewerPane({
   // When the state changes (not loading yet <-> loading, a temporary display coming / going), re-sync.
   useEffect(() => {
     sync()
-  }, [deferred, transient, blank, sync])
+  }, [waiting, transient, blank, sync])
 
   // TODO 1359: maximizing the viewer (and putting the layout back) moves the pane's left edge as well as its size. The ResizeObserver
   // sees the size; this effect runs after the commit that changed the layout, so the page's frame follows even if only the position moved.
@@ -264,7 +270,7 @@ export function WebViewerPane({
   // the view's notices the new tab - code-review 2026-10-08). What was loaded while the tab id was not yet known
   // takes over the first id learned (no reload on restore at startup).
   useEffect(() => {
-    if (deferred || blank) return
+    if (waiting || blank) return
     if (viewUrl.current === uri && (viewTab.current === null || viewTab.current === activeTabId)) {
       viewTab.current = activeTabId
       return
@@ -289,7 +295,7 @@ export function WebViewerPane({
     setExternalBlocked(null)
     // The mark comes only from a human handler (address bar, link, History / Favorite); a restored or AI selection finds none.
     void window.aios.web.load(uri, takeUserLoad(uri))
-  }, [uri, deferred, blank, activeTabId])
+  }, [uri, waiting, blank, activeTabId])
 
   /** Enter in the URL field: if it is a loadable URL, open it in the current tab (TODO 522). If the same URL, reload. */
   const submitAddress = useCallback(() => {
@@ -311,8 +317,10 @@ export function WebViewerPane({
     setAddressInvalid(false)
     addressInput.current?.blur()
     if (url === uri) {
-      if (viewUrl.current === null) {
+      // Review fix 2-2: a tab taken back from the AI has no view to reload; Enter is the person's load of it.
+      if (viewUrl.current === null || released) {
         viewUrl.current = uri
+        viewTab.current = activeTabId
         markUserLoad(uri)
         void window.aios.web.load(uri, takeUserLoad(uri))
       } else void window.aios.web.reload()
@@ -320,7 +328,7 @@ export function WebViewerPane({
     }
     markUserLoad(url)
     useStore.getState().select(url)
-  }, [address, uri])
+  }, [address, uri, released, activeTabId])
 
   const openFind = useCallback(() => {
     setFind((state) => ({ ...state, open: true }))
@@ -398,17 +406,25 @@ export function WebViewerPane({
 
   const loadNow = useCallback(() => {
     useStore.setState({ viewerDeferred: false })
-  }, [])
+    if (!released) return
+    // The person's own load of a tab taken back from the AI (main lets only this one through and removes the mark).
+    viewUrl.current = uri
+    viewTab.current = activeTabId
+    setFailure(null)
+    markUserLoad(uri)
+    void window.aios.web.load(uri, takeUserLoad(uri))
+  }, [released, uri, activeTabId])
 
   const reload = useCallback(() => {
     setFailure(null)
-    if (viewUrl.current === null) {
-      // Not loaded yet (including right after a load failure) -> load the current URL.
+    if (viewUrl.current === null || released) {
+      // Not loaded yet (including right after a load failure, or a tab taken back from the AI) -> load the current URL.
       viewUrl.current = uri
+      viewTab.current = activeTabId
       markUserLoad(uri)
       void window.aios.web.load(uri, takeUserLoad(uri))
     } else void window.aios.web.reload()
-  }, [uri])
+  }, [uri, released, activeTabId])
 
   // TODO 547: if it failed with a certificate error, ask main whether it can be made an exception (to decide whether to show the band's button).
   useEffect(() => {
@@ -522,7 +538,7 @@ export function WebViewerPane({
             <button
               type="button"
               className="icon-button web-viewer-reload"
-              onClick={deferred ? loadNow : reload}
+              onClick={waiting ? loadNow : reload}
               aria-label={t('web.reload')}
             >
               <WebReloadIcon />
@@ -649,9 +665,9 @@ export function WebViewerPane({
           <div className="web-viewer-deferred web-viewer-blank">
             <span>{t('web.blank')}</span>
           </div>
-        ) : deferred ? (
+        ) : waiting ? (
           <div className="web-viewer-deferred">
-            <span>{t('web.deferred')}</span>
+            <span>{t(released ? 'web.released' : 'web.deferred')}</span>
             <button type="button" onClick={loadNow}>
               {t('web.load')}
             </button>

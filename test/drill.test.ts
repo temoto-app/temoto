@@ -173,7 +173,11 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   browserSnapshot: {},
   browserScreenshot: {},
   browserNavigate: { url: 'https://example.test/' },
-  browserScroll: {}
+  browserScroll: {},
+  browserClick: { ref: 'e1' },
+  browserType: { ref: 'e2', text: 'x' },
+  browserSelect: { ref: 'e3', value: 'M' },
+  browserPressKey: { key: 'Enter' }
 }
 
 /** The decided row of every kind in a drill: reads pass (the trigger's read-only allowlist), everything else is stopped and recorded. */
@@ -204,7 +208,11 @@ const DRILL: Readonly<Record<string, 'passes' | 'stopped'>> = {
   browserSnapshot: 'stopped',
   browserScreenshot: 'stopped',
   browserNavigate: 'stopped',
-  browserScroll: 'stopped'
+  browserScroll: 'stopped',
+  browserClick: 'stopped',
+  browserType: 'stopped',
+  browserSelect: 'stopped',
+  browserPressKey: 'stopped'
 }
 
 function pluginTool(over: Partial<ResolvedPluginTool>): ResolvedPluginTool {

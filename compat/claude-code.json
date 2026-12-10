@@ -1088,5 +1088,14 @@
     "rewind": true,
     "os-sandbox": false,
     "standing-instructions": true
+  },
+  "newerVersionDefaults": {
+    "$comment": [
+      "TODO 1405 (owner decision 2026-12-10). Applied on top of unknownVersionDefaults only to a version strictly NEWER than every row of `versions` (the CLI auto-updates, so the table is always a little behind).",
+      "os-sandbox is true here: a newer version is assumed to keep the sandbox, so a thread / unattended run that asked for it is not silently started without it.",
+      "If the sandbox cannot start in the environment, the launch ends before init with one of `osSandbox.unavailableSignals` on stderr, the adapter drops os-sandbox for the rest of that run (`os-sandbox-failed`) and a thread with the sandbox ON is refused (`os-sandbox-blocked`).",
+      "Versions older than the newest row, or in a gap between rows, keep unknownVersionDefaults (false). No other feature is overridden."
+    ],
+    "os-sandbox": true
   }
 }

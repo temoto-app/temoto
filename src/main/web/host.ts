@@ -372,6 +372,10 @@ export class WebViewHost {
     const state = this.agentInput.get(view) ?? { depth: 0, endedAt: 0 }
     state.depth += 1
     this.agentInput.set(view, state)
+    // Review fix (8.): a person's input shortly before must not lend its grant to what the AI's input starts (the page's `window.open`,
+    // an external scheme, a download): both of the person's marks on this view are spent before the AI's input begins.
+    this.activatedAt.delete(view)
+    this.userNavigation.delete(view)
     try {
       return await fn(view.webContents)
     } finally {

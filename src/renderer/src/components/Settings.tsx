@@ -40,7 +40,7 @@ import {
 } from '@shared/voice-locale.js'
 import { GMAIL_DRAFT_FONTS, isGmailDraftFont, type GmailDraftFont } from '@shared/gmail-draft-font.js'
 import { shortFingerprint, type TrustedCertificate } from '@shared/web-certs.js'
-import type { AgentHostConsent } from '@shared/agent-browser.js'
+import { agentHostLevelOf, type AgentHostConsent } from '@shared/agent-browser.js'
 import type { LoginSite } from '@shared/web-login-sites.js'
 import type { ViewerAssociationEntry } from '@shared/plugin.js'
 import { useThreads } from '../threadStore.js'
@@ -600,19 +600,33 @@ function AgentBrowserHostList(): React.JSX.Element {
   if (list.length === 0) return <p className="hint">{t('settings.agentHosts.none')}</p>
   return (
     <ul className="trusted-certificates">
-      {list.map((entry) => (
-        <li key={entry.domain}>
-          <span className="trusted-certificate-host">{entry.domain}</span>
-          <span className="hint">{t('settings.agentHosts.grantedAt', { date: new Date(entry.grantedAt).toLocaleDateString() })}</span>
-          <button
-            type="button"
-            className="trusted-certificate-revoke"
-            onClick={() => void window.aios.web.revokeAgentHost(entry.domain).then(setList)}
-          >
-            {t('settings.agentHosts.revoke')}
-          </button>
-        </li>
-      ))}
+      {list.map((entry) => {
+        // TODO 1407 (3): two levels. An entry without the operate mark (every one stored before) is read only.
+        const operate = agentHostLevelOf(entry) === 'operate'
+        return (
+          <li key={entry.domain}>
+            <span className="trusted-certificate-host">{entry.domain}</span>
+            <span className="agent-host-level">{t(operate ? 'settings.agentHosts.levelOperate' : 'settings.agentHosts.levelRead')}</span>
+            <span className="hint">{t('settings.agentHosts.grantedAt', { date: new Date(entry.grantedAt).toLocaleDateString() })}</span>
+            {operate ? (
+              <button
+                type="button"
+                className="trusted-certificate-revoke"
+                onClick={() => void window.aios.web.revokeAgentHost(entry.domain, 'operate').then(setList)}
+              >
+                {t('settings.agentHosts.revokeOperate')}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="trusted-certificate-revoke"
+              onClick={() => void window.aios.web.revokeAgentHost(entry.domain).then(setList)}
+            >
+              {t('settings.agentHosts.revoke')}
+            </button>
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -622,27 +636,48 @@ function AgentBrowserHostList(): React.JSX.Element {
  * "Clear" for each site clears immediately with no dialog (167). "Clear all" logs out of every site at once, so
  * after pressing it there is a two-step "really clear / cancel" in place (inline, the same shape as `thread-row-confirm`).
  */
-function LoginSiteList(): React.JSX.Element {
+/** TODO 1388 stage 2: whose sign-ins a `LoginSiteList` shows - the person's Web view, or the AI's own browser session. */
+type LoginSiteSource = 'person' | 'agent'
+
+interface LoginSiteApi {
+  readonly list: () => Promise<readonly LoginSite[]>
+  readonly clear: (domain: string) => Promise<readonly LoginSite[]>
+  readonly clearAll: () => Promise<readonly LoginSite[]>
+}
+
+function loginSiteApi(source: LoginSiteSource): LoginSiteApi | null {
+  const web = window.aios.web
+  // Null in a fake window.aios that has no such entry point (the settings editor's tests): the list stays empty.
+  if (source === 'agent') {
+    if (web?.agentLoginSites === undefined) return null
+    return { list: () => web.agentLoginSites(), clear: (domain) => web.clearAgentLoginSite(domain), clearAll: () => web.clearAllAgentLoginSites() }
+  }
+  if (web?.loginSites === undefined) return null
+  return { list: () => web.loginSites(), clear: (domain) => web.clearLoginSite(domain), clearAll: () => web.clearAllLoginSites() }
+}
+
+function LoginSiteList({ source = 'person' }: { readonly source?: LoginSiteSource }): React.JSX.Element {
   const t = useT()
   const [list, setList] = useState<readonly LoginSite[] | null>(null)
   const [confirmingAll, setConfirmingAll] = useState(false)
   const [failed, setFailed] = useState(false)
+  const api = loginSiteApi(source)
   // Fix from code-review: if clearing fails (it may have partly cleared), re-fetch the list and show a short message.
   const runClear = (clear: () => Promise<readonly LoginSite[]>): void => {
     setFailed(false)
     void clear().then(setList, () => {
       setFailed(true)
-      void window.aios.web.loginSites().then(setList, () => undefined)
+      void api?.list().then(setList, () => undefined)
     })
   }
   useEffect(() => {
-    // Stays empty in a fake window.aios that has no such entry point (the settings editor's tests).
-    if (window.aios.web?.loginSites === undefined) {
+    const entry = loginSiteApi(source)
+    if (entry === null) {
       setList([])
       return
     }
     let live = true
-    void window.aios.web.loginSites().then(
+    void entry.list().then(
       (next) => {
         if (live) setList(next)
       },
@@ -651,12 +686,12 @@ function LoginSiteList(): React.JSX.Element {
     return () => {
       live = false
     }
-  }, [])
+  }, [source])
   if (list === null) return <></>
   return (
     <>
       {list.length === 0 ? (
-        <p className="hint">{t('settings.loginSites.none')}</p>
+        <p className="hint">{t(source === 'agent' ? 'settings.loginSites.agentNone' : 'settings.loginSites.none')}</p>
       ) : (
         <ul className="login-sites">
           {list.map((entry) => (
@@ -670,7 +705,7 @@ function LoginSiteList(): React.JSX.Element {
               <button
                 type="button"
                 className="login-site-clear"
-                onClick={() => runClear(() => window.aios.web.clearLoginSite(entry.domain))}
+                onClick={() => api !== null && runClear(() => api.clear(entry.domain))}
               >
                 {t('settings.loginSites.clear')}
               </button>
@@ -686,13 +721,13 @@ function LoginSiteList(): React.JSX.Element {
       <div className="settings-actions">
         {confirmingAll ? (
           <span className="login-sites-confirm-all">
-            <span>{t('settings.loginSites.clearAllConfirm')}</span>
+            <span>{t(source === 'agent' ? 'settings.loginSites.agentClearAllConfirm' : 'settings.loginSites.clearAllConfirm')}</span>
             <button
               type="button"
               className="danger"
               onClick={() => {
                 setConfirmingAll(false)
-                runClear(() => window.aios.web.clearAllLoginSites())
+                if (api !== null) runClear(() => api.clearAll())
               }}
             >
               {t('settings.loginSites.clearAll')}
@@ -2142,6 +2177,10 @@ export function Settings(): React.JSX.Element {
         return (
           <SettingsItemView {...common}>
             <LoginSiteList />
+            {/* TODO 1388 stage 2 / 697: the AI's own browser has its own sign-ins (a separate session). */}
+            <h4 className="login-sites-section">{t('settings.loginSites.agentSection')}</h4>
+            <p className="hint">{t('settings.loginSites.agentSectionHint')}</p>
+            <LoginSiteList source="agent" />
           </SettingsItemView>
         )
       case 'agentBrowserHosts':

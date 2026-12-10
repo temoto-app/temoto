@@ -2,9 +2,13 @@
  * TODO 1388 stage 1 (ARCHITECTURE 7.6.10): what the AI may send to the page over the debugger, and how the accessibility tree becomes the
  * text of `browserSnapshot`. Pure: neither electron nor a real page is touched here (tests pass a fake debugger).
  *
- * - **A fixed allowlist of methods** (`AGENT_CDP_METHODS`). `Page.navigate` (it skips `will-navigate`, spike 43 fact 4), `Runtime.*`
- *   (the AI never runs JS), `Network.*`, `Storage.*`, `Emulation.*`, `Browser.*`, `Target.*` and `Input.*` (stage 2) are not in it.
- *   Navigation goes through `WebViewHost.load` / the navigation history only.
+ * - **A fixed allowlist of methods** (`AGENT_CDP_METHODS`), each with a check of its parameters (`AGENT_CDP_PARAMS`). `Page.navigate`
+ *   (it skips `will-navigate`, spike 43 fact 4), `Runtime.evaluate` and every other way to run the AI's code, `Network.*`, `Storage.*`,
+ *   `Emulation.*`, `Browser.*` and `Target.*` are not in it. Navigation goes through `WebViewHost.load` / the navigation history only.
+ *   Stage 2 (7.6.10 13.) adds only what a press needs, each with main's fixed parameters: `Input.*` (keys from a table, no modifiers or
+ *   editing commands), `Runtime.callFunctionOn` (only `AGENT_FIXED_FUNCTIONS`, in the app's isolated world), `Fetch.*` (the one pause
+ *   pattern; continue without rewriting, fail as `BlockedByClient`), dialogs (never with prompt text) and the file chooser interception.
+ * - Stage 2: a snapshot numbers the interactive elements (`[e1]`); main keeps the refs per tab with the document's `loaderId`.
  * - **Passwords are never returned.** Spike 45 (b): the accessibility tree masks a password field's value as bullets (one per character,
  *   so the length leaks), and once the page switches it to `type=text` ("show password") the value is in the tree in clear. So a field is
  *   `[protected]` - no value, no length - when it is `input[type=password]`, has `autocomplete=current-password / new-password`, is named
@@ -12,13 +16,124 @@
  *   the user-agent shadow tree (spike 45 (b)), so only `depth: 0` without `pierce` is ever sent.
  */
 
-/** The only methods `AgentCdp` sends. Read-only in stage 1. */
-export const AGENT_CDP_METHODS: ReadonlySet<string> = new Set([
-  'Accessibility.getFullAXTree',
-  'DOM.getDocument',
-  'DOM.querySelectorAll',
-  'DOM.describeNode'
+/**
+ * TODO 1388 stage 2: the app's own functions run on an element in an isolated world (`Runtime.callFunctionOn`). The AI never passes code:
+ * `Runtime.callFunctionOn` is refused unless its `functionDeclaration` is exactly one of these. They run in an isolated world, so a page
+ * that replaced `Node.prototype.contains` or `elementFromPoint` in its own world cannot change their answer.
+ */
+export const AGENT_FIXED_FUNCTIONS = Object.freeze({
+  /** Whether the element (or its descendant) is what a press at viewport point (x, y) would hit (a covering element answers false). */
+  hitTest: `function (x, y) {
+  const root = this.getRootNode()
+  const scope = root && typeof root.elementFromPoint === 'function' ? root : document
+  const hit = scope.elementFromPoint(x, y)
+  return hit !== null && (hit === this || this.contains(hit))
+}`,
+  /** Focuses a text field and selects its whole value (so the typed text replaces it). */
+  selectText: `function () {
+  const secret = /(^|\\s)(current-password|new-password|one-time-code)(\\s|$)/
+  if ((this instanceof HTMLInputElement && String(this.type).toLowerCase() === 'password') || secret.test(String(this.getAttribute('autocomplete') || '').toLowerCase())) return 'protected'
+  if ((this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) && typeof this.select === 'function') {
+    if (this.disabled || this.readOnly) return 'disabled'
+    this.focus()
+    this.select()
+    return 'ok'
+  }
+  if (this instanceof HTMLElement && this.isContentEditable) {
+    this.focus()
+    const range = document.createRange()
+    range.selectNodeContents(this)
+    const selection = window.getSelection()
+    if (selection !== null) { selection.removeAllRanges(); selection.addRange(range) }
+    return 'ok'
+  }
+  return 'not-field'
+}`,
+  /** Picks the option of a select element whose value, or else whose label, equals the argument; fires input and change. */
+  selectOption: `function (wanted) {
+  if (!(this instanceof HTMLSelectElement)) return 'not-select'
+  if (this.disabled) return 'disabled'
+  const options = Array.from(this.options)
+  const option = options.find((o) => o.value === wanted) || options.find((o) => (o.label || o.text).trim() === String(wanted).trim())
+  if (option === undefined || option.disabled) return 'no-option'
+  this.focus()
+  option.selected = true
+  this.dispatchEvent(new Event('input', { bubbles: true }))
+  this.dispatchEvent(new Event('change', { bubbles: true }))
+  return 'ok'
+}`,
+  /** Review fix 5: whether the keyboard focus is on this very element (in its own document or shadow root) right now. */
+  isFocused: `function () {
+  const root = this.getRootNode()
+  return Boolean(root) && root.activeElement === this
+}`,
+  /**
+   * Review fix 5: where the keyboard focus of this document is (`this` is the document node): 'frame' when it is in an iframe, a frame,
+   * an object or an embed (a key would go to that document, maybe another site's), 'none' without an active element, else 'ok'. The
+   * window's own focus is not looked at (the person is usually typing in the app's prompt while the AI works).
+   */
+  focusKind: `function () {
+  let active = this.activeElement
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement
+  if (!active) return 'none'
+  const tag = String(active.tagName).toUpperCase()
+  return tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT' || tag === 'EMBED' ? 'frame' : 'ok'
+}`
+})
+
+/** The name of the isolated world the fixed functions run in. */
+export const AGENT_WORLD_NAME = 'aios-agent'
+
+/** TODO 1388 stage 2: the only request pattern the AI's operation window intercepts (every request, before it is sent). */
+export const AGENT_FETCH_PATTERNS: readonly { readonly urlPattern: string; readonly requestStage: string }[] = Object.freeze([
+  Object.freeze({ urlPattern: '*', requestStage: 'Request' })
 ])
+
+const FIXED_FUNCTION_SET: ReadonlySet<string> = new Set(Object.values(AGENT_FIXED_FUNCTIONS))
+
+function onlyKeys(params: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(params).every((key) => keys.includes(key))
+}
+
+/**
+ * The only methods `AgentCdp` sends, each with the check of its parameters (main builds every parameter; the checks make sure no code
+ * path can widen them). Stage 1 reads; stage 2 (TODO 1388) adds what pressing and typing need: the element's box and identity, the
+ * input events, the operation window's request interception (`Fetch`, continue or fail as they are - never rewritten), the page's own
+ * dialogs and file chooser, and the fixed functions in an isolated world.
+ */
+const AGENT_CDP_PARAMS: Readonly<Record<string, (params: Record<string, unknown>) => boolean>> = {
+  'Accessibility.getFullAXTree': () => true,
+  // `pierce` (or any depth) carries a password field's value in the shadow tree (spike 45 (b)).
+  'DOM.getDocument': (p) => p['pierce'] === undefined && p['depth'] === 0,
+  'DOM.querySelectorAll': () => true,
+  'DOM.describeNode': (p) => p['pierce'] === undefined && (p['depth'] ?? 0) === 0,
+  // ---- stage 2 ----
+  'Page.getFrameTree': (p) => onlyKeys(p, []),
+  'Accessibility.getPartialAXTree': (p) => onlyKeys(p, ['backendNodeId', 'fetchRelatives']) && p['fetchRelatives'] === false,
+  'DOM.getBoxModel': (p) => onlyKeys(p, ['backendNodeId']),
+  'DOM.scrollIntoViewIfNeeded': (p) => onlyKeys(p, ['backendNodeId']),
+  'DOM.resolveNode': (p) => onlyKeys(p, ['backendNodeId', 'executionContextId']) && typeof p['executionContextId'] === 'number',
+  'Page.createIsolatedWorld': (p) => onlyKeys(p, ['frameId', 'worldName']) && p['worldName'] === AGENT_WORLD_NAME,
+  'Runtime.callFunctionOn': (p) =>
+    onlyKeys(p, ['objectId', 'functionDeclaration', 'arguments', 'returnByValue']) &&
+    typeof p['objectId'] === 'string' &&
+    typeof p['functionDeclaration'] === 'string' &&
+    FIXED_FUNCTION_SET.has(p['functionDeclaration']),
+  'Runtime.releaseObject': (p) => onlyKeys(p, ['objectId']),
+  'Input.dispatchMouseEvent': (p) => onlyKeys(p, ['type', 'x', 'y', 'button', 'clickCount']),
+  'Input.dispatchKeyEvent': (p) => onlyKeys(p, ['type', 'key', 'code', 'text', 'windowsVirtualKeyCode', 'nativeVirtualKeyCode']),
+  'Input.insertText': (p) => onlyKeys(p, ['text']),
+  'Fetch.enable': (p) => onlyKeys(p, ['patterns']) && p['patterns'] === AGENT_FETCH_PATTERNS,
+  'Fetch.disable': (p) => onlyKeys(p, []),
+  // Continue as it is (no url / method / body / header override) or fail it.
+  'Fetch.continueRequest': (p) => onlyKeys(p, ['requestId']),
+  'Fetch.failRequest': (p) => onlyKeys(p, ['requestId', 'errorReason']) && p['errorReason'] === 'BlockedByClient',
+  'Page.handleJavaScriptDialog': (p) => onlyKeys(p, ['accept']) && typeof p['accept'] === 'boolean',
+  'Page.setInterceptFileChooserDialog': (p) => onlyKeys(p, ['enabled']) && typeof p['enabled'] === 'boolean'
+}
+
+/** The only methods `AgentCdp` sends. */
+export const AGENT_CDP_METHODS: ReadonlySet<string> = new Set(Object.keys(AGENT_CDP_PARAMS))
 
 /** The limit of one command (a page in `alert()` may never answer, spike 43 fact 9). */
 export const AGENT_CDP_TIMEOUT_MS = 10_000
@@ -27,6 +142,9 @@ export const AGENT_CDP_TIMEOUT_MS = 10_000
 export interface DebuggerLike {
   isAttached(): boolean
   sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown>
+  /** TODO 1388 stage 2: the page's events (`message`: method, params) during an operation window. Absent in stage 1 test fakes. */
+  on?(event: 'message', listener: (event: unknown, method: unknown, params: unknown) => void): unknown
+  removeListener?(event: 'message', listener: (event: unknown, method: unknown, params: unknown) => void): unknown
 }
 
 export type AgentCdpFailure = 'not-allowed' | 'detached' | 'timeout' | 'failed'
@@ -51,10 +169,8 @@ export class AgentCdp {
   ) {}
 
   async send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    if (!AGENT_CDP_METHODS.has(method)) throw new AgentCdpError('not-allowed')
-    // `DOM.getDocument` with `pierce` (or a depth) carries a password field's value in the shadow tree.
-    if (method === 'DOM.getDocument' && (params['pierce'] !== undefined || params['depth'] !== 0)) throw new AgentCdpError('not-allowed')
-    if (method === 'DOM.describeNode' && (params['pierce'] !== undefined || (params['depth'] ?? 0) !== 0)) throw new AgentCdpError('not-allowed')
+    const check = Object.prototype.hasOwnProperty.call(AGENT_CDP_PARAMS, method) ? AGENT_CDP_PARAMS[method] : undefined
+    if (check === undefined || !check(params)) throw new AgentCdpError('not-allowed')
     if (!this.target.isAttached()) throw new AgentCdpError('detached')
     let handle: unknown = null
     const timeout = new Promise<never>((_resolve, reject) => {
@@ -90,6 +206,26 @@ export class AgentCdp {
       if (err instanceof AgentCdpError && (err.reason === 'detached' || err.reason === 'timeout')) throw err
     }
     return found
+  }
+
+  /**
+   * TODO 1388 stage 2: the main frame's id and document generation (`loaderId`): a ref is only used on the document it was handed out
+   * for. Null when the frame tree cannot be read.
+   */
+  async mainFrame(): Promise<{ readonly frameId: string; readonly loaderId: string } | null> {
+    const tree = (await this.send('Page.getFrameTree', {})) as { frameTree?: { frame?: { id?: unknown; loaderId?: unknown } } } | null
+    const frame = tree?.frameTree?.frame
+    return typeof frame?.id === 'string' && typeof frame.loaderId === 'string' ? { frameId: frame.id, loaderId: frame.loaderId } : null
+  }
+
+  /** The `loaderId` of the main frame, or null (a page without a readable frame tree simply gets no usable refs). */
+  async loaderId(): Promise<string | null> {
+    try {
+      return (await this.mainFrame())?.loaderId ?? null
+    } catch (err) {
+      if (err instanceof AgentCdpError && (err.reason === 'detached' || err.reason === 'timeout')) throw err
+      return null
+    }
   }
 
   async axTree(): Promise<readonly AxNodeLike[]> {
@@ -163,8 +299,21 @@ export const MAX_SNAPSHOT_BYTES = 512 * 1024
 
 const MAX_FIELD_TEXT = 200
 
+/** TODO 1388 stage 2: what a ref (`e12`) of the last snapshot stands for (main only, memory only; never sent to the gateway). */
+export interface AgentRef {
+  readonly backendNodeId: number
+  readonly role: string
+  /** The element's name as the snapshot printed it (one line, clipped). */
+  readonly name: string
+}
+
+/** The maximum number of refs one snapshot hands out (the rest of the elements are listed without a ref). */
+export const MAX_AGENT_REFS = 2_000
+
 export interface SnapshotSummary {
   readonly text: string
+  /** TODO 1388 stage 2: the refs printed in `text` (`e1`, `e2`, ...). */
+  readonly refs: ReadonlyMap<string, AgentRef>
   /** How many elements were listed. */
   readonly elements: number
   /** How many fields were shown as `[protected]`. */
@@ -249,6 +398,7 @@ export function summarizeAxTree(
   let protectedFields = 0
   let clipped = false
   const seen = new Set<string>()
+  const refs = new Map<string, AgentRef>()
   /** The text of the parent's printed name (a link's or a button's own text is not printed again as `text`). */
   const walk = (node: AxNodeLike, depth: number, parentName: string): void => {
     if (clipped || seen.has(node.nodeId)) return
@@ -261,7 +411,12 @@ export function summarizeAxTree(
       const duplicate = role === 'StaticText' && oneLine(stringOf(node.name)) === parentName
       if (entry !== null && !duplicate) {
         const indent = options.mode === 'outline' ? '  '.repeat(Math.min(depth, 12)) : ''
-        const line = `${indent}${entry.line}`
+        // TODO 1388 stage 2: an element a person can act on gets a ref the press / type tools name it by.
+        let ref = ''
+        if (INTERACTIVE_ROLES.has(role) && typeof node.backendDOMNodeId === 'number' && refs.size < MAX_AGENT_REFS) {
+          ref = `e${refs.size + 1}`
+        }
+        const line = `${indent}${entry.line}${ref === '' ? '' : ` [${ref}]`}`
         const size = Buffer.byteLength(line, 'utf8') + 1
         if (bytes + size > maxBytes) {
           clipped = true
@@ -269,6 +424,9 @@ export function summarizeAxTree(
         }
         lines.push(line)
         bytes += size
+        if (ref !== '' && node.backendDOMNodeId !== undefined) {
+          refs.set(ref, { backendNodeId: node.backendDOMNodeId, role, name: oneLine(stringOf(node.name)) })
+        }
         if (role !== 'StaticText') elements += 1
         if (entry.secret) protectedFields += 1
         if (LANDMARK_ROLES.has(role)) nextDepth = depth + 1
@@ -283,7 +441,7 @@ export function summarizeAxTree(
     }
   }
   if (root !== undefined) walk(root, 0, '')
-  return { text: lines.join('\n'), elements, protectedFields, clipped }
+  return { text: lines.join('\n'), refs, elements, protectedFields, clipped }
 }
 
 /** TODO 1388: the outcome of `browserSnapshot` on the AI's shown tab (main side, before paging). */
@@ -293,6 +451,9 @@ export type AgentSnapshotOutcome =
       readonly url: string
       readonly loading: boolean
       readonly text: string
+      /** TODO 1388 stage 2: the refs of `text` and the document they belong to (kept by main; stripped before the gateway). */
+      readonly refs?: ReadonlyMap<string, AgentRef>
+      readonly loaderId?: string | null
       readonly elements: number
       readonly protectedFields: number
       readonly clipped: boolean
@@ -336,11 +497,14 @@ export async function readAgentSnapshot(
 ): Promise<AgentSnapshotOutcome> {
   if (contents.debugger === undefined) return { ok: false, reason: 'unreadable' }
   const cdp = cdpFor(contents.debugger)
+  // Review fix 6: the URL is read before the tree, so a `pushState` while reading binds the refs to the old URL (stale, closed side).
+  const url = contents.getURL()
   try {
+    const loaderId = await cdp.loaderId()
     const protectedNodes = await cdp.protectedFields()
     const nodes = await cdp.axTree()
     const summary = summarizeAxTree(nodes, { mode, protectedNodes })
-    return { ok: true, url: contents.getURL(), loading: contents.isLoading?.() === true, ...summary }
+    return { ok: true, url, loading: contents.isLoading?.() === true, ...summary, loaderId }
   } catch (err) {
     return { ok: false, reason: err instanceof AgentCdpError ? err.reason : 'unreadable' }
   }

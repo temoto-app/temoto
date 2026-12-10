@@ -50,8 +50,26 @@ export const FAVICON_RETRY_MS = 7 * 24 * 60 * 60 * 1000
  * Who opened a tab (TODO 1329, for TODO 1388). Absent = a person (the default, and the safe side: the AI may act only on its own tabs).
  * `'agent'` is set only by main from its own evidence (a ticket main put on the gateway's `openUrl` command, `AgentOpenTickets`),
  * never from a renderer's claim.
+ * `'released'` (TODO 1388 review fix 1): an AI tab the person took back with "Stop". The page the AI chose is not loaded in the
+ * person's session until the person loads it (or goes elsewhere) in that tab; until then neither the AI's browser tools nor the 1052
+ * reads (`getOpenUrlText` / `getViewerScreenshot`) touch it. A person's load removes the mark.
  */
-export type WebTabOpener = 'agent'
+export type WebTabOpener = 'agent' | 'released'
+
+/**
+ * TODO 1388 review fix 2-2: the window's current tab is one taken back from the AI that still shows `uri` (the page the AI chose). The
+ * Web pane then loads nothing by itself and shows the address and "Load"; the button, the URL field's Enter and reload load it as the
+ * person's own load.
+ */
+export function isReleasedFront(state: WebTabsState, uri: string): boolean {
+  const tab = state.tabs.find((item) => item.id === state.activeId)
+  return tab !== undefined && tab.opener === 'released' && tab.url === uri
+}
+
+/** The opener mark to carry in memory (anything else is a person's tab). */
+export function storedWebTabOpener(value: unknown): WebTabOpener | null {
+  return value === 'agent' || value === 'released' ? value : null
+}
 
 /** One tab. `url` is `WEB_BLANK_URL` for a blank tab. `favicon` is a data URL (fetched and shrunk by main) or null. */
 export interface WebTab {
@@ -357,7 +375,8 @@ export function toStoredTabs(state: WebTabsState): { tabs: StoredWebTab[]; activ
     const url = tab.url === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab.url)
     if (url === null) continue
     if (tab.id === state.activeId) active = tabs.length
-    tabs.push({ url, title: cleanWebTitle(tab.title), ...(tab.opener === 'agent' ? { opener: 'agent' as const } : {}) })
+    const opener = storedWebTabOpener(tab.opener)
+    tabs.push({ url, title: cleanWebTitle(tab.title), ...(opener !== null ? { opener } : {}) })
   }
   return { tabs, active }
 }
@@ -368,7 +387,8 @@ function parseStoredTab(raw: unknown): StoredWebTab | null {
   const tab = raw as Record<string, unknown>
   const url = tab['url'] === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab['url'])
   if (url === null) return null
-  return { url, title: cleanWebTitle(tab['title']), ...(tab['opener'] === 'agent' ? { opener: 'agent' as const } : {}) }
+  const opener = storedWebTabOpener(tab['opener'])
+  return { url, title: cleanWebTitle(tab['title']), ...(opener !== null ? { opener } : {}) }
 }
 
 /** Validate a stored value. Broken elements and URLs that cannot be kept are silently dropped. */

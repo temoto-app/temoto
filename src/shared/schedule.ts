@@ -247,6 +247,11 @@ export interface ScheduledJob extends ScheduledJobInput {
   readonly snoozedUntil: number | null
   /** TODO 1265: true on a reminder the AI registered through the gateway (shown with a small mark in the list). Absent otherwise. */
   readonly byAi?: boolean
+  /**
+   * TODO 1405 (3): true when the last run's conversation wanted the OS sandbox but started without it (the backend could not use it). The list row
+   * shows a small mark. Absent otherwise; a run the user chose to run with the sandbox OFF does not set it.
+   */
+  readonly lastSandboxMissing?: boolean
 }
 
 /**

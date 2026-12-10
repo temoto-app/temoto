@@ -36,10 +36,14 @@ import {
 } from './respond.js'
 import { keepAlive, watchCancellation } from './approve-wait.js'
 import {
+  browserClickShape,
   browserNavigateShape,
+  browserPressKeyShape,
   browserScreenshotShape,
   browserScrollShape,
+  browserSelectShape,
   browserSnapshotShape,
+  browserTypeShape,
   getOpenUrlTextShape,
   openDiffShape,
   openFileShape,
@@ -335,7 +339,7 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
         'If the user already has a tab of that page open, it is brought to the front (with the user\'s sign-ins); otherwise the page opens in a tab of your own, ' +
         'which has its own sign-ins, separate from the user\'s. Other URL schemes are rejected. ' +
         'To read the page, call getOpenUrlText after opening it (a tab of your own is read only after the user allows its site, asked once per site). ' +
-        'With newTab: true it always opens in a new tab of your own (the result has its tabId) that the browser tools (browserSnapshot, browserScreenshot, browserNavigate, browserScroll) can operate.',
+        'With newTab: true it always opens in a new tab of your own (the result has its tabId) that the browser tools (browserSnapshot, browserScreenshot, browserNavigate, browserScroll, browserClick, browserType, browserSelect, browserPressKey) can operate.',
       inputSchema: openUrlShape
     },
     // TODO 1043: in a conversation with a secret marker it waits in the approval inbox, so, as with `getOpenUrlText`, send the cancellation notice and progress (review 57-3).
@@ -534,6 +538,94 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
           },
           extra
         )
+      )
+  )
+
+  // ---- TODO 1388 stage 2 (7.6.10 13.): press, type, pick and keys on the AI's own tabs ----
+  // The first press / type on a site asks the user once (separate from reading, TODO 1407 (3)); a send the page makes is asked each time.
+  const BROWSER_OPERATE_NOTE =
+    'Use a ref from your latest browserSnapshot of the tab; after the page changes, take a new snapshot. ' +
+    'The first press or typing on a site asks the user once, and each time the page sends a form or data the user is asked again. ' +
+    BROWSER_TOOL_NOTE
+  /** A dialog the page showed during the operation is page data: the result carries the same notice as page text. */
+  const operateResponse = (result: unknown): ReturnType<typeof respond> =>
+    respond(
+      typeof result === 'object' && result !== null && (result as Record<string, unknown>)['dialog'] !== undefined
+        ? { notice: WEB_PAGE_TEXT_NOTICE, ...(result as Record<string, unknown>) }
+        : result
+    )
+
+  server.registerTool(
+    'browserClick',
+    {
+      title: 'aios browser click',
+      description:
+        'Press an element (a link, a button, a checkbox ...) in one of your browser tabs, by its ref from browserSnapshot. ' +
+        'Returns where the tab ended (url, navigated) and what the page did (sent, blocked, dialog). ' +
+        BROWSER_OPERATE_NOTE,
+      inputSchema: browserClickShape
+    },
+    async (args, extra) =>
+      operateResponse(await browserCall('browserClick', { ...(args.tabId === undefined ? {} : { tabId: args.tabId }), ref: args.ref }, extra))
+  )
+
+  server.registerTool(
+    'browserType',
+    {
+      title: 'aios browser type',
+      description:
+        "Type text into a field of one of your browser tabs, by its ref from browserSnapshot: the field's value is replaced by text. " +
+        'submit: true presses Enter afterwards. Password fields are refused (only the user types passwords). ' +
+        BROWSER_OPERATE_NOTE,
+      inputSchema: browserTypeShape
+    },
+    async (args, extra) =>
+      operateResponse(
+        await browserCall(
+          'browserType',
+          {
+            ...(args.tabId === undefined ? {} : { tabId: args.tabId }),
+            ref: args.ref,
+            text: args.text,
+            ...(args.submit === undefined ? {} : { submit: args.submit })
+          },
+          extra
+        )
+      )
+  )
+
+  server.registerTool(
+    'browserSelect',
+    {
+      title: 'aios browser select',
+      description:
+        'Pick an option of a list (a select element) in one of your browser tabs, by its ref from browserSnapshot and the option value or label. ' +
+        BROWSER_OPERATE_NOTE,
+      inputSchema: browserSelectShape
+    },
+    async (args, extra) =>
+      operateResponse(
+        await browserCall(
+          'browserSelect',
+          { ...(args.tabId === undefined ? {} : { tabId: args.tabId }), ref: args.ref, value: args.value },
+          extra
+        )
+      )
+  )
+
+  server.registerTool(
+    'browserPressKey',
+    {
+      title: 'aios browser press key',
+      description:
+        'Press one key (Enter, Tab, Escape, Space, Backspace, Delete, arrows, PageUp, PageDown, Home, End) in one of your browser tabs, ' +
+        'on whatever has the focus there. ' +
+        BROWSER_OPERATE_NOTE,
+      inputSchema: browserPressKeyShape
+    },
+    async (args, extra) =>
+      operateResponse(
+        await browserCall('browserPressKey', { ...(args.tabId === undefined ? {} : { tabId: args.tabId }), key: args.key }, extra)
       )
   )
 

@@ -654,6 +654,11 @@ export const IpcChannel = {
   // TODO 1388: the sites the person let the AI operate in its own tabs (Settings: list and revoke).
   webAgentHostsList: 'aios:web/agentHosts/list',
   webAgentHostsRevoke: 'aios:web/agentHosts/revoke',
+  // TODO 1388 stage 2: the badge's "Stop" (the AI's tab becomes the person's); TODO 697 for the AI's own session.
+  webReleaseAgentTab: 'aios:web/tabs/releaseAgent',
+  webAgentLoginSitesList: 'aios:web/agentLogin/list',
+  webAgentLoginSitesClear: 'aios:web/agentLogin/clear',
+  webAgentLoginSitesClearAll: 'aios:web/agentLogin/clearAll',
   // Wave 33 bundle B: delete login information of the Web view (cookies and site storage) (TODO 697).
   webLoginSitesList: 'aios:web/login/list',
   webLoginSitesClear: 'aios:web/login/clear',
@@ -1966,8 +1971,22 @@ export interface AiosApi {
     // ---- TODO 1388 ----
     /** The sites the person let the AI operate in its own browser tabs (Settings). */
     agentHosts(): Promise<readonly AgentHostConsent[]>
-    /** Revokes one site (the AI's next operation there asks again). Returns the remaining list. */
-    revokeAgentHost(domain: string): Promise<readonly AgentHostConsent[]>
+    /**
+     * Revokes one site (the AI's next operation there asks again). Returns the remaining list. TODO 1407 (3): `level` `'operate'` takes
+     * back only pressing and typing (the site stays readable); omitted, the whole site is forgotten (and signed out of the AI's session).
+     */
+    revokeAgentHost(domain: string, level?: 'operate'): Promise<readonly AgentHostConsent[]>
+    /**
+     * TODO 1388 stage 2: the badge's "Stop" on an AI tab of this window's row. The tab becomes the person's (reloaded in the person's own
+     * session, the AI can no longer read or operate it). Returns the window's tab state.
+     */
+    releaseAgentTab(id: string): Promise<WebTabsState>
+    /** TODO 1388 stage 2 / 697: the sites signed in within the AI's own browser session (its tabs' sign-ins, separate from the person's). */
+    agentLoginSites(): Promise<readonly LoginSite[]>
+    /** Signs the AI's session out of one site. Returns the remaining list. */
+    clearAgentLoginSite(domain: string): Promise<readonly LoginSite[]>
+    /** Signs the AI's session out of every site. */
+    clearAllAgentLoginSites(): Promise<readonly LoginSite[]>
     // ---- Wave 33 bundle B (TODO 697) ----
     /** The list of logged-in sites (hosts with cookies, per registrable domain). The settings screen. */
     loginSites(): Promise<readonly LoginSite[]>

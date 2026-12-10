@@ -276,6 +276,33 @@ describe('the lines no approval can move (refused without a question)', () => {
     expect(await refusal({ threadId: KEY, body: 'again' }, 'thread-2')).toBe('declined-before')
   })
 
+  it("TODO 1407 (7): the 'declined' memory is read only by an unattended read-only conversation; a conversation a person has spoken in never reaches it", async () => {
+    const id = await make()
+    await service.decide({ id, hash: rowOf(id).hash, decision: 'decline' })
+    expect(await refusal()).toBe('declined-before')
+    // A person spoke in the conversation: it leaves the proposal path (not-allowed, not declined-before). The person's own request goes the approval-inbox way, which never
+    // consults the proposals, so the earlier decline does not stand in its way. The exception opens nothing on this path.
+    w.unattended = false
+    expect(await refusal()).toBe('not-allowed')
+    expect(store.live()).toHaveLength(0)
+  })
+
+  it.each(['expired', 'invalidated', 'superseded', 'withdrawn'] as const)(
+    'TODO 1407 (7): a %s earlier proposal is not a decline (the event can be proposed; only declined blocks as declined-before)',
+    async (state) => {
+      const id = await make()
+      store.settle(id, 'pending', state, w.now)
+      const again = await service.propose(THREAD, w.tool as ResolvedPluginTool, { threadId: KEY, body: 'a new body' })
+      expect(again.kind).toBe('created')
+    }
+  )
+
+  it.each(['unknown', 'failed', 'done'] as const)('TODO 1407 (7): a %s earlier proposal still blocks, as already-proposed (not as declined)', async (state) => {
+    const id = await make()
+    store.settle(id, 'pending', state, w.now)
+    expect(await service.propose(THREAD, w.tool as ResolvedPluginTool, { threadId: KEY, body: 'a new body' })).toEqual({ kind: 'refused', reason: 'already-proposed' })
+  })
+
   it('a done event is not proposed again either (no second draft)', async () => {
     const id = await make()
     await service.decide({ id, hash: rowOf(id).hash, decision: 'execute' })

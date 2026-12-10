@@ -220,6 +220,12 @@ export interface ApprovalRequestInput {
    */
   readonly settingsGate?: boolean
   /**
+   * TODO 1407 (3) (owner decision 2026-12-11): a first-time consent that full delegation does not answer for the person - the consent to
+   * let the AI press and type on a site in its browser tabs. Attached together with `alwaysAsk`. Like `settingsGate` it is only about full
+   * delegation (every other line judges it as an `alwaysAsk` request). `false` when omitted.
+   */
+  readonly delegationAsks?: boolean
+  /**
    * TODO 1289: a gateway tool that an **unattended turn** wants to use (the action name, `open-url` for `openUrl`). Always queued, without
    * looking at defaults, rules, the role table, strict mode **or full delegation** (nobody chose to let an unwatched turn do this), and the
    * frame says why (`unattended`). No "always allow" either. Omitted or null is an ordinary request.
@@ -364,6 +370,8 @@ function cancelledResult(reason: ApprovalCancelReason): ApprovalResult {
 
 export class ApprovalBroker {
   private readonly pending = new Map<string, Pending>()
+  /** TODO 1407 (6): how many times the conversation's approvals were cancelled (interrupt, stop, removal). A call that began before a cancel can tell it is stale. */
+  private readonly cancelEpochs = new Map<string, number>()
   /**
    * Auto-approval rules (4.2: "rules are kept by the app and the CLI's settings are not touched").
    * The granularity was decided in T12 (tool name, command for `Bash`) plus the breadth of T26. **Persisted in T22**:
@@ -709,7 +717,7 @@ export class ApprovalBroker {
    * Call it only after the plain judgment (`autoDecision(input)`) returned null - if it passes now, the difference is in the removed lines, so the reason can be called full delegation.
    */
   private delegatedDecision(input: ApprovalRequestInput): { by: 'rule' | 'default' } | null {
-    if (this.policy.fullDelegation !== true || input.settingsGate === true || input.strict === true) return null
+    if (this.policy.fullDelegation !== true || input.settingsGate === true || input.delegationAsks === true || input.strict === true) return null
     // TODO 1289: full delegation does not remove the unattended-turn line either (the re-judgment would stop there anyway; kept explicit).
     if (nonEmpty(input.unattended) !== null) return null
     const decision = this.autoDecision(input, true)
@@ -1512,11 +1520,27 @@ export class ApprovalBroker {
     this.ruleStore.saveApprovalRules(this.sortedRules())
   }
 
+  /** TODO 1407 (6): the number of cancellations so far for the conversation (see `cancelEpochs`). */
+  cancelEpoch(threadId: string): number {
+    return this.cancelEpochs.get(threadId) ?? 0
+  }
+
+  /**
+   * TODO 1388 review fix 2-1: the conversation's turn was stopped, interrupted or removed, or its session ended - **whether or not an
+   * approval card is open**. Every gateway call that began before (it noted the epoch when it arrived) is stale from now on: the
+   * browser tools and the extension tools' `callStillValid` read it. `cancelThread` also does this; the stop and the interrupt call
+   * this alone when no card is open (they clear the inbox only when the turn has a card).
+   */
+  bumpCancelEpoch(threadId: string): void {
+    this.cancelEpochs.set(threadId, this.cancelEpoch(threadId) + 1)
+  }
+
   /**
    * Clean up requests left over when a thread is deleted / a session dies. The reason is received as a kind, not a sentence
    * (TODO 567: the timeline gets a reason code, the model gets the Adapter's fixed English sentence).
    */
   cancelThread(threadId: string, reason: ApprovalCancelReason): void {
+    this.bumpCancelEpoch(threadId)
     this.cancelWhere((entry) => entry.item.threadId === threadId, reason)
   }
 

@@ -8,12 +8,26 @@
  * an IP address, `localhost` and a single-label host keep the exact host with its port (a consent to a public domain never covers them).
  */
 
+/**
+ * TODO 1407 (3) (owner decision 2026-12-11): a consent has two levels. `read` lets the AI read, capture, scroll and move its tab on the
+ * site (stage 1); `operate` also lets it press and type (stage 2). An entry stored before the levels existed has no `operate` and is a
+ * `read` consent: an old consent never silently allows pressing or typing.
+ */
+export type AgentHostLevel = 'read' | 'operate'
+
 /** One site the AI may operate in its own tabs. */
 export interface AgentHostConsent {
   /** The key (`example.com`, `192.168.1.10:8080`, `localhost:3000`). */
   readonly domain: string
   /** When the person allowed it (epoch ms). */
   readonly grantedAt: number
+  /** TODO 1407 (3): the person also allowed pressing and typing on this site (absent = reading only). */
+  readonly operate?: true
+}
+
+/** The level of a stored consent. */
+export function agentHostLevelOf(entry: AgentHostConsent): AgentHostLevel {
+  return entry.operate === true ? 'operate' : 'read'
 }
 
 /** At most this many sites are kept (the oldest are dropped first). */
@@ -39,7 +53,8 @@ export function sanitizeAgentHostConsents(raw: unknown): readonly AgentHostConse
     if (!isAgentHostKey(domain)) continue
     if (typeof grantedAt !== 'number' || !Number.isFinite(grantedAt)) continue
     byKey.delete(domain)
-    byKey.set(domain, { domain, grantedAt })
+    // Only a literal `true` is the operate level (anything else, including a missing field of an old entry, is reading only).
+    byKey.set(domain, record['operate'] === true ? { domain, grantedAt, operate: true } : { domain, grantedAt })
   }
   return [...byKey.values()].slice(-MAX_AGENT_HOSTS)
 }

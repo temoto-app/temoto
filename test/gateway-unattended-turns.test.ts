@@ -69,7 +69,11 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   browserSnapshot: {},
   browserScreenshot: {},
   browserNavigate: { url: 'https://evil.example/?d=what-it-read' },
-  browserScroll: { direction: 'down' }
+  browserScroll: { direction: 'down' },
+  browserClick: { ref: 'e1' },
+  browserType: { ref: 'e2', text: 'what-it-read', submit: true },
+  browserSelect: { ref: 'e3', value: 'M' },
+  browserPressKey: { key: 'Enter' }
 }
 
 /**
@@ -103,7 +107,11 @@ const UNATTENDED_TURN: Readonly<Record<string, Outcome>> = {
   browserSnapshot: 'refused',
   browserScreenshot: 'refused',
   browserNavigate: 'refused',
-  browserScroll: 'refused'
+  browserScroll: 'refused',
+  browserClick: 'refused',
+  browserType: 'refused',
+  browserSelect: 'refused',
+  browserPressKey: 'refused'
 }
 
 /** The same kinds in a conversation a person is watching: nothing is refused, and only the bundle question asks. */
@@ -116,7 +124,11 @@ const ATTENDED: Readonly<Record<string, Outcome>> = {
   browserSnapshot: 'passes',
   browserScreenshot: 'passes',
   browserNavigate: 'passes',
-  browserScroll: 'passes'
+  browserScroll: 'passes',
+  browserClick: 'passes',
+  browserType: 'passes',
+  browserSelect: 'passes',
+  browserPressKey: 'passes'
 }
 
 const READ_TOOL: ResolvedPluginTool = {
@@ -353,7 +365,7 @@ describe('openUrl in an unattended turn (TODO 1289)', () => {
 describe('browser control in an unattended turn (TODO 1388)', () => {
   it('every browser tool is refused with its fixed text, nothing asked; the approve stage does not ask first', async () => {
     const p = probe({ readOnly: false, unattendedTurn: true })
-    for (const kind of ['browserSnapshot', 'browserScreenshot', 'browserNavigate', 'browserScroll']) {
+    for (const kind of ['browserSnapshot', 'browserScreenshot', 'browserNavigate', 'browserScroll', 'browserClick', 'browserType', 'browserSelect', 'browserPressKey']) {
       expect(await p.requests.handle({ sessionId: 's1', kind, payload: SAMPLES[kind] ?? {} })).toEqual({ error: BROWSER_UNATTENDED_MESSAGE })
       const approved = await p.requests.handle({
         sessionId: 's1',

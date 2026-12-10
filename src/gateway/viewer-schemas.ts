@@ -104,3 +104,41 @@ export const browserScrollShape = {
   tabId: browserTabId,
   direction: z.enum(['up', 'down']).optional()
 }
+
+/** TODO 1388 stage 2: a ref from the last `browserSnapshot` of the tab (`e12`). */
+const browserRef = z.string().regex(/^e[1-9]\d{0,5}$/, 'a ref from browserSnapshot, like e12')
+
+/** `browserClick`: press the element (main checks the ref is current and that nothing covers it). */
+export const browserClickShape = { tabId: browserTabId, ref: browserRef }
+
+/** `browserType`: replace a text field's value with `text` (never a password field); `submit` presses Enter after it. */
+export const browserTypeShape = {
+  tabId: browserTabId,
+  ref: browserRef,
+  text: z.string().max(4000),
+  submit: z.boolean().optional()
+}
+
+/** `browserSelect`: pick an option of a select element by its value or its label. */
+export const browserSelectShape = { tabId: browserTabId, ref: browserRef, value: z.string().max(500) }
+
+/** The keys `browserPressKey` presses (the same table as main's `AGENT_KEYS`; main checks again). */
+export const BROWSER_KEY_NAMES = [
+  'Enter',
+  'Tab',
+  'Escape',
+  'Space',
+  'Backspace',
+  'Delete',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End'
+] as const
+
+/** `browserPressKey`: one key from the table, on whatever has the focus in the tab. */
+export const browserPressKeyShape = { tabId: browserTabId, key: z.enum(BROWSER_KEY_NAMES) }

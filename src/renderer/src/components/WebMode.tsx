@@ -13,6 +13,7 @@ import { useT, type MessageKey } from '../i18n/index.js'
 import {
   chromeAppIconUrl,
   closeWebTab,
+  releaseAgentWebTab,
   initWeb,
   openBlankTab,
   openSavedWebUrl,
@@ -456,7 +457,13 @@ function TabList({ openMenu }: { readonly openMenu: OpenMenu }): React.JSX.Eleme
               if (event.button === 1) void closeWebTab(tab.id)
             }}
             onContextMenu={(event) =>
-              openMenu(event, [{ key: 'close', label: t('web.tabs.close'), onSelect: () => void closeWebTab(tab.id) }])
+              openMenu(event, [
+                // TODO 1388 stage 2: the same "Stop" as the badge's button.
+                ...(tab.opener === 'agent'
+                  ? [{ key: 'agent-stop', label: t('web.tabs.agentStop'), onSelect: () => void releaseAgentWebTab(tab.id) }]
+                  : []),
+                { key: 'close', label: t('web.tabs.close'), onSelect: () => void closeWebTab(tab.id) }
+              ])
             }
           >
             <span className="web-row-icon" aria-hidden="true">
@@ -468,6 +475,21 @@ function TabList({ openMenu }: { readonly openMenu: OpenMenu }): React.JSX.Eleme
               <span className="web-tab-agent" title={t('web.tabs.agent')}>
                 AI
               </span>
+            ) : null}
+            {/* TODO 1388 stage 2: "Stop" - the tab becomes the person's (the AI can no longer read or operate it). */}
+            {tab.opener === 'agent' ? (
+              <Tooltip content={t('web.tabs.agentStop.tooltip')}>
+                <button
+                  type="button"
+                  className="web-tab-agent-stop"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    void releaseAgentWebTab(tab.id)
+                  }}
+                >
+                  {t('web.tabs.agentStop')}
+                </button>
+              </Tooltip>
             ) : null}
             <Tooltip content={t('web.tabs.close')}>
               <button

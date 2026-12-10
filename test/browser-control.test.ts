@@ -119,24 +119,29 @@ class FakeDebugger implements DebuggerLike {
   }
 }
 
-describe('AgentCdp: a fixed allowlist of read-only methods', () => {
-  it('no navigation, no JS, no input, no network / storage / target in the list', () => {
+describe('AgentCdp: a fixed allowlist of methods', () => {
+  it('no navigation, no free JS, no network / storage / target in the list (stage 2 input and interception are fixed, see browser-operate)', () => {
     for (const method of AGENT_CDP_METHODS) {
-      expect(method).toMatch(/^(Accessibility|DOM)\./)
+      expect(method).toMatch(/^(Accessibility|DOM|Page|Input|Fetch|Runtime)\./)
     }
     for (const forbidden of [
       'Page.navigate',
+      'Page.reload',
       'Runtime.evaluate',
-      'Runtime.callFunctionOn',
-      'Input.dispatchMouseEvent',
-      'Input.insertText',
+      'Runtime.enable',
+      'Runtime.compileScript',
       'Network.getCookies',
+      'Network.enable',
       'Storage.getCookies',
       'Emulation.setUserAgentOverride',
       'Browser.close',
       'Target.createTarget',
-      'Fetch.enable',
+      'Target.setAutoAttach',
+      'Fetch.fulfillRequest',
+      'Fetch.continueWithAuth',
+      'Page.addScriptToEvaluateOnNewDocument',
       'DOM.setAttributeValue',
+      'DOM.setFileInputFiles',
       'DOM.getOuterHTML'
     ]) {
       expect(AGENT_CDP_METHODS.has(forbidden)).toBe(false)
@@ -196,11 +201,12 @@ function pageTree(): AxNodeLike[] {
 describe('the snapshot never returns a password', () => {
   it('interactive: one element per line; masked, queried and password-named fields are [protected] without value or length', () => {
     const summary = summarizeAxTree(pageTree(), { mode: 'interactive', protectedNodes: new Set([60]) })
+    // Only elements with a DOM node get a ref (stage 2); the two password fields have one, the others in this tree do not.
     expect(summary.text.split('\n')).toEqual([
       'link "Help"',
       'searchbox "Search" = "invoices"',
-      'textbox "Password" [protected]',
-      'textbox "Code" [protected]',
+      'textbox "Password" [protected] [e1]',
+      'textbox "Code" [protected] [e2]',
       'button "Sign in" [disabled]'
     ])
     expect(summary.protectedFields).toBe(2)
@@ -254,6 +260,7 @@ describe('the snapshot never returns a password', () => {
     expect(outcome.ok).toBe(true)
     expect(JSON.stringify(outcome)).not.toContain(SECRET)
     expect(target.sent.map((entry) => entry.method)).toEqual([
+      'Page.getFrameTree',
       'DOM.getDocument',
       'DOM.querySelectorAll',
       'DOM.describeNode',
@@ -479,6 +486,25 @@ describe('WebViewHost: the AI tabs', () => {
     expect(touched).toEqual(['ai'])
   })
 
+  it("review fix 8: a person's press just before does not lend its grant to what the AI's press starts", async () => {
+    const { host, made, external, clock } = hostSetup(['ai'])
+    host.load('https://example.com/', 'ai')
+    await host.setVisible(true, false)
+    const contents = made[0]!.view.webContents
+    clock.now += AGENT_INPUT_GRACE_MS + 10
+    contents.emit('input-event', {}, { type: 'mouseDown' }) // the person
+    clock.now += 100
+    await host.withAgentInput('ai', async () => {
+      contents.emit('input-event', {}, { type: 'mouseDown' })
+    })
+    clock.now += AGENT_INPUT_GRACE_MS + 10
+    const mail = navEvent('mailto:boss@example.com')
+    contents.emit('will-navigate', mail)
+    expect(mail.prevented).toBe(true)
+    contents.openHandler?.({ url: 'https://evil.example/', disposition: 'new-window' })
+    expect(external).toEqual([])
+  })
+
   it("a person loading another address in the AI tab is a touch; a person's tab never is", async () => {
     const { host, made, touched } = hostSetup(['ai'])
     host.load('https://example.com/', 'ai')
@@ -569,6 +595,9 @@ function flow(
       state.touched = false
       return was
     },
+    // Stage 2 (TODO 1388) is covered by test/browser-operate.test.ts; these stage 1 checks never operate.
+    pageUrl: (_viewId, tabId) => (state.shown === tabId ? state.url : null),
+    operate: async () => ({ ok: false, reason: 'not-shown' }),
     hosts: { has: (key) => key !== null && granted.has(key), grant: (key) => void granted.add(key) }
   }
   const deps: BrowserToolDeps = {
@@ -587,6 +616,7 @@ function flow(
       asked.push(site)
       return (options.answer ?? 'allow') === 'allow' ? null : 'The user did not allow it.'
     },
+    askSend: async () => null,
     secretEgress: async (url) => {
       if ((options.secret ?? 'none') === 'none') return null
       secretAsked.push(url)

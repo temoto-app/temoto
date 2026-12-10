@@ -50,7 +50,8 @@ import {
   type StartBundlesResult
 } from './bundles.js'
 import type { AgentAdapter } from './types.js'
-import type { ProposeResult } from '../proposal/service.js'
+import { checkPreview, type ProposeResult } from '../proposal/service.js'
+import { sanitizeLine } from '@shared/proposal.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
 import { checkSettingName, isGatedSettingName, type AgentSettings } from '../agent-settings.js'
 import { consentSummary, type PluginToolRelay, type ResolvedPluginTool } from '../plugin/tools.js'
@@ -206,6 +207,8 @@ export interface GatewayRequestHost {
   emitThread(threadId: string): void
   requestApproval(input: ApprovalRequestInput): Promise<ApprovalResult>
   cancelApprovalRequest(threadId: string, match: ApprovalRequestMatch, reason: ApprovalCancelReason): boolean
+  /** TODO 1407 (6): how many times the conversation's approvals were cancelled (interrupt, stop, removal). Omitted means never. */
+  approvalCancelEpoch?(threadId: string): number
   /** The list of windows showing that thread (`webContents.id`). */
   viewsOf(threadId: string): readonly number[]
   /** One of those windows (foreground -> the window that last got focus -> the first). null if none (for `openSettings`, TODO 1060). */
@@ -239,7 +242,7 @@ export interface GatewayRequestHost {
   readonly index: Pick<IndexClient, 'search' | 'searchFilesForAgent' | 'getDocument' | 'getDocumentText' | 'getChunk' | 'resolveDocument'>
   readonly fs: Pick<FsAccess, 'assertAllowed'>
   /** Relay of plugin tools (TODO 847, 7.6.7). If absent, no plugin tool is exposed at all. */
-  readonly pluginTools?: Pick<PluginToolRelay, 'list' | 'lookup' | 'prepare' | 'recordDenied' | 'run' | 'grantConsent'>
+  readonly pluginTools?: Pick<PluginToolRelay, 'list' | 'lookup' | 'prepare' | 'recordDenied' | 'run' | 'grantConsent' | 'previewProposal' | 'executeProposal'>
   /**
    * Approval deadline (TODO 959): for an unattended turn, the deadline fixed when the turn was started (epoch ms) - in a scheduled job's
    * conversation a little before the job's next scheduled time, in a trigger's or an unattended bundle's a fixed wait. TODO 1289
@@ -399,6 +402,11 @@ export const UNATTENDED_DENIED_REASON = 'approval-denied-unattended'
  * TODO 1392 stage 3a: what the model is told for a write proposal (fixed English sentences, handled like TODO 567). A queued proposal is **not executed**: the model must not
  * say it was done. A refusal is plain and the same whatever the reason (the model is not told which line it hit beyond the short code).
  */
+/** TODO 1407 (6): the note added to an approval whose recipient could not be read (the question is asked as before, with the arguments only). */
+const PREVIEW_UNAVAILABLE_NOTE = '(recipient could not be read right now)'
+/** TODO 1407 (6): the longest one-line text of a previewed approval. */
+const PREVIEW_SUMMARY_MAX = 600
+
 export const PROPOSAL_QUEUED_MESSAGE =
   'Your request was NOT executed. It was queued as a proposal for the user, who can approve or decline it later in this conversation. Do not say it was done. Carry on without waiting for the result.'
 export const PROPOSAL_REFUSED_MESSAGE = 'This write could not be proposed, so it was NOT done and nothing was queued. Put the text in your answer instead.'
@@ -463,6 +471,10 @@ const WEB_TAB_MATCH_INTERVAL_MS = 250
 /** TODO 1052: the text of the first-time consent shown in the approval inbox (a fixed English sentence, like `consentSummary` of 848). */
 export const WEB_TAB_READ_CONSENT_SUMMARY =
   'First use: allow the AI to read the text of web pages open in the viewer tabs and take screenshots of them (including pages you are signed in to)'
+
+/** TODO 1388 review fix 1: a tab the user took back from the AI ("Stop") and has not loaded since is neither read nor captured. */
+export const RELEASED_TAB_ERROR =
+  'The user took that tab back from you (Stop), and it is not loaded until the user loads it. It is not read or captured; do not ask the user to load it for you.'
 
 /** TODO 1052: the reason it could not be read -> a fixed English sentence returned to the model. */
 const TAB_TEXT_ERRORS: Readonly<Record<TabTextFailure, string>> = {
@@ -1219,13 +1231,30 @@ export class GatewayRequests {
       )
       return { error: UNATTENDED_DENIED_MESSAGE }
     }
+    // TODO 1407 (6): a person's conversation asks about a side-effect tool that can preview (the same declaration the unattended proposal uses) with the extension's own
+    // read-only preview in the approval, so the person sees who it goes to. What is shown is built from that preview (main's own read), never from a string the AI passed.
+    // No preview (offline, not signed in, timed out, a malformed answer) leaves the arguments-only question with a plain note: asked as before, never waved through or kept waiting.
+    const epochBefore = host.approvalCancelEpoch?.(threadId) ?? 0
+    const previewable = tool.sideEffect && tool.bundled && tool.declaration.proposal !== undefined
+    const preview = previewable ? await this.previewForApproval(relay, tool, args) : null
+    if (host.isStopped()) return { error: 'aios is shutting down' }
+    // The preview can take a while. A stop, an interrupt or a removal clears only the approvals already standing, so look again before standing a new one:
+    // the conversation must still exist, this call's session must still be the live one, and no cancellation may have happened since the call began.
+    if (previewable && !this.callStillValid(request, threadId, epochBefore)) {
+      return { error: 'The call was cancelled before it was approved (the turn was stopped or interrupted). The tool was NOT run.' }
+    }
     if (tool.sideEffect || needsConsent || secretAsk) {
       // The name shown in the approval inbox has the same shape as the name the backend shows (`mcp__aios__<name in the gateway>`).
       const toolName = `${GATEWAY_TOOL_PREFIX}${tool.exposedName}`
       const sent = request.payload['toolUseId']
       const toolUseId = this.takeDeferredToolUse(threadId, toolName, typeof sent === 'string' && sent !== '' ? sent : null)
       // When one ask serves as both consent and side-effect approval, add a summary of the arguments to the consent text (so the contents of the call are visible).
-      const argsSummary = summarize(args as JsonValue)
+      const argsSummary =
+        preview === null
+          ? tool.sideEffect && tool.declaration.proposal !== undefined && tool.bundled
+            ? `${summarize(args as JsonValue)} ${PREVIEW_UNAVAILABLE_NOTE}`.trim()
+            : summarize(args as JsonValue)
+          : preview.summary
       const summary = !needsConsent
         ? argsSummary
         : tool.sideEffect && argsSummary !== ''
@@ -1250,7 +1279,58 @@ export class GatewayRequests {
       if (host.isStopped()) return { error: 'aios is shutting down' }
       if (needsConsent && !relay.grantConsent(tool)) return { error: 'this tool needs a consent aios cannot record' }
     }
+    // What was approved is what runs: the values frozen at the preview (the recipient the person saw), the same as a proposal. Without a preview, as before.
+    if (preview !== null) return this.runApprovedPreview(relay, tool, args, preview)
     return relay.run(tool, args)
+  }
+
+  /** TODO 1407 (6): the call is still the one a standing approval may belong to (see the caller). */
+  private callStillValid(request: GatewayRequest, threadId: string, epochBefore: number): boolean {
+    const { host } = this
+    if (host.threadIdForSession(request.sessionId) !== threadId) return false
+    const thread = host.getThread(threadId)
+    if (thread === null) return false
+    return (host.approvalCancelEpoch?.(threadId) ?? 0) === epochBefore
+  }
+
+  /**
+   * TODO 1407 (6): the extension's read-only preview of a call, as a one-line text for the approval and the material to execute with. Null when it cannot be had.
+   * The text is cleaned for display (an address from a mail is outside text), and the material is validated and bounded by the same check as a proposal.
+   */
+  private async previewForApproval(
+    relay: NonNullable<GatewayRequestHost['pluginTools']>,
+    tool: ResolvedPluginTool,
+    args: Record<string, unknown>
+  ): Promise<{ readonly summary: string; readonly material: unknown; readonly shown: readonly { readonly label: string; readonly value: string }[] } | null> {
+    try {
+      const result = await relay.previewProposal(tool, args)
+      if (!result.ok) return null
+      const checked = checkPreview(result.value)
+      if (checked === null) return null
+      // The fields main built come first, so a mail subject that imitates a `To:` cannot come before the real recipient; the mail's own heading goes last, quoted.
+      const heading = sanitizeLine(checked.heading)
+      const parts = [...checked.fields.map((field) => `${sanitizeLine(field.label)}: ${sanitizeLine(field.value)}`), ...(heading === '' ? [] : [`About: "${heading}"`])]
+      const shown = checked.fields.map((field) => ({ label: sanitizeLine(field.label), value: sanitizeLine(field.value) }))
+      return { summary: parts.join(' — ').slice(0, PREVIEW_SUMMARY_MAX), material: checked.material, shown }
+    } catch (err) {
+      log.warn('gateway.plugin-tool.preview-failed', { tool: tool.declaration.name, message: err instanceof Error ? err.message : String(err) })
+      return null
+    }
+  }
+
+  /** TODO 1407 (6): runs an approved call with the frozen material. What the model is told is built from the preview main read, not from the plugin's own words. */
+  private async runApprovedPreview(
+    relay: NonNullable<GatewayRequestHost['pluginTools']>,
+    tool: ResolvedPluginTool,
+    args: Record<string, unknown>,
+    preview: { readonly material: unknown; readonly shown: readonly { readonly label: string; readonly value: string }[] }
+  ): Promise<unknown> {
+    const result = await relay.executeProposal(tool, args, preview.material)
+    if (!result.ok) {
+      if (result.answerLost) return { error: 'the plugin did not answer; it may or may not have done it. Do not retry; ask the user to check.' }
+      return { error: `the plugin reported an error: ${result.failure}` }
+    }
+    return { result: { done: true, shown: preview.shown, note: 'Done as approved, with the values the user was shown.' } }
   }
 
   /**
@@ -1967,7 +2047,7 @@ export class GatewayRequests {
        * (the gated one of TODO 1060), and is asked even in full-delegation mode (TODO 1175).
        */
       readonly ask:
-        | { readonly alwaysAsk: true; readonly settingsGate?: true }
+        | { readonly alwaysAsk: true; readonly settingsGate?: true; readonly delegationAsks?: true }
         | { readonly egress: string }
         // TODO 1289: a gateway tool an unattended turn wants (the action name, `UNATTENDED_OPEN_URL_ACTION`). Asked every time, never delegated.
         | { readonly unattended: string }
@@ -2237,7 +2317,8 @@ export class GatewayRequests {
     // Review X-3 (TODO 1388): one of the AI's own tabs on a site without the person's consent is listed by its site only (no url / title).
     const agentListed = new Map<string, Record<string, unknown>>()
     for (const { tabs } of tabsByView) {
-      for (const tab of tabs) if (tab.agent === true) agentListed.set(tab.tabId, this.listedWebTab(tab))
+      // Review fix 2-3: a tab taken back from the AI is listed the same way until the person loads it.
+      for (const tab of tabs) if (tab.agent === true || tab.released === true) agentListed.set(tab.tabId, this.listedWebTab(tab))
     }
     const inView = tabsByView.map(({ viewId, tabs }) => {
       const entry = describeInView(shownIn(viewId, threadId), tabs)
@@ -2270,6 +2351,35 @@ export class GatewayRequests {
    */
   private readonly webTabReads = new Map<string, Promise<unknown>>()
 
+  /**
+   * TODO 1388 review fix 4: the conversation's cancel epoch (`ApprovalBroker.cancelEpoch`) when a web read / browser call arrived, taken
+   * **before** it waits in the read queue. A stop, an interrupt or a removal of the conversation after that makes the call stale: it
+   * never inputs, never stands a card, and what it held is refused (`browserDeps().isStopped`, the same check as `callStillValid`).
+   */
+  private readonly webCallEpochs = new WeakMap<GatewayRequest, number>()
+
+  /** Review fix 2-7: the response of a web read / capture whose turn was stopped (or the app is ending). Nothing was read. */
+  private webCallStoppedError(): { error: string } {
+    return {
+      error: this.host.isStopped()
+        ? 'aios is shutting down'
+        : 'The call was stopped (the turn was stopped or interrupted, or the conversation was removed). Nothing was read.'
+    }
+  }
+
+  private noteWebCallEpoch(request: GatewayRequest, threadId: string): void {
+    if (!this.webCallEpochs.has(request)) this.webCallEpochs.set(request, this.host.approvalCancelEpoch?.(threadId) ?? 0)
+  }
+
+  /**
+   * Review fix 2-1: the epoch the call noted when it arrived. A call that was never noted is noted now (never compared with 0: a
+   * conversation stopped earlier would otherwise refuse every later call - the reverse error).
+   */
+  private webCallEpoch(request: GatewayRequest, threadId: string): number {
+    this.noteWebCallEpoch(request, threadId)
+    return this.webCallEpochs.get(request) ?? 0
+  }
+
   private enqueueWebTabRead<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
     const run = (this.webTabReads.get(threadId) ?? Promise.resolve()).then(fn)
     const settled = run.then(
@@ -2290,12 +2400,15 @@ export class GatewayRequests {
    * A long body is cut and returned the same way as `getDocumentText` (UTF-8 byte position, `next_offset`).
    */
   private getOpenUrlText(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
+    this.noteWebCallEpoch(request, threadId)
     return this.enqueueWebTabRead(threadId, () => this.readOpenUrlText(request, threadId, thread))
   }
 
   private async readOpenUrlText(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
     const { host } = this
-    if (host.isStopped()) return { error: 'aios is shutting down' }
+    /** Review fix 2-7: the app ending, or this call made stale by a stop / interrupt / removal since it arrived (`noteWebCallEpoch`). */
+    const stale = (): boolean => host.isStopped() || !this.callStillValid(request, threadId, this.webCallEpoch(request, threadId))
+    if (stale()) return this.webCallStoppedError()
     const web = host.webTabs
     if (web === undefined) return { error: 'web tabs are not available' }
     const payload = request.payload
@@ -2345,13 +2458,16 @@ export class GatewayRequests {
       want
     )
     if (early.ok && early.tab.agent === true) return this.readAgentTabText(request, threadId, thread, early.tab.tabId, rawOffset, rawLength)
+    // TODO 1388 review fix 1: a tab taken back from the AI is not read until the person loads it (no consent card for it either).
+    if (early.ok && early.tab.released === true) return { error: RELEASED_TAB_ERROR, tabId: early.tab.tabId }
 
     // First-time consent (owner decision 2026-10-29: only once, like the `browser` of 848. Not asked afterwards).
     const consent = host.webTabReadConsent
     if (consent?.granted() !== true) {
+      if (stale()) return this.webCallStoppedError()
       const denied = await this.askWebTabReadConsent(request, threadId, thread)
       if (denied !== null) return { error: denied }
-      if (host.isStopped()) return { error: 'aios is shutting down' }
+      if (stale()) return this.webCallStoppedError()
       consent?.grant()
     }
 
@@ -2368,7 +2484,7 @@ export class GatewayRequests {
       waited += WEB_TAB_MATCH_INTERVAL_MS
     ) {
       await sleep(WEB_TAB_MATCH_INTERVAL_MS)
-      if (host.isStopped()) return { error: 'aios is shutting down' }
+      if (stale()) return this.webCallStoppedError()
       entries = collect()
       picked = pickWebTab(
         entries.map((entry) => entry.tab),
@@ -2391,6 +2507,7 @@ export class GatewayRequests {
     const { tab } = picked
     // Review X-1: the tab that appeared after waiting (right after `openUrl`) is usually the AI's own.
     if (tab.agent === true) return this.readAgentTabText(request, threadId, thread, tab.tabId, rawOffset, rawLength)
+    if (tab.released === true) return { error: RELEASED_TAB_ERROR, tabId: tab.tabId }
     const viewId = entries.find((entry) => entry.tab === tab)?.viewId
     if (viewId === undefined) return { error: TAB_TEXT_ERRORS.closed }
 
@@ -2400,7 +2517,7 @@ export class GatewayRequests {
     } catch {
       outcome = { ok: false, reason: 'unreadable' }
     }
-    if (host.isStopped()) return { error: 'aios is shutting down' }
+    if (stale()) return this.webCallStoppedError()
     return this.presentTabText(threadId, tab.tabId, outcome, rawOffset, rawLength)
   }
 
@@ -2428,8 +2545,12 @@ export class GatewayRequests {
    * site (`listedAgentTab`, the same decision as the browser tools' refusals).
    */
   private listedWebTab<T extends ReadableWebTab>(tab: T): Record<string, unknown> {
+    const hosts = this.host.webTabs?.agent?.hosts ?? { has: () => false }
+    // Review fix 2-3: a tab the person took back from the AI (not loaded since) keeps the AI tab's filter: the AI may have been refused
+    // that site and stayed there; taking the tab back must not show its address and title. After the person loads it, it is theirs.
+    if (tab.released === true) return { ...listedAgentTab(hosts, tab), released: true }
     if (tab.agent !== true) return { tabId: tab.tabId, url: tab.url, title: tab.title }
-    return { ...listedAgentTab(this.host.webTabs?.agent?.hosts ?? { has: () => false }, tab), agent: true }
+    return { ...listedAgentTab(hosts, tab), agent: true }
   }
 
   /** TODO 1052: the response of `getOpenUrlText` for a text read (sliced by UTF-8 bytes; the body is not logged). */
@@ -2476,12 +2597,15 @@ export class GatewayRequests {
    * The image is neither saved nor logged (the log goes only as far as kind, size, format and host name). It is queued in the read queue (`webTabReads`).
    */
   private getViewerScreenshot(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
+    this.noteWebCallEpoch(request, threadId)
     return this.enqueueWebTabRead(threadId, () => this.captureViewer(request, threadId, thread))
   }
 
   private async captureViewer(request: GatewayRequest, threadId: string, thread: Thread): Promise<unknown> {
     const { host } = this
-    if (host.isStopped()) return { error: 'aios is shutting down' }
+    /** Review fix 2-7: the app ending, or this call made stale by a stop / interrupt / removal since it arrived (`noteWebCallEpoch`). */
+    const stale = (): boolean => host.isStopped() || !this.callStillValid(request, threadId, this.webCallEpoch(request, threadId))
+    if (stale()) return this.webCallStoppedError()
     const capture = host.viewerCapture
     if (capture === undefined) return { error: 'screenshots are not available' }
     const views = host.viewsOf(threadId)
@@ -2523,11 +2647,14 @@ export class GatewayRequests {
         if (refused !== null) return refused
         return runBrowserTool(this.browserDeps(request, threadId, thread), 'browserScreenshot', threadId, { tabId: front.tabId })
       }
+      // TODO 1388 review fix 1: a tab taken back from the AI is not captured until the person loads it.
+      if (front.released === true) return { error: RELEASED_TAB_ERROR, tabId: front.tabId }
       // It may include logged-in pages, so it goes through the same first-time consent as reading the body (1052).
       if (host.webTabReadConsent?.granted() !== true) {
+        if (stale()) return this.webCallStoppedError()
         const denied = await this.askWebTabReadConsent(request, threadId, thread, 'getViewerScreenshot')
         if (denied !== null) return { error: denied }
-        if (host.isStopped()) return { error: 'aios is shutting down' }
+        if (stale()) return this.webCallStoppedError()
         host.webTabReadConsent?.grant()
       }
       // Waiting for consent can take minutes, so even if the tab changed in the meantime, capture the tab that is in front now (58-2).
@@ -2539,6 +2666,7 @@ export class GatewayRequests {
         if (refused !== null) return refused
         return runBrowserTool(this.browserDeps(request, threadId, thread), 'browserScreenshot', threadId, { tabId: tab.tabId })
       }
+      if (tab.released === true) return { error: RELEASED_TAB_ERROR, tabId: tab.tabId }
       described = { kind: 'web', tabId: tab.tabId, url: tab.url, title: tab.title }
       try {
         outcome = await capture.web(viewId, tab.tabId)
@@ -2570,7 +2698,7 @@ export class GatewayRequests {
         outcome = { ok: false, reason: 'failed' }
       }
     }
-    if (host.isStopped()) return { error: 'aios is shutting down' }
+    if (stale()) return this.webCallStoppedError()
     if (!outcome.ok) {
       log.info('gateway.viewer.screenshot.failed', { threadId, kind: report.kind, reason: outcome.reason })
       return { error: SCREENSHOT_ERRORS[outcome.reason], ...described }
@@ -2610,6 +2738,7 @@ export class GatewayRequests {
     if (thread === null) throw new Error('unknown thread')
     const refused = this.browserUnattendedRefusal(threadId, request.kind)
     if (refused !== null) return Promise.resolve(refused)
+    this.noteWebCallEpoch(request, threadId)
     return this.enqueueWebTabRead(threadId, () =>
       runBrowserTool(this.browserDeps(request, threadId, thread), request.kind, threadId, request.payload)
     )
@@ -2634,6 +2763,8 @@ export class GatewayRequests {
   ): BrowserToolDeps {
     const { host } = this
     const web = host.webTabs
+    this.noteWebCallEpoch(request, threadId)
+    const epochBefore = this.webCallEpoch(request, threadId)
     return {
       browser: web?.agent,
       rowTabIds: (viewId, id) => (web?.list(viewId, id) ?? []).map((tab) => tab.tabId),
@@ -2642,25 +2773,47 @@ export class GatewayRequests {
       onViewerCommand: (viewId, command) => host.onViewerCommand(viewId, command),
       ...(host.viewerCapture === undefined ? {} : { capture: (viewId: number, tabId: string) => host.viewerCapture!.web(viewId, tabId) }),
       sleep: host.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
-      isStopped: () => host.isStopped(),
-      askConsent: async (site, url, summary) => {
+      // Review fix 4: the app ending, or this call made stale by a stop / interrupt / removal of the conversation since it arrived.
+      isStopped: () => host.isStopped() || !this.callStillValid(request, threadId, epochBefore),
+      askConsent: async (site, url, summary, level) => {
         const result = await this.askInInbox(request, threadId, thread, {
           toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
           summary,
-          input: { site, url },
+          input: { site, url, level },
+          toolUseId: null,
+          subtask: false,
+          // TODO 1407 (3): reading passes in full delegation (as before); the first press / type on a site is asked even there.
+          ask: level === 'operate' ? { alwaysAsk: true, delegationAsks: true } : { alwaysAsk: true }
+        })
+        if (result.allowed) return null
+        return this.deniedMessage(
+          thread,
+          result,
+          level === 'operate'
+            ? `The user did not allow pressing or typing on pages of ${site}. Nothing was done there.`
+            : `The user did not allow operating pages of ${site}. Nothing was done there.`
+        )
+      },
+      // TODO 1388 stage 2: the sends one operation holds (the page's POST, same-site XHR / Fetch). Every time; full delegation passes it.
+      askSend: async (site, summary, input) => {
+        const result = await this.askInInbox(request, threadId, thread, {
+          toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
+          summary,
+          input: input as JsonValue,
           toolUseId: null,
           subtask: false,
           ask: { alwaysAsk: true }
         })
         if (result.allowed) return null
-        return this.deniedMessage(thread, result, `The user did not allow operating pages of ${site}. Nothing was done there.`)
+        return this.deniedMessage(thread, result, `The user did not allow the page of ${site} to send. Nothing was sent.`)
       },
       // Review fix (7.6.10 12.): a navigation in a conversation that read a secret passes the very gate `openUrl` passes (TODO 1043):
       // the same function, the same route name (`open-url`), so full delegation, "don't ask in this conversation" and a Teammate's
-      // table decide it exactly as they decide `openUrl` - whether or not the target site has the person's consent.
-      secretEgress: (url) =>
+      // table decide it exactly as they decide `openUrl` - whether or not the target site has the person's consent. TODO 1388 stage 2:
+      // `browserType` passes it too, with the text it would type on the card (`extra`).
+      secretEgress: (url, extra) =>
         host.hasReadSecret?.(threadId) === true
-          ? this.askSecretEgress(request, threadId, thread, request.kind, { url }, 'open-url')
+          ? this.askSecretEgress(request, threadId, thread, request.kind, { url, ...(extra ?? {}) }, 'open-url')
           : Promise.resolve(null),
       ...(presentText === undefined ? {} : { presentText })
     }
