@@ -1923,6 +1923,8 @@ async function bootstrap(): Promise<void> {
       // TODO 1329 (a)(b): the ticket put on the AI's `openUrl` command (only its `web.newTab` makes the AI's tab).
       agentTicket: (threadId, url, viewIds) => webViews?.agentTicket(threadId, url, viewIds) ?? null,
       agentTicketTab: (ticket, ms) => webViews?.agentTicketTab(ticket, ms) ?? Promise.resolve(null),
+      // TODO 1388 (owner decision 2026-12-11): the AI's `openUrl` while no window shows the conversation waits for the person's load.
+      holdRequestedTab: (threadId, url) => webViews?.holdRequestedTab(threadId, url) ?? false,
       // TODO 1388: browser control on the AI's own tabs (`browser*`). The consent list is `web.agentHosts`.
       agent: {
         tabs: (threadId) => webViews?.agentTabs(threadId) ?? [],

@@ -46,7 +46,23 @@ function newTabId(): string {
 
 function fromStored(tab: StoredWebTab): WebTab {
   const opener = storedWebTabOpener(tab.opener)
-  return { id: newTabId(), url: tab.url, title: tab.title, favicon: null, ...(opener !== null ? { opener } : {}) }
+  const requested = opener === 'released' && tab.requested === true
+  const unverified = opener === 'released' && tab.unverified === true
+  return {
+    id: newTabId(),
+    url: tab.url,
+    title: tab.title,
+    favicon: null,
+    ...(opener !== null ? { opener } : {}),
+    ...(requested ? { requested } : {}),
+    ...(unverified ? { unverified } : {})
+  }
+}
+
+/** The same page for the restore's check (`#` does not change what is loaded). */
+function samePage(a: string, b: string): boolean {
+  const cut = (url: string): string => (url.includes('#') ? url.slice(0, url.indexOf('#')) : url)
+  return cut(a) === cut(b)
 }
 
 // ---------------------------------------------------------------------------
@@ -113,9 +129,29 @@ export class WebTabRows {
         url: tab.url,
         title: tab.title,
         favicon: tab.favicon,
-        ...(tab.opener !== undefined && tab.url !== WEB_BLANK_URL ? { opener: 'released' as const } : {})
+        ...(tab.opener !== undefined && tab.url !== WEB_BLANK_URL ? { opener: 'released' as const } : {}),
+        ...(tab.opener === 'released' && tab.requested === true && tab.url !== WEB_BLANK_URL ? { requested: true as const } : {}),
+        ...(tab.opener === 'released' && tab.unverified === true && tab.url !== WEB_BLANK_URL ? { unverified: true as const } : {})
       }))
     )
+    return true
+  }
+
+  /**
+   * TODO 1388 (owner decision 2026-12-11): the AI's `openUrl` of `url` while **no window shows** `threadId`. The page is not loaded by
+   * anyone now, and not loaded by itself when the person comes back either: it waits in the conversation's row as a tab that only the
+   * person's own load opens (`opener: 'released'`, `requested` for the line above "Load"; `WebTabs.willLoadBy` refuses every other
+   * load of it, the gateway refuses to read or capture it). A tab of the row already waiting on the same URL is reused. False when
+   * it cannot be placed (not a conversation, not an http(s) page, the row is full): the caller then remembers nothing.
+   */
+  hold(threadId: string, url: string): boolean {
+    if (!isWebRowKey(threadId) || !isWebViewerUrl(url)) return false
+    const tabs = this.tabs(threadId)
+    if (tabs.some((tab) => tab.opener === 'released' && tab.url === url)) return true
+    const tab: WebTab = { id: newTabId(), url, title: '', favicon: null, opener: 'released', requested: true }
+    const next = insertTab({ tabs, activeId: null }, tab)
+    if (next.tabs.length === tabs.length) return false
+    this.set(threadId, next.tabs)
     return true
   }
 
@@ -293,10 +329,23 @@ export class WebTabs {
       // With no current tab (a conversation switch, a restart), `willLoad` would pick the tab of the row already showing `url`. A
       // released one is not loaded, but it becomes the current tab (review fix 2-2), so the window shows its address and "Load" (a
       // person's load from there - the button, the URL field, reload - goes through as one).
-      const target = this.rowTabs().find((tab) => tab.url === url) ?? null
+      // TODO 1388 (owner decision 2026-12-11): a waiting tab of the URL wins over a person's tab of the same URL (the restore of a page
+      // the AI asked for while nobody looked must not load the person's copy instead).
+      const rows = this.rowTabs()
+      const target = rows.find((tab) => tab.url === url && tab.opener === 'released') ?? rows.find((tab) => tab.url === url) ?? null
       if (target?.opener === 'released') {
         this.activeId = target.id
         this.emit()
+        return false
+      }
+      // TODO 1388 (review of bundle E): a remembered page whose tab is not in the row - the row was dropped from the memory (its limit),
+      // the memory could not be read in this launch, or the row never had it. Nothing says the person loaded it (the AI may have asked
+      // for it while nobody looked, or it was taken back from the AI), so it is **not** loaded: it waits in a tab for the person's own
+      // load. When unsure, do not open (the restore's memory carries no mark of its own; the row is the only evidence).
+      if (this.thread !== null && !rows.some((tab) => tab.opener !== 'released' && samePage(tab.url, url)) && isWebViewerUrl(url)) {
+        const tab: WebTab = { id: newTabId(), url, title: '', favicon: null, opener: 'released', unverified: true }
+        const next = insertTab({ tabs: rows, activeId: null }, tab)
+        if (next.tabs.length > rows.length) this.commit(next.tabs, tab.id)
         return false
       }
     }
@@ -329,7 +378,7 @@ export class WebTabs {
     const tabs = this.rowTabs()
     const index = tabs.findIndex((tab) => tab.id === id)
     if (index < 0 || tabs[index]!.opener !== 'released') return false
-    const { opener: _opener, ...personal } = tabs[index]!
+    const { opener: _opener, requested: _requested, unverified: _unverified, ...personal } = tabs[index]!
     this.commit(
       tabs.map((tab, at) => (at === index ? personal : tab)),
       this.activeId

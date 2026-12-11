@@ -2085,6 +2085,10 @@ export const en: Messages = {
   'web.deferred': 'This page has not been loaded yet.',
   'web.released':
     'You took this tab back from the AI. The page the AI chose is not opened with your sign-ins until you load it (the AI cannot read this tab until then).',
+  'web.requested':
+    'The AI asked to open this page while you were not viewing this conversation. It is not opened with your sign-ins until you load it (the AI cannot read this tab until then).',
+  'web.unverified':
+    'This page is remembered for this conversation, but its tab record was not found, so it is not opened with your sign-ins until you load it (the AI cannot read this tab until then).',
   'web.load': 'Load Page',
   'web.externalBlocked': '{target} tried to open outside the app without you doing anything, so it was stopped',
   'web.externalBlocked.open': 'Open',

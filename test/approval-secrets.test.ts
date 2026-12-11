@@ -251,10 +251,12 @@ describe('GatewayRequests + Broker: paths out after reading a secret wait for ap
     expect(item?.reason).toEqual({ kind: 'secret-read', source: 'tokens', egress: 'open-url' })
     broker.decide(item!.id, { kind: 'deny' })
     await expect(opened).resolves.toMatchObject({ opened: false })
-    // A conversation with no mark opens without asking.
-    await expect(requests.handle({ sessionId: 's2', kind: 'openUrl', payload: { url: 'https://e' } })).resolves.toMatchObject({
-      opened: true
+    // A conversation with no mark is not asked. (No window shows it, so nothing is loaded - TODO 1388, owner decision 2026-12-11.)
+    await expect(requests.handle({ sessionId: 's2', kind: 'openUrl', payload: { url: 'https://e.example' } })).resolves.toMatchObject({
+      url: 'https://e.example',
+      windows: 0
     })
+    expect(broker.list()).toHaveLength(0)
   })
 
   it('review 57-5: a request that merely passes a key with ssh -i gets no mark, and the next WebFetch is not asked', async () => {

@@ -23,6 +23,12 @@ export interface AgentHostConsent {
   readonly grantedAt: number
   /** TODO 1407 (3): the person also allowed pressing and typing on this site (absent = reading only). */
   readonly operate?: true
+  /**
+   * TODO 1388 (owner decision 2026-12-11): the person answered the card for this key. Main requires it of a key inside the network
+   * (`isInnerAgentHostKey`): full delegation passed the reading card on its own before that decision, and such an entry cannot be told
+   * from one a person allowed, so an inner key stored without it (and without `operate`, which was always asked) is asked again.
+   */
+  readonly asked?: true
 }
 
 /** The level of a stored consent. */
@@ -53,8 +59,14 @@ export function sanitizeAgentHostConsents(raw: unknown): readonly AgentHostConse
     if (!isAgentHostKey(domain)) continue
     if (typeof grantedAt !== 'number' || !Number.isFinite(grantedAt)) continue
     byKey.delete(domain)
-    // Only a literal `true` is the operate level (anything else, including a missing field of an old entry, is reading only).
-    byKey.set(domain, record['operate'] === true ? { domain, grantedAt, operate: true } : { domain, grantedAt })
+    // Only a literal `true` is the operate level (anything else, including a missing field of an old entry, is reading only), and only
+    // a literal `true` is the person's answer.
+    byKey.set(domain, {
+      domain,
+      grantedAt,
+      ...(record['operate'] === true ? { operate: true as const } : {}),
+      ...(record['asked'] === true ? { asked: true as const } : {})
+    })
   }
   return [...byKey.values()].slice(-MAX_AGENT_HOSTS)
 }

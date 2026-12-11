@@ -18,6 +18,7 @@ import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { approvalEventsSince, checkerPng, countOccurrences, samplePatch } from './full-lib.mjs'
 
 
@@ -180,13 +181,34 @@ async function browserFixture() {
 <form onsubmit="return false"><label>User <input name="user" value="alice"></label>
 <label>Password <input type="password" name="pw" value="${BROWSER_FIXTURE_SECRET}"></label>
 <button type="button">Go</button></form></main></body></html>`
+  let hits = 0
   const server = createServer((request, response) => {
+    hits++
     if (request.method !== 'GET') {
       response.writeHead(405).end()
       return
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     response.end(request.url === '/next' ? '<!doctype html><title>Next</title><h1>Next heading</h1>' : page)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  return { port: typeof address === 'object' && address !== null ? address.port : 0, hits: () => hits, close: () => server.close() }
+}
+
+/**
+ * TODO 1388 (security review): a page on 127.0.0.1 that loads a picture, a frame and a `fetch` from **another** inner host (another port
+ * of 127.0.0.1, which has its own key). The other server only counts what reaches it.
+ */
+async function browserSubrequestFixture(otherPort) {
+  const { createServer } = await import('node:http')
+  const other = `http://127.0.0.1:${otherPort}`
+  const page = `<!doctype html><html><head><title>Smoke sub</title></head><body><main><h1>Smoke sub</h1>
+<img src="${other}/pixel.png" alt="p"><iframe src="${other}/frame"></iframe>
+<script>fetch('${other}/api').catch(() => {})</script></main></body></html>`
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(page)
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -1503,7 +1525,9 @@ export const POINTS = Object.freeze([
       try {
         const site = `127.0.0.1:${server.port}`
         await d.newThread('full-browser-read')
-        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/form`, newTab: true })))
+        // TODO 1388 (owner decision 2026-12-11): an address inside the network is asked before openUrl opens it (even in full delegation).
+        const known0 = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
+        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/form`, newTab: true }, known0.includes(site) ? null : 'allow', site))
         if (opened.opened !== true || typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
         const known = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
         const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId, mode: 'outline' }, known.includes(site) ? null : 'allow', site)
@@ -1513,8 +1537,15 @@ export const POINTS = Object.freeze([
         if (read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('the password value reached the AI')
         const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
         if (!hosts.includes(site)) throw new Error(`the site was not remembered: ${JSON.stringify(hosts)}`)
-        const shot = await browserToolAnswering(d, 'browserScreenshot', { tabId: opened.tabId }, null, site)
-        if (!/image\/(png|jpeg)/.test(shot)) throw new Error(`no image in the screenshot result: ${shot.slice(0, 300)}`)
+        // The tab may not have painted yet right after openUrl (the read consent is now asked at openUrl, so nothing waits in between):
+        // the tool says "Try again in a moment", and the point does.
+        let shot = ''
+        for (let attempt = 0; attempt < 10; attempt++) {
+          shot = await browserToolAnswering(d, 'browserScreenshot', { tabId: opened.tabId }, null, site)
+          if (!shot.includes('Try again in a moment')) break
+          await delay(500)
+        }
+        if (!/image\/(png|jpeg)/.test(shot)) throw new Error(`no image in the screenshot result: ${shot.slice(Math.max(0, shot.indexOf('result=')), shot.indexOf('result=') + 400)}`)
         return `site ${site}, ${snapshot.total_bytes} bytes`
       } finally {
         server.close()
@@ -1524,18 +1555,18 @@ export const POINTS = Object.freeze([
   {
     id: 'browser-refuses-site-without-consent',
     ref: 'TODO 1388 stage 1: a site the person refuses is not read, and is not remembered',
-    title: 'browserSnapshot on a site without consent shows the site card; refusing returns needsConsent and no page text',
+    title: 'openUrl of an inner site without consent shows the site card; refusing returns needsConsent, opens no tab and requests nothing',
     async run(d) {
       const server = await browserFixture()
       try {
         // `localhost:<port>` is a key of its own (an address never shares a consent), so this asks even after the check above.
+        // TODO 1388 (owner decision 2026-12-11): an inner address is asked at openUrl, before the AI's tab is made.
         const site = `localhost:${server.port}`
         await d.newThread('full-browser-refuse')
-        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/form`, newTab: true })))
-        if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
-        const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, 'refuse', site)
+        const read = await browserToolAnswering(d, 'openUrl', { url: `http://${site}/form`, newTab: true }, 'refuse', site)
         if (!read.includes('needsConsent')) throw new Error(`the refusal does not say needsConsent: ${read.slice(0, 300)}`)
         if (read.includes('Smoke heading') || read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('page content was returned after a refusal')
+        if (server.hits() !== 0) throw new Error(`the refused site was requested ${server.hits()} time(s)`)
         const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
         if (hosts.includes(site)) throw new Error('a refused site was remembered')
       } finally {
@@ -1552,9 +1583,10 @@ export const POINTS = Object.freeze([
       try {
         const site = `127.0.0.1:${server.port}`
         await d.newThread('full-browser-operate')
-        const opened = gatewayJson(await gatewayTool(d, 'openUrl', JSON.stringify({ url: `http://${site}/`, newTab: true })))
+        // TODO 1388 (owner decision 2026-12-11): the read consent of an inner address is asked at openUrl.
+        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
         if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
-        const snapshot = gatewayJson(await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, 'allow', site))
+        const snapshot = gatewayJson(await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, site))
         const field = /textbox "Message"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
         const button = /button "Send it"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
         if (field === undefined || button === undefined) throw new Error(`no refs in the snapshot: ${String(snapshot.text).slice(0, 400)}`)
@@ -1576,6 +1608,30 @@ export const POINTS = Object.freeze([
         return `site ${site}, 1 POST allowed, 1 refused`
       } finally {
         server.close()
+      }
+    }
+  },
+  {
+    id: 'browser-inner-subrequest-refused',
+    ref: 'TODO 1388 (security review): the AI session refuses a request to an inner host without consent before it leaves',
+    title: "a page of an allowed inner site loads a picture, a frame and a fetch from another inner host: none reaches it, and the AI's next read is not held up by a card (nothing reached that host)",
+    async run(d) {
+      const target = await browserFixture()
+      const server = await browserSubrequestFixture(target.port)
+      try {
+        const site = `127.0.0.1:${server.port}`
+        const other = `127.0.0.1:${target.port}`
+        await d.newThread('full-browser-subrequest')
+        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
+        if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
+        // Review of bundle E [2]: a request refused before it left is not counted, so it does not push the person toward allowing it.
+        const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, other)
+        if (read.includes('needsConsent')) throw new Error(`a host nothing reached was asked about: ${read.slice(0, 300)}`)
+        if (target.hits() !== 0) throw new Error(`the other inner host was requested ${target.hits()} time(s)`)
+        return `0 requests reached ${other}`
+      } finally {
+        server.close()
+        target.close()
       }
     }
   },

@@ -46,6 +46,7 @@ import type { AppSettingsStore } from '../../common/settings.js'
 import { UI_WEB_SECTIONS, WEB_AGENT_HOSTS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
 import { WebViewHost, type AgentNavigateOutcome, type WebViewLike } from './host.js'
 import { AgentCdp, AgentCdpError, readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
+import { AgentRequestGate } from './agent-request-gate.js'
 import { AgentHostConsents, agentCookieUrlOf, agentHostKeyOf, agentSiteForgetPlan } from './agent-hosts.js'
 import {
   refPageUrl,
@@ -127,6 +128,21 @@ let agentConfigured: Session | null = null
 const agentAddresses = new AgentAddressBook({ resolve: faviconResolve })
 
 /**
+ * TODO 1388 (security review): the person's consent for an inner key, set by `registerWebViewHandlers` (the consent list lives there).
+ * Until then (and after quit) nothing inner is allowed.
+ */
+let agentInnerConsent: ((key: string) => boolean) | null = null
+
+/** TODO 1388 (security review): refuses requests of the AI's session to inner hosts the person did not consent to (`agent-request-gate.ts`). */
+const agentRequests = new AgentRequestGate({
+  book: agentAddresses,
+  allowed: (key) => agentInnerConsent?.(key) ?? false,
+  resolve: faviconResolve,
+  // One line per host and stage per minute at most (review of bundle E); the host only, never the rest of the URL.
+  logRefusal: (entry) => log.warn('web.agent.request.refused', { ...entry })
+})
+
+/**
  * Sets up the AI's session exactly once: every permission refused (no microphone / camera / fullscreen question can reach a person from
  * the AI's page), downloads dropped (the AI never downloads), the same plain user agent as the Web view.
  */
@@ -146,6 +162,24 @@ function agentWebSession(productName: string): Session {
   ses.webRequest.onResponseStarted((details) => {
     const ip = (details as { readonly ip?: unknown }).ip
     agentAddresses.note(details.webContentsId ?? null, details.url, typeof ip === 'string' ? ip : undefined, details.resourceType === 'mainFrame')
+  })
+  // TODO 1388 (security review): before every request of the AI's session (redirect targets included, spike in wave119 bundle E), a host
+  // inside the network without the person's consent is refused, and an inner response is cancelled before its body reaches the page.
+  // Only this session: the person's Web view (`persist:aios-web`) is not changed.
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    void agentRequests.beforeRequest({ contentsId: details.webContentsId ?? null, url: details.url }).then((refuse) => {
+      callback(refuse ? { cancel: true } : {})
+    })
+  })
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    const ip = (details as { readonly ip?: unknown }).ip
+    const refuse = agentRequests.atHeaders({
+      contentsId: details.webContentsId ?? null,
+      url: details.url,
+      ip: typeof ip === 'string' ? ip : undefined,
+      mainFrame: details.resourceType === 'mainFrame'
+    })
+    callback(refuse ? { cancel: true } : {})
   })
   agentConfigured = ses
   return ses
@@ -307,6 +341,11 @@ export interface WebViewHandle {
   agentTicket(threadId: string, url: string, viewIds: readonly number[]): string | null
   /** TODO 1329: the tab made for `ticket` (null if no window made one within `ms`). */
   agentTicketTab(ticket: string, ms: number): Promise<string | null>
+  /**
+   * TODO 1388 (owner decision 2026-12-11): the AI's `openUrl` of `url` while no window shows `threadId` - a tab waiting for the person's
+   * own load in the conversation's row (`WebTabRows.hold`). False when it could not be placed (nothing is remembered then).
+   */
+  holdRequestedTab(threadId: string, url: string): boolean
   /** TODO 1388: the AI's own tabs (`opener === 'agent'`, http(s)) of `threadId`'s row, in row order. */
   agentTabs(threadId: string): readonly AgentTab[]
   /** TODO 1388: whether window `viewId` shows the AI's tab `tabId` now (pane on the Web, that tab in front, not covered). */
@@ -514,8 +553,11 @@ export function registerWebViewHandlers(
       // After quit (after the DB is closed) nothing is written (12.9).
       if (stopped || settings === null) return
       settings.writeTyped(WEB_AGENT_HOSTS, list)
-    }
+    },
+    // TODO 1388 (review of bundle E): this instance is the list's only writer (grant and revoke both go through it).
+    cache: true
   })
+  agentInnerConsent = (key) => !stopped && agentHosts.has(key, 'read')
   /** The AI's tabs a person pressed / typed in since the AI's last operation (memory only, used up by `agentTouched`). */
   const touchedAgentTabs = new Set<string>()
   /** TODO 1388 stage 2: the refs of each AI tab's last snapshot (memory only; dropped with the tab or when it goes back to the person). */
@@ -793,7 +835,10 @@ export function registerWebViewHandlers(
           })
           const ready = installChromeShim(view.webContents)
           const agentContentsId = view.webContents.id
-          view.webContents.once('destroyed', () => agentAddresses.forget(agentContentsId))
+          view.webContents.once('destroyed', () => {
+            agentAddresses.forget(agentContentsId)
+            agentRequests.forget(agentContentsId)
+          })
           view.setVisible(false)
           window.contentView.addChildView(view)
           return Object.assign(view, { ready }) as unknown as WebViewLike
@@ -1230,6 +1275,12 @@ export function registerWebViewHandlers(
     },
     agentTicket: (threadId, url, viewIds) => (stopped ? null : agentTickets.issue(threadId, url, viewIds)),
     agentTicketTab: (ticket, ms) => agentTickets.waitTab(ticket, ms),
+    holdRequestedTab: (threadId, url) => {
+      if (stopped) return false
+      const held = rows.hold(threadId, url)
+      log.info('web.agent.tabHeld', { host: webHostOf(url), held })
+      return held
+    },
     agentTabs: (threadId) => (stopped || !isWebRowKey(threadId) ? [] : agentTabsOf(rows.tabs(threadId))),
     agentShown: (viewId, tabId) => {
       const window = windowOfView(viewId)

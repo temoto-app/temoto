@@ -881,10 +881,14 @@ describe('DNS rebinding: a name whose address is inside the network needs its ow
     const b = book({})
     b.note(1, 'https://shop.example/', '10.0.0.7', true)
     expect(await b.siteOf(1, 'https://shop.example/')).toMatchObject({ key: 'shop.example:443', inner: true })
+    // TODO 1388 (security review): a name found inside stays inside for the launch, whatever a later page connected to.
     b.note(2, 'https://shop.example/', '93.184.216.34', true)
-    expect(await b.siteOf(2, 'https://shop.example/#top')).toMatchObject({ key: 'shop.example', inner: false })
-    b.note(3, 'https://shop.example/', undefined, true)
-    expect(await b.siteOf(3, 'https://shop.example/')).toMatchObject({ key: 'shop.example', inner: false })
+    expect(await b.siteOf(2, 'https://shop.example/#top')).toMatchObject({ key: 'shop.example:443', inner: true })
+    const c = book({})
+    c.note(2, 'https://shop.example/', '93.184.216.34', true)
+    expect(await c.siteOf(2, 'https://shop.example/#top')).toMatchObject({ key: 'shop.example', inner: false })
+    c.note(3, 'https://shop.example/', undefined, true)
+    expect(await c.siteOf(3, 'https://shop.example/')).toMatchObject({ key: 'shop.example', inner: false })
   })
 
   it('any response of the page from an inner address marks that host for the page; overflow and unattributed ones count too; forget drops the page', () => {

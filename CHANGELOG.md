@@ -3,6 +3,14 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.119.2] - 2026-12-12
+
+### Changed
+
+- Requests to internal or local network addresses now always ask for confirmation, even in conversations where everything is delegated.
+- When no window is open, a page the AI asks to open is no longer loaded automatically; a "Load" label appears when you return.
+- Restored web pages whose address cannot be verified are no longer loaded automatically.
+
 ## [0.119.1] - 2026-12-11
 
 ### Changed
@@ -14,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The AI can now click, type, choose from lists and press keys on its own tabs in the built-in web view. It asks once per site before it operates a site (separately from reading it, and also in conversations where you delegated everything), and it asks before a page sends what it typed or clicked (the page's own form posts and same-site requests). An approval covers only the requests shown in the card. The AI does not type into password fields.
+- The AI's browser asks before it reaches an address on this Mac or your local network (for example `localhost` or a router page), also in conversations where you delegated everything. Requests from its pages to such addresses are refused unless you allowed that address.
+- A page the AI asked to open while you were not looking at the conversation is not loaded on its own: the tab shows the address and a Load button, and the AI cannot read it until you press it.
 - "Stop" next to the AI mark on a web tab takes the tab away from the AI. The page is not loaded with your sign-in until you press Load yourself, and the AI cannot read the tab until then.
 - Settings > Web view > "Sites the AI Can Operate" shows whether a site is allowed for reading only or for operating, and lets you withdraw only the operating permission. "Signed-in Sites" has a section for the AI's browser.
 - Scheduled tasks and triggers show "No sandbox" on their row when a run that should have been sandboxed ran without the OS sandbox.

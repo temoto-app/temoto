@@ -35,7 +35,7 @@ import { onKeybindingsChanged, webViewKeyLabel, webViewShortcuts } from '../shor
 import { keyPlatformOf } from '../composer-keys.js'
 import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
-import { WEB_BLANK_URL, isLocalPathInput, isReleasedFront, normalizeAddress } from '@shared/web-tabs.js'
+import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
 import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
 import { markUserLoad, takeUserLoad } from '../user-load.js'
@@ -107,7 +107,12 @@ export function WebViewerPane({
    * TODO 1388 review fix 1: the front tab was taken back from the AI ("Stop") and still shows the AI's page: nothing is loaded (main
    * refuses a load the person did not start) until the person presses "Load" or goes elsewhere from the URL field.
    */
-  const released = useWeb((state) => isReleasedFront(state.tabs, uri))
+  const releasedWhy = useWeb((state) => releasedFrontReason(state.tabs, uri))
+  /**
+   * TODO 1388 (owner decision 2026-12-11): the same wait for a page the AI asked to open while no window showed this conversation
+   * (`releasedWhy === 'requested'`); only the line above "Load" says why.
+   */
+  const released = releasedWhy !== null
   const waiting = deferred || released
   const focusAddress = useWeb((state) => state.focusAddress)
   const addressInput = useRef<HTMLInputElement | null>(null)
@@ -667,7 +672,7 @@ export function WebViewerPane({
           </div>
         ) : waiting ? (
           <div className="web-viewer-deferred">
-            <span>{t(released ? 'web.released' : 'web.deferred')}</span>
+            <span>{t(releasedWhy === 'requested' ? 'web.requested' : releasedWhy === 'unverified' ? 'web.unverified' : released ? 'web.released' : 'web.deferred')}</span>
             <button type="button" onClick={loadNow}>
               {t('web.load')}
             </button>

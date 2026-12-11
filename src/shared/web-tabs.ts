@@ -62,8 +62,19 @@ export type WebTabOpener = 'agent' | 'released'
  * person's own load.
  */
 export function isReleasedFront(state: WebTabsState, uri: string): boolean {
+  return releasedFrontReason(state, uri) !== null
+}
+
+/**
+ * TODO 1388 (owner decision 2026-12-11): why the front tab waits for the person (`isReleasedFront`), for the line above "Load":
+ * `'requested'` - the AI asked to open the page while no window showed the conversation (`WebTab.requested`); `'unverified'` - the
+ * restore found the remembered page without its tab (`WebTab.unverified`); `'released'` - the person took the tab back from the AI. Null
+ * when the front tab does not wait.
+ */
+export function releasedFrontReason(state: WebTabsState, uri: string): 'released' | 'requested' | 'unverified' | null {
   const tab = state.tabs.find((item) => item.id === state.activeId)
-  return tab !== undefined && tab.opener === 'released' && tab.url === uri
+  if (tab === undefined || tab.opener !== 'released' || tab.url !== uri) return null
+  return tab.requested === true ? 'requested' : tab.unverified === true ? 'unverified' : 'released'
 }
 
 /** The opener mark to carry in memory (anything else is a person's tab). */
@@ -79,6 +90,18 @@ export interface WebTab {
   readonly favicon: string | null
   /** TODO 1329: who opened it. Absent = a person. */
   readonly opener?: WebTabOpener
+  /**
+   * TODO 1388 (owner decision 2026-12-11): with `opener: 'released'` only - the AI asked to open this page (`openUrl`) while no window
+   * showed the conversation. It waits like a tab taken back from the AI (nothing loads until the person loads it); only the line shown
+   * above "Load" differs. Dropped with the `'released'` mark when the person loads it.
+   */
+  readonly requested?: true
+  /**
+   * TODO 1388 (review of bundle E): with `opener: 'released'` only - the restore asked to load a remembered page of the conversation
+   * whose tab is not in the row (the row was dropped from the memory, could not be read, or never had it). Nothing says the person
+   * loaded it, so it waits for the person's own load like the other two; only the line above "Load" differs.
+   */
+  readonly unverified?: true
 }
 
 /**
@@ -350,6 +373,18 @@ export interface StoredWebTab {
   readonly url: string
   readonly title: string
   readonly opener?: WebTabOpener
+  /** TODO 1388: `WebTab.requested` (kept only with `opener: 'released'`). */
+  readonly requested?: true
+  /** TODO 1388 (review of bundle E): `WebTab.unverified` (kept only with `opener: 'released'`). */
+  readonly unverified?: true
+}
+
+/** The marks of a tab to carry in memory: the opener, and `requested` / `unverified` only on a `'released'` tab (only a literal true). */
+function storedMarks(opener: unknown, requested: unknown, unverified: unknown): { opener?: WebTabOpener; requested?: true; unverified?: true } {
+  const mark = storedWebTabOpener(opener)
+  if (mark === null) return {}
+  if (mark !== 'released') return { opener: mark }
+  return { opener: mark, ...(requested === true ? { requested: true as const } : {}), ...(unverified === true ? { unverified: true as const } : {}) }
 }
 
 /**
@@ -375,8 +410,7 @@ export function toStoredTabs(state: WebTabsState): { tabs: StoredWebTab[]; activ
     const url = tab.url === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab.url)
     if (url === null) continue
     if (tab.id === state.activeId) active = tabs.length
-    const opener = storedWebTabOpener(tab.opener)
-    tabs.push({ url, title: cleanWebTitle(tab.title), ...(opener !== null ? { opener } : {}) })
+    tabs.push({ url, title: cleanWebTitle(tab.title), ...storedMarks(tab.opener, tab.requested, tab.unverified) })
   }
   return { tabs, active }
 }
@@ -387,8 +421,7 @@ function parseStoredTab(raw: unknown): StoredWebTab | null {
   const tab = raw as Record<string, unknown>
   const url = tab['url'] === WEB_BLANK_URL ? WEB_BLANK_URL : persistableWebUrl(tab['url'])
   if (url === null) return null
-  const opener = storedWebTabOpener(tab['opener'])
-  return { url, title: cleanWebTitle(tab['title']), ...(opener !== null ? { opener } : {}) }
+  return { url, title: cleanWebTitle(tab['title']), ...storedMarks(tab['opener'], tab['requested'], tab['unverified']) }
 }
 
 /** Validate a stored value. Broken elements and URLs that cannot be kept are silently dropped. */
@@ -514,5 +547,15 @@ export function upsertStoredTabRow(
   if (tabs.length === 0) return rest
   const next = [{ threadId, tabs, updatedAt: now }, ...rest]
   if (next.length <= MAX_STORED_WEB_TAB_ROWS) return next
-  return [...next].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_STORED_WEB_TAB_ROWS)
+  // TODO 1388 (review of bundle E): a row with a tab waiting for the person's load (`'released'`) is kept before any other; the oldest
+  // other rows go first. (A row that still goes - more waiting rows than the limit - is safe too: the restore of a remembered page
+  // without its tab does not load it, `WebTabs.willLoadBy`.)
+  const newest = [...next].sort((a, b) => b.updatedAt - a.updatedAt)
+  const waiting = (row: StoredWebTabRow): boolean => row.tabs.some((tab) => tab.opener === 'released')
+  const kept = new Set(newest.filter(waiting).slice(0, MAX_STORED_WEB_TAB_ROWS))
+  for (const row of newest) {
+    if (kept.size >= MAX_STORED_WEB_TAB_ROWS) break
+    kept.add(row)
+  }
+  return newest.filter((row) => kept.has(row))
 }

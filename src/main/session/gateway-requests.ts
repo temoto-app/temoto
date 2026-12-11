@@ -72,11 +72,17 @@ import {
   type TabTextFailure,
   type TabTextOutcome
 } from '../web/page-text.js'
+import { isInnerAgentHostKey, isPlainHttp } from '../web/agent-hosts.js'
+import type { AgentSiteResult } from '../web/agent-address.js'
+import type { AgentHostLevel } from '@shared/agent-browser.js'
 import {
+  BROWSER_ADDRESS_UNKNOWN_MESSAGE,
   BROWSER_KINDS,
   BROWSER_READ_KINDS,
   BROWSER_TEXT_KIND,
   BROWSER_UNATTENDED_MESSAGE,
+  agentHostConsentSummary,
+  cardUrl,
   listedAgentTab,
   runBrowserTool,
   type BrowserToolDeps,
@@ -457,6 +463,11 @@ export interface GatewayWebTabs {
   agentTicket?(threadId: string, url: string, viewIds: readonly number[]): string | null
   /** TODO 1329: the tab a window made for `ticket` (null if none within `ms`). */
   agentTicketTab?(ticket: string, ms: number): Promise<string | null>
+  /**
+   * TODO 1388 (owner decision 2026-12-11): puts the AI's `openUrl` of `url`, asked while no window shows `threadId`, in a tab waiting for
+   * the person's own load. False (or absent) when it cannot: the caller then remembers nothing.
+   */
+  holdRequestedTab?(threadId: string, url: string): boolean
   /** TODO 1388: the AI's own tabs (browser control, `gateway-browser.ts`). Absent: the `browser*` tools refuse. */
   readonly agent?: GatewayAgentBrowser
 }
@@ -472,9 +483,12 @@ const WEB_TAB_MATCH_INTERVAL_MS = 250
 export const WEB_TAB_READ_CONSENT_SUMMARY =
   'First use: allow the AI to read the text of web pages open in the viewer tabs and take screenshots of them (including pages you are signed in to)'
 
-/** TODO 1388 review fix 1: a tab the user took back from the AI ("Stop") and has not loaded since is neither read nor captured. */
+/**
+ * TODO 1388 review fix 1: a tab the user took back from the AI ("Stop") and has not loaded since is neither read nor captured. TODO 1388
+ * (owner decision 2026-12-11): nor is a page `openUrl` asked for while no window showed the conversation (the same waiting tab).
+ */
 export const RELEASED_TAB_ERROR =
-  'The user took that tab back from you (Stop), and it is not loaded until the user loads it. It is not read or captured; do not ask the user to load it for you.'
+  'That tab waits for the user to load it (the user took it back from you with Stop, or you asked to open it while no window showed this conversation). It is not loaded, read or captured until the user loads it; do not ask the user to load it for you.'
 
 /** TODO 1052: the reason it could not be read -> a fixed English sentence returned to the model. */
 const TAB_TEXT_ERRORS: Readonly<Record<TabTextFailure, string>> = {
@@ -1841,7 +1855,7 @@ export class GatewayRequests {
         if (!result.allowed) {
           return { opened: false, error: this.deniedMessage(thread, result, 'The user did not allow opening this URL. It was NOT opened.') }
         }
-        return this.openUrl(threadId, url, payload['newTab'] === true)
+        return this.openUrl(request, threadId, thread, url, payload['newTab'] === true)
       }
       // TODO 1043: in a conversation that read a secret, ask in the approval inbox before opening (the target is a Web view with logged-in
       // cookies, so a GET of `?d=<secret>` would be a way to leak it). A conversation without the mark is not asked, as before (owner decision 2026-10-15).
@@ -1849,7 +1863,7 @@ export class GatewayRequests {
         const denied = await this.askSecretEgress(request, threadId, thread, 'openUrl', { url: typeof payload['url'] === 'string' ? payload['url'] : null }, 'open-url')
         if (denied !== null) return { opened: false, error: denied }
       }
-      return this.openUrl(threadId, payload['url'], payload['newTab'] === true)
+      return this.openUrl(request, threadId, thread, payload['url'], payload['newTab'] === true)
     }
     if (request.kind === 'openDiff') return this.openDiff(threadId, cwd, payload)
     if (request.kind === 'getOpenUrlText') return this.getOpenUrlText(request, threadId, thread)
@@ -2127,13 +2141,22 @@ export class GatewayRequests {
    * The memory (item 63) goes through `setViewerState` (a URL that reveals a secret is not remembered there). To the window it delivers the same `open`
    * instruction as `openFile`, and the renderer looks at the URL and routes it to a Web tab (`viewerMemory.ts`).
    */
-  private async openUrl(threadId: string, raw: unknown, newTab = false): Promise<unknown> {
+  private async openUrl(request: GatewayRequest, threadId: string, thread: Thread, raw: unknown, newTab = false): Promise<unknown> {
     const { host } = this
     const url = typeof raw === 'string' ? raw.trim() : ''
     if (!isWebViewerUrl(url)) return { opened: false, error: 'only http and https URLs can be opened' }
-    host.setViewerState(threadId, url, null)
+    // TODO 1388 (owner decision 2026-12-11): an address inside the network needs its consent before the AI's tab requests it.
+    if (host.viewsOf(threadId).length > 0) {
+      const refused = await this.openUrlInnerGate(request, threadId, thread, url)
+      if (refused !== null) return refused
+    }
     this.supersedePendingDiff(threadId)
+    // Read after the gate's card: the window may have gone (or switched away) while the person answered.
     const views = host.viewsOf(threadId)
+    if (views.length === 0) return this.holdRequestedUrl(threadId, url, newTab)
+    // With a window, its own display writes the memory when it shows the page (`viewerMemory.ts`). Main does not write it here (TODO
+    // 1388, owner decision 2026-12-11): a command the window drops - it switched to another conversation meanwhile - would leave the URL
+    // in the memory with no tab, and the restore would later load it in the person's session while nobody had looked.
     // TODO 1329 (a)(b): one ticket for every window of this call: the first window's new tab is the AI's, a second window brings it forward.
     const ticket = host.webTabs?.agentTicket?.(threadId, url, views) ?? null
     // TODO 1388: `newTab` opens a new AI tab even when a tab of the page is open (only an AI tab can be operated with `browser*`).
@@ -2142,14 +2165,38 @@ export class GatewayRequests {
     log.info('gateway.viewer.openUrl', { threadId, windows: views.length, newTab })
     // TODO 1388: with `newTab`, wait (up to 3 s) for the window to make the tab, and return its id for the `browser*` tools.
     const tabId = newTab && ticket !== null && views.length > 0 ? ((await host.webTabs?.agentTicketTab?.(ticket, WEB_TAB_MATCH_WAIT_MS)) ?? null) : null
-    return views.length > 0
-      ? { opened: true, url, windows: views.length, ...(tabId === null ? {} : { tabId }) }
-      : {
-          opened: true,
-          url,
-          windows: 0,
-          note: 'No window is showing this thread now. The page will be shown when the user opens the thread.'
-        }
+    return { opened: true, url, windows: views.length, ...(tabId === null ? {} : { tabId }) }
+  }
+
+  /**
+   * TODO 1388 (owner decision 2026-12-11): `openUrl` while no window shows the conversation (main's own fact: `viewsOf` at the time the
+   * page would be sent). Nobody is looking, so nothing loads - not now and not by itself when the person comes back: the URL waits in a
+   * tab of the conversation's row that only the person's own load opens (`holdRequestedTab`; the same refusals as a tab taken back from
+   * the AI - no automatic load, no read or capture by the AI, listed with the same filter). The memory points at it so the person sees
+   * it, with "Load", on coming back. If the tab cannot be placed nothing is remembered (a remembered URL without its tab would be
+   * loaded by the restore).
+   */
+  private holdRequestedUrl(threadId: string, url: string, newTab: boolean): Record<string, unknown> {
+    const { host } = this
+    const held = host.webTabs?.holdRequestedTab?.(threadId, url) ?? false
+    log.info('gateway.viewer.openUrl', { threadId, windows: 0, newTab, held })
+    if (!held) {
+      return {
+        opened: false,
+        url,
+        windows: 0,
+        error: 'No window is showing this conversation now, and the page could not be kept for the user (the tab row may be full). Nothing was opened or remembered.'
+      }
+    }
+    host.setViewerState(threadId, url, null)
+    return {
+      opened: false,
+      waiting: true,
+      url,
+      windows: 0,
+      note:
+        'No window is showing this conversation now, so the page was not loaded. It waits in a tab of this conversation, and the user sees it with a Load button when they open the conversation; until they load it you cannot read, capture or operate it.'
+    }
   }
 
   /**
@@ -2775,25 +2822,7 @@ export class GatewayRequests {
       sleep: host.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
       // Review fix 4: the app ending, or this call made stale by a stop / interrupt / removal of the conversation since it arrived.
       isStopped: () => host.isStopped() || !this.callStillValid(request, threadId, epochBefore),
-      askConsent: async (site, url, summary, level) => {
-        const result = await this.askInInbox(request, threadId, thread, {
-          toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
-          summary,
-          input: { site, url, level },
-          toolUseId: null,
-          subtask: false,
-          // TODO 1407 (3): reading passes in full delegation (as before); the first press / type on a site is asked even there.
-          ask: level === 'operate' ? { alwaysAsk: true, delegationAsks: true } : { alwaysAsk: true }
-        })
-        if (result.allowed) return null
-        return this.deniedMessage(
-          thread,
-          result,
-          level === 'operate'
-            ? `The user did not allow pressing or typing on pages of ${site}. Nothing was done there.`
-            : `The user did not allow operating pages of ${site}. Nothing was done there.`
-        )
-      },
+      askConsent: (site, url, summary, level) => this.askAgentSiteConsent(request, threadId, thread, site, url, summary, level),
       // TODO 1388 stage 2: the sends one operation holds (the page's POST, same-site XHR / Fetch). Every time; full delegation passes it.
       askSend: async (site, summary, input) => {
         const result = await this.askInInbox(request, threadId, thread, {
@@ -2817,6 +2846,87 @@ export class GatewayRequests {
           : Promise.resolve(null),
       ...(presentText === undefined ? {} : { presentText })
     }
+  }
+
+  /**
+   * TODO 1388: the site consent card of the AI's browser (`BrowserToolDeps.askConsent`, and the `openUrl` gate for an inner address).
+   * Null if allowed, else the refusal text for the model. TODO 1407 (3): the `operate` level is asked even in full delegation. TODO 1388
+   * (owner decision 2026-12-11): so is any level of a key inside the network - judged on the very key that is granted (the same function
+   * as the stored list) and allowed only by the person's own answer.
+   */
+  private async askAgentSiteConsent(
+    request: GatewayRequest,
+    threadId: string,
+    thread: Thread,
+    site: string,
+    url: string,
+    summary: string,
+    level: AgentHostLevel
+  ): Promise<string | null> {
+    const inner = isInnerAgentHostKey(site)
+    const result = await this.askInInbox(request, threadId, thread, {
+      toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
+      summary,
+      input: { site, url, level, ...(inner ? { inside: true } : {}) },
+      toolUseId: null,
+      subtask: false,
+      // TODO 1407 (3): reading a public site passes in full delegation (as before); the first press / type on a site is asked even there.
+      ask: level === 'operate' || inner ? { alwaysAsk: true, delegationAsks: true } : { alwaysAsk: true }
+    })
+    if (result.allowed && (!inner || result.by === 'user')) return null
+    if (result.allowed) log.warn('gateway.browser.consent.not-person', { site, by: result.by })
+    return this.deniedMessage(
+      thread,
+      result,
+      level === 'operate'
+        ? `The user did not allow pressing or typing on pages of ${site}. Nothing was done there.`
+        : `The user did not allow operating pages of ${site}. Nothing was done there.`
+    )
+  }
+
+  /**
+   * TODO 1388 (owner decision 2026-12-11): `openUrl` with a window makes the AI's tab and loads the page in the AI's session, so an
+   * address inside the network is the same entry as `browserNavigate`: its key needs the person's consent first (the same card and list;
+   * asked even in full delegation). A public site opens as before, unasked (owner decision 2026-10-15). An address that cannot be checked
+   * is not opened. Null when it may open; otherwise the response for the model (nothing was opened).
+   */
+  private async openUrlInnerGate(request: GatewayRequest, threadId: string, thread: Thread, url: string): Promise<Record<string, unknown> | null> {
+    const agent = this.host.webTabs?.agent
+    if (agent === undefined) return null
+    // The stop / interrupt check counts from when the call arrived (a stop during the name look-up or the card makes it stale).
+    const epoch = this.webCallEpoch(request, threadId)
+    let site: AgentSiteResult
+    try {
+      site = await agent.site(null, null, url)
+    } catch {
+      site = { ok: false, reason: 'address-unknown' }
+    }
+    if (!site.ok) {
+      log.info('gateway.viewer.openUrl.address-unknown', { threadId, host: webHostOf(url) })
+      return { opened: false, error: site.reason === 'not-web' ? 'only http and https URLs can be opened' : BROWSER_ADDRESS_UNKNOWN_MESSAGE }
+    }
+    if (!site.inner || agent.hosts.has(site.key, 'read')) return null
+    const stopped = { opened: false, error: 'The call was stopped (the turn was stopped or interrupted, or aios is shutting down). Nothing was opened.' }
+    const stale = (): boolean => this.host.isStopped() || !this.callStillValid(request, threadId, epoch)
+    // No card is stood for a call that was stopped meanwhile.
+    if (stale()) return stopped
+    const denied = await this.askAgentSiteConsent(
+      request,
+      threadId,
+      thread,
+      site.key,
+      cardUrl(url),
+      agentHostConsentSummary(site.key, isPlainHttp(url), 'read', false, true),
+      'read'
+    )
+    if (stale()) return stopped
+    if (denied !== null) {
+      log.info('gateway.browser.consent.denied', { site: site.key, consentLevel: 'read' })
+      return { opened: false, error: denied, site: site.key, needsConsent: true }
+    }
+    agent.hosts.grant(site.key, 'read')
+    log.info('gateway.browser.consent.granted', { site: site.key, consentLevel: 'read' })
+    return null
   }
 
   /**

@@ -3282,17 +3282,21 @@ describe('SessionManager - ViewerPane and the conversation (item 97)', () => {
     expect(memoryOf(threadId)).toBeNull()
   })
 
-  it('TODO 822: openUrl delivers an http(s) URL to the window that is showing it and also writes the memory. With no window, only the memory', async () => {
+  it('TODO 822: openUrl delivers an http(s) URL to the window that is showing it (its display writes the memory). With no window and no waiting tab, nothing', async () => {
     const { threadId, sessionId } = await started()
     const url = 'https://mail.google.com/mail/u/0/#drafts'
-    expect(await call(sessionId, 'openUrl', { url })).toMatchObject({ opened: true, url, windows: 0 })
+    // TODO 1388 (owner decision 2026-12-11): with no window the page would wait in a tab (none here without the Web view), so
+    // nothing is remembered - a remembered URL without its tab would be loaded by the restore while nobody looked.
+    expect(await call(sessionId, 'openUrl', { url })).toMatchObject({ opened: false, url, windows: 0 })
     expect(viewerCommands).toEqual([])
-    expect(memoryOf(threadId)).toBe(url)
+    expect(memoryOf(threadId)).toBeNull()
     manager.openThread(threadId, 1)
     const next = 'https://example.com/b'
     expect(await call(sessionId, 'openUrl', { url: `  ${next}  ` })).toMatchObject({ opened: true, url: next, windows: 1 })
     expect(viewerCommands).toEqual([{ viewId: 1, command: { kind: 'open', threadId, uri: next, highlight: null } }])
-    expect(memoryOf(threadId)).toBe(next)
+    // The window's own display writes the memory when it shows the page (main does not, TODO 1388).
+    expect(memoryOf(threadId)).toBeNull()
+    manager.setViewerState(threadId, next, null)
     // An opened web page is not listed in listOpenFiles, and is closed by closeFile (with no argument), as in TODO 400.
     expect(await call(sessionId, 'listOpenFiles')).toEqual({ files: [], inView: [{ kind: 'unknown' }] })
   })
@@ -6074,7 +6078,8 @@ describe('SessionManager - which turns count as unattended (TODO 1289, ARCHITECT
     expect(await unattendedNow()).toBe(false)
     const sessionId = adapter.sessions.at(-1)!.sessionId
     expect(await manager.handleGatewayRequest({ sessionId, kind: 'openUrl', payload: { url: 'https://example.test' } })).toMatchObject({
-      opened: true
+      url: 'https://example.test',
+      windows: 0
     })
     expect(manager.listApprovals()).toHaveLength(0)
   })

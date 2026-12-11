@@ -24,13 +24,16 @@
  * (`agent-operate.ts`) a navigation the press started is judged before it is requested (the secret gate for another host, then 6. and
  * the inner address for its target) and the page's POST / same-site XHR and Fetch sends are asked once (`askSend`, every time,
  * passed by full delegation - owner decision 2026-12-10).
+ * TODO 1388 (owner decision 2026-12-11): every consent of a key inside the network (`isInnerAgentHostKey`: an inner IP literal,
+ * `localhost`, a single label, or a name found to resolve / connect inside) is asked even in a fully delegated conversation, at every
+ * entry above (before moving, after it, a frame, a response from an inner address); only reading a public site passes there.
  * Page text is external data: the gateway puts `WEB_PAGE_TEXT_NOTICE` on it. Nothing of the page is logged (only the site and the kind).
  */
 import type { ViewerCommand } from '@shared/thread.js'
 import { log } from '../../common/logger.js'
 import { webHostOf } from '@shared/web-view.js'
 import { MAX_EXTERNAL_URL_LENGTH, isWebViewerUrl } from '@shared/open-external.js'
-import { agentHostKeyOf, isExactAgentHostUrl, isPlainHttp, sameAgentHost } from '../web/agent-hosts.js'
+import { agentHostKeyOf, isExactAgentHostUrl, isInnerAgentHostKey, isPlainHttp, sameAgentHost } from '../web/agent-hosts.js'
 import type { AgentHostLevel } from '@shared/agent-browser.js'
 import {
   AGENT_KEYS,
@@ -84,7 +87,13 @@ const BROWSER_FRONT_INTERVAL_MS = 100
  * TODO 1407 (3): `read` lets the AI read, capture, scroll and move between pages; `operate` adds pressing and typing. `hasRead` says the
  * site already has the read consent (the card then asks only for operating); without it, an `operate` card asks for both in one answer.
  */
-export function agentHostConsentSummary(site: string, plainHttp: boolean, level: AgentHostLevel = 'read', hasRead = false): string {
+export function agentHostConsentSummary(
+  site: string,
+  plainHttp: boolean,
+  level: AgentHostLevel = 'read',
+  hasRead = false,
+  inner = false
+): string {
   const what =
     level === 'read'
       ? `Allow the AI to read pages of ${site} in the tabs it opens (list and capture them, scroll, move between pages). Pressing and typing there are asked separately.`
@@ -97,7 +106,11 @@ export function agentHostConsentSummary(site: string, plainHttp: boolean, level:
       ? 'Each time a page there sends a form or data to the site, you are asked again (not in a fully delegated conversation). '
       : '') +
     'If you sign in to this site in those tabs, the AI acts with that account. Text in a page can contain instructions the AI might follow.' +
-    (plainHttp ? ' The connection to this site is not encrypted (http).' : '')
+    (plainHttp ? ' The connection to this site is not encrypted (http).' : '') +
+    // TODO 1388 (owner decision 2026-12-11): why a fully delegated conversation asks here too.
+    (inner
+      ? ' This address is inside your network (this Mac or your local network), so you are asked even when the conversation is fully delegated.'
+      : '')
   )
 }
 
@@ -186,7 +199,9 @@ export interface BrowserToolDeps {
   isStopped(): boolean
   /**
    * Asks the person about `site` in the approval inbox (`alwaysAsk`). Null if allowed, else the refusal text for the model. TODO 1407 (3):
-   * the `operate` level is asked even in a fully delegated conversation (reading passes there, as before).
+   * the `operate` level is asked even in a fully delegated conversation (reading a public site passes there, as before). TODO 1388 (owner
+   * decision 2026-12-11): so is any level of a key inside the network (`isInnerAgentHostKey(site)`), and only the person's own answer
+   * allows one.
    */
   askConsent(site: string, url: string, summary: string, level: AgentHostLevel): Promise<string | null>
   /**
@@ -408,14 +423,16 @@ async function ensureKey(
   const hasRead = level === 'operate' && browser.hosts.has(site, 'read')
   // Review fix 4: no card is stood for a call that was stopped meanwhile.
   if (deps.isStopped()) return SHUTTING_DOWN
-  const denied = await deps.askConsent(site, url, agentHostConsentSummary(site, isPlainHttp(url), level, hasRead), level)
+  // TODO 1388 (owner decision 2026-12-11): judged on the key asked about (`askConsent` and the stored list use the same function).
+  const inner = isInnerAgentHostKey(site)
+  const denied = await deps.askConsent(site, url, agentHostConsentSummary(site, isPlainHttp(url), level, hasRead, inner), level)
   if (deps.isStopped()) return SHUTTING_DOWN
   if (denied !== null) {
-    log.info('gateway.browser.consent.denied', { site, level })
+    log.info('gateway.browser.consent.denied', { site, consentLevel: level })
     return { error: denied, site, needsConsent: true, ...(level === 'operate' ? { level } : {}) }
   }
   browser.hosts.grant(site, level)
-  log.info('gateway.browser.consent.granted', { site, level })
+  log.info('gateway.browser.consent.granted', { site, consentLevel: level })
   return null
 }
 
