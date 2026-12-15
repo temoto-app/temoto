@@ -107,3 +107,106 @@ export function usageBadgeText(
   const parts = usageBadgeParts(windows, nowMs, t)
   return parts.length === 0 ? null : parts.map((part) => part.label).join(' · ')
 }
+
+/*
+ * TODO 1411: the elapsed marker and the pace judgment. The window lengths are fixed (the CLI reports only `resetsAt`).
+ * Elapsed = length - (resetsAt - now), clamped to 0..length so a skewed clock cannot push the marker off the bar.
+ * A window without `resetsAt`, or one already past it, has no marker (it is shown as reset / unknown instead).
+ * Pace: projected = utilization / elapsedFraction. Below 1 is "on track"; 1 or more means the limit would run out
+ * before the reset ("over"). Under 5% of the window elapsed nothing is judged (the ratio is too noisy).
+ */
+export const FIVE_HOUR_SECONDS = 5 * 3600
+export const SEVEN_DAY_SECONDS = 7 * 86_400
+export const PACE_MIN_ELAPSED = 0.05
+
+export interface UsageElapsed {
+  /** Elapsed share of the window, 0 to 1. */
+  readonly fraction: number
+  readonly elapsedSeconds: number
+}
+
+export function usageElapsed(window: UsageWindow, lengthSeconds: number, nowMs: number): UsageElapsed | null {
+  if (window.resetsAt === null || isWindowReset(window.resetsAt, nowMs)) return null
+  const remaining = window.resetsAt - nowMs / 1000
+  const elapsedSeconds = Math.min(lengthSeconds, Math.max(0, lengthSeconds - remaining))
+  return { fraction: elapsedSeconds / lengthSeconds, elapsedSeconds }
+}
+
+export type UsagePace = 'onTrack' | 'over'
+
+/** null while too little of the window has elapsed (or there is no marker). */
+export function usagePace(window: UsageWindow, elapsed: UsageElapsed | null): UsagePace | null {
+  if (elapsed === null || elapsed.fraction < PACE_MIN_ELAPSED) return null
+  return window.utilization / elapsed.fraction >= 1 ? 'over' : 'onTrack'
+}
+
+/** "Now: 2 hr 2 min of 5 hr" (5-hour window) / "Now: day 3 of 7" (7-day window). */
+export function formatElapsedNow(kind: 'fiveHour' | 'sevenDay', elapsed: UsageElapsed, t: Translate): string {
+  if (kind === 'fiveHour') {
+    const minutes = Math.floor(elapsed.elapsedSeconds / 60)
+    return t('usage.now.fiveHour', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+  }
+  const day = Math.min(7, Math.floor(elapsed.elapsedSeconds / 86_400) + 1)
+  return t('usage.now.sevenDay', { day })
+}
+
+export type UsageWindowKey = 'fiveHour' | 'sevenDay' | 'sevenDayFable'
+
+/** A Fable window value older than the snapshot by more than this is shown as "n minutes ago" and is not used for pace. */
+export const FABLE_STALE_MS = 60_000
+
+/** Whether the Fable window's value is stale (the same condition as the "n minutes ago" line). */
+export function isFableStale(snapshot: {
+  readonly receivedAt: number
+  readonly sevenDayFableReceivedAt?: number
+}): boolean {
+  return snapshot.sevenDayFableReceivedAt !== undefined && snapshot.sevenDayFableReceivedAt < snapshot.receivedAt - FABLE_STALE_MS
+}
+
+export interface UsagePaceSummary {
+  readonly kind: UsagePace
+  /** The first window running over the pace (only for `over`). */
+  readonly window?: UsageWindowKey
+}
+
+/** The one-line summary: any window over the pace wins (first in order), else on track if any window could be judged, else null. */
+export function usagePaceSummary(
+  windows: { readonly fiveHour?: UsageWindow; readonly sevenDay?: UsageWindow; readonly sevenDayFable?: UsageWindow },
+  nowMs: number,
+  options: { readonly fableStale?: boolean } = {}
+): UsagePaceSummary | null {
+  const entries: readonly (readonly [UsageWindowKey, UsageWindow | undefined, number])[] = [
+    ['fiveHour', windows.fiveHour, FIVE_HOUR_SECONDS],
+    ['sevenDay', windows.sevenDay, SEVEN_DAY_SECONDS],
+    ['sevenDayFable', windows.sevenDayFable, SEVEN_DAY_SECONDS]
+  ]
+  let judged = false
+  for (const [key, window, length] of entries) {
+    if (window === undefined) continue
+    if (key === 'sevenDayFable' && options.fableStale === true) continue
+    const pace = usagePace(window, usageElapsed(window, length, nowMs))
+    if (pace === 'over') return { kind: 'over', window: key }
+    if (pace === 'onTrack') judged = true
+  }
+  return judged ? { kind: 'onTrack' } : null
+}
+
+/**
+ * The summary line of the usage panel. A stale Fable window is left out of the judgment, and "on track" is not shown next to a
+ * status note (limit reached / warning / overage), which it would contradict. "Over" is still shown.
+ */
+export function usagePaceLine(
+  snapshot: {
+    readonly fiveHour?: UsageWindow
+    readonly sevenDay?: UsageWindow
+    readonly sevenDayFable?: UsageWindow
+    readonly receivedAt: number
+    readonly sevenDayFableReceivedAt?: number
+  },
+  nowMs: number,
+  hasStatusNote: boolean
+): UsagePaceSummary | null {
+  const summary = usagePaceSummary(snapshot, nowMs, { fableStale: isFableStale(snapshot) })
+  if (summary === null) return null
+  return summary.kind === 'onTrack' && hasStatusNote ? null : summary
+}

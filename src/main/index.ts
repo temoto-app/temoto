@@ -55,6 +55,7 @@ import { AppSettingsStore } from '../common/settings.js'
 import { runConversationBackfill } from './index/conversation-backfill.js'
 import { ThemeController } from './theme.js'
 import { LocaleController } from './locale.js'
+import { resolveLocalizedText } from '@shared/trigger.js'
 import { FsAccess } from './fs/access.js'
 import { TccDeferralGate } from './fs/tcc-deferral.js'
 import { GitStatusReader } from './git/status.js'
@@ -138,7 +139,7 @@ import {
 } from './windows.js'
 import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, FS_TCC_DEFER_UNTIL, type StoredWindowState } from '../common/settings-keys.js'
 import { log, errorFields } from '../common/logger.js'
-import { startLoopWatch, type LoopWatch } from '../common/loop-watch.js'
+import { LOOP_SUSPENDED_EVENT, startLoopWatch, type LoopWatch } from '../common/loop-watch.js'
 import { startFileLogging, closeLogFile } from './log-file.js'
 import { ShutdownRegistry } from './shutdown-registry.js'
 import { SHUTDOWN_PLAN } from './shutdown-plan.js'
@@ -542,7 +543,7 @@ function windowShowingThread(threadId: string): BrowserWindow | null {
   const window = windows.list().find((candidate) => !candidate.isDestroyed() && candidate.webContents.id === viewId)
   if (window === undefined) return null
   if (window.isMinimized()) window.restore()
-  window.focus()
+  focusUnlessVerification(window)
   return window
 }
 
@@ -1376,7 +1377,10 @@ function createWindow(
 
 async function bootstrap(): Promise<void> {
   // TODO 1384: not when a quit already began (the `timers` step may have passed; nobody would stop it).
-  if (!launchAbandoned()) loopWatch = startLoopWatch({ emit: (event, fields) => log.warn(event, fields) })
+  if (!launchAbandoned()) loopWatch = startLoopWatch({
+      // TODO 1415: a window that only slept is not a warning.
+      emit: (event, fields) => (event === LOOP_SUSPENDED_EVENT ? log.info(event, fields) : log.warn(event, fields))
+    })
   const bootStarted = Date.now()
   // When launched from Finder / Dock / BetterTouchTool, PATH is only launchd's default,
   // and none of the commands the user installed can be found. Fix it before looking for the CLI.
@@ -1717,6 +1721,7 @@ async function bootstrap(): Promise<void> {
     userDir: join(userDataDir, 'plugins'),
     hostEntry: join(import.meta.dirname, 'plugin-host.js'),
     broker: () => broker,
+    locale: () => localeController?.locale ?? localeFromTag(app.getLocale()),
     // TODO 1227 fix X: the contents of an external extension changed (reload, or recomputed just before waking) -> if it differs from when the trigger's rule was written, set it back to disabled.
     onIdentityChanged: () => triggerService?.reconcileOwners(),
     // TODO 1233 (7.2): uninstalling an external extension. The folder goes to the trash (recoverable, so no confirmation dialog is shown).
@@ -2215,6 +2220,7 @@ async function bootstrap(): Promise<void> {
       relaunchIntent.request('update', spec, { onCancel })
     },
     restartBlocker: (options) => sessions?.restartBlocker(Date.now(), options) ?? 'session',
+    restartBlockerDetail: (options) => (sessions === null ? null : { ...sessions.restartBlockerDetail(Date.now(), options) }),
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
     closing: () => closingDown,
     // TODO 1004 / 933: confirm a running conversation before "restart to update" (not while a window's close settling - a sheet - is in progress).
@@ -2746,7 +2752,9 @@ async function bootstrap(): Promise<void> {
     pluginHost.summaries().map((summary) => ({
       pluginId: summary.id,
       tasks: pluginHost.manifestOf(summary.id)?.scheduledTasks ?? []
-    }))
+    })),
+    // TODO 1421: the row's name follows the display language at launch (a language change restarts the app).
+    localeController?.locale ?? localeFromTag(app.getLocale())
   )
   // TODO 972: roles (Teammates). Deleting one detaches its conversations (they stay, without a role).
   const sessionsForRoles = sessions
@@ -2863,7 +2871,10 @@ async function bootstrap(): Promise<void> {
       triggerStore.rule(pluginId, triggerId).enabled && triggerStore.allowsProposal(pluginId, triggerId, tool, fingerprint),
     eventStartedThread: (pluginId, triggerId, keyHash, threadId) => triggerStore.eventStartedThread(pluginId, triggerId, keyHash, threadId),
     triggerName: (pluginId, triggerId) =>
-      pluginHost.manifestOf(pluginId)?.triggers?.find((trigger) => trigger.id === triggerId)?.name ?? triggerId,
+      resolveLocalizedText(
+        pluginHost.manifestOf(pluginId)?.triggers?.find((trigger) => trigger.id === triggerId)?.name ?? triggerId,
+        localeController?.locale ?? localeFromTag(app.getLocale())
+      ),
     extensionsReady: () => triggerOwnersReady,
     note: (threadId, note) => manager.recordProposalNote(threadId, note),
     onChanged: () => {
@@ -2939,12 +2950,23 @@ async function bootstrap(): Promise<void> {
   // TODO 807: every handler is registered above; the waiting renderers (the first window and any restored one) load the app now.
   bootGate.markReady(() => ({ theme: theme.theme, locale: locale.locale, threadCollapseDays: threadCollapse.get() }))
   log.info('app.boot.timing', { windowFirst, paint, shownMs, databaseMs, readyMs: Date.now() - bootStarted })
+  // TODO 1415: on the owner's Mac the JS thread is held for 4 to 6 seconds between here and the fork of the index process, at
+  // every launch (not with an empty profile). The lengths of the steps in between go to one `app.boot.phases` line.
+  const bootPhases: Record<string, number> = {}
+  let bootPhaseAt = performance.now()
+  const bootPhase = (name: string): void => {
+    const now = performance.now()
+    bootPhases[`${name}Ms`] = Math.round(now - bootPhaseAt)
+    bootPhaseAt = now
+  }
   await sessions.start()
+  bootPhase('sessions')
   if (launchAbandoned()) return
   // TODO 1306: the backup schedule, the import of a confirmed restore, and the light check of the DB once the index process is up.
   const backupService = backups
   backupService.start()
   if (pendingRestore !== null) void backupService.importPending(pendingRestore)
+  bootPhase('backups')
   // At most once a day and not right after startup (at once only after an unfinished / damaged check or an unopenable DB). 8.7.
   if (opened.mode === 'encrypted') {
     void index
@@ -2954,8 +2976,10 @@ async function bootstrap(): Promise<void> {
   }
   // Runs that passed while stopped are caught up once here (anacron style). From then on, check every 30 seconds.
   scheduler.start()
+  bootPhase('scheduler')
   // TODO 1270: the scheduler is wired now; decide the keep-awake right away instead of waiting for the 60-second timer (never while closing down).
   if (!closingDown) osSettingsHandle?.reevaluateSleep()
+  bootPhase('sleepPolicy')
   // After waking from sleep, check without waiting for the tick (same expression; however many were missed, once).
   powerMonitor.on('shutdown', () => {
     systemShuttingDown = true
@@ -2970,8 +2994,10 @@ async function bootstrap(): Promise<void> {
   // and it is the destination (no windows are added).
   fsAccess = access
   openFileBatcher.markReady()
+  bootPhase('openFiles')
   // An `aios://` that arrived before launch is flushed here too (TODO 976 stage 3).
   appUrlInbox.markReady()
+  bootPhase('appUrls')
 
   // Start the index process and begin scanning. Only here does the index's SQL first run,
   // and it runs inside the other process; main's JS thread does not touch it.
@@ -2983,6 +3009,8 @@ async function bootstrap(): Promise<void> {
     if (!ready && !closingDown) log.warn('index.start.deferred', {})
   })
   void index.startScanning()
+  bootPhase('indexFork')
+  log.info('app.boot.phases', bootPhases)
 
   // Material for the pace stages of periodic scanning and index building (6.2.2 / TODO 434). The index process has no
   // `powerMonitor`, so main sends it. Heat (`getCurrentThermalState`, macOS only) and Low Power Mode (`pmset -g`,
@@ -3081,8 +3109,17 @@ function frontWindow(): BrowserWindow {
   const front = windows.list().at(-1)
   if (front === undefined) return openWindow()
   if (front.isMinimized()) front.restore()
-  front.focus()
+  focusUnlessVerification(front)
   return front
+}
+
+/**
+ * `window.focus()` activates the whole app on macOS. A verification launch (`AIOS_SHOW_INACTIVE`, a disposable userData) must never do
+ * that: the smoke test runs while the owner types elsewhere, and the launch-time `activate` event goes through here.
+ */
+function focusUnlessVerification(window: BrowserWindow): void {
+  if (showsInactive(process.env, isDefaultUserData(app.getPath('userData')))) return
+  window.focus()
 }
 
 /**

@@ -73,13 +73,17 @@ describe('loop watch', () => {
     h.fire(50, 10_000)
     for (let i = 0; i < 25; i++) h.fire(50)
     expect(h.lines).toHaveLength(1)
-    expect(h.lines[0]?.fields).toMatchObject({ count: 0, maxMs: 0, suspended: 1, suspendedMs: 10_000 })
+    // TODO 1415: a window that only slept is its own event, with no stall fields.
+    expect(h.lines[0]?.event).toBe('main.loop.suspended')
+    expect(h.lines[0]?.fields).toMatchObject({ suspended: 1, suspendedMs: 10_000 })
+    expect(h.lines[0]?.fields['count']).toBeUndefined()
   })
 
   it('separates a stall right after waking from the sleep itself', () => {
     const h = harness()
     h.fire(350, 10_000)
     for (let i = 0; i < 25; i++) h.fire(50)
+    expect(h.lines[0]?.event).toBe('main.loop.stall')
     expect(h.lines[0]?.fields).toMatchObject({ count: 1, maxMs: 300, suspended: 1, suspendedMs: 10_000 })
   })
 
@@ -90,8 +94,10 @@ describe('loop watch', () => {
     h.fire(60_050) // both clocks moved, but the OS said it slept
     h.fire(450) // a real stall afterwards still counts
     for (let i = 0; i < 25; i++) h.fire(50)
-    expect(h.lines[0]?.fields).toMatchObject({ count: 0, suspended: 1, suspendedMs: 60_000 })
+    expect(h.lines[0]?.event).toBe('main.loop.suspended')
+    expect(h.lines[0]?.fields).toMatchObject({ suspended: 1, suspendedMs: 60_000 })
     h.watch.stop()
+    expect(h.lines.at(-1)?.event).toBe('main.loop.stall')
     expect(h.lines.at(-1)?.fields).toMatchObject({ count: 1, maxMs: 400 })
   })
 

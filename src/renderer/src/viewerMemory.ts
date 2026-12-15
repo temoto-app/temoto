@@ -24,6 +24,9 @@ import { useEffect } from 'react'
 import { useStore } from './store.js'
 import { useThreads } from './threadStore.js'
 import { planViewerCommand, recallViewer, ViewerMemoryWriter } from './viewer-memory.js'
+import { hydrateViewerHistory } from './viewerHistory.js'
+import { withNavigating } from './navigating.js'
+import { positionOf } from '@shared/viewer-position.js'
 import { acceptDraftConflict } from './draft-conflict.js'
 import { planExternalChange } from './viewer-external-change.js'
 import { WEB_BLANK_URL } from '@shared/web-tabs.js'
@@ -164,14 +167,38 @@ export function useViewerMemory(): void {
     // TODO 1329: the same page as the one on screen - no `select` reloads it, but the view on screen is the previous conversation's tab.
     if (selectedUri === memory.uri) loadShownWebPage()
     if (selectedUri !== memory.uri || highlightQuery !== memory.highlight) {
+      const history = useStore.getState().viewerHistories[activeThreadId]
       restoring = true
       try {
         // Web pages (TODO 400) are also read. Only the current thread's one page is restored (TODO 812 removed TODO 411's
         // "do not read on restore" default. If main keeps the view alive, it just swaps what is shown). TODO 1329: main picks the
         // conversation's tab showing that page, else makes one in the conversation's row.
-        select(memory.uri, memory.highlight === null ? {} : { highlight: memory.highlight })
+        // TODO 1419: the file comes back at this conversation's own last position, not at whatever the viewer kept from another conversation's file.
+        const position = history === undefined || memory.uri === null ? null : (positionOf(history.positions, memory.uri) ?? null)
+        select(memory.uri, {
+          ...(memory.highlight === null ? {} : { highlight: memory.highlight }),
+          ...(position === null ? {} : { restore: position })
+        })
       } finally {
         restoring = false
+      }
+      // The history is not read back yet (the first open of this conversation after a start): the position is not known now. Wait for the
+      // read-back, and if the same conversation still shows the same file and nothing else was asked of the viewer, restore then.
+      const restoredUri = memory.uri
+      if (restoredUri !== null && history === undefined && !isWebViewerUrl(restoredUri)) {
+        void hydrateViewerHistory(activeThreadId).then(() => {
+          if (seq !== restoreSeq || useThreads.getState().activeThreadId !== activeThreadId) return
+          const state = useStore.getState()
+          if (state.selectedUri !== restoredUri || state.viewerLine !== null || state.transient !== null) return
+          const late = positionOf(state.viewerHistories[activeThreadId]?.positions, restoredUri)
+          if (late === undefined) return
+          withNavigating(() =>
+            state.select(restoredUri, {
+              ...(memory.highlight === null ? {} : { highlight: memory.highlight }),
+              restore: late
+            })
+          )
+        })
       }
     }
     // TODO 1338 (review Y): the synchronous restore is over. A pulled diff arrives after the other effects of this switch (the global

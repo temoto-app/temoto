@@ -3,7 +3,7 @@
   "name": "Gmail",
   "version": "1.2.0",
   "displayName": "Gmail",
-  "description": "Adds a Gmail icon to the Activity Bar (opens Gmail in your default browser) and, after you sign in, keeps a local encrypted copy of your mail for search while Temoto is idle.",
+  "description": "After you sign in, keeps a local encrypted copy of your mail for search while Temoto is idle.",
   "icon": "icon.svg",
   "publisher": "aios",
   "capabilities": {
@@ -29,7 +29,7 @@
   "scheduledTasks": [
     {
       "id": "sync",
-      "name": "Gmail を取り込む",
+      "name": { "ja": "Gmail を取り込む", "en": "Import Gmail" },
       "defaultInterval": 15,
       "idle": true
     }
@@ -37,8 +37,11 @@
   "triggers": [
     {
       "id": "new-mail",
-      "name": "自分宛ての新着メール",
-      "description": "規則 (INBOX・To・未読、メーリングリスト・noreply・カテゴリを除く、送信元の確認) で絞った自分宛ての新着を、1 スレッドにつき 1 つの会話で扱う。送信はしない。",
+      "name": { "ja": "自分宛ての新着メール", "en": "New mail addressed to me" },
+      "description": {
+        "ja": "規則 (INBOX・To・未読、メーリングリスト・noreply・カテゴリを除く、送信元の確認) で絞った自分宛ての新着を、1 スレッドにつき 1 つの会話で扱う。送信はしない。",
+        "en": "New mail addressed to you, filtered by rules (INBOX, To, unread; mailing lists, noreply and categories excluded; sender verified), handled as one conversation per thread. Nothing is sent."
+      },
       "defaultPrompt": {
         "ja": "次のメールを読み、(1) 要点、(2) 返事が要るか、(3) 返信の下書き案 (コードブロックでコピーできる形) を出す。返信の言語は元のメールに合わせる。",
         "en": "Read the mail below and give (1) the key points, (2) whether a reply is needed, and (3) a draft reply (in a code block so it can be copied). Write the reply in the same language as the original mail."

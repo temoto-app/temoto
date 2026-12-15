@@ -2,7 +2,7 @@
  * TODO 572: one wrapper that makes IPC handler exceptions use the same reason codes (`guarded` / `toIpcError`).
  */
 import { describe, expect, it } from 'vitest'
-import { guarded, toIpcError } from '../src/main/ipc/handlers.js'
+import { guarded, SLOW_HANDLER_MS, toIpcError, type SlowHandlerProbe } from '../src/main/ipc/handlers.js'
 import { PathDenied } from '../src/common/fs-policy.js'
 import { parseReason, reasonError } from '../src/shared/reason.js'
 
@@ -55,5 +55,73 @@ describe('guarded (TODO 572)', () => {
 
   it('toIpcError also turns a non-Error value into internal-error', () => {
     expect(parseReason(toIpcError('aios:test', 'boom').message)?.code).toBe('internal-error')
+  })
+})
+
+describe('guarded times the synchronous part of a handler (TODO 1415)', () => {
+  /** A clock the handler advances itself, and the lines `guarded` reported. */
+  function probe(): { probe: SlowHandlerProbe; advance: (ms: number) => void; lines: Array<{ channel: string; ms: number }> } {
+    let t = 0
+    const lines: Array<{ channel: string; ms: number }> = []
+    return {
+      probe: { now: () => t, report: (channel, ms) => lines.push({ channel, ms }) },
+      advance: (ms) => {
+        t += ms
+      },
+      lines
+    }
+  }
+
+  it('reports a handler that held the thread for the threshold or longer, by channel and length only', async () => {
+    const p = probe()
+    const handler = guarded('aios:slow', (secret: string) => (p.advance(SLOW_HANDLER_MS), secret.length), p.probe)
+    await expect(handler('do-not-log-me')).resolves.toBe(13)
+    expect(p.lines).toEqual([{ channel: 'aios:slow', ms: SLOW_HANDLER_MS }])
+  })
+
+  it('reports nothing below the threshold', async () => {
+    const p = probe()
+    await guarded('aios:quick', () => p.advance(SLOW_HANDLER_MS - 1), p.probe)()
+    expect(p.lines).toEqual([])
+  })
+
+  it('does not count the time an async handler spends waiting', async () => {
+    const p = probe()
+    const handler = guarded(
+      'aios:waits',
+      async () => {
+        await Promise.resolve()
+        p.advance(5000) // the wait: the loop was free
+        return 'ok'
+      },
+      p.probe
+    )
+    await expect(handler()).resolves.toBe('ok')
+    expect(p.lines).toEqual([])
+  })
+
+  it('still reports when the slow handler throws, and the exception keeps its reason code', async () => {
+    const p = probe()
+    const handler = guarded(
+      'aios:slow-throw',
+      () => {
+        p.advance(900)
+        throw reasonError('invalid-value', { field: 'x' })
+      },
+      p.probe
+    )
+    expect(await reasonOf(handler())).toEqual({ code: 'invalid-value', params: { field: 'x' } })
+    expect(p.lines).toEqual([{ channel: 'aios:slow-throw', ms: 900 }])
+  })
+
+  it('a failing report does not change the answer', async () => {
+    const p = probe()
+    const failing: SlowHandlerProbe = {
+      now: p.probe.now,
+      report: () => {
+        throw new Error('log is closed')
+      }
+    }
+    await expect(guarded('aios:slow', () => (p.advance(300), 7), failing)()).resolves.toBe(7)
   })
 })

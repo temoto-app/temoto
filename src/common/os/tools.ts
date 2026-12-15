@@ -33,6 +33,8 @@ export const OS_TOOLS = {
   open: 'open',
   /** The default for the `!` shell and the login shell (when the user has no `$SHELL`). */
   zsh: '/bin/zsh',
+  /** The system's proxy settings (`scutil --proxy`, `src/main/os/system-proxy.ts`, TODO 1410 (14) stage 2). */
+  scutil: '/usr/sbin/scutil',
   /** The limit of what can go to the GPU (`sysctl -n iogpu.wired_limit_mb`, `src/main/os/hardware.ts`, TODO 1066). */
   sysctl: '/usr/sbin/sysctl',
   /**

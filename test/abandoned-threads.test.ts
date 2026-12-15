@@ -246,6 +246,22 @@ describe('SessionManager.purgeAbandonedThreads (TODO 526)', () => {
     expect(manager.purgeAbandonedThreads(later())).toBe(1)
   })
 
+  it('TODO 1416: the counts behind the restart blocker are all zero when nothing is live (numbers and state names only)', () => {
+    create(store, 'quiet', {}, join(home, 'work'))
+    expect(manager.restartBlocker()).toBeNull()
+    expect(manager.restartBlockerDetail()).toEqual({
+      lives: 0,
+      alive: 0,
+      busyStates: '',
+      pendingApprovals: 0,
+      subtasks: 0,
+      backgroundShells: 0,
+      orphans: 0,
+      restarting: 0,
+      shellRuns: 0
+    })
+  })
+
   it('does not delete while the Composer has a draft', () => {
     create(store, 'drafted', {}, join(home, 'work'))
     manager.reportComposerDrafts(3, ['drafted'])

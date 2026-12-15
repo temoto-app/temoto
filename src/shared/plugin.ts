@@ -13,7 +13,7 @@ import type { ViewerViewMode } from './viewer-view-mode.js'
 import type { PluginSidebarRow, PluginSyncReport, SidebarViewDeclaration } from './plugin-surfaces.js'
 import type { SearchProviderDeclaration } from './plugin-search.js'
 import type { PluginUpdateInfo } from './plugin-update.js'
-import type { PluginTriggerEvent, TriggerDeclaration, TriggerEmitResult } from './trigger.js'
+import type { LocalizedText, PluginTriggerEvent, TriggerDeclaration, TriggerEmitResult } from './trigger.js'
 import type { PluginConfigurationDeclaration, PluginSettingValues } from './plugin-settings.js'
 import type { BrokerGitRequest, PluginGitApi } from './plugin-git.js'
 
@@ -225,8 +225,8 @@ export interface ActivityBarDeclaration {
 export interface ScheduledTaskDeclaration {
   /** Unique within the plugin (such as `fetch`). */
   readonly id: string
-  /** The name shown in the list. */
-  readonly name: string
+  /** The name shown in the list. TODO 1421: a plain string or per display language (`LocalizedText`; the row's name is set from the language at sync time). */
+  readonly name: LocalizedText
   /** The default interval (minutes, 15 to 1440). If the user changes it, theirs is kept. */
   readonly defaultInterval: number
   /**

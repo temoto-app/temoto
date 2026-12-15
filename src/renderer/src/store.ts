@@ -346,6 +346,17 @@ export interface RevealOptions {
 
 /** Generation of the `reveal` in progress. When a newer call comes, the older chain exits at its next await. */
 let revealSeq = 0
+/**
+ * The newest listing request per folder URI (TODO 1423, review). A re-open's refresh and a watch refresh can be in flight together;
+ * only the answer to the newest request is stored, so an older answer that arrives last does not put back an older listing.
+ */
+const listSeq = new Map<string, number>()
+let listSeqNext = 0
+function nextListSeq(uri: string): number {
+  listSeqNext += 1
+  listSeq.set(uri, listSeqNext)
+  return listSeqNext
+}
 
 /** The `init()` subscriptions (TODO 571). Only one set even with StrictMode's second init. */
 const subscriptions = createSubscriptionSlot()
@@ -412,6 +423,9 @@ export const useStore = create<AppState>((set, get) => ({
         const parents = new Set<string>()
         for (const change of batch.changes) {
           if (change.parentUri !== null && open.has(change.parentUri)) parents.add(change.parentUri)
+          // TODO 1423: an open folder renamed / removed outside the app. Ask its own listing again too, so the old path does not keep
+          // its last children (it lists empty once gone; an ambiguous delete of a folder that still exists just lists it again).
+          if (change.type === 'delete' && open.has(change.uri)) parents.add(change.uri)
         }
         for (const parent of parents) void get().refresh(parent)
       })
@@ -438,6 +452,9 @@ export const useStore = create<AppState>((set, get) => ({
     }
     if (get().children[uri] !== undefined) {
       set((state) => ({ expanded: new Set(state.expanded).add(uri) }))
+      // TODO 1423: the kept listing shows at once, and is asked again behind it. Changes made while it was closed get no refresh
+      // (only open folders follow the watch), so closing and opening a folder is the user's way to bring it up to date.
+      void get().refresh(uri)
       return
     }
     set((state) => ({
@@ -445,6 +462,7 @@ export const useStore = create<AppState>((set, get) => ({
       expanded: new Set(state.expanded).add(uri)
     }))
     let listing: Awaited<ReturnType<typeof window.aios.fs.listDirectory>>
+    const seq = nextListSeq(uri)
     try {
       listing = await window.aios.fs.listDirectory(uri, listingOptions(uri, get()))
       useSearch.getState().noteIndexAnswered()
@@ -476,6 +494,8 @@ export const useStore = create<AppState>((set, get) => ({
     set((state) => {
       const loading = new Set(state.loading)
       loading.delete(uri)
+      // A newer request for the same folder (a watch refresh) has the last word.
+      if (listSeq.get(uri) !== seq) return { loading }
       return { children: { ...state.children, [uri]: listing.entries }, loading }
     })
   },
@@ -557,12 +577,14 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   async refresh(uri: string): Promise<void> {
+    const seq = nextListSeq(uri)
     try {
       const listing = await window.aios.fs.listDirectory(uri, listingOptions(uri, get()))
       useSearch.getState().noteIndexAnswered()
       // Observation of item 333 (wave 18): when refused (`reason !== null`), keep the previous listing
       // (the same appearance as the earlier "exception -> catch does nothing").
       if (listing.reason) return
+      if (listSeq.get(uri) !== seq) return
       set((state) => ({ children: { ...state.children, [uri]: listing.entries } }))
     } catch (err) {
       // Keep the previous listing (item 87).

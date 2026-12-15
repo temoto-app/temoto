@@ -111,6 +111,11 @@ export interface UpdateServiceDeps {
    */
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
   /**
+   * TODO 1416: the counts behind a held idle restart, added to the `update.restart.held` line (numbers and state names only; the caller must not put
+   * a thread id or any text in it). If omitted or null, the line has only the reason.
+   */
+  readonly restartBlockerDetail?: (options: { readonly ignoreBackgroundShells: boolean }) => Readonly<Record<string, string | number>> | null
+  /**
    * TODO 1333: carry the windows' unsaved drafts over the idle restart right before it (`CarriedDraftsService.carryBeforeRestart`). Resolves true if nothing
    * needs carrying or everything was stored; false if something cannot be carried (the restart then waits), `'viewer'` when that is the viewer's unsaved
    * drafts (TODO 1337 item 3). Also run once more by the quit of an update restart (`carryDraftsAtQuit`). If omitted, drafts are not looked at.
@@ -620,6 +625,15 @@ export class UpdateService {
     return at
   }
 
+  /** TODO 1416: the counts behind the blocker for the log. A failure here must not stop the idle check. */
+  private blockerDetail(ignoreBackgroundShells: boolean): Readonly<Record<string, string | number>> {
+    try {
+      return this.deps.restartBlockerDetail?.({ ignoreBackgroundShells }) ?? {}
+    } catch {
+      return {}
+    }
+  }
+
   /** TODO 1333: the reason code shown for a blocker kind of `restartBlocker`. */
   private waitCodeOf(blocker: string): ReasonCode {
     if (blocker === 'queue') return 'update-wait-queue'
@@ -743,7 +757,8 @@ export class UpdateService {
         log.info('update.restart.held', {
           reason: blocker,
           idleSeconds: Math.floor(idle),
-          ...(blocker === 'viewer-draft' ? { files: this.viewerDrafts?.total ?? 0 } : {})
+          ...(blocker === 'viewer-draft' ? { files: this.viewerDrafts?.total ?? 0 } : {}),
+          ...this.blockerDetail(ignoreBackgroundShells)
         })
       }
       this.lastBlocker = blocker

@@ -89,7 +89,23 @@ export type DataExportResult =
        */
       readonly skippedThreads: number
       readonly skippedEvents: number
+      /** Why they were skipped (TODO 1417). The counts add up to `skippedThreads + skippedEvents`. */
+      readonly skipReasons: ExportSkipCounts
     }
+
+/** Why export left something out (TODO 1417). Codes only: the renderer maps them to words. */
+export const EXPORT_SKIP_REASONS = [
+  'payload-too-long',
+  'line-full',
+  'events-per-thread',
+  'invalid',
+  'unknown-kind',
+  'thread-invalid',
+  'thread-too-large'
+] as const
+export type ExportSkipReason = (typeof EXPORT_SKIP_REASONS)[number]
+/** Only reasons that occurred are present. */
+export type ExportSkipCounts = Readonly<Partial<Record<ExportSkipReason, number>>>
 
 export type DataImportResult =
   | { readonly kind: 'canceled' }

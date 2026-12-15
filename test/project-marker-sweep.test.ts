@@ -92,8 +92,9 @@ describe('a marker appears after the folders were indexed', () => {
   it('listDirectory (index side) hides and removes the stale rows even before any scan or watch', async () => {
     writeFileSync(p('site', 'package.json'), '{}')
     // The index still has rows for dist / build / src, so this takes the index path and checks the names against the disk.
+    // `package.json` has no row yet (no watch event); since TODO 1423 the listing adds it from the disk. The generated folders stay hidden.
     const first = await listed(p('site'))
-    expect(first.names).toEqual(['src'])
+    expect(first.names).toEqual(['package.json', 'src'])
     expect(first.live).toBe(false)
     await fs.enqueueChanges([])
     expect(rows('dist')).toBe(0)

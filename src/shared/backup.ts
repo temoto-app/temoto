@@ -9,6 +9,8 @@
  *   is chosen with main's native dialog.
  */
 
+import type { ExportSkipCounts } from './data-transfer.js'
+
 /** How many generations are kept (owner decision 2026-11-22). */
 export const BACKUP_KEEP = 3
 
@@ -134,7 +136,12 @@ export interface BackupStatus {
    * What the newest generation could not hold (a conversation's rest after a line hit its size limit, conversations that failed the
    * format check). Counts only. null when nothing was dropped or when the count of the newest generation is unknown.
    */
-  readonly skipped: { readonly events: number; readonly threads: number } | null
+  readonly skipped: {
+    readonly events: number
+    readonly threads: number
+    /** Why (TODO 1417). Absent for a record written by an older version. */
+    readonly reasons?: ExportSkipCounts
+  } | null
 }
 
 /** The result of an operation. The state itself arrives through `onChanged` (and `status()`). */

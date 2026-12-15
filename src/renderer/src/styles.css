@@ -4140,7 +4140,9 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
 .usage-meter { display: flex; flex-direction: column; gap: 3px; }
 .usage-meter-head { display: flex; justify-content: space-between; gap: 12px; }
 .usage-meter-percent { color: var(--fg-dim); font-variant-numeric: tabular-nums; }
-.usage-meter-bar { height: 6px; border-radius: 3px; background: var(--segment-bg); overflow: hidden; }
+.usage-meter-bar { position: relative; height: 6px; border-radius: 3px; background: var(--segment-bg); overflow: hidden; }
+.usage-meter-marker { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); }
+.usage-meter-now { font-size: 11px; color: var(--fg-dim); }
 .usage-meter-fill { height: 100%; border-radius: 3px; background: var(--accent); }
 .usage-meter.warn .usage-meter-fill { background: var(--warn-fg); }
 .usage-meter.warn .usage-meter-percent { color: var(--warn-fg); }
@@ -4814,6 +4816,9 @@ label.schedule-field { align-items: stretch; }
 .web-viewer-failed span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 /* TODO 1370: the microphone / camera band under the address bar and the page info left of the address. The band is not a cover
    (`web-cover.ts`), the popover is (`role=dialog`: the page is hidden while it is open). */
+.web-viewer-page-dialog { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.web-viewer-page-dialog span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.web-viewer-page-dialog .web-dialog-accept { font-weight: 600; }
 .web-media-band { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .web-media-band span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .web-media-band button { font-size: 11px; padding: 0 6px; }

@@ -19,6 +19,8 @@
  * - The fs read that is allowed is only "that plugin's directory".
  *   `--allow-fs-read` is resolved by realpath, so a path through a symlink is not passed.
  */
+import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
+import { resolveLocalizedText } from '@shared/trigger.js'
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { utilityProcess, type UtilityProcess } from 'electron'
@@ -162,6 +164,8 @@ export interface PluginHostDeps {
   /** The plugin-host entry (`out/main/plugin-host.js`). */
   readonly hostEntry: string
   readonly broker: () => CapabilityBroker
+  /** TODO 1421: the display language (for the declared trigger names in the permission list). Omitted = `DEFAULT_LOCALE` (existing tests). */
+  readonly locale?: () => Locale
   readonly onChanged: (plugins: readonly PluginSummary[]) => void
   /**
    * The per-extension viewer default (TODO 907, `ViewerAssociations.all`). Omitted = no table (existing tests).
@@ -910,7 +914,7 @@ export class PluginHost {
           return (caps.browser?.hosts ?? []).map((value) => ({ mode: null, value }))
         case 'triggers':
           // TODO 1216: the names of the declared triggers.
-          return (manifest.triggers ?? []).map((trigger) => ({ mode: null, value: trigger.name }))
+          return (manifest.triggers ?? []).map((trigger) => ({ mode: null, value: resolveLocalizedText(trigger.name, this.deps.locale?.() ?? DEFAULT_LOCALE) }))
         case 'git':
           // TODO 834: no declared scope (only folders the user opens in the Source Control view).
           return []

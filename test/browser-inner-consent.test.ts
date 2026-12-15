@@ -108,11 +108,18 @@ function fixture(
     const hostname = new URL(url).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
     return served.get(hostname) ?? (/^[\d.]+$|:/.test(hostname) ? hostname : lookup(hostname))
   }
-  /** One request as Chromium makes it: the gate before it, the server, the gate at the headers, then the redirect. Null: refused. */
-  const request = async (url: string, mainFrame: boolean): Promise<string | null> => {
+  let requestIds = 0
+  /**
+   * One request as Chromium makes it: the gate before it, the server, the gate at the headers, then the redirect. Null: refused. A main
+   * frame is the browser's own move (no initiator, the AI's navigation); anything else is the page's (`initiatorOrigin`). Every hop of
+   * one request keeps its id (as electron's `details.id`).
+   */
+  const request = async (url: string, mainFrame: boolean, initiatorOrigin?: string): Promise<string | null> => {
     let current = url
+    const requestId = ++requestIds
     for (let hop = 0; hop < 5; hop++) {
-      if (await gate.beforeRequest({ contentsId: 1, url: current })) return null
+      const facts = { contentsId: 1, url: current, requestId, mainFrame, ...(initiatorOrigin !== undefined ? { initiatorOrigin } : {}) }
+      if (await gate.beforeRequest(facts)) return null
       hits.push(current)
       const ip = connectedOf(current)
       if (gate.atHeaders({ contentsId: 1, url: current, ip, mainFrame })) return null
@@ -134,6 +141,8 @@ function fixture(
     navigate: async (_viewId, _tabId, target) => {
       const url = 'url' in target ? target.url : page
       calls.push(`navigate:${url}`)
+      // The AI's own load goes through main's `load`, which tells the gate (review 2); back / forward / reload do not.
+      if ('url' in target) gate.browserChoseLoad(1, url)
       const landed = await request(url, true)
       // A refused request leaves the tab on Chromium's error page for the URL (no body of the page reached it).
       if (landed === null) {
@@ -141,7 +150,7 @@ function fixture(
         return { ok: true, url, loading: false, failed: true }
       }
       page = landed
-      for (const frame of frames.get(landed) ?? []) await request(frame, false)
+      for (const frame of frames.get(landed) ?? []) await request(frame, false, new URL(landed).origin)
       return { ok: true, url: landed, loading: false, failed: false }
     },
     scroll: async () => ({ ok: true, url: page, atTop: true, atBottom: false }),
@@ -497,9 +506,10 @@ describe("the AI's session checks each request itself (security review: Chromium
     const direct = await answered(f, 'browserNavigate', { tabId: 'a1', url: 'http://localhost:8080/admin' }, 'allow')
     expect(direct.asked).toEqual([expect.objectContaining({ site: 'localhost:8080', inside: true })])
     expect(f.hits).toEqual(['https://jump.example/go', 'http://localhost:8080/admin'])
-    // Once the person allowed it, the same redirect reaches the host.
+    // TODO 1413 (4): the person's consent is for the AI's own move and the page at that address, not for a redirect another server
+    // chose - the same redirect is still refused before it is requested.
     await answered(f, 'browserNavigate', { tabId: 'a1', url: 'https://jump.example/go' }, 'deny')
-    expect(f.hits).toEqual(['https://jump.example/go', 'http://localhost:8080/admin', 'https://jump.example/go', 'http://localhost:8080/admin'])
+    expect(f.hits).toEqual(['https://jump.example/go', 'http://localhost:8080/admin', 'https://jump.example/go'])
   })
 
   it('a frame of a public page redirected inside: refused before the request; the page is read without asking (the frame brought nothing)', async () => {
@@ -570,15 +580,17 @@ describe("the AI's session checks each request itself (security review: Chromium
 
   it("the person's consent for the exact key lets the request out; a public request and other schemes pass", async () => {
     const f = fixture({ ...delegated, stored: [{ domain: '127.0.0.1:9000', grantedAt: 1, asked: true }] })
-    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/x' })).toBe(false)
-    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'ws://127.0.0.1:9000/socket' })).toBe(false)
+    const own = { initiatorOrigin: 'http://127.0.0.1:9000' }
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/x', ...own })).toBe(false)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'ws://127.0.0.1:9000/socket', ...own })).toBe(false)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/', requestId: 1, mainFrame: true })).toBe(false)
     expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9001/x' })).toBe(true)
     for (const url of ['https://news.example/', 'http://8.8.8.8/', 'data:text/plain,x', 'blob:https://news.example/1', 'chrome-extension://x/y']) {
       expect(await f.gate.beforeRequest({ contentsId: 1, url }), url).toBe(false)
     }
     // An entry from before the decision without the person's mark does not count.
     const g = fixture({ ...delegated, stored: [{ domain: '127.0.0.1:9000', grantedAt: 1 }] })
-    expect(await g.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/x' })).toBe(true)
+    expect(await g.gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/x', ...own })).toBe(true)
   })
 
   it('a WebSocket to a name is resolved before its handshake (it reports no address): inside or unresolvable -> refused, not counted', async () => {
@@ -590,7 +602,7 @@ describe("the AI's session checks each request itself (security review: Chromium
     expect(await f.gate.beforeRequest({ contentsId: 1, url: 'wss://news.example/socket' })).toBe(false)
   })
 
-  it('a response from an inner address is cancelled at its headers unless the person consented; public or absent addresses pass', () => {
+  it('a response from an inner address is cancelled at its headers unless the person consented; public or absent addresses pass', async () => {
     const f = fixture(delegated)
     expect(f.gate.atHeaders({ contentsId: 1, url: 'https://cdn.example/a.js', ip: '10.0.0.5', mainFrame: false })).toBe(true)
     expect(f.addresses.isKnownInnerHost('cdn.example')).toBe(true)
@@ -599,6 +611,9 @@ describe("the AI's session checks each request itself (security review: Chromium
     expect(f.gate.atHeaders({ contentsId: 1, url: 'https://news.example/', ip: '93.184.216.34', mainFrame: true })).toBe(false)
     expect(f.gate.atHeaders({ contentsId: 1, url: 'wss://news.example/socket', ip: undefined, mainFrame: false })).toBe(false)
     f.hosts.grant('cdn.example:443')
+    // TODO 1413 (4): a consent counts at the headers only for a request the gate let out on it (the page at that address itself).
+    expect(f.gate.atHeaders({ contentsId: 1, url: 'https://cdn.example/a.js', ip: '10.0.0.5', mainFrame: false })).toBe(true)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'https://cdn.example/a.js', initiatorOrigin: 'https://cdn.example' })).toBe(false)
     expect(f.gate.atHeaders({ contentsId: 1, url: 'https://cdn.example/a.js', ip: '10.0.0.5', mainFrame: false })).toBe(false)
   })
 
@@ -654,12 +669,13 @@ describe("the AI's session checks each request itself (security review: Chromium
       expect(await f.gate.beforeRequest({ contentsId: 1, url }), url).toBe(true)
     }
     f.hosts.grant('inner.example:8080')
-    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://a@inner.example:8080/' })).toBe(false)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://a@inner.example:8080/', initiatorOrigin: 'http://inner.example:8080' })).toBe(false)
     // An inner response of such a URL is cancelled and keyed the same way.
     expect(f.gate.atHeaders({ contentsId: 1, url: 'http://a@cdn.example:81/', ip: '10.0.0.5', mainFrame: false })).toBe(true)
     expect(f.addresses.isKnownInnerHost('cdn.example')).toBe(true)
     // With the person's consent for that key, the user info does not stand in the way either.
     f.hosts.grant('cdn.example:81')
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'http://a@cdn.example:81/', initiatorOrigin: 'http://cdn.example:81' })).toBe(false)
     expect(f.gate.atHeaders({ contentsId: 1, url: 'http://a@cdn.example:81/', ip: '10.0.0.5', mainFrame: false })).toBe(false)
   })
 
@@ -682,7 +698,8 @@ describe("the AI's session checks each request itself (security review: Chromium
     const gate = new AgentRequestGate({ book, allowed: (key) => key === 'ok.example:443', resolve: async () => [{ address: '93.184.216.34', family: 4 }], now: () => now })
     // A worker's request reached an inner host and its response was cancelled at its headers.
     expect(gate.atHeaders({ contentsId: null, url: 'https://cdn.example/sw.js', ip: '10.0.0.5', mainFrame: false })).toBe(true)
-    // A worker's response from an inner host the person allowed reached the worker.
+    // A worker's response from an inner host the person allowed reached the worker (a request of that site's own worker).
+    expect(await gate.beforeRequest({ contentsId: null, url: 'https://ok.example/feed', initiatorOrigin: 'https://ok.example' })).toBe(false)
     expect(gate.atHeaders({ contentsId: null, url: 'https://ok.example/feed', ip: '10.0.0.7', mainFrame: false })).toBe(false)
     book.note(null, 'https://ok.example/feed', '10.0.0.7', false)
     expect(book.innerHosts(1)).toEqual({ keys: expect.arrayContaining(['cdn.example:443', 'ok.example:443']), unknown: false })
@@ -788,7 +805,7 @@ describe("the AI's session checks each request itself (security review: Chromium
     for (let at = 0; at < 20; at++) expect(await gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/' })).toBe(true)
     expect(reads).toBe(1)
     hosts.grant('127.0.0.1:9000')
-    expect(await gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/' })).toBe(false)
+    expect(await gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/', initiatorOrigin: 'http://127.0.0.1:9000' })).toBe(false)
     hosts.revoke('127.0.0.1:9000')
     expect(await gate.beforeRequest({ contentsId: 1, url: 'http://127.0.0.1:9000/' })).toBe(true)
     expect(reads).toBeLessThanOrEqual(3)
@@ -804,9 +821,11 @@ describe("the AI's session checks each request itself (security review: Chromium
 
   it('a name found inside is inside on every port and scheme; the consent is still per exact key', async () => {
     const f = fixture({ ...delegated, stored: [{ domain: 'cdn.example:443', grantedAt: 1, asked: true }] })
+    const own = { initiatorOrigin: 'https://cdn.example' }
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'https://cdn.example/a.js', ...own })).toBe(false)
     expect(f.gate.atHeaders({ contentsId: 1, url: 'https://cdn.example/a.js', ip: '10.0.0.5', mainFrame: false })).toBe(false)
-    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'https://cdn.example/b.js' })).toBe(false)
-    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'wss://cdn.example/socket' })).toBe(false)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'https://cdn.example/b.js', ...own })).toBe(false)
+    expect(await f.gate.beforeRequest({ contentsId: 1, url: 'wss://cdn.example/socket', ...own })).toBe(false)
     for (const url of ['http://cdn.example/', 'http://cdn.example:8080/', 'ws://cdn.example/s', 'wss://cdn.example:9443/s', 'https://CDN.example.:8443/']) {
       expect(await f.gate.beforeRequest({ contentsId: 1, url }), url).toBe(true)
     }

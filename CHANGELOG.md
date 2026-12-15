@@ -3,6 +3,51 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.122.3] - 2026-12-16
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.122.2 as a build; there are no other user-visible changes.
+
+## [0.122.2] - 2026-12-15
+
+### Changed
+
+- Pages opened from a local HTML file can no longer open the print dialog either, including from frames inside the page, so a page can no longer keep Temoto from quitting this way in most cases.
+
+## [0.122.1] - 2026-12-15
+
+### Changed
+
+- Pages the AI opens in its own tab now go through the built-in proxy even when macOS uses a proxy server or a proxy auto-configuration (PAC), and their WebRTC connections go through it too. Proxies running on this Mac, such as ClashX, keep working. With a PAC, addresses on this Mac or your local network may not open in the AI's tab even after you allow them.
+- This Mac's own public addresses are now treated like internal addresses: pages the AI opens cannot reach them.
+- When a backup leaves out some events, the backup label and settings now show why (for example, an event that was too long), and the log records which ones.
+
+### Fixed
+
+- A folder moved or renamed outside Temoto showed only some of its files in Files. Opening the folder now lists everything on disk and repairs the index.
+
+## [0.121.0] - 2026-12-15
+
+### Changed
+
+- Pages the AI opens in its own tab now go through a built-in proxy that connects only to addresses it has checked, so a site can no longer reach this Mac or your local network by changing what its name points to. Your consent to an internal address now applies only to that page itself and to the AI moving there, not to requests from other sites.
+- In the built-in web view, a page's alert, confirm and "leave this page?" prompts now appear as a thin bar above the page instead of silently freezing it. Pages can no longer open the print dialog.
+- Going back and forward in the viewer restores the scroll position of HTML source, and switching conversations restores each file's own position instead of the position of a file from another conversation.
+
+### Fixed
+
+- "Previous change" in the diff viewer no longer skips the last visible change when the view is a few pixels above the end.
+- File suggestions in the address bar now appear when the conversation folder is reached through a symbolic link.
+- Trigger and scheduled task names from the Gmail, Calendar and Bitbucket extensions are now shown in the display language, and the Gmail extension's description is up to date.
+
+## [0.120.0] - 2026-12-13
+
+### Changed
+
+- The usage panel now shows how far each limit window has elapsed (a marker on the bar and a "Now: …" line) and whether you are on pace to stay within the limit before it resets.
+- Pages the AI opens in its own tab no longer appear in your browsing history or address suggestions, and their site icons are no longer fetched.
+
 ## [0.119.2] - 2026-12-12
 
 ### Changed

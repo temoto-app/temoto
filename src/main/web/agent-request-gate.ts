@@ -1,40 +1,44 @@
 /**
- * TODO 1388 (security review of the owner decision 2026-12-11, ARCHITECTURE 7.6.10 13.1): the check **at request time** in the AI's own
- * session (`persist:aios-agent-web`), so a host inside the network is not reached without the person's consent even when the gateway's
- * check before a move judged another address than the one Chromium connects to.
+ * TODO 1388 (security review of the owner decision 2026-12-11, ARCHITECTURE 7.6.10 13.1 / 13.4): the check **at request time** in the
+ * AI's own session (`persist:aios-agent-web`), so a host inside the network is not reached without the person's consent even when the
+ * gateway's check before a move judged another address than the one the session connects to.
  *
- * The gateway asks before a move (`siteOf`: the name resolved now) and after it (`after`: the responses the page received). Between the
- * two, Chromium resolves the name again and follows redirects and the page's own sub-requests on its own. Two hooks of the session close
- * that gap (spike in `docs/notes/wave119.md`, bundle E, Electron 44.4.3):
+ * Two modes (TODO 1410 (14) stage 1, owner decision 2026-12-13):
+ *  - **proxy** (`deps.viaProxy()` true): the session goes through main's own proxy (`agent-proxy.ts`), which resolves every name itself
+ *    and connects only to the address it checked. This gate then resolves nothing: it refuses what is inside by its key alone (an
+ *    address literal, `localhost`, a single label, a name found inside during this launch) and leaves every other name to the proxy.
+ *    `atHeaders` does nothing (`details.ip` is always the proxy's own address).
+ *  - **gate** (a system proxy is set, or the proxy could not be started - stage 1 keeps the earlier gate there): as before,
+ *    1. `beforeRequest` (`webRequest.onBeforeRequest`, every request of the session, **and every redirect target before it is
+ *       requested**). The host is read by the one function the keys use (`agentRequestPartsOf`, user info ignored); a network scheme
+ *       whose host cannot be read is refused. Inside: an address literal the Broker blocks, `localhost`, a single label; a name found
+ *       inside during this launch on any port or scheme (`AgentAddressBook.isKnownInnerHost`); **any other name is resolved now**
+ *       (`pickAddress` over every answer: one inner answer is enough; a public answer is reused for `PUBLIC_ANSWER_MS`, an inner one is
+ *       remembered for the launch). Inside without the person's consent for that exact key, or a name that cannot be resolved now: refused.
+ *    2. `atHeaders` (`webRequest.onHeadersReceived`, with `ip` = the address Chromium really connected to, also for a 3xx): a response
+ *       from an inner address without the person's consent is cancelled **before its body reaches the page**, and the name is inside
+ *       from then on. The limit of this mode (7.6.10 13.1): a name that resolves public for 1. and inside for Chromium's own lookup a
+ *       moment later reaches the inner host once (only its response is withheld), and a WebSocket handshake has no address at 2.
  *
- *  1. `beforeRequest` (`webRequest.onBeforeRequest`, every request of the session: main frame, sub frame, sub-resource, `fetch`, a
- *     WebSocket handshake, a service worker's request, **and every redirect target before it is requested**). The host is read by the
- *     one function the keys use (`agentRequestPartsOf`, user info ignored); a network scheme whose host cannot be read is refused.
- *     Inside: an address literal the Broker blocks, `localhost`, a single label; a name found inside during this launch on any port or
- *     scheme (`AgentAddressBook.isKnownInnerHost`); **any other name is resolved now** (`pickAddress` over every answer: one inner
- *     answer is enough; a public answer is reused for `PUBLIC_ANSWER_MS`, an inner one is remembered for the launch). Inside without the
- *     person's consent for that exact key, or a name that cannot be resolved now: refused - the request never leaves.
- *  2. `atHeaders` (`webRequest.onHeadersReceived`, with `ip` = the address Chromium really connected to, also for a 3xx): a response
- *     from an inner address without the person's consent is cancelled **before its body reaches the page** (the page sees a failed
- *     request; the main frame shows an error), and the name is inside from then on (so its next request is refused by 1.).
+ * TODO 1413 (4) (owner decision 2026-12-13): the person's consent to an inner key K counts only for **the page at K itself** (a request
+ * whose initiator origin is keyed K) and for **a move of the main frame the browser started** (the AI's navigation, the person's address
+ * bar, a reload, history) whose chain began at K or went to K directly. A request of another page to K - a sub-request, a frame, a form,
+ * a navigation the page started, a redirect another server chose, a load main made for the page's own `window.open` (`pageChoseLoad`) -
+ * is refused even with the consent (the CSRF shape: a public page posting to the person's NAS). Every request let out on a consent
+ * marks the key for `INNER_APPROVAL_MS` (`innerApproved`); the proxy connects an inner key only while it is marked.
  *
- * The limit (not closed, 7.6.10 13.1): a name that resolves public for this check and inside for Chromium's own lookup a moment later
- * (DNS rebinding timed between the two lookups, or a resolver that answers Chromium differently) is caught only by 2. - that one request
- * has reached the inner host (a GET or a form POST with its side effects); only its response is withheld. A WebSocket handshake has no
- * address at 2., so such a WebSocket stays open (the page's own script can talk to it; the gateway refuses to read the page).
+ * Only a response cancelled at its headers (gate mode: the request **reached** the inner host) is counted as one of the page's inner
+ * hosts (`AgentAddressBook.refused`), so the gateway's next look at the page asks the person. A request refused before it left brought
+ * nothing back and is only logged (review of bundle E).
  *
- * Only a response cancelled at its headers (the request **reached** the inner host) is counted as one of the page's inner hosts
- * (`AgentAddressBook.refused`), so the gateway's next look at the page asks the person (the same card, even in a fully delegated
- * conversation). A request refused before it left brought nothing back and is only logged (review of bundle E: counting it would let a
- * page that probes local ports push the person toward allowing, and a service worker's probes close every AI page).
- *
- * Name lookups are bounded (review of bundle E): at most `MAX_LOOKUPS` at a time (they share libuv's thread pool with main's file
- * reads), at most `MAX_QUEUED_LOOKUPS` waiting (each for `QUEUE_WAIT_MS`), each lookup at most `LOOKUP_TIMEOUT_MS`, and at most
- * `MAX_NAMES_PER_PAGE` names looked up per page. Past any of them the request is refused (not counted).
+ * Name lookups (gate mode) are bounded: at most `MAX_LOOKUPS` at a time, at most `MAX_QUEUED_LOOKUPS` waiting (each for
+ * `QUEUE_WAIT_MS`), each lookup at most `LOOKUP_TIMEOUT_MS`, and at most `MAX_NAMES_PER_PAGE` names per page - **counted again when a move
+ * the AI or the person started commits** (TODO 1413 (5); never for a navigation the page started itself), not for the tab's whole life. Past any of them the request is refused (not counted).
  *
  * Neither electron nor the network is touched here: `register.ts` wires the hooks and passes the consent list and the resolver; tests
  * pass fakes.
  */
+import { isThisMacAddress, normalAddress } from './agent-upstream.js'
 import { isIP } from 'node:net'
 import { isBlockedAddress, NetDenied, pickAddress } from '../capability/net-policy.js'
 import { agentRequestPartsOf, innerAgentHostKeyOfParts, isExactAgentHost, isInnerAgentHostKey, type AgentHostParts } from './agent-hosts.js'
@@ -56,9 +60,23 @@ export const LOOKUP_TIMEOUT_MS = 3_000
 export const MAX_NAMES_PER_PAGE = 256
 /** One refusal line per host and stage at most this often (the rest are counted into the next line). Also the service workers' window. */
 export const REFUSAL_LOG_MS = 60_000
+/** TODO 1413 (4): how long a request let out on an inner consent lets the proxy connect that key (`innerApproved`). */
+export const INNER_APPROVAL_MS = 10_000
+/**
+ * Marks kept per page. Security review: one more never pushes a mark out (its load would then read as the AI's move); the page is
+ * marked as overflowed instead, and from then on none of its browser-started loads uses a consent until it goes away (the closed side).
+ */
+export const MAX_PAGE_CHOSEN = 16
+/**
+ * Review 2: main-frame URLs another site chose, remembered per page (`chosenHistory`). Past it the page's browser-started loads are
+ * opaque until it goes away (nothing is dropped into "the AI's move").
+ */
+export const MAX_CHOSEN_HISTORY = 256
+/** Request chains remembered, of every request (a redirect hop is judged by the hop before it); past it the oldest is dropped. */
+export const MAX_CHAINS = 4096
 
 /** Why a request was refused (for the log only). */
-export type RefusalReason = 'inside' | 'unresolved' | 'busy' | 'too-many-names' | 'unreadable'
+export type RefusalReason = 'inside' | 'unresolved' | 'busy' | 'too-many-names' | 'unreadable' | 'other-page' | 'no-proxy'
 
 export interface AgentRequestGateDeps {
   readonly book: AgentAddressBook
@@ -73,18 +91,60 @@ export interface AgentRequestGateDeps {
   clearTimer?(handle: unknown): void
   /** A refusal to log, thinned to one per host and stage per `REFUSAL_LOG_MS` (`more` = how many were not logged since). */
   logRefusal?(entry: { readonly host: string; readonly stage: 'request' | 'response'; readonly reason: RefusalReason; readonly more: number }): void
+  /** TODO 1410 (14): whether the session goes through main's own proxy now (it resolves and decides; this gate resolves nothing). */
+  viaProxy?(): boolean
+  /** TODO 1427 (1): main's proxy could not be set up: every request to a host is refused (the closed side). */
+  unavailable?(): boolean
+  /** Review A-1: this Mac's own interface addresses (a literal of one is inside, as main's proxy judges it). Absent: none. */
+  localAddresses?(): readonly string[]
 }
 
 /** One request of the AI's session as the hooks see it. `contentsId`: the page's `webContents` (null for a service worker's request). */
 export interface AgentRequestFacts {
   readonly contentsId: number | null
   readonly url: string
+  /** electron's `details.id`: the same for every redirect hop of one request (measured, wave121 bundle A). */
+  readonly requestId?: number
+  /** The request loads a main frame (`resourceType === 'mainFrame'`). */
+  readonly mainFrame?: boolean
+  /** electron's `details.initiatorOrigin`: the origin that issued it (`'null'` if opaque); absent when the browser started it. */
+  readonly initiatorOrigin?: string
 }
 
 export interface AgentResponseFacts extends AgentRequestFacts {
   /** The address Chromium connected to (`details.ip`; absent for a WebSocket handshake). */
   readonly ip: string | undefined
   readonly mainFrame: boolean
+}
+
+/** The effective initiator of a request: an origin (`'null'` when opaque or unknown), or `browser` for a move the browser started. */
+type Initiator = { readonly kind: 'browser' } | { readonly kind: 'origin'; readonly origin: string }
+
+const OPAQUE: Initiator = { kind: 'origin', origin: 'null' }
+
+/** A URL as the marks compare it (`URL`'s canonical form, without the fragment Chromium does not request). */
+function comparableUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    parsed.hash = ''
+    return parsed.href
+  } catch {
+    return url
+  }
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin
+  } catch {
+    return 'null'
+  }
+}
+
+/** The inner key an origin stands for (`http://10.0.0.5` -> `10.0.0.5`, `https://nas.example` -> `nas.example:443`); null when none. */
+function originKey(origin: string): string | null {
+  const parts = agentRequestPartsOf(`${origin}/`)
+  return parts === null ? null : innerAgentHostKeyOfParts(parts)
 }
 
 type Place = 'inside' | 'public' | 'unknown' | 'busy'
@@ -115,8 +175,199 @@ export class AgentRequestGate {
   private readonly waiting: (() => void)[] = []
   private readonly namesOf = new Map<number | null, { readonly names: Set<string>; readonly since: number }>()
   private readonly logged = new Map<string, { readonly at: number; more: number }>()
+  /** TODO 1413 (4): inner keys a request was let out to on the person's consent, until when (`innerApproved`). */
+  private readonly approved = new Map<string, number>()
+  /** Request chains (`requestId` -> the origin of its latest hop), so a redirect hop is judged by the server that chose it. */
+  private readonly chains = new Map<number, string>()
+  /** The highest `requestId` dropped from `chains`: a hop of such a chain cannot be judged any more (the closed side). */
+  private evictedUpTo = -1
+  /** TODO 1413 (4): pages whose next browser-started main-frame load is one main made for the page itself (`pageChoseLoad`). */
+  /** TODO 1413 (5): pages with a move the AI or the person started, let out and not committed yet. */
+  private readonly movesPending = new Set<number>()
+  /**
+   * Security review: a mark is never turned into "the AI's move" by time - it is used up only by the load of its own URL, or cleared when
+   * the page goes away (`forget`); while one waits, no other browser-started load of the page uses a consent.
+   */
+  private readonly pageChosen = new Map<number, { readonly origin: string; readonly url: string }[]>()
+  /** Pages that chose more loads than `MAX_PAGE_CHOSEN` at once: their browser-started loads are opaque until the page goes away. */
+  private readonly pageChosenOverflow = new Set<number>()
+  /**
+   * Review 2 (a)(c): main-frame URLs of page `contentsId` that another site chose (a page's link or `window.open`, a server's redirect), with
+   * the origin that chose each. Its history entry (an error page if refused) is reloaded, or gone back / forward to, without an initiator
+   * (Electron 44.4.3, measured - also the page's own `history.back()`), so such a load is judged as that origin's again, not as a move.
+   */
+  private readonly chosenHistory = new Map<number, Map<string, string>>()
+  private readonly chosenHistoryOverflow = new Set<number>()
+  /** Review 2: the URL main is about to load for the AI or the person, per page (`browserChoseLoad`). */
+  private readonly browserChosen = new Map<number, string>()
 
   constructor(private readonly deps: AgentRequestGateDeps) {}
+
+  /** Review A-1: an address literal of this Mac's own (an interface's public address, read now). */
+  private isThisMacLiteral(hostname: string): boolean {
+    const bare = bareAddress(hostname)
+    if (isIP(bare) === 0) return false
+    let local: readonly string[] = []
+    try {
+      local = this.deps.localAddresses?.() ?? []
+    } catch {
+      local = []
+    }
+    return isThisMacAddress(bare, new Set(local.map((address) => normalAddress(address.replace(/%.*$/, '')))))
+  }
+
+  private viaProxy(): boolean {
+    return this.deps.viaProxy?.() === true
+  }
+
+  /**
+   * TODO 1413 (4): main is about to load `url`, chosen by the page `contentsId` at `openerUrl` (the opener's own document - its
+   * `window.open` / `target=_blank`, which `WebViewHost` loads in the same view with `loadURL`, so the request carries no initiator). That
+   * load is judged as a request of the opener, not as a move of the AI or the person. Every mark is kept (a list per page) and is used up
+   * only by the load of its own URL (security review: one mark per page could be overwritten, or lapse into "the AI's move").
+   */
+  pageChoseLoad(contentsId: number, openerUrl: string, url: string): void {
+    const marks = this.pageChosen.get(contentsId) ?? []
+    if (marks.length >= MAX_PAGE_CHOSEN) {
+      this.pageChosenOverflow.add(contentsId)
+      this.pageChosen.set(contentsId, marks)
+      return
+    }
+    marks.push({ origin: originOf(openerUrl), url: comparableUrl(url) })
+    this.pageChosen.set(contentsId, marks)
+  }
+
+  /**
+   * The opener of a browser-started main-frame load of page `contentsId`: the origin of the mark of `url` (used up); opaque while any other
+   * mark of the page waits (the load cannot be told apart from the page's); null (the AI's or the person's move) when none waits.
+   */
+  private chosenOpener(contentsId: number | null, url: string): Initiator | null {
+    if (contentsId === null) return null
+    const marks = this.pageChosen.get(contentsId) ?? []
+    if (marks.length === 0) {
+      this.pageChosen.delete(contentsId)
+      return this.pageChosenOverflow.has(contentsId) ? OPAQUE : null
+    }
+    const target = comparableUrl(url)
+    const at = marks.findIndex((mark) => mark.url === target)
+    if (at < 0) {
+      this.pageChosen.set(contentsId, marks)
+      return OPAQUE
+    }
+    const [mark] = marks.splice(at, 1)
+    if (marks.length === 0) this.pageChosen.delete(contentsId)
+    else this.pageChosen.set(contentsId, marks)
+    return { kind: 'origin', origin: mark!.origin }
+  }
+
+  /** TODO 1413 (4): whether a request to the inner key `key` was let out on the person's consent within `INNER_APPROVAL_MS`. */
+  innerApproved(key: string): boolean {
+    const until = this.approved.get(key)
+    if (until === undefined) return false
+    if (until > this.now()) return true
+    this.approved.delete(key)
+    return false
+  }
+
+  private approve(key: string): void {
+    if (this.approved.size >= MAX_PUBLIC_ANSWERS && !this.approved.has(key)) {
+      const oldest = this.approved.keys().next()
+      if (oldest.done !== true) this.approved.delete(oldest.value)
+    }
+    this.approved.delete(key)
+    this.approved.set(key, this.now() + INNER_APPROVAL_MS)
+  }
+
+  /**
+   * Who a request is from, and whether it starts a new move of the page's main frame (a redirect hop does not). Records the chain of
+   * every request (review 1); uses up the `pageChoseLoad` mark of a browser-started main-frame load's URL.
+   */
+  private initiatorOf(facts: AgentRequestFacts): { readonly initiator: Initiator; readonly newMove: boolean } {
+    const id = facts.requestId
+    const previous = id === undefined ? undefined : this.chains.get(id)
+    const firstHop = previous === undefined && (id === undefined || id > this.evictedUpTo)
+    // Review 1: the chain of every request (not only the main frame's) is kept, so a redirect hop is judged by who chose it.
+    if (id !== undefined) this.noteChain(id, originOf(facts.url))
+    const page: Initiator | null = facts.initiatorOrigin !== undefined ? { kind: 'origin', origin: facts.initiatorOrigin } : null
+    // A hop of a chain that was dropped from memory: cannot be told (the closed side).
+    if (!firstHop && previous === undefined) return { initiator: OPAQUE, newMove: false }
+    if (previous !== undefined) {
+      // A redirect hop: Chromium keeps the first request's initiator over every hop, but the server of the hop before chose this one.
+      // It is the page's own only when both are the same site (a page's <img> or link to another server that redirects back is not).
+      const chooser = previous
+      if (facts.mainFrame === true) this.rememberChosen(facts.contentsId, facts.url, chooser)
+      if (page === null) return { initiator: { kind: 'origin', origin: chooser }, newMove: false }
+      const key = page.kind === 'origin' ? originKey(page.origin) : null
+      const same = page.kind === 'origin' && (page.origin === chooser || (key !== null && key === originKey(chooser)))
+      return { initiator: same ? page : OPAQUE, newMove: false }
+    }
+    if (page !== null) {
+      if (facts.mainFrame === true) this.rememberChosen(facts.contentsId, facts.url, page.origin)
+      return { initiator: page, newMove: facts.mainFrame === true }
+    }
+    if (facts.mainFrame !== true) return { initiator: OPAQUE, newMove: false }
+    const opener = this.chosenOpener(facts.contentsId, facts.url)
+    if (opener !== null) {
+      if (opener !== OPAQUE) this.rememberChosen(facts.contentsId, facts.url, opener.kind === 'origin' ? opener.origin : 'null')
+      return { initiator: opener, newMove: true }
+    }
+    // Review 2: the AI's or the person's own load of this URL (`browserChoseLoad`) is their move even if another site chose it before.
+    if (this.takeBrowserChosen(facts.contentsId, facts.url)) return { initiator: { kind: 'browser' }, newMove: true }
+    return { initiator: this.chosenBefore(facts.contentsId, facts.url) ?? { kind: 'browser' }, newMove: true }
+  }
+
+  /**
+   * Review 2: main is about to load `url` in page `contentsId` for the AI or the person (`WebViewHost.load`: the AI's `browserNavigate`,
+   * the address field, a restored tab). Only the latest is kept; used up by that URL's next browser-started load.
+   */
+  browserChoseLoad(contentsId: number, url: string): void {
+    this.browserChosen.set(contentsId, comparableUrl(url))
+  }
+
+  private takeBrowserChosen(contentsId: number | null, url: string): boolean {
+    if (contentsId === null || this.browserChosen.get(contentsId) !== comparableUrl(url)) return false
+    this.browserChosen.delete(contentsId)
+    return true
+  }
+
+  /** Who chose `url` for page `contentsId` before (review 2); opaque past the limit; null when no other site did. */
+  private chosenBefore(contentsId: number | null, url: string): Initiator | null {
+    if (contentsId === null) return null
+    if (this.chosenHistoryOverflow.has(contentsId)) return OPAQUE
+    const origin = this.chosenHistory.get(contentsId)?.get(comparableUrl(url))
+    return origin === undefined ? null : { kind: 'origin', origin }
+  }
+
+  /** Remembers a main-frame URL that a site other than its own (`origin`) chose for page `contentsId` (review 2). */
+  private rememberChosen(contentsId: number | null, url: string, origin: string): void {
+    if (contentsId === null) return
+    const parts = agentRequestPartsOf(url)
+    const key = parts === null ? null : innerAgentHostKeyOfParts(parts)
+    const chooser = originKey(origin)
+    if (chooser !== null && chooser === key) return
+    if (this.chosenHistoryOverflow.has(contentsId)) return
+    const urls = this.chosenHistory.get(contentsId) ?? new Map<string, string>()
+    const at = comparableUrl(url)
+    if (!urls.has(at) && urls.size >= MAX_CHOSEN_HISTORY) {
+      this.chosenHistory.delete(contentsId)
+      this.chosenHistoryOverflow.add(contentsId)
+      return
+    }
+    urls.set(at, origin)
+    this.chosenHistory.set(contentsId, urls)
+  }
+
+  private noteChain(id: number, origin: string): void {
+    this.chains.delete(id)
+    if (this.chains.size >= MAX_CHAINS) {
+      const oldest = this.chains.keys().next()
+      if (oldest.done !== true) {
+        this.chains.delete(oldest.value)
+        this.evictedUpTo = Math.max(this.evictedUpTo, oldest.value)
+      }
+    }
+    this.chains.set(id, origin)
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -135,8 +386,21 @@ export class AgentRequestGate {
         return true
       }
       hostname = parts.hostname
-      const reason = await this.judgeRequest(facts.contentsId, parts)
-      if (reason === null) return false
+      if (this.deps.unavailable?.() === true) {
+        this.noteRefusal(facts.url, hostname, 'request', 'no-proxy')
+        return true
+      }
+      const { initiator, newMove } = this.initiatorOf(facts)
+      // The first request of a move the AI or the person started belongs to the page it opens (counted from its commit), so a page at its
+      // limit never holds up the next move.
+      const browserMove = newMove && initiator.kind === 'browser'
+      const reason = await this.judgeRequest(facts.contentsId, parts, initiator, !browserMove)
+      if (reason === null) {
+        // TODO 1413 (5): a move the AI or the person started, let out, starts a new page once it commits (`mainFrameCommitted`) - its
+        // names are counted again then. Security review: never for a move the page started itself, nor for one that was refused.
+        if (browserMove && facts.contentsId !== null) this.movesPending.add(facts.contentsId)
+        return false
+      }
       this.noteRefusal(facts.url, hostname, 'request', reason)
       return true
     } catch {
@@ -146,19 +410,32 @@ export class AgentRequestGate {
   }
 
   /** Null: let the request out; else why it is refused. Nothing is counted for the page (the request brought nothing back). */
-  private async judgeRequest(contentsId: number | null, parts: AgentHostParts): Promise<RefusalReason | null> {
+  private async judgeRequest(
+    contentsId: number | null,
+    parts: AgentHostParts,
+    initiator: Initiator,
+    countable: boolean
+  ): Promise<RefusalReason | null> {
     const { hostname } = parts
+    // TODO 1413 (4): a consent to an inner key is used only by the page at that key itself and by a move the browser started.
+    const key = innerAgentHostKeyOfParts(parts)
+    const consented = key !== null && isInnerAgentHostKey(key) && this.deps.allowed(key)
+    if (consented) {
+      const own = initiator.kind === 'browser' || originKey(initiator.origin) === key
+      if (!own) return 'other-page'
+      this.approve(key)
+    }
     let place: Place
-    if (isExactAgentHost(hostname)) place = exactHostInside(hostname) ? 'inside' : 'public'
+    if (isExactAgentHost(hostname)) place = exactHostInside(hostname) || this.isThisMacLiteral(hostname) ? 'inside' : 'public'
     else if (this.deps.book.isKnownInnerHost(hostname)) place = 'inside'
-    else if (!this.countName(contentsId, hostname)) return 'too-many-names'
+    else if (countable && !this.countName(contentsId, hostname)) return 'too-many-names'
+    // TODO 1410 (14): the proxy resolves the name and connects only to the address it checked (inside needs the same consent there).
+    else if (this.viaProxy()) return null
     else place = await this.placeOf(hostname)
     if (place === 'public') return null
     if (place === 'busy') return 'busy'
     if (place === 'unknown') return 'unresolved'
-    const key = innerAgentHostKeyOfParts(parts)
-    if (key !== null && isInnerAgentHostKey(key) && this.deps.allowed(key)) return null
-    return 'inside'
+    return consented ? null : 'inside'
   }
 
   /** Counts a name for its page; false past `MAX_NAMES_PER_PAGE` (a name already counted passes). */
@@ -176,9 +453,36 @@ export class AgentRequestGate {
     return true
   }
 
+  /**
+   * TODO 1413 (5): page `contentsId` committed a main-frame navigation (`did-navigate`). If a move the AI or the person started was let
+   * out since, the page is a new one: its names are counted again. A navigation the page started itself counts nothing.
+   */
+  mainFrameCommitted(contentsId: number): void {
+    this.browserChosen.delete(contentsId)
+    if (!this.movesPending.delete(contentsId)) return
+    this.namesOf.delete(contentsId)
+  }
+
+  /**
+   * Review 7: page `contentsId` stopped loading, or its main frame failed (`did-stop-loading` / `did-fail-load`). A move let out that has not
+   * committed by now never will (204, a download, a redirect refused on the way - measured, Electron 44.4.3: none of them sends
+   * `did-navigate`), so it does not start a new page at the page's own next commit. A move that committed was spent before (the commit comes
+   * first).
+   */
+  mainFrameEnded(contentsId: number): void {
+    this.movesPending.delete(contentsId)
+    this.browserChosen.delete(contentsId)
+  }
+
   /** The page went away (its `webContents` was destroyed). */
   forget(contentsId: number): void {
     this.namesOf.delete(contentsId)
+    this.movesPending.delete(contentsId)
+    this.pageChosen.delete(contentsId)
+    this.pageChosenOverflow.delete(contentsId)
+    this.chosenHistory.delete(contentsId)
+    this.chosenHistoryOverflow.delete(contentsId)
+    this.browserChosen.delete(contentsId)
   }
 
   /** Resolves a name (one lookup at a time per name; a public answer reused for `PUBLIC_ANSWER_MS`, an inner one remembered). */
@@ -267,6 +571,8 @@ export class AgentRequestGate {
 
   /** True: cancel the response before its body reaches the page. Never throws (a failed check cancels an inner response). */
   atHeaders(facts: AgentResponseFacts): boolean {
+    // TODO 1410 (14): through the proxy `ip` is always the proxy's own address; the proxy decided where it connected.
+    if (this.viaProxy()) return false
     const address = typeof facts.ip === 'string' && facts.ip !== '' ? bareAddress(facts.ip) : null
     if (address === null || !isBlockedAddress(address)) return false
     let hostname: string | null = null
@@ -282,7 +588,8 @@ export class AgentRequestGate {
       hostname = parts.hostname
       this.deps.book.noteInnerHost(parts.hostname)
       this.publicAnswers.delete(parts.hostname)
-      if (isInnerAgentHostKey(key) && this.deps.allowed(key)) {
+      // TODO 1413 (4): only a consent the request gate just let out for this key (the page itself or the browser's move).
+      if (isInnerAgentHostKey(key) && this.deps.allowed(key) && this.innerApproved(key)) {
         // Let through: recorded as a response that reached the page (`onResponseStarted` records it too).
         this.deps.book.note(facts.contentsId, facts.url, facts.ip, facts.mainFrame)
         return false

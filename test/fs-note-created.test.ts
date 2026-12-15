@@ -66,10 +66,12 @@ describe('FsIndexer.noteCreated (TODO 370)', () => {
   it('enters the index without waiting for the watcher, appears in the listing, and the create diff reaches the renderer', async () => {
     const listing = await fs.listDirectory(pathToUri(join(root, 'keep')))
     expect(listing.live).toBe(false)
-    // Before watching (so there is no row in the index): not in the list that returns index rows.
+    // Before watching: there is no row in the index. (The listing would already show them from the disk since TODO 1423, so it is not
+    // asked here: that also queues a repair walk that would write the rows this test expects `noteCreated` to write.)
     writeFileSync(join(root, 'keep', 'b.txt'), '')
     mkdirSync(join(root, 'keep', 'newdir'))
-    expect(await names(join(root, 'keep'))).toEqual(['a.txt'])
+    expect(rows('b.txt')).toBe(0)
+    expect(rows('newdir')).toBe(0)
 
     batches.length = 0
     await fs.noteCreated([pathToUri(join(root, 'keep', 'newdir')), pathToUri(join(root, 'keep', 'b.txt'))])

@@ -31,6 +31,10 @@ export const CHROME_SHIM_SOURCE = `(() => {
   if (!c.app) c.app = { isInstalled: false,
     InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
     RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' } }
+  // TODO 1404: \`window.print()\` opens a native print window that keeps \`app.quit()\` from working until it is closed (spike 47), and a page nobody
+  // looks at can call it. The print dialog is not offered to pages; the call does nothing (an own, locked property, so a page cannot restore it).
+  // TODO 1427 (8): the session preload \`src/preload/no-print.ts\` does the same for views without this shim.
+  try { Object.defineProperty(window, 'print', { value: function print() {}, writable: false, configurable: false }) } catch (e) {}
 })()`
 
 /** Only the part of `webContents` that is used (tests can build it from a plain object). */

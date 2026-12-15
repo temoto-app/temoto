@@ -637,7 +637,7 @@ export class TriggerService {
     const cwd = cwds.every((value) => value === cwds[0]) ? (cwds[0] ?? null) : this.pickCwd(null, rule.cwd)
     const common = {
       pluginName: found.entry.pluginName,
-      triggerName: found.trigger.name,
+      triggerName: resolveLocalizedText(found.trigger.name, this.locale()),
       instructions: rule.instructions ?? this.localized(found.trigger.defaultPrompt) ?? '',
       procedure: this.localized(found.trigger.procedure) ?? undefined,
       locale: this.locale()
@@ -664,7 +664,7 @@ export class TriggerService {
       threadId = await this.runner.run({
         pluginId: first.pluginId,
         triggerId: first.triggerId,
-        triggerName: found.trigger.name,
+        triggerName: resolveLocalizedText(found.trigger.name, this.locale()),
         title: items.length === 1 ? first.event.title : sanitizeTriggerTitle(`${first.event.title} (+${items.length - 1})`),
         url: items.length === 1 ? (first.event.url ?? null) : null,
         cwd,
@@ -742,8 +742,8 @@ export class TriggerService {
           pluginId: entry.pluginId,
           triggerId: trigger.id,
           pluginName: entry.pluginName,
-          name: trigger.name,
-          description: trigger.description ?? null,
+          name: resolveLocalizedText(trigger.name, this.locale()),
+          description: trigger.description === undefined ? null : resolveLocalizedText(trigger.description, this.locale()),
           defaultPrompt: this.localized(trigger.defaultPrompt),
           presets: (trigger.presets ?? []).map((preset) => ({
             id: preset.id,

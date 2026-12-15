@@ -11,12 +11,12 @@
     "network": { "hosts": ["api.bitbucket.org"] }
   },
   "host": { "entry": "host/index.js" },
-  "scheduledTasks": [{ "id": "poll", "name": "Bitbucket のレビュー依頼を確認する", "defaultInterval": 15 }],
+  "scheduledTasks": [{ "id": "poll", "name": { "ja": "Bitbucket のレビュー依頼を確認する", "en": "Check Bitbucket review requests" }, "defaultInterval": 15 }],
   "triggers": [
     {
       "id": "review-requested",
-      "name": "レビューを頼まれた PR",
-      "description": "Bitbucket Cloud で自分がレビュアーに指定された open の PR (draft・自分の PR・承認済みは除く)。push で commit が増えても二度目は出さない。",
+      "name": { "ja": "レビューを頼まれた PR", "en": "PRs awaiting my review" },
+      "description": { "ja": "Bitbucket Cloud で自分がレビュアーに指定された open の PR (draft・自分の PR・承認済みは除く)。push で commit が増えても二度目は出さない。", "en": "Open PRs on Bitbucket Cloud where you are a reviewer (excluding drafts, your own PRs and approved ones). A PR is not reported twice when more commits are pushed." },
       "defaultPrompt": {
         "ja": "この Pull Request をレビューする。(1) 何を変えたかの要約、(2) 不具合・危ない点 (ファイルと行)、(3) 作者に確かめたい点、の順に日本語で出す。",
         "en": "Review this pull request. Give, in this order: (1) a summary of what changed, (2) bugs and risky points (file and line), (3) questions to ask the author."

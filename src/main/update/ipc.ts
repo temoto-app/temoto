@@ -59,6 +59,8 @@ export interface UpdateWiring {
    */
   readonly requestRelaunch: (spec: RelaunchSpec, onCancel: (reason: string) => void) => void
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
+  /** TODO 1416: the counts behind a held idle restart, for the log (see `UpdateDeps.restartBlockerDetail`). */
+  readonly restartBlockerDetail?: (options: { readonly ignoreBackgroundShells: boolean }) => Readonly<Record<string, string | number>> | null
   /** TODO 1333: carrying unsaved drafts over an idle restart (its own handlers are registered here). */
   readonly carriedDrafts: CarriedDraftsService
   /** TODO 1337 item 3: the viewer's carried drafts, handed back to the first window of the next launch and removed once it acknowledges them. */
@@ -157,6 +159,7 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     // running process is the old version's directory, so registering from here would pin the old one; the next launch does it (index.ts).
     ...(wiring.afterSwap === undefined ? {} : { afterSwap: () => (launchedAsBundle ? wiring.afterSwap?.() : undefined) }),
     restartBlocker: wiring.restartBlocker,
+    ...(wiring.restartBlockerDetail === undefined ? {} : { restartBlockerDetail: wiring.restartBlockerDetail }),
     carryDrafts: () => wiring.carriedDrafts.carryBeforeRestart(),
     hasDrafts: wiring.hasDrafts,
     ...(wiring.viewerDrafts === undefined ? {} : { viewerDrafts: wiring.viewerDrafts }),

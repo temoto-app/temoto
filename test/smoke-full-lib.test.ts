@@ -17,6 +17,13 @@ describe('smoke:full helpers', () => {
     expect(png.subarray(png.length - 8, png.length - 4).toString('ascii')).toBe('IEND')
   })
 
+  it('reads the gateway tool results from the fake backend log exactly, whatever the timeline shows', () => {
+    const inner = { opened: true, url: 'http://127.0.0.1:1/x', text: 'textbox "Message" [e1]' }
+    const line = (value: unknown) => `2026-12-13T00:00:00.000Z ptool result ${JSON.stringify({ result: { content: [{ type: 'text', text: JSON.stringify(value) }] }, jsonrpc: '2.0', id: 4 })}`
+    const log = ['2026-12-13T00:00:00.000Z turn "x"', line(inner), line({ ok: true }), '2026-12-13T00:00:01.000Z ptool result not json', '2026-12-13T00:00:02.000Z ptool result {"result":{"content":[{"type":"text","text":"plain words"}]}}'].join('\n')
+    expect(lib.ptoolResultsIn(log)).toEqual([inner, { ok: true }, 'plain words'])
+  })
+
   it('reads approval events of one tool after a log position', () => {
     const rows = [
       { event: 'approval.auto', tool: 'Bash', reason: 'default' },

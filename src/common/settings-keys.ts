@@ -1588,9 +1588,11 @@ export const BACKUP_LAST_FAILURE = defineKey<{ readonly at: number; readonly rea
 /**
  * What the newest backup generation could not hold (TODO 1331 item 3): `{ file, events, threads }`, where `file` is that generation's file
  * name (so the counts are shown only while that file is the newest) and the counts are what the export skipped. null = nothing dropped.
- * Counts and a file name only - no title, no body. The owner is main (`src/main/backup/ipc.ts`).
+ * Counts, reason codes and a file name only - no title, no body. The owner is main (`src/main/backup/ipc.ts`).
  */
-export const BACKUP_LAST_SKIPPED = defineKey<{ readonly file: string; readonly events: number; readonly threads: number } | null>(
+export const BACKUP_LAST_SKIPPED = defineKey<
+  { readonly file: string; readonly events: number; readonly threads: number; readonly reasons?: Readonly<Record<string, number>> } | null
+>(
   'backup.lastSkipped',
   'main',
   (raw) => {
@@ -1601,9 +1603,20 @@ export const BACKUP_LAST_SKIPPED = defineKey<{ readonly file: string; readonly e
     const threads = value.threads
     if (typeof events !== 'number' || !Number.isFinite(events) || events < 0) return null
     if (typeof threads !== 'number' || !Number.isFinite(threads) || threads < 0) return null
-    return { file: value.file, events, threads }
+    // Reason counts (TODO 1417): codes and numbers only; anything else is dropped.
+    const reasons: Record<string, number> = {}
+    const rawReasons = (value as { reasons?: unknown }).reasons
+    if (typeof rawReasons === 'object' && rawReasons !== null) {
+      for (const [code, count] of Object.entries(rawReasons)) {
+        if (/^[a-z-]{1,32}$/.test(code) && typeof count === 'number' && Number.isFinite(count) && count > 0) reasons[code] = count
+      }
+    }
+    return Object.keys(reasons).length === 0 ? { file: value.file, events, threads } : { file: value.file, events, threads, reasons }
   },
-  (v) => (v === null ? 'null' : JSON.stringify({ file: v.file, events: v.events, threads: v.threads }))
+  (v) =>
+    v === null
+      ? 'null'
+      : JSON.stringify({ file: v.file, events: v.events, threads: v.threads, ...(v.reasons === undefined ? {} : { reasons: v.reasons }) })
 )
 
 // ---------------------------------------------------------------------------

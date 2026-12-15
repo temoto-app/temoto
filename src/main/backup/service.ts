@@ -38,7 +38,7 @@ import {
   type DbHealthState,
   type DbQuickCheckResult
 } from '@shared/backup.js'
-import type { DataExportResult, DataImportResult, DataTransferFailure } from '@shared/data-transfer.js'
+import type { DataExportResult, DataImportResult, DataTransferFailure, ExportSkipCounts } from '@shared/data-transfer.js'
 import { errorFields, log } from '../../common/logger.js'
 import { checkPassphrase } from '../data-transfer/service.js'
 import { SecretUnavailableError } from '../keychain/keychain.js'
@@ -95,13 +95,21 @@ export interface DbCheckRecord {
   readonly pending: boolean
 }
 
+/** What the newest generation could not hold (TODO 1417: with the reason counts). */
+export interface BackupSkippedRecord {
+  readonly file: string
+  readonly events: number
+  readonly threads: number
+  readonly reasons?: ExportSkipCounts
+}
+
 /** The two small records kept in `app_settings` (owner: main). */
 export interface BackupRecordStore {
   lastFailure(): { readonly at: number; readonly reason: BackupFailure } | null
   setLastFailure(value: { readonly at: number; readonly reason: BackupFailure } | null): void
   /** What the newest generation could not hold (TODO 1331 item 3). Counts and the generation's file name only. */
-  lastSkipped(): { readonly file: string; readonly events: number; readonly threads: number } | null
-  setLastSkipped(value: { readonly file: string; readonly events: number; readonly threads: number } | null): void
+  lastSkipped(): BackupSkippedRecord | null
+  setLastSkipped(value: BackupSkippedRecord | null): void
   noticeDismissed(): boolean
   dismissNotice(): void
 }
@@ -351,7 +359,7 @@ export class BackupService {
   }
 
   /** The counts the newest generation could not hold, only while that generation is still the newest. */
-  private skippedOfNewest(): { readonly events: number; readonly threads: number } | null {
+  private skippedOfNewest(): BackupStatus['skipped'] {
     if (!this.supported) return null
     const newest = this.generations[0]
     if (newest === undefined) return null
@@ -362,7 +370,9 @@ export class BackupService {
       log.warn('backup.record.failed', errorFields(err))
     }
     if (record === null || record.file !== newest.fileName || record.events + record.threads === 0) return null
-    return { events: record.events, threads: record.threads }
+    return record.reasons === undefined || Object.keys(record.reasons).length === 0
+      ? { events: record.events, threads: record.threads }
+      : { events: record.events, threads: record.threads, reasons: record.reasons }
   }
 
   status(): BackupStatus {
@@ -614,7 +624,12 @@ export class BackupService {
         this.deps.records.setLastSkipped(
           result.skippedEvents + result.skippedThreads === 0
             ? null
-            : { file: finalName, events: result.skippedEvents, threads: result.skippedThreads }
+            : {
+                file: finalName,
+                events: result.skippedEvents,
+                threads: result.skippedThreads,
+                ...(Object.keys(result.skipReasons).length === 0 ? {} : { reasons: result.skipReasons })
+              }
         )
       } catch (err) {
         log.warn('backup.record.failed', errorFields(err))

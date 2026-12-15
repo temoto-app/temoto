@@ -11,7 +11,7 @@
  * - busy reservation and cleanup after a mid-way failure.
  * - OS sandbox (TODO 1109): it comes back on a round trip; OFF if the destination backend does not have it; old exports without the field are OFF; type violations are refused.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -27,6 +27,7 @@ import type { ExportWriter, ImportReader, TransferFiles } from '../src/main/data
 import {
   DataTransfer,
   EXPORT_PAGE,
+  EXPORT_SKIP_LOG_LIMIT,
   IMPORT_CHUNK,
   checkPassphrase,
   type DataTransferDeps,
@@ -617,6 +618,67 @@ describe('export validation', () => {
     expect(thread.title).toHaveLength(LIMITS.title)
     expect(thread.modelId).toBeNull()
     expect(thread.allowedDirUris).toHaveLength(LIMITS.allowedDirs)
+  })
+
+  it('counts skips by reason and logs each (ids, codes and sizes only), capped per export (TODO 1417)', async () => {
+    const lines: string[] = []
+    const capture = (chunk: unknown): boolean => {
+      lines.push(String(chunk))
+      return true
+    }
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(capture)
+    const spyErr = vi.spyOn(process.stderr, 'write').mockImplementation(capture)
+    try {
+      seedThread(a, 'good')
+      seedThread(a, 'bad')
+      a.db.prepare(`UPDATE threads SET backend = 'Bad Backend' WHERE id = 'bad'`).run()
+      a.db.prepare(`UPDATE thread_events SET payload = '{"text":42}' WHERE thread_id = 'good' AND kind = 'user_text'`).run()
+      const secret = 'SECRET-BODY-' + 'y'.repeat(LIMITS.payloadChars)
+      a.db
+        .prepare(`UPDATE thread_events SET payload = ? WHERE thread_id = 'good' AND kind = 'assistant_text'`)
+        .run(JSON.stringify({ text: secret }))
+      const result = await a.transfer.exportTo('/tmp/reasons.aiosdata', PASS)
+      expect(result).toMatchObject({ kind: 'done', skippedThreads: 1, skippedEvents: 2 })
+      expect((result as { skipReasons: unknown }).skipReasons).toEqual({ 'thread-invalid': 1, invalid: 1, 'payload-too-long': 1 })
+      const parsed = lines.flatMap((l) => l.split('\n')).filter((l) => l.includes('data.export.')).map((l) => JSON.parse(l) as Record<string, unknown>)
+      expect(parsed.some((l) => l['event'] === 'data.export.started')).toBe(true)
+      const skipped = parsed.filter((l) => l['event'] === 'data.export.skipped')
+      expect(skipped.map((l) => l['reason']).sort()).toEqual(['invalid', 'payload-too-long', 'thread-invalid'])
+      const tooLong = skipped.find((l) => l['reason'] === 'payload-too-long')!
+      expect(tooLong).toMatchObject({ threadId: 'good', size: JSON.stringify({ text: secret }).length })
+      expect(typeof tooLong['seq']).toBe('number')
+      // No body, no title.
+      expect(lines.join('')).not.toContain('SECRET-BODY')
+      const saved = parsed.find((l) => l['event'] === 'data.export.saved')!
+      expect(saved).toMatchObject({ skipUnlogged: 0, 'payload-too-long': 1, invalid: 1, 'thread-invalid': 1 })
+    } finally {
+      spy.mockRestore()
+      spyErr.mockRestore()
+    }
+  })
+
+  it('logs at most EXPORT_SKIP_LOG_LIMIT skip lines per export and reports the rest as skipUnlogged (TODO 1417)', async () => {
+    const lines: string[] = []
+    const capture = (chunk: unknown): boolean => {
+      lines.push(String(chunk))
+      return true
+    }
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(capture)
+    const spyErr = vi.spyOn(process.stderr, 'write').mockImplementation(capture)
+    try {
+      seedThread(a, 'good')
+      const more = EXPORT_SKIP_LOG_LIMIT + 5
+      const insert = a.db.prepare(`INSERT INTO thread_events (id, thread_id, seq, ts, kind, actor, payload, payload_bytes) VALUES (?, 'good', ?, 1, 'user_text', 'main', '{"text":42}', 11)`)
+      for (let i = 0; i < more; i++) insert.run(`extra-${i}`, 1000 + i)
+      const result = await a.transfer.exportTo('/tmp/cap.aiosdata', PASS)
+      expect(result).toMatchObject({ skippedEvents: more })
+      const parsed = lines.flatMap((l) => l.split('\n')).filter((l) => l.includes('data.export.')).map((l) => JSON.parse(l) as Record<string, unknown>)
+      expect(parsed.filter((l) => l['event'] === 'data.export.skipped')).toHaveLength(EXPORT_SKIP_LOG_LIMIT)
+      expect(parsed.find((l) => l['event'] === 'data.export.saved')).toMatchObject({ skipUnlogged: more - EXPORT_SKIP_LOG_LIMIT, invalid: more })
+    } finally {
+      spy.mockRestore()
+      spyErr.mockRestore()
+    }
   })
 
   it('does not write but counts threads that cannot be fixed (backend name does not fit the shape), lines that do not pass and too-long payloads', async () => {
@@ -1433,7 +1495,8 @@ describe('result sentences (DataTransferControl)', () => {
       events: 2,
       settings: 3,
       skippedThreads: 1,
-      skippedEvents: 4
+      skippedEvents: 4,
+      skipReasons: {}
     })
     expect(exported).toMatchObject({ error: false, text: expect.stringContaining('スレッド 1 件と行 4 件は書き出していません') })
   })

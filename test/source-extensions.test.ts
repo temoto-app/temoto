@@ -37,6 +37,8 @@ describe('TODO 1089: development source extensions are targets of body extractio
     for (const name of [
       'a.S', 'a.s', 'a.asm', 'a.inc', 'a.ld', 'a.lds',
       'a.v', 'a.sv', 'a.vhdl', 'a.cxx', 'a.hxx', 'a.hh', 'a.ino',
+      // TODO 1092: C sources under `.src` (`.lst`, a generated listing, stays out).
+      'a.src',
       // Ones that were there before (not dropped).
       'a.c', 'a.h', 'a.cpp', 'a.py', 'a.ts', 'Makefile'
     ]) {
@@ -50,6 +52,7 @@ describe('TODO 1089: development source extensions are targets of body extractio
     // `.vhd` is also a virtual disk for Hyper-V / VirtualBox (do not put multi-GB images into the body extraction queue).
     expect(isExtractable('/x/a.vhd')).toBe(false)
     expect(LATE_TEXT_EXTENSIONS).not.toContain('vhd')
+    expect(isExtractable('/x/a.lst')).toBe(false)
     expect(isExtractable('/x/a.o')).toBe(false)
     expect(isExtractable('/x/a.elf')).toBe(false)
   })

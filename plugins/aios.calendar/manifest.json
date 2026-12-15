@@ -13,7 +13,7 @@
   },
   "sidebarView": { "title": "Calendar" },
   "host": { "entry": "host/index.js" },
-  "scheduledTasks": [{ "id": "refresh", "name": "Google カレンダーの予定を読む", "defaultInterval": 15, "idle": true }],
+  "scheduledTasks": [{ "id": "refresh", "name": { "ja": "Google カレンダーの予定を読む", "en": "Read Google Calendar events" }, "defaultInterval": 15, "idle": true }],
   "mcp": {
     "tools": [
       {

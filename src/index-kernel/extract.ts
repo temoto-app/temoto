@@ -87,14 +87,17 @@ const TEXT_EXTENSIONS = new Set([
 export const LATE_TEXT_EXTENSIONS: readonly string[] = [
   's', 'asm', 'inc', 'ld', 'lds',
   'v', 'sv', 'svh', 'vh', 'vhdl',
-  'cxx', 'hxx', 'hh', 'ino'
+  'cxx', 'hxx', 'hh', 'ino',
+  // TODO 1092 (owner decision 2026-12-13): C sources kept under `.src` by an embedded SDK. The extension does not say what is inside, so the
+  // NUL test (`looksBinary`) is what keeps a binary `.src` out; Shift_JIS ones are indexed with their ASCII identifiers (TODO 925).
+  'src'
 ]
 /**
  * Generation of the extension table. Raise it when `LATE_TEXT_EXTENSIONS` (TODO 1089) changes, or when an extension is added to the extraction table later (`.xlsm` in TODO 1239).
  * It goes into `derivedEpoch`, and when it goes up the cleanup starts over from 0 (it became 2 in 1239: to re-tag the existing `skipped` `.xlsm` rows
- * with `retagFsVersion` and return them to `pending`).
+ * with `retagFsVersion` and return them to `pending`). 3 in TODO 1092: `.src` joined `LATE_TEXT_EXTENSIONS`.
  */
-export const TEXT_EXTENSIONS_EPOCH = 2
+export const TEXT_EXTENSIONS_EPOCH = 3
 for (const ext of LATE_TEXT_EXTENSIONS) TEXT_EXTENSIONS.add(ext)
 
 /** Files that have no extension but do have a body (folded names). */

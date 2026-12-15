@@ -23,6 +23,8 @@ import {
   type ScheduledJobOutcome
 } from '@shared/schedule.js'
 import type { ScheduledTaskDeclaration } from '@shared/plugin.js'
+import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
+import { resolveLocalizedText } from '@shared/trigger.js'
 import { pathToUri, uriToPath } from '../../common/uri.js'
 import { log } from '../../common/logger.js'
 
@@ -657,7 +659,8 @@ export class ScheduledJobStore {
    */
   syncPluginTasks(
     declared: readonly { readonly pluginId: string; readonly tasks: readonly ScheduledTaskDeclaration[] }[],
-    now: number
+    now: number,
+    locale: Locale = DEFAULT_LOCALE
   ): { readonly added: number; readonly renamed: number; readonly removed: number } {
     const wanted = new Map<string, { pluginId: string; task: ScheduledTaskDeclaration }>()
     for (const plugin of declared) {
@@ -677,8 +680,9 @@ export class ScheduledJobStore {
         continue
       }
       seen.add(key)
-      if (job.name !== entry.task.name) {
-        this.rename.run({ id: job.id, name: entry.task.name, now })
+      const taskName = resolveLocalizedText(entry.task.name, locale)
+      if (job.name !== taskName) {
+        this.rename.run({ id: job.id, name: taskName, now })
         renamed += 1
       }
     }
@@ -686,7 +690,7 @@ export class ScheduledJobStore {
       if (seen.has(key)) continue
       this.create(
         {
-          name: task.name,
+          name: resolveLocalizedText(task.name, locale),
           // TODO 952 stage 1: a "repeat while idle" task is enabled from installation (the plugin itself is disabled by default, and with no
           // credentials it does nothing). A task that runs by time is created disabled as before (372).
           enabled: task.idle === true,

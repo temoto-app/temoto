@@ -179,6 +179,25 @@ import {
   type TurnStarter
 } from './send-queue.js'
 import { LiveLifecycle, isEvictable, occupiesSlot, type Live, type WantedSettings } from './live-lifecycle.js'
+
+/** TODO 1416: the counts behind `restartBlocker` (see `SessionManager.restartBlockerDetail`). Numbers and state names only. */
+export interface RestartBlockerDetail {
+  /** Entries in the live table, with or without a process. */
+  readonly lives: number
+  /** Entries whose CLI process is alive. */
+  readonly alive: number
+  /** `state:count` of the entries that are neither idle nor error, e.g. `responding:1`. Empty if none. */
+  readonly busyStates: string
+  readonly pendingApprovals: number
+  readonly subtasks: number
+  /** Background shells still counted (0 once `ignoreBackgroundShells` applies). */
+  readonly backgroundShells: number
+  /** Entries that hold the restart without a live process. */
+  readonly orphans: number
+  readonly restarting: number
+  /** Running or queued `!` commands. */
+  readonly shellRuns: number
+}
 import { AuthExpiryWatch } from './auth-expiry.js'
 import type { ExpiryInfo } from './login-recovery.js'
 import type { UnattendedLoginGuide } from '@shared/login-recovery.js'
@@ -2659,6 +2678,46 @@ export class SessionManager {
     options: { readonly ignoreBackgroundShells?: boolean } = {}
   ): 'session' | 'queue' | 'queue-uncarriable' | 'shell' | null {
     return this.activityBlockerWith(now, options.ignoreBackgroundShells === true, true)
+  }
+
+  /**
+   * TODO 1416: what `restartBlocker` saw, as counts only (no thread id, no text), for the `update.restart.held` log line. On the owner's
+   * Mac the idle restart was held by `session` 31 times out of 31, 8 of them with no CLI process alive, and the line could not say why.
+   * `orphans` are the entries that hold the restart **without a live process** (a state that is not idle / error, or approvals / subagents left behind).
+   */
+  restartBlockerDetail(now = Date.now(), options: { readonly ignoreBackgroundShells?: boolean } = {}): RestartBlockerDetail {
+    const shellTimeout = options.ignoreBackgroundShells === true ? 0 : this.backgroundShellEvictTimeoutMs
+    const states = new Map<string, number>()
+    let alive = 0
+    let pendingApprovals = 0
+    let subtasks = 0
+    let backgroundShells = 0
+    let orphans = 0
+    for (const live of this.live.values()) {
+      const isAlive = live.session?.alive === true
+      const busy = live.state !== 'idle' && live.state !== 'error'
+      if (isAlive) alive += 1
+      if (busy) states.set(live.state, (states.get(live.state) ?? 0) + 1)
+      pendingApprovals += live.pendingApprovals.size
+      subtasks += live.subtasks.size
+      backgroundShells += activeBackgroundShells(live.backgroundShells, now, shellTimeout)
+      if (!isAlive && (busy || live.pendingApprovals.size > 0 || live.subtasks.size > 0)) orphans += 1
+    }
+    return {
+      lives: this.live.size,
+      alive,
+      // Sorted so that the same situation always writes the same word.
+      busyStates: [...states.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([state, count]) => `${state}:${count}`)
+        .join(','),
+      pendingApprovals,
+      subtasks,
+      backgroundShells,
+      orphans,
+      restarting: this.restarting.size,
+      shellRuns: this.shellRuns.size + this.pendingShell.size
+    }
   }
 
   /**

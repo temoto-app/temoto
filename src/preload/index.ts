@@ -515,6 +515,7 @@ const api: AiosApi = {
     // Wave 114 bundle B (TODO 1370)
     answerMedia: (id, answer) => ipcRenderer.invoke(IpcChannel.webMediaAnswer, id, answer),
     dismissMediaNotice: () => ipcRenderer.invoke(IpcChannel.webMediaDismissNotice),
+    answerDialog: (id, accept) => ipcRenderer.invoke(IpcChannel.webDialogAnswer, id, accept),
     mediaSite: () => ipcRenderer.invoke(IpcChannel.webMediaSite),
     setMediaSite: (origin, kind, setting) => ipcRenderer.invoke(IpcChannel.webMediaSetSite, origin, kind, setting),
     // TODO 1367: a local HTML file in the Web view, isolated

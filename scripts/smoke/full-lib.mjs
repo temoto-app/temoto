@@ -98,6 +98,38 @@ export function approvalEventsSince(rows, skip, tool) {
 }
 
 /** The number of times `needle` occurs in `text` (the timeline repeats a line once per turn). */
+/**
+ * TODO 1410 (7): the tool results the fake backend's `ptool` wrote to its log (`<time> ptool result <json>`, one per call, exact).
+ * Reading them replaces cutting the result out of the timeline text: the timeline renders markdown, so from an `http://` URL on the
+ * quotes of the printed result stay escaped while before it they are not, and no unescaping fits both halves (a value with a real quote in
+ * it breaks). Each entry is the inner JSON the gateway's tool returned (`content[0].text` parsed), or its raw text when that is not JSON.
+ */
+export function ptoolResultsIn(logText) {
+  const out = []
+  for (const line of logText.split('\n')) {
+    const at = line.indexOf(' ptool result ')
+    if (at < 0) continue
+    let outer
+    try {
+      outer = JSON.parse(line.slice(at + ' ptool result '.length))
+    } catch {
+      continue
+    }
+    const result = outer?.result ?? outer
+    const text = result?.content?.[0]?.text
+    if (typeof text !== 'string') {
+      out.push(result)
+      continue
+    }
+    try {
+      out.push(JSON.parse(text))
+    } catch {
+      out.push(text)
+    }
+  }
+  return out
+}
+
 export function countOccurrences(text, needle) {
   if (needle === '') return 0
   let count = 0

@@ -256,6 +256,8 @@ export interface ExportThreadRow {
 
 /** One event to export (TODO 1088). As it is in the DB, plus the payload column as a string (the export uses the string as is). */
 export interface ExportEventRow {
+  /** The `thread_events.seq` (only for the export's skip log, TODO 1417; not written to the file). */
+  readonly seq?: number
   readonly kind: string
   readonly actor: 'main' | 'subagent'
   readonly ts: number
@@ -3199,6 +3201,7 @@ export class ThreadStore {
         continue
       }
       events.push({
+        seq: row.seq,
         kind: row.kind,
         actor: row.actor === 'subagent' ? 'subagent' : 'main',
         ts: row.ts,

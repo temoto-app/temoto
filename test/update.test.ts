@@ -2348,3 +2348,59 @@ describe('TODO 1397 review: a version installed earlier at a location that becam
     expect(h.swap).toHaveBeenCalled()
   })
 })
+
+describe('TODO 1416: the held line says what held the idle restart', () => {
+  it('adds the counts from restartBlockerDetail to update.restart.held, asked with the same ignoreBackgroundShells', async () => {
+    const info = vi.spyOn(log, 'info')
+    try {
+      const asked: boolean[] = []
+      const h = harness({
+        restartBlockerDetail: (options) => {
+          asked.push(options.ignoreBackgroundShells)
+          return { lives: 2, alive: 0, busyStates: 'responding:1', orphans: 1 }
+        }
+      })
+      h.service.start()
+      await h.service.check()
+      h.setBlocker('session')
+      h.setIdle(IDLE_RESTART_SECONDS)
+      h.tick()
+      h.tick()
+      const held = info.mock.calls.filter(([event]) => event === 'update.restart.held')
+      // Once per idle stretch, as before.
+      expect(held).toHaveLength(1)
+      expect(held[0]?.[1]).toEqual({
+        reason: 'session',
+        idleSeconds: IDLE_RESTART_SECONDS,
+        lives: 2,
+        alive: 0,
+        busyStates: 'responding:1',
+        orphans: 1
+      })
+      expect(asked).toEqual([false])
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('a failing or absent detail leaves the line as it was, and the restart is still held', async () => {
+    const info = vi.spyOn(log, 'info')
+    try {
+      const h = harness({
+        restartBlockerDetail: () => {
+          throw new Error('boom')
+        }
+      })
+      h.service.start()
+      await h.service.check()
+      h.setBlocker('session')
+      h.setIdle(IDLE_RESTART_SECONDS)
+      h.tick()
+      const held = info.mock.calls.filter(([event]) => event === 'update.restart.held')
+      expect(held.map(([, fields]) => fields)).toEqual([{ reason: 'session', idleSeconds: IDLE_RESTART_SECONDS }])
+      expect(h.relaunch).not.toHaveBeenCalled()
+    } finally {
+      info.mockRestore()
+    }
+  })
+})

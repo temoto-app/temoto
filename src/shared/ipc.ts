@@ -666,6 +666,8 @@ export const IpcChannel = {
   // Wave 114 bundle B: microphone / camera per site of the Web view (TODO 1370).
   webMediaAnswer: 'aios:web/media/answer',
   webMediaDismissNotice: 'aios:web/media/dismissNotice',
+  // TODO 1404: the answer to a page dialog (alert / confirm / beforeunload) of the tab in front.
+  webDialogAnswer: 'aios:web/dialog/answer',
   webMediaSite: 'aios:web/media/site',
   webMediaSetSite: 'aios:web/media/setSite',
   // TODO 1367: open a local HTML file in the Web view, isolated (only from the HTML viewer's heading button)
@@ -2002,6 +2004,8 @@ export interface AiosApi {
     answerMedia(id: string, answer: WebMediaAnswer): Promise<boolean>
     /** Closes the "allow the app in System Settings" band of this window's current page. */
     dismissMediaNotice(): Promise<void>
+    /** TODO 1404: answer the page dialog band (`accept`: OK / Leave; false: Cancel / Stay / Close). Main re-checks the id against the tab in front. */
+    answerDialog(id: string, accept: boolean): Promise<boolean>
     /** The page info (microphone / camera of the site) of this window's current page. Null if no Web page is shown. */
     mediaSite(): Promise<WebSiteMediaInfo | null>
     /**

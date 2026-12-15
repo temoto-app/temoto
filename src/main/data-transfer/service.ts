@@ -46,9 +46,10 @@ import {
   type DataImportResult,
   type DataTransferFailed,
   type DataTransferFailure,
-  type DataTransferFailureAt
+  type DataTransferFailureAt,
+  type ExportSkipReason
 } from '@shared/data-transfer.js'
-import { errorFields, log } from '../../common/logger.js'
+import { errorFields, log, type LogFields } from '../../common/logger.js'
 import type { ExportEventRow, ExportThreadRow, ImportThreadChunk } from '../session/store.js'
 import { DEFAULT_KDF, SealError, createSealer, unseal, type KdfParams, type Sealer } from './crypto.js'
 import { isDiskFull, nodeTransferFiles, type ExportWriter, type ImportReader, type TransferFiles } from './files.js'
@@ -67,6 +68,9 @@ import {
   type ExportHead,
   type ExportedThreadMeta
 } from './format.js'
+
+/** TODO 1417: at most this many `data.export.skipped` lines per export (the rest is counted in `data.export.saved`). */
+export const EXPORT_SKIP_LOG_LIMIT = 20
 
 /** Number of events read from the DB at a time. */
 export const EXPORT_PAGE = 2000
@@ -171,6 +175,16 @@ function threadPrefix(meta: ExportedThreadMeta): string {
 
 /** The end of a thread's line (its newline is not counted in the line's size). */
 const THREAD_SUFFIX = ']}'
+
+/** The fields of a `data.export.skipped` line for an event: thread id, seq, payload size and the kind when it looks like a plain name. */
+function skipFields(threadId: string, event: ExportEventRow): LogFields {
+  return {
+    threadId,
+    seq: event.seq ?? null,
+    size: event.payloadJson.length,
+    kind: /^[a-z_]{1,32}$/.test(event.kind) ? event.kind : null
+  }
+}
 
 /** One event's JSON. The payload is inserted as the DB column's string as is (not re-stringified). */
 function eventJson(event: ExportEventRow): string {
@@ -359,6 +373,16 @@ export class DataTransfer {
       let events = 0
       let skippedThreads = 0
       let skippedEvents = 0
+      const skipReasons: Partial<Record<ExportSkipReason, number>> = {}
+      let skipLogged = 0
+      /** Counts one skip by reason and logs the first few: ids, codes and sizes only (never a title or a body). */
+      const noteSkip = (reason: ExportSkipReason, fields: LogFields): void => {
+        skipReasons[reason] = (skipReasons[reason] ?? 0) + 1
+        if (skipLogged >= EXPORT_SKIP_LOG_LIMIT) return
+        skipLogged += 1
+        log.warn('data.export.skipped', { reason, ...fields })
+      }
+      log.info('data.export.started', { path, at: (this.deps.now ?? Date.now)() })
       this.checkStopping()
       for (const row of this.deps.store.exportThreadRows()) {
         this.checkStopping()
@@ -367,6 +391,7 @@ export class DataTransfer {
         let lineSize = prefix === null ? 0 : Buffer.byteLength(prefix, 'utf8') + THREAD_SUFFIX.length
         if (prefix === null || lineSize > lineLimit) {
           skippedThreads += 1
+          noteSkip(prefix === null ? 'thread-invalid' : 'thread-too-large', { threadId: row.id, size: lineSize })
           continue
         }
         await sealer.write(prefix)
@@ -379,10 +404,17 @@ export class DataTransfer {
           const parts: string[] = []
           for (const event of page.events) {
             // The same validation as import. Rows that fail, payloads that are too long, and the part over the count limit are counted rather than written.
-            const fits =
-              !full && inThread < LIMITS.eventsPerThread && event.payloadJson.length <= LIMITS.payloadChars && checkEvent(event).ok
-            if (!fits) {
+            let reason: ExportSkipReason | null = null
+            if (full) reason = 'line-full'
+            else if (inThread >= LIMITS.eventsPerThread) reason = 'events-per-thread'
+            else if (event.payloadJson.length > LIMITS.payloadChars) reason = 'payload-too-long'
+            else {
+              const checked = checkEvent(event)
+              if (!checked.ok) reason = checked.skip ? 'unknown-kind' : 'invalid'
+            }
+            if (reason !== null) {
               skippedEvents += 1
+              noteSkip(reason, skipFields(row.id, event))
               continue
             }
             const json = eventJson(event)
@@ -390,6 +422,7 @@ export class DataTransfer {
             if (lineSize + size > lineLimit) {
               full = true
               skippedEvents += 1
+              noteSkip('line-full', { ...skipFields(row.id, event), lineSize, lineLimit })
               continue
             }
             parts.push(json)
@@ -411,8 +444,19 @@ export class DataTransfer {
       const bytes = await sealer.finish()
       await writer.commit()
       const settings = Object.keys(head.settings).length
-      log.info('data.export.saved', { path, threads, events, skippedThreads, skippedEvents, settings, bytes, ms: Date.now() - started })
-      return { kind: 'done', fileName: basename(path), threads, events, settings, skippedThreads, skippedEvents }
+      log.info('data.export.saved', {
+        path,
+        threads,
+        events,
+        skippedThreads,
+        skippedEvents,
+        ...skipReasons,
+        skipUnlogged: skippedThreads + skippedEvents - skipLogged,
+        settings,
+        bytes,
+        ms: Date.now() - started
+      })
+      return { kind: 'done', fileName: basename(path), threads, events, settings, skippedThreads, skippedEvents, skipReasons }
     } catch (err) {
       sealer?.abort()
       await writer?.discard()

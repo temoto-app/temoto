@@ -6,7 +6,8 @@
  * keeps the length of each individual stall, so one line can say "3 stalls, longest 412 ms".
  *
  * Stalls at or above `thresholdMs` are summed up and written as one `main.loop.stall` line per
- * `reportMs` window (nothing is written when the window had none).
+ * `reportMs` window (nothing is written when the window had none). A window that only slept (no stall) is written as
+ * `main.loop.suspended` instead (TODO 1415), so that the caller can keep `main.loop.stall` for real stalls.
  *
  * **Sleep is told from a busy thread by the clocks, never by length.** A thread blocked by synchronous work (the 39-second
  * hang this watch exists for) lets the wall clock and the monotonic clock advance together. During system sleep only the wall
@@ -50,6 +51,11 @@ export interface LoopWatch {
 
 export const LOOP_WATCH_DEFAULTS = { intervalMs: 50, thresholdMs: 200, reportMs: 10_000, suspendGapMs: 2000 } as const
 
+/** The JS thread was held for at least `thresholdMs` (a window may also carry the sleep it saw). */
+export const LOOP_STALL_EVENT = 'main.loop.stall'
+/** The window only slept: nothing was held (TODO 1415). */
+export const LOOP_SUSPENDED_EVENT = 'main.loop.suspended'
+
 /** How many of the longest stalls of a window are listed individually. */
 const TOP_N = 5
 
@@ -78,7 +84,14 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
   let suspendedMs = 0
 
   const flush = (at: number): void => {
-    if (stalls.length > 0 || suspended > 0) {
+    if (stalls.length === 0 && suspended > 0) {
+      // TODO 1415: sleep alone is not a stall. On the owner's Mac 182 of 622 `main.loop.stall` lines were only this.
+      try {
+        options.emit(LOOP_SUSPENDED_EVENT, { suspended, suspendedMs, windowMs: Math.round(at - windowStart) })
+      } catch {
+        /* a log failure must not break the watch or the shutdown */
+      }
+    } else if (stalls.length > 0) {
       const sorted = [...stalls].sort((a, b) => b - a)
       const fields: LogFields = {
         count: stalls.length,
@@ -93,7 +106,7 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
         fields['suspendedMs'] = suspendedMs
       }
       try {
-        options.emit('main.loop.stall', fields)
+        options.emit(LOOP_STALL_EVENT, fields)
       } catch {
         /* a log failure must not break the watch or the shutdown */
       }

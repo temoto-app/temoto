@@ -12,25 +12,45 @@
 import type { UsageWindow } from '@shared/agent.js'
 import { usageNeedsAttention, type UsageSnapshot } from '@shared/usage.js'
 import { useT, type MessageKey } from '../i18n/index.js'
-import { formatReceivedAgo, formatResetsIn, usageBarWidth, usagePercentLabel } from '../usage-format.js'
+import {
+  FIVE_HOUR_SECONDS,
+  SEVEN_DAY_SECONDS,
+  formatElapsedNow,
+  formatReceivedAgo,
+  formatResetsIn,
+  isFableStale,
+  usageBarWidth,
+  usageElapsed,
+  usagePace,
+  usagePaceLine,
+  usagePercentLabel,
+  type UsageWindowKey
+} from '../usage-format.js'
 
 function UsageMeter({
   label,
   window,
   now,
-  warn
+  warn,
+  kind,
+  judgePace = true
 }: {
   readonly label: string
+  readonly kind: 'fiveHour' | 'sevenDay'
   readonly window: UsageWindow
   readonly now: number
   readonly warn: boolean
+  /** False for a stale window: the marker stays, but the pace is not judged. */
+  readonly judgePace?: boolean
 }): React.JSX.Element {
   const t = useT()
   const percentLabel = usagePercentLabel(window, now, t)
   const barWidth = usageBarWidth(window, now)
   const resets = formatResetsIn(window.resetsAt, now, t)
+  const elapsed = usageElapsed(window, kind === 'fiveHour' ? FIVE_HOUR_SECONDS : SEVEN_DAY_SECONDS, now)
+  const over = judgePace && usagePace(window, elapsed) === 'over'
   return (
-    <div className={`usage-meter${warn ? ' warn' : ''}`}>
+    <div className={`usage-meter${warn || over ? ' warn' : ''}`}>
       <div className="usage-meter-head">
         <span className="usage-meter-label">{label}</span>
         <span className="usage-meter-percent">{percentLabel}</span>
@@ -44,7 +64,16 @@ function UsageMeter({
         aria-valuenow={barWidth}
       >
         <div className="usage-meter-fill" style={{ width: `${barWidth}%` }} />
+        {elapsed === null ? null : (
+          <div className="usage-meter-marker" style={{ left: `calc((100% - 2px) * ${elapsed.fraction})` }} aria-hidden="true" />
+        )}
       </div>
+      {elapsed === null ? null : (
+        <div className="usage-meter-now">
+          {formatElapsedNow(kind, elapsed, t)}
+          {over ? ` · ${t('usage.pace.meterOver')}` : ''}
+        </div>
+      )}
       {resets === null ? null : <div className="usage-meter-resets">{resets}</div>}
     </div>
   )
@@ -55,6 +84,12 @@ function statusNote(snapshot: UsageSnapshot): MessageKey | null {
   if (snapshot.usingOverage) return 'usage.status.overage'
   if (snapshot.status === 'allowed_warning') return 'usage.status.warning'
   return null
+}
+
+const PACE_LABEL: Record<UsageWindowKey, MessageKey> = {
+  fiveHour: 'usage.fiveHour',
+  sevenDay: 'usage.sevenDay',
+  sevenDayFable: 'usage.sevenDayFable'
 }
 
 export function UsageDetails({
@@ -69,6 +104,7 @@ export function UsageDetails({
   const t = useT()
   const warn = snapshot !== null && usageNeedsAttention(snapshot)
   const note = snapshot === null ? null : statusNote(snapshot)
+  const pace = snapshot === null ? null : usagePaceLine(snapshot, now, note !== null)
   return (
     <div className="usage-details">
       {email === null ? null : (
@@ -84,17 +120,21 @@ export function UsageDetails({
         <section className="usage-block">
           <h3 className="usage-heading">{t('usage.heading.usage')}</h3>
           {note === null ? null : <p className="usage-note warn">{t(note)}</p>}
+          {pace === null ? null : pace.kind === 'over' && pace.window !== undefined ? (
+            <p className="usage-note warn">{t('usage.pace.over', { window: t(PACE_LABEL[pace.window]) })}</p>
+          ) : (
+            <p className="usage-note">{t('usage.pace.onTrack')}</p>
+          )}
           {snapshot.fiveHour === undefined ? null : (
-            <UsageMeter label={t('usage.fiveHour')} window={snapshot.fiveHour} now={now} warn={warn} />
+            <UsageMeter kind="fiveHour" label={t('usage.fiveHour')} window={snapshot.fiveHour} now={now} warn={warn} />
           )}
           {snapshot.sevenDay === undefined ? null : (
-            <UsageMeter label={t('usage.sevenDay')} window={snapshot.sevenDay} now={now} warn={warn} />
+            <UsageMeter kind="sevenDay" label={t('usage.sevenDay')} window={snapshot.sevenDay} now={now} warn={warn} />
           )}
           {snapshot.sevenDayFable === undefined ? null : (
             <>
-              <UsageMeter label={t('usage.sevenDayFable')} window={snapshot.sevenDayFable} now={now} warn={warn} />
-              {snapshot.sevenDayFableReceivedAt === undefined ||
-              snapshot.sevenDayFableReceivedAt >= snapshot.receivedAt - 60_000 ? null : (
+              <UsageMeter kind="sevenDay" label={t('usage.sevenDayFable')} window={snapshot.sevenDayFable} now={now} warn={warn} judgePace={!isFableStale(snapshot)} />
+              {snapshot.sevenDayFableReceivedAt === undefined || !isFableStale(snapshot) ? null : (
                 <div className="usage-received">
                   {t('usage.sevenDayFable')}: {formatReceivedAgo(snapshot.sevenDayFableReceivedAt, now, t)}
                 </div>

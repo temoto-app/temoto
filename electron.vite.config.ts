@@ -56,8 +56,8 @@ export default defineConfig({
       // A preload with sandbox: true is not loaded unless it is CommonJS.
       // package.json has "type": "module", so the file extension is .cjs.
       rollupOptions: {
-        input: { index: resolve(root, 'src/preload/index.ts') },
-        output: { format: 'cjs', entryFileNames: 'index.cjs' }
+        input: { index: resolve(root, 'src/preload/index.ts'), 'no-print': resolve(root, 'src/preload/no-print.ts') },
+        output: { format: 'cjs', entryFileNames: '[name].cjs' }
       }
     }
   },

@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
-import { pickChunk, pickNav } from '../plugins/aios.diff/viewer/nav.js'
+import { pickChunk, pickNav, scrollerView } from '../plugins/aios.diff/viewer/nav.js'
 import { mountDiffView, type DiffLayout, type DiffView } from '../plugins/aios.diff/viewer/diff-view.js'
 import { setViewerLocale } from '../plugins/_shared/i18n.js'
 import { diffJobFor } from '../plugins/aios.diff/viewer/diff-work.js'
@@ -472,5 +472,29 @@ describe('pickNav (review X2 / X3)', () => {
   it('does not step when the current change is off screen', () => {
     const t = [100, 195, 600]
     expect(pickNav(3, view({ top: (i) => t[i]!, viewTop: 150, viewBottom: 190 }), -1, 1)).toBe(1)
+  })
+})
+
+describe('scrollerView atEnd slack (TODO 1418)', () => {
+  const scroller = (scrollTop: number): HTMLElement => {
+    const el = document.createElement('div')
+    Object.defineProperty(el, 'clientHeight', { value: 400 })
+    Object.defineProperty(el, 'scrollHeight', { value: 2000 })
+    el.scrollTop = scrollTop
+    Object.defineProperty(el, 'scrollTop', { value: scrollTop })
+    return el
+  }
+  it('counts a view resting a few rows short of the end as at the end', () => {
+    expect(scrollerView(scroller(1600)).atEnd).toBe(true)
+    expect(scrollerView(scroller(1600 - 48)).atEnd).toBe(true)
+  })
+  it('does not count a view far from the end', () => {
+    expect(scrollerView(scroller(1000)).atEnd).toBe(false)
+  })
+  it('previous from 48 px short of the end reaches the last visible change', () => {
+    const v = scrollerView(scroller(1552))
+    // Client coordinates in jsdom: rect.top is 0, so the view spans 0..400; use change tops inside it.
+    const tops = [-1400, 150, 380]
+    expect(pickNav(3, { ...v, top: (i: number) => tops[i]! }, -1, 0)).toBe(2)
   })
 })

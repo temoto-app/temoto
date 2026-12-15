@@ -41,9 +41,9 @@ export interface TriggerPreset {
 export interface TriggerDeclaration {
   /** Unique within the extension. The value written in `trigger` of `api.triggers.emit`. */
   readonly id: string
-  /** Name shown in list and notification headings. */
-  readonly name: string
-  readonly description?: string
+  /** Name shown in list and notification headings. TODO 1421: per display language (`LocalizedText`). */
+  readonly name: LocalizedText
+  readonly description?: LocalizedText
   /**
    * Default instructions (optional). Used when the user writes no instructions in the rule. If there are none, aios's generic instructions
    * (`DEFAULT_TRIGGER_INSTRUCTIONS`) apply. In both cases aios always adds the "text from outside" frame and the unattended promise

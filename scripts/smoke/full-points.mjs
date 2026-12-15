@@ -17,9 +17,9 @@
 import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { approvalEventsSince, checkerPng, countOccurrences, samplePatch } from './full-lib.mjs'
+import { approvalEventsSince, checkerPng, countOccurrences, ptoolResultsIn, samplePatch } from './full-lib.mjs'
 
 
 /** Poll `fn` until it returns something other than `undefined`, or throw with what was last seen. */
@@ -153,18 +153,23 @@ async function gatewayTool(d, name, json, wait = true) {
 }
 
 /**
- * Read the tool result a `gatewayTool` text carries: `result={"content":[{"type":"text","text":"<json>"}]}` -> the parsed inner JSON.
- * The timeline may show the inner quotes escaped or not, so the inner part is cut out by its markers and read either way.
+ * The inner JSON of the last tool result the fake backend's `ptool` got from the gateway, read from the fake backend's own log
+ * (`fake.log`, one exact line per call) and not cut out of the timeline text. The timeline renders markdown, so a printed result shows
+ * its quotes unescaped before an `http://` URL and escaped after it (TODO 1410 (7)); no unescaping reads both halves, and a value with
+ * a real quote in it breaks. Call it right after `gatewayTool` / `browserToolAnswering` has returned (the log line is written before the
+ * reply text that those wait for).
  */
-function gatewayJson(text) {
-  const start = text.indexOf('"text":"', text.indexOf('result=')) + '"text":"'.length
-  const end = text.indexOf('}"}]}', start) + 1
-  const inner = text.slice(start, end)
-  try {
-    return JSON.parse(inner)
-  } catch {
-    return JSON.parse(inner.replace(/\\"/g, '"'))
-  }
+function gatewayJson(d) {
+  const file = join(d.tmpDir, 'fake.log')
+  const results = existsSync(file) ? ptoolResultsIn(readFileSync(file, 'utf8')) : []
+  if (results.length === 0) throw new Error('the fake backend log has no ptool result yet')
+  return results[results.length - 1]
+}
+
+/** `gatewayJson` after a tool call that has returned its text (the text itself is not read; it only says the call is done). */
+const gatewayJsonAfter = (d, text) => {
+  if (!text.includes('result=')) throw new Error(`the tool call has not returned a result: ${text.slice(0, 200)}`)
+  return gatewayJson(d)
 }
 
 /** TODO 1388: the password value the fixture page carries; it must never reach the AI. */
@@ -182,8 +187,10 @@ async function browserFixture() {
 <label>Password <input type="password" name="pw" value="${BROWSER_FIXTURE_SECRET}"></label>
 <button type="button">Go</button></form></main></body></html>`
   let hits = 0
+  const paths = []
   const server = createServer((request, response) => {
     hits++
+    paths.push(`${request.method} ${(request.url ?? '').split('?')[0]}`)
     if (request.method !== 'GET') {
       response.writeHead(405).end()
       return
@@ -193,7 +200,7 @@ async function browserFixture() {
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
-  return { port: typeof address === 'object' && address !== null ? address.port : 0, hits: () => hits, close: () => server.close() }
+  return { port: typeof address === 'object' && address !== null ? address.port : 0, hits: () => hits, pageHits: (path) => paths.filter((p) => p === `GET ${path}`).length, close: () => server.close() }
 }
 
 /**
@@ -1266,7 +1273,7 @@ export const POINTS = Object.freeze([
       await d.newThread('full-gw-open')
       await gatewayTool(d, 'openFile', JSON.stringify({ path: file, line: 120 }))
       await d.until('the viewer frame opens', `(() => document.querySelectorAll('iframe.viewer-frame').length)()`, (n) => n >= 1, 15_000)
-      const listed = gatewayJson(await gatewayTool(d, 'listOpenFiles', '{}'))
+      const listed = gatewayJsonAfter(d, await gatewayTool(d, 'listOpenFiles', '{}'))
       // "In view" is the part that says what the user is looking at; `files` alone only says it is open.
       if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === file)) throw new Error(`the file is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
     }
@@ -1322,7 +1329,7 @@ export const POINTS = Object.freeze([
       await d.inViewer('aios.zip', `(() => { document.querySelector('.zip-open').click(); return true })()`)
       await d.untilViewer('the entry is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('inner file text'))
       await d.until('the breadcrumb names the entry', bodyText, (t) => t.includes('inner.txt'), 10_000)
-      const listed = gatewayJson(await gatewayTool(d, 'listOpenFiles', '{}'))
+      const listed = gatewayJsonAfter(d, await gatewayTool(d, 'listOpenFiles', '{}'))
       if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === zip && e.entry === 'inner.txt')) throw new Error(`the zip entry is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
     }
   },
@@ -1527,11 +1534,11 @@ export const POINTS = Object.freeze([
         await d.newThread('full-browser-read')
         // TODO 1388 (owner decision 2026-12-11): an address inside the network is asked before openUrl opens it (even in full delegation).
         const known0 = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
-        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/form`, newTab: true }, known0.includes(site) ? null : 'allow', site))
+        const opened = gatewayJsonAfter(d, await browserToolAnswering(d, 'openUrl', { url: `http://${site}/form`, newTab: true }, known0.includes(site) ? null : 'allow', site))
         if (opened.opened !== true || typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
         const known = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).map((e) => e.domain))()`)
         const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId, mode: 'outline' }, known.includes(site) ? null : 'allow', site)
-        const snapshot = gatewayJson(read)
+        const snapshot = gatewayJsonAfter(d, read)
         if (typeof snapshot.text !== 'string' || !snapshot.text.includes('Smoke heading')) throw new Error(`the snapshot misses the page: ${JSON.stringify(snapshot).slice(0, 400)}`)
         if (!snapshot.text.includes('[protected]')) throw new Error(`the password field is not [protected]: ${snapshot.text.slice(0, 400)}`)
         if (read.includes(BROWSER_FIXTURE_SECRET)) throw new Error('the password value reached the AI')
@@ -1584,26 +1591,27 @@ export const POINTS = Object.freeze([
         const site = `127.0.0.1:${server.port}`
         await d.newThread('full-browser-operate')
         // TODO 1388 (owner decision 2026-12-11): the read consent of an inner address is asked at openUrl.
-        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
+        const opened = gatewayJsonAfter(d, await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
         if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
-        const snapshot = gatewayJson(await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, site))
+        const snapshot = gatewayJsonAfter(d, await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, site))
         const field = /textbox "Message"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
         const button = /button "Send it"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
         if (field === undefined || button === undefined) throw new Error(`no refs in the snapshot: ${String(snapshot.text).slice(0, 400)}`)
         // A site with only the read consent: the operate level is its own card.
-        const typed = gatewayJson(await browserToolAnswering(d, 'browserType', { tabId: opened.tabId, ref: field, text: 'smoke-typed' }, 'allow', site))
+        const typed = gatewayJsonAfter(d, await browserToolAnswering(d, 'browserType', { tabId: opened.tabId, ref: field, text: 'smoke-typed' }, 'allow', site))
         if (typed.ok !== true) throw new Error(`browserType failed: ${JSON.stringify(typed)}`)
         const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).filter((e) => e.operate === true).map((e) => e.domain))()`)
         if (!hosts.includes(site)) throw new Error(`the operate level was not remembered: ${JSON.stringify(hosts)}`)
-        // The result is read as text: the timeline may escape the inner quotes from the URL on, which `gatewayJson` cannot undo.
-        // Review fix 2-5: `sent` also carries how many went out and how many were refused.
-        const sentAs = (text) =>
-          /"sent":\{"count":(\d+),"allowed":(true|false),"passed":(\d+),"refused":(\d+)\}/.exec(text.replace(/\\"/g, '"'))?.slice(1).join(':') ?? 'none'
-        const sent = await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'allow', site)
+        // Review fix 2-5: `sent` also carries how many went out and how many were refused (read from the fake backend's log, not the timeline).
+        const sentAs = (result) => {
+          const sent = result?.sent
+          return sent === undefined ? 'none' : `${sent.count}:${sent.allowed}:${sent.passed}:${sent.refused}`
+        }
+        const sent = gatewayJsonAfter(d, await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'allow', site))
         if (sentAs(sent) !== '1:true:1:0' || server.posts.length !== 1 || server.posts[0] !== 'smoke-typed') {
           throw new Error(`the allowed send did not arrive: ${sentAs(sent)} posts=${server.posts.length} body=${server.posts[0] === 'smoke-typed'}`)
         }
-        const refused = await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'refuse', site)
+        const refused = gatewayJsonAfter(d, await browserToolAnswering(d, 'browserClick', { tabId: opened.tabId, ref: button }, 'refuse', site))
         if (sentAs(refused) !== '1:false:0:1' || server.posts.length !== 1) throw new Error(`a refused send arrived: ${sentAs(refused)} posts=${server.posts.length}`)
         return `site ${site}, 1 POST allowed, 1 refused`
       } finally {
@@ -1622,7 +1630,7 @@ export const POINTS = Object.freeze([
         const site = `127.0.0.1:${server.port}`
         const other = `127.0.0.1:${target.port}`
         await d.newThread('full-browser-subrequest')
-        const opened = gatewayJson(await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
+        const opened = gatewayJsonAfter(d, await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
         if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
         // Review of bundle E [2]: a request refused before it left is not counted, so it does not push the person toward allowing it.
         const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, other)
@@ -1652,6 +1660,253 @@ export const POINTS = Object.freeze([
       } finally {
         server.close()
       }
+    }
+  },
+  {
+    id: 'browser-stop-leaves-load-band',
+    ref: 'TODO 1388 stage 2 (review fix 1) / 1410 (7): after "Stop" the AI tab is the person\'s: the page the AI chose is not opened with the person\'s sign-ins until they press Load, and the AI can no longer read it',
+    title: 'releaseAgentTab turns the tab into a released one: the pane shows the "took this tab back" band with a Load button, the page server gets no new request, and browserSnapshot of that tab is refused',
+    async run(d) {
+      const server = await browserFixture()
+      try {
+        const site = `127.0.0.1:${server.port}`
+        await d.newThread('full-browser-stop')
+        const opened = gatewayJsonAfter(d, await browserToolAnswering(d, 'openUrl', { url: `http://${site}/form`, newTab: true }, 'allow', site))
+        if (typeof opened.tabId !== 'string') throw new Error(`openUrl did not return the AI tab: ${JSON.stringify(opened)}`)
+        const hitsBefore = server.hits()
+        const pageBefore = server.pageHits('/form')
+        const state = await d.evaluate(`window.aios.web.releaseAgentTab(${JSON.stringify(opened.tabId)})`)
+        const tab = (state?.tabs ?? []).find((t) => t.id === opened.tabId)
+        if (tab?.opener !== 'released') throw new Error(`the tab did not become released: ${JSON.stringify(tab)}`)
+        const band = await eventually('the pane shows the released band with a Load button', async () => {
+          const found = await d.evaluate(`(() => {
+            const el = document.querySelector('.web-viewer-deferred:not(.web-viewer-blank)')
+            return el ? { text: el.innerText, button: !!el.querySelector('button') } : null
+          })()`)
+          return found === null ? undefined : found
+        })
+        if (!/took this tab back|取り戻した/.test(band.text) || !band.button) throw new Error(`the band is not the released one: ${JSON.stringify(band)}`)
+        // The AI's tools refuse the tab now (no card, no page text), and nothing re-requested the page with the person's session.
+        const read = await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, site)
+        if (read.includes('Smoke heading') || read.includes(BROWSER_FIXTURE_SECRET)) throw new Error(`the AI read a released tab: ${read.slice(0, 300)}`)
+        // The shape of the refusal (not just "no page text"): the tab is still in the conversation's row but is no longer the AI's,
+        // so the gateway answers with its "opened by the user" error. Another failure (no such tab, no tab at all) must fail here.
+        const refusal = gatewayJsonAfter(d, read)
+        if (typeof refusal?.error !== 'string' || !refusal.error.includes('opened by the user') || 'text' in refusal) throw new Error(`the refusal is not the not-the-AI's-tab error: ${JSON.stringify(refusal).slice(0, 300)}`)
+        if (server.hits() !== hitsBefore) throw new Error(`the released tab re-requested the page (${server.hits() - hitsBefore} request(s))`)
+        // Only the person's own press loads it (the main process then reads the page with the person's session).
+        const pressed = await d.evaluate(`(() => { const b = document.querySelector('.web-viewer-deferred:not(.web-viewer-blank) button'); if (!b) return false; b.click(); return true })()`)
+        if (!pressed) throw new Error('no Load button to press')
+        await eventually('the page is requested after the person pressed Load', async () => (server.pageHits('/form') > pageBefore ? true : undefined))
+        return `released ${opened.tabId}, refused for the AI, loaded on the person's press`
+      } finally {
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'reply-bold-before-cjk-text',
+    ref: 'TODO 892 (911 / 3): **...** that ends in a full-width bracket and is followed by Japanese text is drawn bold',
+    title: 'a reply that contains "前**…（ボット）**という後" has a <strong> holding "…（ボット）" (the closing marker is not left as plain asterisks)',
+    async run(d) {
+      await d.newThread('full-bold-cjk')
+      // The fake backend's plain reply echoes the prompt ("Short reply to: ..."), and the reply is drawn as markdown.
+      await d.typeAndSend('hello 前**…（ボット）**という後')
+      const bold = await eventually('the reply has a bold run', async () => {
+        const found = await d.evaluate(`(() => [...document.querySelectorAll('.message.assistant .markdown strong')].map((e) => e.textContent))()`)
+        return found.length > 0 ? found : undefined
+      }, 20_000)
+      if (!bold.includes('…（ボット）')) throw new Error(`the bold run is not "…（ボット）": ${JSON.stringify(bold)}`)
+      const text = await d.evaluate(`(() => [...document.querySelectorAll('.message.assistant .markdown')].map((e) => e.textContent).join(' '))()`)
+      if (text.includes('**')) throw new Error(`asterisks are left in the reply: ${text.slice(0, 200)}`)
+    }
+  },
+  {
+    id: 'reply-local-image-gate',
+    ref: 'TODO 876 (882 / 879): a local image named in a reply is handed out only for a real image inside the allowed places',
+    title: "timelineImage gives an aios-res URL for a PNG in the work folder, and null for a text file named .png, a text file, a folder and a missing file",
+    async run(d) {
+      const png = join(d.work, 'full-reply-image.png')
+      writeFileSync(png, checkerPng(16, 16))
+      const fake = join(d.work, 'full-not-an-image.png')
+      writeFileSync(fake, 'this is text, not a PNG\n')
+      const text = join(d.work, 'full-reply-note.txt')
+      writeFileSync(text, 'note\n')
+      const id = await d.newThread('full-reply-image')
+      const ask = (src) => d.evaluate(`window.aios.threads.timelineImage(${JSON.stringify(id)}, ${JSON.stringify(src)})`)
+      const ok = await ask(png)
+      if (typeof ok !== 'string' || !ok.startsWith('aios-res://')) throw new Error(`a PNG in the work folder gave ${JSON.stringify(ok)}`)
+      // A relative name resolves against the conversation's folder (the same path as links in the reply).
+      const relative = await ask('full-reply-image.png')
+      if (typeof relative !== 'string') throw new Error(`the relative name gave ${JSON.stringify(relative)}`)
+      for (const [what, src] of [['a text file named .png (the magic bytes are checked)', fake], ['a text file', text], ['a folder', d.work], ['a missing file', join(d.work, 'full-no-such.png')]]) {
+        const got = await ask(src)
+        if (got !== null) throw new Error(`${what} gave ${JSON.stringify(got)}, expected null`)
+      }
+      return 'png and relative name handed out; fake png, text, folder and missing file refused'
+    }
+  },
+  {
+    id: 'viewer-header-copy-path-button',
+    ref: 'TODO 902 (911 / 4): the viewer heading has a copy-path button (an icon, named "Copy path")',
+    title: 'after opening a file the viewer heading has a button named Copy path that holds an icon (nothing is copied)',
+    async run(d) {
+      const file = join(d.work, 'full-copy-path.txt')
+      writeFileSync(file, 'copy path\n')
+      await d.newThread('full-copy-path')
+      await openThroughLink(d, file)
+      const button = await eventually('the heading has the copy-path button', async () => {
+        const found = await d.evaluate(`(() => {
+          const b = [...document.querySelectorAll('.viewer-pane button, button.icon-button')].find((e) => /Copy path|パスをコピー/.test(e.getAttribute('aria-label') || ''))
+          return b ? { label: b.getAttribute('aria-label'), icon: !!b.querySelector('svg'), text: b.innerText.trim() } : null
+        })()`)
+        return found ?? undefined
+      })
+      // The button is an icon only (no words on it); the name lives in aria-label and the tooltip.
+      if (!button.icon || button.text !== '') throw new Error(`the copy-path button is not an icon only: ${JSON.stringify(button)}`)
+    }
+  },
+  {
+    id: 'files-tree-more-row',
+    ref: 'TODO 904 (911 / 7): a folder with more than 10 subfolders shows "... N more" and the row opens the rest',
+    title: 'in a fresh window a conversation folder with 12 subfolders lists 10 and a "... 2 more" row; pressing the row lists the other two',
+    async run(d) {
+      // A window of its own: the tree of the first window keeps the listings it read (a folder under /tmp has no watcher) and reveals
+      // whatever earlier checks left open in the viewer, so the state it starts from depends on the checks that ran before.
+      const cwd = join(dirname(d.work), 'full-cwd-for-more')
+      const names = Array.from({ length: 12 }, (_, i) => `full-more-${String(i).padStart(2, '0')}`)
+      for (const n of names) mkdirSync(join(cwd, n), { recursive: true })
+      let w = null
+      try {
+        await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-more' })`)
+        w = await d.openSecondWindow()
+        await eventually('the conversation is selected in the new window', async () => {
+          const ok = await w.evaluate(`(() => { const row = [...document.querySelectorAll('.thread-row')].find((e) => e.innerText.includes('full-files-more')); if (!row) return false; row.click(); return true })()`)
+          return ok ? true : undefined
+        })
+        await w.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^(Files|ファイル)/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click() })()`)
+        // The tree is virtualized (the rows of /tmp come first): scroll until this folder's rows are drawn.
+        const row = await eventually('the more row appears under the conversation folder', async () => {
+          const found = await w.evaluate(`(() => {
+            let box = document.querySelector('[role=treeitem]')
+            while (box && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement
+            const rows = [...document.querySelectorAll('[role=treeitem]')]
+            const own = rows.filter((e) => /full-more-/.test(e.innerText))
+            const more = rows.find((e) => e.classList.contains('row-more') && own.length > 0 && e.getAttribute('aria-level') === own[0].getAttribute('aria-level'))
+            if (more && own.length === 10) return { own: own.length, text: more.innerText.trim() }
+            if (box) {
+              window.__moreScan = ((window.__moreScan ?? -400) + 400) % (box.scrollHeight + 400)
+              box.scrollTop = window.__moreScan
+            }
+            return null
+          })()`)
+          return found ?? undefined
+        }, 30_000)
+        if (!/\b2\b/.test(row.text)) throw new Error(`expected a "2 more" row: ${JSON.stringify(row)}`)
+        await w.evaluate(`(() => {
+          const rows = [...document.querySelectorAll('[role=treeitem]')]
+          const own = rows.find((e) => /full-more-/.test(e.innerText))
+          rows.find((e) => e.classList.contains('row-more') && own && e.getAttribute('aria-level') === own.getAttribute('aria-level'))?.click()
+        })()`)
+        await eventually('the other two folders are listed', async () => {
+          const n = await w.evaluate(`(() => [...document.querySelectorAll('[role=treeitem]')].filter((e) => /full-more-/.test(e.innerText)).length)()`)
+          return n === 12 ? true : undefined
+        })
+        return `${row.own} rows and "${row.text}", then 12`
+      } finally {
+        if (w !== null) await w.closeWindow().catch(() => w.close())
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'thread-row-attention-style',
+    ref: 'TODO 1058 (1063): a conversation waiting for an approval is filled with the warning color, has a stripe and a pulsing dot, also while selected',
+    title: 'the row of a conversation that waits for approval (another one is in front) has the warning background, a left stripe and a pulsing dot; it keeps them when selected',
+    async run(d) {
+      const waiting = await d.newThread('full-attention-wait')
+      await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(waiting)}, true)`)
+      await d.typeAndSend('rm')
+      await eventually('the approval card appears', async () => ((await d.evaluate(`(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`)) > 0 ? true : undefined))
+      await d.newThread('full-attention-front')
+      const rowStyle = (title) => `(() => {
+        const row = [...document.querySelectorAll('.thread-row')].find((e) => e.innerText.includes(${JSON.stringify(title)}))
+        if (!row) return null
+        const probe = document.createElement('div')
+        probe.style.background = 'var(--warn-bg)'
+        document.body.append(probe)
+        const warn = getComputedStyle(probe).backgroundColor
+        probe.remove()
+        const badge = row.querySelector('.thread-badge.attention')
+        return { attention: row.classList.contains('attention'), warnFill: getComputedStyle(row).backgroundColor === warn, stripe: getComputedStyle(row).boxShadow.includes('inset'), pulse: badge ? getComputedStyle(badge).animationName : null }
+      })()`
+      const check = (what, got) => {
+        if (got === null || !got.attention || !got.warnFill || !got.stripe || got.pulse === null || got.pulse === 'none') throw new Error(`${what}: ${JSON.stringify(got)}`)
+      }
+      check('the waiting row while another conversation is in front', await eventually('the waiting row is drawn', async () => ((await d.evaluate(rowStyle('full-attention-wait'))) ?? undefined)))
+      // Selecting the waiting conversation keeps the marks (its wait is not to be missed either), and answering clears them.
+      await d.clickByText('.thread-row', 'full-attention-wait')
+      check('the waiting row while selected', await d.evaluate(rowStyle('full-attention-wait')))
+      if (!(await answerPending(d))) throw new Error('no row on the card')
+      await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+      await eventually('the marks go after the answer', async () => ((await d.evaluate(rowStyle('full-attention-wait')))?.attention === false ? true : undefined))
+    }
+  },
+  {
+    id: 'composer-later-menu-fits',
+    ref: 'TODO 1041 (1047): the Composer clock menu shows its heading and every row inside the window, without scrolling',
+    title: 'with text in the Composer the clock button opens a panel whose heading and 7 rows are all inside the window and not clipped; Escape closes it',
+    async run(d) {
+      await d.newThread('full-later-menu')
+      await d.evaluate(`(() => document.querySelector('textarea.composer-input')?.focus())()`)
+      await d.send('Input.insertText', { text: 'a draft to queue' })
+      const opened = await eventually('the clock button opens the panel', async () => {
+        await d.evaluate(`(() => { const b = document.querySelector('.composer-later'); if (b && !b.disabled && !document.querySelector('.later-panel')) b.click() })()`)
+        const found = await d.evaluate(`(() => {
+          const panel = document.querySelector('.later-panel')
+          if (!panel) return null
+          const rect = (e) => { const b = e.getBoundingClientRect(); return { top: b.top, left: b.left, bottom: b.bottom, right: b.right } }
+          return { win: { h: innerHeight, w: innerWidth }, panel: rect(panel), heading: rect(panel.querySelector('.later-heading')), items: [...panel.querySelectorAll('.later-item')].map((e) => ({ text: e.innerText.trim(), ...rect(e) })), clipped: panel.scrollHeight > panel.clientHeight }
+        })()`)
+        return found ?? undefined
+      })
+      const inside = (r) => r.top >= 0 && r.left >= 0 && r.bottom <= opened.win.h && r.right <= opened.win.w && r.bottom > r.top
+      const all = [opened.panel, opened.heading, ...opened.items]
+      if (!all.every(inside)) throw new Error(`a part of the panel is outside the window: ${JSON.stringify(opened)}`)
+      if (opened.items.length < 7 || opened.clipped) throw new Error(`the panel has ${opened.items.length} rows, clipped=${opened.clipped}`)
+      if (opened.items.some((it) => it.bottom > opened.panel.bottom + 1 || it.top < opened.panel.top - 1)) throw new Error(`a row sticks out of the panel: ${JSON.stringify(opened.items)}`)
+      const esc = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }
+      await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...esc })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...esc })
+      await eventually('Escape closes the panel', async () => ((await d.evaluate(`(() => !document.querySelector('.later-panel'))()`)) ? true : undefined), 5_000)
+      await d.evaluate(`(() => { const t = document.querySelector('textarea.composer-input'); if (t) { t.focus(); t.select() } })()`)
+      await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 })
+      return `${opened.items.length} rows, panel ${Math.round(opened.panel.bottom - opened.panel.top)} px tall`
+    }
+  },
+  {
+    id: 'html-preview-external-band',
+    ref: 'TODO 1074 (1076): an HTML file that names outside resources gets a band saying they are not loaded, with Open in browser / Close; one without gets no band',
+    title: 'answer.html with a <script src=https://...> shows the band with two buttons and Close hides it; plain.html shows no band',
+    async run(d) {
+      const external = join(d.work, 'answer.html')
+      writeFileSync(external, '<!doctype html><title>t</title><h1>With outside</h1><script src="https://cdn.example.invalid/x.js"></script>\n')
+      const plain = join(d.work, 'full-plain.html')
+      writeFileSync(plain, '<!doctype html><title>t</title><h1>Plain page</h1>\n')
+      await d.newThread('full-html-band')
+      await openThroughLink(d, external)
+      // The band is the viewer's `.ext-banner` (Open in browser, then Close); `preview` is the nested preview frame's document, which says
+      // which page the viewer is showing (the band alone cannot tell a closed band from a viewer still on the previous page).
+      const bandOf = `(() => ({ banner: !!document.querySelector('.ext-banner'), buttons: document.querySelectorAll('.ext-banner button').length, preview: document.querySelector('iframe.html-preview')?.getAttribute('srcdoc') ?? '' }))()`
+      const shown = await d.untilViewer('the band is shown', 'aios.html', bandOf, (v) => v && v.banner && v.buttons === 2 && v.preview.includes('With outside'), 15_000)
+      if (shown.buttons !== 2) throw new Error(`the band does not have the Open in browser / Close buttons: ${JSON.stringify(shown)}`)
+      // "Close" (the second button) only hides the band (the page stays); it is the viewer's own button, nothing is opened outside.
+      await d.inViewer('aios.html', `(() => { const b = document.querySelectorAll('.ext-banner button')[1]; b?.click(); return !!b })()`)
+      await d.untilViewer('the band is closed and the page stays', 'aios.html', bandOf, (v) => v && !v.banner && v.preview.includes('With outside'), 10_000)
+      await openThroughLink(d, plain)
+      // The band was closed above, so "no band" alone would also hold while the viewer still shows the previous page: wait for the plain page itself.
+      await d.untilViewer('the plain page is shown without a band', 'aios.html', bandOf, (v) => v && v.preview.includes('Plain page') && !v.preview.includes('With outside') && !v.banner, 15_000)
     }
   },
   {

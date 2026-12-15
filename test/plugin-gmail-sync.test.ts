@@ -2,6 +2,7 @@
  * TODO 952 stage 2 (wave 56 bundle A): the import of `aios.gmail` (`plugins/aios.gmail/host/`). A fake Gmail is put inside a fake `api` (standing in for the Broker).
  * It does not connect to the real Google. Full import (newest first, resuming from the next page), differences (history and tombstones), 429, and splitting of batches.
  */
+import { resolveLocalizedText } from '../src/shared/trigger.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -164,7 +165,11 @@ describe('manifest and export of aios.gmail', () => {
       network: { hosts: ['gmail.googleapis.com'] },
       index: { write: ['aios.gmail'] }
     })
-    expect(manifest.scheduledTasks).toEqual([{ id: 'sync', name: 'Gmail を取り込む', defaultInterval: 15, idle: true }])
+    expect(manifest.scheduledTasks).toEqual([{ id: 'sync', name: { ja: 'Gmail を取り込む', en: 'Import Gmail' }, defaultInterval: 15, idle: true }])
+    // TODO 1421: the bundled extensions' names do not stay Japanese in English.
+    expect(resolveLocalizedText(manifest.scheduledTasks![0]!.name, 'en')).toBe('Import Gmail')
+    expect(resolveLocalizedText(manifest.triggers![0]!.name, 'en')).toBe('New mail addressed to me')
+    expect(manifest.description).not.toMatch(/Activity Bar/)
     expect(isDeclaredExport(manifest, 'task', 'sync')).toBe(true)
     expect(typeof plugin.tasks?.['sync']).toBe('function')
   })

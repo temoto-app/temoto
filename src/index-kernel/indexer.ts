@@ -37,7 +37,7 @@
  *   so that the T3 `roots-changed` decision does not flap with mount state. An unmounted root is
  *   not walked and is also excluded from `removeStale` (it is not gone, it is just absent).
  */
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, opendirSync, readdirSync, realpathSync, statSync, type Dir } from 'node:fs'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
@@ -113,6 +113,13 @@ import {
 
 /** Upper bound per listing / search. Not unbounded even with a virtual list. */
 export const MAX_ROWS = 5000
+
+/** How long a listing waits before asking again to repair the same directory's rows (TODO 1423). */
+const REPAIR_COOLDOWN_MS = 60_000
+/** The most subtree walks one round of watch diffs queues for directories that appeared (TODO 1423). */
+const NEW_DIR_WALKS_PER_ROUND = 8
+/** The longest wait between repairs of the same directory when the same names keep coming back without rows (TODO 1423). */
+const REPAIR_COOLDOWN_MAX_MS = 60 * 60_000
 const DEFAULT_SEARCH_LIMIT = 200
 
 /**
@@ -331,6 +338,13 @@ export class FsIndexer {
   private subtreeChain: Promise<unknown> = Promise.resolve()
   /** Subtree scans waiting / running (folded path -> result). Merges consecutive requests for the same cwd. */
   private readonly subtreePending = new Map<string, Promise<SubtreeScanResult>>()
+  /** Folded paths whose subtree walk has started and not finished (TODO 1423: automatic requests do not merge into those). */
+  private readonly subtreeWalking = new Set<string>()
+  /** When a listing last asked to repair a directory's rows, how many names, and how long to wait (TODO 1423), by folded path. */
+  private readonly repairRequestedAt = new Map<
+    string,
+    { readonly at: number; readonly count: number; readonly wait: number }
+  >()
   /** The subtree scan currently writing to the DB. The full scan (`scan`) waits for this before starting. */
   private subtreeActive: Promise<unknown> | null = null
   private status: ScanStatus
@@ -1596,10 +1610,35 @@ export class FsIndexer {
     const target = isAbsolute(path) ? resolve(path) : path
     // Making something inside a protected folder the working folder = the user chose it explicitly. End the deferral (TODO 805).
     if (isAbsolute(target) && this.tccDeferred()) void this.releaseTccDeferral('cwd', target)
+    return this.queueSubtreeScan(target, limits)
+  }
+
+  /**
+   * Queues a subtree scan without the user's intent behind it (TODO 1423: a directory the watch saw appear, a listing that found
+   * entries without rows). Unlike `scanSubtree`, it does not end the protected-folder deferral (TODO 805), and it does not walk into
+   * a protected folder while that is deferred. The walk still goes through the gate and the current scan rules.
+   */
+  private queueAutoSubtreeScan(target: string): void {
+    if (this.stopped) return
+    if (this.tccDeferred()) {
+      const rules = this.scanRules()
+      for (let current = target; dirname(current) !== current; current = dirname(current)) {
+        if (classifyOnDisk(current, basename(current), true, rules).excluded) return
+      }
+    }
+    // A walk of the same path that has already started may have read the directory before it changed: queue another one after it.
+    void this.queueSubtreeScan(target, {}, false).catch(() => {})
+  }
+
+  private queueSubtreeScan(
+    target: string,
+    limits: SubtreeScanLimits = {},
+    mergeRunning = true
+  ): Promise<SubtreeScanResult> {
     const key = foldPath(target)
     const pending = this.subtreePending.get(key)
-    if (pending !== undefined) return pending
-    const task = this.subtreeChain.then(() => this.runSubtreeScan(target, limits))
+    if (pending !== undefined && (mergeRunning || !this.subtreeWalking.has(key))) return pending
+    const task = this.subtreeChain.then(() => this.runSubtreeScan(target, limits, key))
     const settled = task.finally(() => {
       if (this.subtreePending.get(key) === settled) this.subtreePending.delete(key)
     })
@@ -1609,7 +1648,7 @@ export class FsIndexer {
   }
 
   /** One slot of the chain. If a full scan is running it waits, and once it starts writing it is put on `subtreeActive`. */
-  private async runSubtreeScan(path: string, limits: SubtreeScanLimits): Promise<SubtreeScanResult> {
+  private async runSubtreeScan(path: string, limits: SubtreeScanLimits, key: string): Promise<SubtreeScanResult> {
     // If a full scan is running, defer. While `scanning` is set, `scanTask` is that scan
     // (`start` / `rescan` / the scheduled run all assign it in the same synchronous stretch where they call `scan()`).
     while (this.scanning && !this.stopped) {
@@ -1622,9 +1661,11 @@ export class FsIndexer {
     // (an await in between would overlap with a full scan that started in the gap).
     const run = this.walkSubtree(path, limits)
     this.subtreeActive = run
+    this.subtreeWalking.add(key)
     try {
       return await run
     } finally {
+      this.subtreeWalking.delete(key)
       if (this.subtreeActive === run) this.subtreeActive = null
     }
   }
@@ -1951,6 +1992,7 @@ export class FsIndexer {
 
     this.applyingDrain = drain
     const rescanParents: string[] = []
+    const newDirs: string[] = []
     try {
       let i = 0
       while (i < changes.length) {
@@ -1960,7 +2002,7 @@ export class FsIndexer {
         while (end < changes.length && (changes[end]?.type === 'delete') === deleting) end += 1
         const run = changes.slice(i, end)
         if (deleting) await this.applyDeletes(run, out)
-        else await this.applyUpserts(run, now, out)
+        else await this.applyUpserts(run, now, out, newDirs)
         i = end
       }
       await this.reconcileProjectDirs(changes, out, rescanParents)
@@ -1982,6 +2024,9 @@ export class FsIndexer {
       for (const parent of rescanParents) {
         if (!this.stopped) void this.scanSubtree(parent).catch(() => {})
       }
+      // TODO 1423: a directory that appeared with contents (renamed / moved in: FSEvents reports only the directory itself) has only
+      // its own row. Walk it now so its children get rows; otherwise the listing showed only the children a later event happened to name.
+      for (const dir of this.planNewDirWalks(newDirs)) this.queueAutoSubtreeScan(dir)
     }
   }
 
@@ -2024,6 +2069,35 @@ export class FsIndexer {
     if (drops.length > 0) await this.applyDeletes(drops, out)
   }
 
+  /**
+   * Which walks to queue for the directories that appeared in one round of watch diffs (TODO 1423). Nested ones collapse into the outermost;
+   * siblings that arrived together are walked as one subtree of their parent (the parent's unchanged children are pruned, the new ones
+   * have mtime 0 and are opened) unless the gate refuses the parent (a scan root). At most `NEW_DIR_WALKS_PER_ROUND` walks: the rest keep
+   * their mtime-0 rows, which the next incremental scan opens, and a listing in the meantime adds their contents from the disk.
+   */
+  private planNewDirWalks(dirs: readonly string[]): string[] {
+    if (dirs.length === 0) return []
+    const byParent = new Map<string, string[]>()
+    for (const dir of outermostPaths(dirs)) {
+      const parent = dirname(dir)
+      const key = foldPath(parent)
+      const group = byParent.get(key)
+      if (group === undefined) byParent.set(key, [dir])
+      else group.push(dir)
+    }
+    const planned: string[] = []
+    for (const group of byParent.values()) {
+      const parent = dirname(group[0] as string)
+      if (group.length > 1 && this.subtreeGate(parent) === null) planned.push(parent)
+      else planned.push(...group)
+    }
+    const walks = outermostPaths(planned)
+    if (walks.length > NEW_DIR_WALKS_PER_ROUND) {
+      log.info('fs.watch.new-dirs.deferred', { walks: NEW_DIR_WALKS_PER_ROUND, deferred: walks.length - NEW_DIR_WALKS_PER_ROUND })
+    }
+    return walks.slice(0, NEW_DIR_WALKS_PER_ROUND)
+  }
+
   /** A batch boundary. Yields to the event loop, and leaves if shutdown has arrived. */
   private async yieldOrAbort(): Promise<void> {
     await yieldToEventLoop()
@@ -2056,7 +2130,8 @@ export class FsIndexer {
   private async applyUpserts(
     changes: readonly RawChange[],
     now: number,
-    out: FileChange[]
+    out: FileChange[],
+    newDirs: string[] = []
   ): Promise<void> {
     // Of the things that must not become rows (a file symlink, etc., TODO 849), those that already have a row.
     // A regular file that was later swapped for a symlink; it is dropped together with its descendants, like a delete.
@@ -2066,7 +2141,7 @@ export class FsIndexer {
       const batch = changes.slice(k, k + CHANGE_BATCH)
       this.transaction(() => {
         for (const change of batch) {
-          if (this.applyUpsert(change, now, out) === 'drop' && this.index.findByPath(change.path) !== null) {
+          if (this.applyUpsert(change, now, out, newDirs) === 'drop' && this.index.findByPath(change.path) !== null) {
             drops.push({ type: 'delete', path: change.path })
           }
         }
@@ -2081,13 +2156,23 @@ export class FsIndexer {
    * Applies one create / update. `'drop'` means "do not make it a row" (a file symlink, a directory symlink whose real target is inside an excluded area,
    * or something that is neither a regular file nor a directory, TODO 849); if a row already exists, the caller removes it.
    */
-  private applyUpsert(change: RawChange, now: number, out: FileChange[]): 'drop' | undefined {
+  private applyUpsert(
+    change: RawChange,
+    now: number,
+    out: FileChange[],
+    newDirs: string[] = []
+  ): 'drop' | undefined {
     const stats = this.statSyncSafe(change.path)
     if (stats === null) return undefined
     if (stats === 'drop') return 'drop'
     const name = basename(change.path)
     if (classifyOnDisk(change.path, name, stats.isDirectory, this.rules).excluded) return undefined
 
+    // TODO 1423: a directory with no row yet may have arrived with contents (`mv` in, a rename). Its row is written with mtime 0 so that
+    // no incremental scan prunes it before its children are walked (the subtree scan queued by the caller writes the real mtime).
+    // An empty one (`mkdir`) has nothing to miss: what is created in it later comes as its own diffs.
+    const fresh = stats.isDirectory && this.index.findByPath(change.path) === null && !isEmptyDirectory(change.path)
+    if (fresh) newDirs.push(change.path)
     const parentId = this.index.ensureDirectory(dirname(change.path), now)
     const row = this.index.upsertFsEntry({
       parentId,
@@ -2095,7 +2180,7 @@ export class FsIndexer {
       isDirectory: stats.isDirectory,
       ext: stats.isDirectory ? '' : extensionOf(name),
       size: stats.size,
-      mtimeMs: stats.mtimeMs,
+      mtimeMs: fresh ? 0 : stats.mtimeMs,
       seenAt: now,
       dataless: stats.dataless
     })
@@ -2216,11 +2301,21 @@ export class FsIndexer {
           log.info('fs.list.stale', { path, stale: gone.length })
           this.requestRemoval(gone)
         }
+        // TODO 1423: the opposite mismatch, entries on disk with no row (a folder renamed / moved in whose children the watch never
+        // named, kept pruned by every incremental scan since). They are added from the disk this time and handed to the index.
+        const unindexed =
+          present === null || rows.length >= MAX_ROWS ? [] : this.unindexedNames(path, rows, present.plain, hide ? keep : null)
+        if (unindexed.length > 0) this.requestRepair(path, unindexed)
         if (kept.length > 0) {
-          const entries = kept.map((row) => this.toEntry(row, path))
+          const entries = [
+            ...kept.map((row) => this.toEntry(row, path)),
+            ...(await this.diskEntries(path, unindexed, MAX_ROWS - kept.length))
+          ]
           const withLinks =
             present === null || present.links.length === 0
-              ? entries
+              ? unindexed.length === 0
+                ? entries
+                : sortForList(entries, sortOrder)
               : await this.withSymlinks(path, entries, present.links, hide ? keep : null, sortOrder)
           // TODO 558: add the symlinked files that do not go into the index, and mark the rows of symlinks.
           return { uri, entries: this.orderEntries(path, withLinks), live: false, reason: null }
@@ -2274,31 +2369,124 @@ export class FsIndexer {
    * The names that exist right now directly under it (folded). `'missing'` if the directory does not exist,
    * and null if it cannot be read (the caller trusts the index rows).
    */
-  private async presentNames(
-    path: string
-  ): Promise<{ readonly names: ReadonlySet<string>; readonly links: readonly string[] } | 'missing' | null> {
+  private async presentNames(path: string): Promise<
+    | {
+        readonly names: ReadonlySet<string>
+        readonly links: readonly string[]
+        /** Regular files and directories (not symlinks), the kinds the scan makes rows for (TODO 1423). */
+        readonly plain: readonly { readonly name: string; readonly isDirectory: boolean }[]
+      }
+    | 'missing'
+    | null
+  > {
     try {
       const names = new Set<string>()
       // Names of symlinks (TODO 558). The scan does not put file symlinks into the index, so the listing adds them.
       const links: string[] = []
+      const plain: { name: string; isDirectory: boolean }[] = []
       const candidates: string[] = []
       const handle = await opendir(path)
       for await (const dirent of handle) {
         const folded = foldPath(dirent.name)
         names.add(folded)
         if (dirent.isSymbolicLink()) links.push(dirent.name)
+        else if (dirent.isFile() || dirent.isDirectory()) plain.push({ name: dirent.name, isDirectory: dirent.isDirectory() })
         if ((dirent.isDirectory() || dirent.isSymbolicLink()) && isProjectDirName(dirent.name, this.rules)) {
           candidates.push(folded)
         }
       }
       // TODO 1324: a generated folder whose parent now holds a project marker is excluded, so its row counts as gone.
       dropExcludedProjectDirs(names, candidates, this.rules)
-      return { names, links }
+      return { names, links, plain: plain.filter((entry) => names.has(foldPath(entry.name))) }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing'
       return null
     }
+  }
+
+  /**
+   * The regular files / directories on disk directly under `path` that have no index row although the scan would make one (TODO 1423).
+   * Hidden names (when hidden) do not count, and the judgment of exclusion is the scan's (`classifyOnDisk` with `scanRules()`), so a
+   * name the listing from the index never shows (the Trash under the home, TODO 520; a protected folder while deferred, TODO 805) is
+   * not added either, and nothing is added that a repair walk would not make a row for.
+   */
+  private unindexedNames(
+    path: string,
+    rows: readonly ChildRow[],
+    plain: readonly { readonly name: string; readonly isDirectory: boolean }[],
+    hiddenKeep: ReadonlySet<string> | null
+  ): { readonly name: string; readonly isDirectory: boolean }[] {
+    const listed = new Set(rows.map((row) => foldPath(row.name)))
+    const rules = this.scanRules()
+    const out: { name: string; isDirectory: boolean }[] = []
+    for (const entry of plain) {
+      const folded = foldPath(entry.name)
+      if (listed.has(folded)) continue
+      if (hiddenKeep !== null && entry.name.startsWith('.') && !hiddenKeep.has(folded)) continue
+      if (classifyOnDisk(resolve(path, entry.name), entry.name, entry.isDirectory, rules).excluded) continue
+      out.push(entry)
+    }
+    return out
+  }
+
+  /** Entries for names read from the disk (TODO 1423), at most `limit`. A name that vanished in the meantime is skipped. */
+  private async diskEntries(
+    parent: string,
+    names: readonly { readonly name: string; readonly isDirectory: boolean }[],
+    limit: number
+  ): Promise<FileEntry[]> {
+    const picked = names.slice(0, Math.max(0, limit))
+    const parentUri = pathToUri(parent)
+    const out: FileEntry[] = []
+    for (let i = 0; i < picked.length; i += 64) {
+      const batch = picked.slice(i, i + 64)
+      const stats = await Promise.all(batch.map((entry) => lstat(resolve(parent, entry.name)).catch(() => null)))
+      batch.forEach((entry, j) => {
+        const st = stats[j]
+        if (st === null || st === undefined) return
+        const full = resolve(parent, entry.name)
+        out.push({
+          uri: pathToUri(full),
+          parentUri,
+          name: entry.name,
+          isDirectory: entry.isDirectory,
+          size: entry.isDirectory ? 0 : st.size,
+          mtimeMs: st.mtimeMs,
+          ext: entry.isDirectory ? '' : extensionOf(entry.name)
+        })
+      })
+    }
+    return out
+  }
+
+  /**
+   * Hands the names a listing found without rows to the index (TODO 1423), as `create` diffs on the watch's chain: a file gets its row,
+   * and a directory gets its row and a walk of its subtree (`applyUpsert`'s `fresh`). Unlike walking `path` itself, this also works
+   * directly under a scan root (the subtree gate refuses the roots) and touches only the missing names.
+   *
+   * At most once per `REPAIR_COOLDOWN_MS` per directory, and the wait doubles (up to `REPAIR_COOLDOWN_MAX_MS`) while the same number of
+   * names keeps coming back without rows (something the scan never makes a row for, such as an entry whose `lstat` is denied). The log
+   * line goes out only when a repair is asked.
+   */
+  private requestRepair(path: string, names: readonly { readonly name: string }[]): void {
+    if (this.stopped) return
+    const key = foldPath(path)
+    const at = this.clock()
+    const last = this.repairRequestedAt.get(key)
+    if (last !== undefined && at - last.at < last.wait) return
+    const wait =
+      last !== undefined && last.count === names.length
+        ? Math.min(last.wait * 2, REPAIR_COOLDOWN_MAX_MS)
+        : REPAIR_COOLDOWN_MS
+    this.repairRequestedAt.set(key, { at, count: names.length, wait })
+    if (this.repairRequestedAt.size > 256) {
+      for (const [folded, entry] of this.repairRequestedAt) {
+        if (at - entry.at >= entry.wait) this.repairRequestedAt.delete(folded)
+      }
+    }
+    log.info('fs.list.unindexed', { path, unindexed: names.length })
+    void this.enqueueChanges(names.map((entry) => ({ type: 'create', path: childPath(path, entry.name) })))
   }
 
   /**
@@ -2590,6 +2778,41 @@ export class FsIndexer {
 /** Builds a child's absolute path from the parent path and a name (directly under `/` it does not become `//`). */
 function childPath(parentPath: string, name: string): string {
   return parentPath === '/' ? `/${name}` : `${parentPath}/${name}`
+}
+
+/** Whether a directory has no entries (TODO 1423). Unreadable counts as not empty (the walk decides what it can read). */
+function isEmptyDirectory(path: string): boolean {
+  let dir: Dir | null = null
+  try {
+    dir = opendirSync(path)
+    return dir.readSync() === null
+  } catch {
+    return false
+  } finally {
+    try {
+      dir?.closeSync()
+    } catch {
+      // already closed
+    }
+  }
+}
+
+/**
+ * Drops the paths that lie under another path of the list (TODO 1423): one subtree scan of the outermost new directory covers the
+ * ones inside it (an unpacked archive reports every directory it creates).
+ */
+export function outermostPaths(paths: readonly string[]): string[] {
+  const sorted = [...new Map(paths.map((path) => [foldPath(path), path])).entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )
+  const out: string[] = []
+  let last: string | null = null
+  for (const [folded, path] of sorted) {
+    if (last !== null && (folded === last || folded.startsWith(last === '/' ? '/' : `${last}/`))) continue
+    out.push(path)
+    last = folded
+  }
+  return out
 }
 
 const NO_NAMES: ReadonlySet<string> = new Set()

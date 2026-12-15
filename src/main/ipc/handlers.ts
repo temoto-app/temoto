@@ -84,6 +84,7 @@ import { openSystemSettings } from '../os/system-settings.js'
 import { createThreadFromDrop, kindOfPath, type OpenRequests } from '../drop.js'
 import type { WindowLayouts } from '../windows.js'
 import { parseWindowLayout, type WindowLayout } from '@shared/window-layout.js'
+import { realScopeUri, remapScopedResult } from '../fs/scope-alias.js'
 import { resolveLinkRequest, resolveLinkWithSearch } from '../fs/link.js'
 import { checkDropLinks } from '../fs/drop-links.js'
 import { dropTraceEventName, sanitizeDropTrace } from '@shared/drop-link.js'
@@ -258,14 +259,54 @@ export function internalErrorParams(channel: string, err: unknown): Record<strin
   return params
 }
 
-/** A single wrapper (TODO 572). Individual handlers do not write try / catch. */
+/**
+ * TODO 1415: the synchronous part of a handler at or above this is one `ipc.handler.slow` line. The same threshold as the loop
+ * watch (`LOOP_WATCH_DEFAULTS.thresholdMs`), so that a `main.loop.stall` caused by a handler has a name next to it.
+ */
+export const SLOW_HANDLER_MS = 200
+
+/** What `guarded` needs to time a handler. Replaced in tests. */
+export interface SlowHandlerProbe {
+  now: () => number
+  report: (channel: string, ms: number) => void
+}
+
+const defaultSlowHandlerProbe: SlowHandlerProbe = {
+  now: () => performance.now(),
+  // Only the channel name and the length (no arguments, no result).
+  report: (channel, ms) => log.warn('ipc.handler.slow', { channel, ms, thresholdMs: SLOW_HANDLER_MS })
+}
+
+/**
+ * A single wrapper (TODO 572). Individual handlers do not write try / catch.
+ *
+ * It also times the **synchronous part** of the handler (TODO 1415): from the call until `fn` returns its value or its Promise.
+ * That is the time the JS thread was held; what the handler then awaits is not counted (waiting does not block the loop).
+ */
 export function guarded<A extends unknown[], R>(
   channel: string,
-  fn: (...args: A) => R
+  fn: (...args: A) => R,
+  probe: SlowHandlerProbe = defaultSlowHandlerProbe
 ): (...args: A) => Promise<Awaited<R>> {
   return async (...args: A): Promise<Awaited<R>> => {
+    const started = probe.now()
+    const noteSlow = (): void => {
+      const ms = Math.round(probe.now() - started)
+      if (ms < SLOW_HANDLER_MS) return
+      try {
+        probe.report(channel, ms)
+      } catch {
+        /* a log failure must not change the handler's answer */
+      }
+    }
     try {
-      return await fn(...args)
+      let pending: R
+      try {
+        pending = fn(...args)
+      } finally {
+        noteSlow()
+      }
+      return await pending
     } catch (err) {
       throw toIpcError(channel, err)
     }
@@ -778,11 +819,15 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
   ipcMain.handle(
     IpcChannel.fsSearch,
-    (_event, query: unknown, limit: unknown, cwdUri: unknown, scopeUri: unknown) => {
+    async (_event, query: unknown, limit: unknown, cwdUri: unknown, scopeUri: unknown) => {
       const max = typeof limit === 'number' && Number.isFinite(limit) ? Math.trunc(limit) : undefined
       const scope = allowedScope(scopeUri)
       if (scope === 'denied') return emptyFileSearch()
-      return index.searchFiles(asString(query, 'query'), max, allowedCwd(cwdUri), scope)
+      const result = await index.searchFiles(asString(query, 'query'), max, allowedCwd(cwdUri), scope)
+      // TODO 1420: a scope given through a symlink is answered with real paths; give them back under the scope's own form.
+      if (scope === undefined) return result
+      const real = await realScopeUri(scope)
+      return real === null ? result : remapScopedResult(result, real, scope)
     }
   )
 

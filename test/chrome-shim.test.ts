@@ -39,4 +39,15 @@ describe('chrome-shim (handling Google login refusal)', () => {
     expect(typeof (win.chrome!['loadTimes'] as () => unknown)).toBe('function')
     vi.restoreAllMocks()
   })
+
+  it('window.print is replaced by a locked no-op (TODO 1404)', () => {
+    const win: Record<string, unknown> = { print: () => 'native' }
+    const timing = { navigationStart: 1, responseStart: 2, domContentLoadedEventEnd: 3, loadEventEnd: 4 }
+    new Function('window', 'performance', `return ${CHROME_SHIM_SOURCE}`)(win, { timing })
+    expect((win['print'] as () => unknown)()).toBeUndefined()
+    expect(() => {
+      'use strict'
+      win['print'] = () => 'back'
+    }).toThrow()
+  })
 })

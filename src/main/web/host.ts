@@ -65,6 +65,14 @@ import {
   parsePageText,
   type TabTextOutcome
 } from './page-text.js'
+import {
+  DialogFlood,
+  asksPerson,
+  autoAnswer,
+  pageDialogTypeOf,
+  sanitizeDialogMessage,
+  type PageDialogAudience
+} from './page-dialog.js'
 import { agentScrollScript, parseScrollResult, type AgentScrollOutcome, type DebuggerLike } from './agent-snapshot.js'
 
 /** The part of electron's `WebContents` that is used here. */
@@ -84,7 +92,7 @@ export interface WebContentsLike {
   stopFindInPage(action: 'clearSelection' | 'keepSelection' | 'activateSelection'): void
   capturePage(): Promise<{ isEmpty(): boolean; toJPEG(quality: number): Uint8Array }>
   setWindowOpenHandler(
-    handler: (details: { url: string; disposition: string }) => { action: 'deny' }
+    handler: (details: { url: string; disposition: string; referrer?: { url?: string } }) => { action: 'deny' }
   ): void
   on(event: string, listener: (...args: never[]) => void): unknown
   /**
@@ -129,6 +137,14 @@ function historyTargetOf(contents: WebContentsLike, action: 'back' | 'forward' |
 /** TODO 1388: how long a person's input after the AI's own input finished is still counted as the AI's (spike 45 (a): ≤ 0.1 ms late). */
 export const AGENT_INPUT_GRACE_MS = 50
 
+/** TODO 1404: the page dialog the person is being asked about. `dest` (beforeunload) is the navigation the page held back. */
+interface PendingPageDialog {
+  readonly id: string
+  readonly type: 'alert' | 'confirm' | 'beforeunload'
+  readonly kind: 'cdp' | 'unload'
+  readonly dest?: string
+}
+
 /** The part of electron's `WebContentsView` that is used here. */
 export interface WebViewLike {
   readonly webContents: WebContentsLike
@@ -154,6 +170,13 @@ export interface WebViewHostDeps {
   isAgentTab?(tabId: string): boolean
   /** TODO 1388 (3.1): a person pressed / typed in the AI's tab, or loaded another address in it. The AI's next operation is told once. */
   onAgentTabTouched?(tabId: string): void
+  /**
+   * TODO 1413 (4): the AI's page `contentsId` (`openerUrl`: the opening frame's referrer, '' when none) chose a load this host makes in the same view (`window.open` /
+   * `target=_blank`). It carries no initiator, so the AI's request gate is told it is the page's, not a move of the AI or the person.
+   */
+  onAgentPageChoseLoad?(contentsId: number, openerUrl: string, url: string): void
+  /** Review 2 of TODO 1413: main loads `url` in the AI's page `contentsId` for the AI or the person (`load`), not for the page. */
+  onAgentBrowserLoad?(contentsId: number, url: string): void
   /**
    * TODO 1367: whether `url` is a local HTML page main issued in this launch (`LocalHtmlGrants`). If absent, every local URL is refused.
    */
@@ -306,6 +329,26 @@ export class WebViewHost {
    * (that would open a browser without the user knowing; the model is returned `login-required`). Removed once shown (it becomes the user's action).
    */
   private readonly background = new WeakSet<WebViewLike>()
+
+  /** TODO 1404: the page dialog the person is being asked about, per view (only ever the shown view's: switching away answers it). */
+  private readonly pageDialogs = new Map<WebViewLike, PendingPageDialog>()
+  /** TODO 1404: views whose next `beforeunload` is let through (the person pressed "Leave"). Spent by that navigation or when loading stops. */
+  private readonly leaveOnce = new WeakSet<WebViewLike>()
+  private readonly dialogFlood = new WeakMap<WebViewLike, DialogFlood>()
+  private dialogSeq = 0
+  /**
+   * Review 2 (b): the address that last committed in each view (`did-navigate` / in-page). `closedByPage` reopens this, never `target`
+   * (which may be a load the page chose with `window.open` and that never committed - reopening it in a new view would make it a move).
+   */
+  private readonly committed = new WeakMap<WebViewLike, string>()
+  /** TODO 1413 (12): the shown view's tab and address after the page destroyed its own view (`window.close()`); `reload` reopens it. */
+  private closedByPage: { key: string; url: string } | null = null
+
+  /** Review 2 of TODO 1413: tells the AI's request gate that this load of the AI's view is the AI's or the person's own. */
+  private noteAgentBrowserLoad(view: WebViewLike, url: string): void {
+    const id = view.webContents.id
+    if (this.agentViews.has(view) && id !== undefined) this.deps.onAgentBrowserLoad?.(id, url)
+  }
 
   /** If there is preparation (`ready`), wait for it to finish and then load. If not, load synchronously. */
   private startLoad(view: WebViewLike, url: string): Promise<void> {
@@ -588,6 +631,7 @@ export class WebViewHost {
       return false
     }
     this.cancelHiddenTimer()
+    this.closedByPage = null
     const key = tabId ?? NO_TAB
     const kept = this.views.get(key)
     if (
@@ -614,6 +658,7 @@ export class WebViewHost {
     this.pending.delete(view)
     this.target.set(view, url)
     this.started.set(view, url)
+    this.noteAgentBrowserLoad(view, url)
     this.startLoad(view, url).catch(() => {
       // A failure is reported by `did-fail-load` (this is only Promise cleanup).
     })
@@ -779,6 +824,7 @@ export class WebViewHost {
       { x: 0, y: 0, width: Math.max(1, size.width), height: Math.max(1, size.height) }
     view.setBounds(bounds)
     this.target.set(view, url)
+    this.noteAgentBrowserLoad(view, url)
     const loaded = this.startLoad(view, url).catch(() => undefined)
     return { view, loaded }
   }
@@ -834,7 +880,15 @@ export class WebViewHost {
   }
 
   reload(): void {
-    this.alive()?.reload()
+    const contents = this.alive()
+    if (contents !== null) {
+      contents.reload()
+      return
+    }
+    // TODO 1413 (12): the page closed its own view (`window.close()`): "reload" opens the same address in a new view.
+    const closed = this.closedByPage
+    this.closedByPage = null
+    if (closed !== null && this.view === null && !this.closed && !this.views.has(closed.key)) this.load(closed.url, closed.key === NO_TAB ? null : closed.key)
   }
 
   stop(): void {
@@ -866,8 +920,10 @@ export class WebViewHost {
   hide(): void {
     if (this.closed) return
     this.exitFullscreen('hide')
+    this.closedByPage = null
     this.wantVisible = false
     const view = this.view
+    this.releasePageDialog(view)
     this.view = null
     if (view !== null && !view.webContents.isDestroyed()) {
       // TODO 1327: a hidden page must not keep the keyboard (typed characters would go to a page nobody sees).
@@ -895,6 +951,7 @@ export class WebViewHost {
   /** The renderer was reloaded / the hidden views expired (the window's own end is `dispose`). Close all views, including those kept alive. */
   close(): void {
     this.exitFullscreen('close')
+    this.closedByPage = null
     this.cancelHiddenTimer()
     this.wantVisible = false
     const count = this.views.size
@@ -1160,6 +1217,7 @@ export class WebViewHost {
     if (this.view === view) return
     this.exitFullscreen('switch') // TODO 1221: moved to another tab (Chrome also exits fullscreen when you switch tabs)
     const previous = this.view
+    this.releasePageDialog(previous)
     this.view = view
     previous?.setVisible(false)
     if (this.lastBounds !== null) this.setBounds(this.lastBounds)
@@ -1169,10 +1227,129 @@ export class WebViewHost {
     this.noteCurrentPage()
   }
 
+
+  // ---- TODO 1404 (4 / 5): page dialogs. Every view has a resident answerer (see `page-dialog.ts`) ----
+
+  private dialogAudience(view: WebViewLike): PageDialogAudience {
+    if (this.agentViews.has(view)) return 'agent'
+    return this.view === view && this.wantVisible && !this.background.has(view) ? 'person' : 'hidden'
+  }
+
+  private answerCdpDialog(view: WebViewLike, accept: boolean): void {
+    const cdp = view.webContents.debugger
+    if (cdp === undefined || view.webContents.isDestroyed()) return
+    cdp.sendCommand('Page.handleJavaScriptDialog', { accept }).catch(() => undefined)
+  }
+
+  /** `Page.javascriptDialogOpening` of a view: ask the person (tab in front) or answer at once. The page's text is never logged. */
+  private onPageDialogOpening(view: WebViewLike, params: unknown): void {
+    const p = typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {}
+    const type = pageDialogTypeOf(p['type'])
+    // `beforeunload` is decided in `will-prevent-unload` (Electron has already closed this one).
+    if (type === 'beforeunload') return
+    const audience = this.dialogAudience(view)
+    if (asksPerson(type, audience) && !this.pageDialogs.has(view)) {
+      const now = this.deps.now?.() ?? Date.now()
+      let flood = this.dialogFlood.get(view)
+      if (flood === undefined) {
+        flood = new DialogFlood()
+        this.dialogFlood.set(view, flood)
+      }
+      if (!flood.record(now)) {
+        const id = `dlg-${++this.dialogSeq}`
+        this.pageDialogs.set(view, { id, type: type as 'alert' | 'confirm', kind: 'cdp' })
+        this.deps.send({
+          kind: 'dialog',
+          dialog: {
+            id,
+            type: type as 'alert' | 'confirm',
+            host: webHostOf(view.webContents.getURL()),
+            message: sanitizeDialogMessage(p['message'])
+          }
+        })
+        return
+      }
+      log.warn('web.dialog.auto', { type, audience, reason: 'flood' })
+      this.answerCdpDialog(view, autoAnswer(type, audience))
+      return
+    }
+    log.info('web.dialog.auto', { type, audience })
+    this.answerCdpDialog(view, autoAnswer(type, audience))
+  }
+
+  /**
+   * `will-prevent-unload`: the page asked to stay (`beforeunload`). Synchronous: `preventDefault()` = leave. The AI's tab always leaves, a tab
+   * nobody sees stays, and the tab in front stays and asks - "Leave" repeats the navigation with `leaveOnce` set.
+   */
+  private onPreventUnload(view: WebViewLike, event: { preventDefault(): void }): void {
+    const audience = this.dialogAudience(view)
+    if (this.leaveOnce.delete(view) || autoAnswer('beforeunload', audience)) {
+      event.preventDefault()
+      log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: true })
+      return
+    }
+    if (!asksPerson('beforeunload', audience)) {
+      log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: false })
+      return
+    }
+    // A dialog is already open on this view (a confirm the page is stopped on): keep it; this one stays without asking.
+    if (this.pageDialogs.has(view)) {
+      log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: false, reason: 'busy' })
+      return
+    }
+    const id = `dlg-${++this.dialogSeq}`
+    // The navigation the page held back: a load()'s address is `target` (set at once), a page's own navigation is `pending`.
+    // The person's back / forward go through load() too (the renderer owns that history), so there is nothing else to repeat.
+    const dest = this.pending.get(view) ?? this.target.get(view)
+    this.pageDialogs.set(view, { id, type: 'beforeunload', kind: 'unload', ...(dest === undefined ? {} : { dest }) })
+    this.deps.send({
+      kind: 'dialog',
+      dialog: { id, type: 'beforeunload', host: webHostOf(view.webContents.getURL()), message: '' }
+    })
+  }
+
+  /** The band's answer. Re-checked here: it must be the dialog of the tab in front, by id. */
+  answerDialog(id: string, accept: boolean): boolean {
+    const view = this.view
+    const pending = view === null ? undefined : this.pageDialogs.get(view)
+    if (view === null || pending === undefined || pending.id !== id || view.webContents.isDestroyed()) return false
+    this.pageDialogs.delete(view)
+    this.deps.send({ kind: 'dialog', dialog: null })
+    log.info('web.dialog.answered', { type: pending.type, accept })
+    if (pending.kind === 'cdp') {
+      this.answerCdpDialog(view, accept)
+      return true
+    }
+    if (accept) {
+      // "Leave": the page has already refused once, so repeat the navigation with this one let through.
+      this.leaveOnce.add(view)
+      if (pending.dest !== undefined) this.startLoad(view, pending.dest).catch(() => undefined)
+      else view.webContents.reload()
+    }
+    return true
+  }
+
+  /** Drops the pending dialog of `view`: answered the way an unseen tab would be (so the page is never left stopped), and the band cleared. */
+  private releasePageDialog(view: WebViewLike | null): void {
+    if (view === null) return
+    const pending = this.pageDialogs.get(view)
+    if (pending === undefined) return
+    this.pageDialogs.delete(view)
+    this.deps.send({ kind: 'dialog', dialog: null })
+    if (pending.kind === 'cdp') this.answerCdpDialog(view, autoAnswer(pending.type, 'hidden'))
+  }
+
+  /** The page's dialog went away by itself (the page moved or crashed): forget it without answering. */
+  private forgetPageDialog(view: WebViewLike): void {
+    if (this.pageDialogs.delete(view) && this.view === view) this.deps.send({ kind: 'dialog', dialog: null })
+  }
+
+
   /** Remove the view and close it. */
   private discard(key: string, view: WebViewLike): void {
     if (this.fullscreen?.view === view) this.exitFullscreen('discard')
     this.views.delete(key)
+    this.forgetPageDialog(view)
     if (this.view === view) this.view = null
     try {
       this.deps.removeView(view)
@@ -1202,6 +1379,7 @@ export class WebViewHost {
     this.muteIfSilenced(view)
     this.wire(view, key)
     const previous = this.view
+    this.releasePageDialog(previous)
     this.view = view
     previous?.setVisible(false)
     if (this.lastBounds !== null) this.setBounds(this.lastBounds)
@@ -1261,7 +1439,7 @@ export class WebViewHost {
 
     // No new windows are created. A plain target=_blank goes to the same view, and Cmd / shift / window.open windows go to the OS browser.
     // TODO 1367: a local page never opens a window or replaces itself: http(s) goes to the OS browser, everything else is stopped.
-    contents.setWindowOpenHandler(({ url, disposition }) => {
+    contents.setWindowOpenHandler(({ url, disposition, referrer }) => {
       const navigation = this.decide(view, url)
       if (local) {
         // Review of TODO 1367: the same rule as a link (the shown view, right after the user's input); everything else is stopped.
@@ -1271,6 +1449,9 @@ export class WebViewHost {
       }
       const decision = windowOpenDecision(navigation, disposition)
       if (decision === 'same-view') {
+        // TODO 1413 (4), security review: the opener is the frame that called `window.open` (its referrer), never the main frame's URL
+        // (an outside frame inside a consented page must not pass as that page); no referrer is opaque.
+        if (this.agentViews.has(view) && contents.id !== undefined) this.deps.onAgentPageChoseLoad?.(contents.id, referrer?.url ?? '', url)
         this.pageInitiated.add(view)
         this.pending.delete(view)
         this.target.set(view, url)
@@ -1284,14 +1465,23 @@ export class WebViewHost {
       return { action: 'deny' }
     })
 
+    // TODO 1404 (4 / 5): the resident answerer of page dialogs. `Page.enable` is on for every Web view, so nobody else would answer.
+    contents.debugger?.on?.('message', (_event: unknown, method: unknown, params: unknown) => {
+      if (method === 'Page.javascriptDialogOpening') this.onPageDialogOpening(view, params)
+      else if (method === 'Page.javascriptDialogClosed') this.forgetPageDialog(view)
+    })
+    contents.on('will-prevent-unload', ((event: { preventDefault(): void }) => this.onPreventUnload(view, event)) as never)
+
     contents.on('did-navigate', ((_event: unknown, url: string) => {
       if (url === 'about:blank') return // The chrome-shim preparation
+      this.forgetPageDialog(view)
       const replace = !this.pageInitiated.has(view)
       this.pageInitiated.delete(view)
       this.pending.delete(view)
       // The navigation committed: from here the page's own scripts run, and they must not spend the person's grant.
       this.userNavigation.delete(view)
       this.target.set(view, url)
+      this.committed.set(view, url)
       log.info('web.navigated', { host: webHostOf(url), replace })
       send({ kind: 'navigated', url, replace })
       // TODO 857: a Google login screen appeared = login is not possible in this Web view (721). Open the URL the navigation started from
@@ -1311,6 +1501,7 @@ export class WebViewHost {
     contents.on('did-navigate-in-page', ((_event: unknown, url: string, isMainFrame: boolean) => {
       if (!isMainFrame) return
       this.target.set(view, url)
+      this.committed.set(view, url)
       send({ kind: 'navigated', url, replace: true })
       if (live()) this.deps.onNavigated?.(url, false, tabId)
     }) as never)
@@ -1328,6 +1519,7 @@ export class WebViewHost {
     }) as never)
     contents.on('did-start-loading', (() => send({ kind: 'loading', loading: true })) as never)
     contents.on('did-stop-loading', (() => {
+      this.leaveOnce.delete(view)
       // Drop the destination of a navigation that ended unsettled (a download, 204) (`target` stays as the settled page).
       this.pending.delete(view)
       this.userNavigation.delete(view)
@@ -1378,8 +1570,26 @@ export class WebViewHost {
       // to the window's renderer. Otherwise only the renderer's `activeElement` becomes the field, and physical keystrokes go to the page.
       if (webShortcutFocusesRendererInput(id)) this.deps.focusRenderer?.()
     }) as never)
+    // TODO 1413 (12): `window.close()` destroys the view's contents (spike 47) without going through `discard`. Forget the view and tell the tab
+    // the page is gone; "Reload" then opens the same address again (`reload`). `discard` removes the view from `views` first, so its own
+    // `close()` does not come here.
+    contents.on('destroyed', (() => {
+      if (!live()) return
+      const url = this.committed.get(view) ?? ''
+      this.forgetPageDialog(view)
+      this.views.delete(key)
+      const shown = this.view === view
+      if (shown) {
+        this.view = null
+        this.closedByPage = url === '' ? null : { key, url }
+        this.deps.send({ kind: 'gone' })
+      }
+      log.info('web.view.closedByPage', { shown })
+      this.noteCurrentPage()
+    }) as never)
     contents.on('render-process-gone', (() => {
       log.warn('web.gone', {})
+      this.forgetPageDialog(view)
       if (this.fullscreen?.view === view) this.exitFullscreen('gone') // TODO 1221
       // A hidden view crashed: discard it (reload it the next time that tab is shown).
       if (this.view !== view) {

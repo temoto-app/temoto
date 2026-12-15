@@ -322,7 +322,7 @@ const MANIFEST = z
         z
           .object({
             id: z.string().min(1).max(64).regex(/^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/),
-            name: z.string().min(1).max(64),
+            name: localizedText(64),
             defaultInterval: z
               .number()
               .int()
@@ -341,8 +341,8 @@ const MANIFEST = z
         z
           .object({
             id: z.string().min(1).max(TRIGGER_LIMITS.id).regex(TRIGGER_ID_RE),
-            name: z.string().trim().min(1).max(TRIGGER_LIMITS.name),
-            description: z.string().trim().min(1).max(TRIGGER_LIMITS.description).optional(),
+            name: localizedText(TRIGGER_LIMITS.name),
+            description: localizedText(TRIGGER_LIMITS.description).optional(),
             // TODO 1371: a plain string (every language) or `{ en, ja }`. TODO 1372: `procedure` is the implicit Temoto-specific procedure. TODO 1373: presets.
             defaultPrompt: localizedText(TRIGGER_LIMITS.defaultPrompt).optional(),
             procedure: localizedText(TRIGGER_LIMITS.procedure).optional(),

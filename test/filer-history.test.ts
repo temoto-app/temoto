@@ -173,7 +173,8 @@ describe('FileMode + Files back / forward', () => {
           statCalls.push(uri)
           return missing.has(uri) ? null : { uri }
         },
-        listDirectory: async () => ({ entries: [], reason: null })
+        // The "disk" is the listings seeded below: opening a folder again asks its listing again (TODO 1423).
+        listDirectory: async (uri: string) => ({ uri, entries: useStore.getState().children[uri] ?? [], live: false, reason: null })
       }
     }
     ;({ useStore } = await import('../src/renderer/src/store.js'))

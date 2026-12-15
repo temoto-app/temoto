@@ -45,11 +45,12 @@ beforeAll(async () => {
   runMigrations(db)
   fs = new FsIndexer(db, { onScanStatus: () => {}, onFileChanges: () => {} }, new IndexStore(db), root, [root])
   await fs.scan()
-  // Created after the scan, so this is the path that reads on the spot.
-  mkdirSync(join(root, 'late'))
-  touch(join(root, 'late', 'a.txt'), 1_700_000_000)
-  touch(join(root, 'late', 'b.txt'), 1_700_001_000)
-  mkdirSync(join(root, 'late', 'dir'))
+  // Created after the scan, so this is the path that reads on the spot. It sits inside `zdir` (which has no child rows either): a name
+  // on disk with no row also makes the root's listing read the disk (TODO 1423), and the root is the index path's case.
+  mkdirSync(join(root, 'zdir', 'late'))
+  touch(join(root, 'zdir', 'late', 'a.txt'), 1_700_000_000)
+  touch(join(root, 'zdir', 'late', 'b.txt'), 1_700_001_000)
+  mkdirSync(join(root, 'zdir', 'late', 'dir'))
 })
 
 afterAll(async () => {
@@ -92,7 +93,7 @@ describe('list order (TODO 872)', () => {
   })
 
   it('the same rules apply on the path that reads in place (not in the index)', async () => {
-    const dir = join(root, 'late')
+    const dir = join(root, 'zdir', 'late')
     const listing = await fs.listDirectory(pathToUri(dir), { sortOrder: 'modified' })
     expect(listing.live).toBe(true)
     expect(listing.entries.map((entry) => entry.name)).toEqual(['dir', 'b.txt', 'a.txt'])

@@ -53,10 +53,13 @@ beforeAll(async () => {
   store = new IndexStore(db)
   fs = new FsIndexer(db, { onScanStatus: () => {}, onFileChanges: () => {} }, store, root, [root])
   await fs.scan()
-  // Created after the scan, so there is no row in the index (no watch either). It becomes the path that reads on the spot. It does not appear in the list answered from the index rows (root), because the list does not add anything that is not in the index.
+  // Created after the scan (no watch either), so its contents have no rows and it becomes the path that reads on the spot. Its own row
+  // is written the way a watch diff would, so the root's listing stays answered from the index rows (a name on disk with no row makes
+  // the listing read the disk instead, TODO 1423).
   mkdirSync(join(root, 'late', '.cache-like'), { recursive: true })
   writeFileSync(join(root, 'late', '.hidden.txt'), 'h\n')
   writeFileSync(join(root, 'late', 'shown.txt'), 's\n')
+  store.ensureDirectory(join(root, 'late'), Date.now())
 })
 
 afterAll(async () => {
@@ -73,6 +76,7 @@ describe('index process listing (TODO 261)', () => {
     expect(await names(root)).toEqual([
       '.aios-v17',
       '.git',
+      'late',
       'notes',
       '.env',
       'visible.txt'
@@ -82,7 +86,7 @@ describe('index process listing (TODO 261)', () => {
   it('showHidden: false hides dot-prefixed items (index rows)', async () => {
     const listing = await fs.listDirectory(pathToUri(root), { showHidden: false })
     expect(listing.live).toBe(false)
-    expect(listing.entries.map((entry) => entry.name)).toEqual(['notes', 'visible.txt'])
+    expect(listing.entries.map((entry) => entry.name)).toEqual(['late', 'notes', 'visible.txt'])
   })
 
   it('hides them also on the path read on the spot (the scan has not reached it)', async () => {
@@ -96,6 +100,7 @@ describe('index process listing (TODO 261)', () => {
     const cwd = pathToUri(join(root, '.aios-v17', 'real'))
     expect(await names(root, { showHidden: false, keep: [cwd] })).toEqual([
       '.aios-v17',
+      'late',
       'notes',
       'visible.txt'
     ])
@@ -112,7 +117,7 @@ describe('index process listing (TODO 261)', () => {
         showHidden: false,
         keep: [pathToUri(join(root, '.env')), pathToUri('/elsewhere/.x'), 'not-a-uri']
       })
-    ).toEqual(['notes', '.env', 'visible.txt'])
+    ).toEqual(['late', 'notes', '.env', 'visible.txt'])
   })
 
   it('filters before being cut by MAX_ROWS (hidden items do not eat the quota)', async () => {

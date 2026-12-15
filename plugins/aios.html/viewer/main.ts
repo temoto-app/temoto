@@ -195,7 +195,9 @@ function render(): void {
       source = next
       bridge.reportDraft(uri, next)
     },
-    onSelection: (selection) => bridge.reportSelection(uri, selection)
+    onSelection: (selection) => bridge.reportSelection(uri, selection),
+    // TODO 1424: the top line of the screen, remembered by the host for the viewer's Back / Forward (same as `aios.text`).
+    onTopLine: (line) => bridge.reportScrollPosition(uri, { kind: 'line', value: line })
   })
   editor.setHighlight(highlightQuery)
 }
@@ -234,6 +236,16 @@ bridge.onResource((event) => {
   // If the host remembered a draft (TODO 312), show it.
   source = event.draft ?? event.resource.text
   render()
+})
+
+/**
+ * TODO 1424: the position previously viewed in this file, returned by the viewer's Back / Forward (one-shot, after `resource`). Only Source has a
+ * position the viewer can set: the Preview frame is a sandboxed document with no scripts and another origin, so its scroll amount can be
+ * neither read nor set from here (see `PREVIEW_SANDBOX`). A line position while Preview is drawn is dropped.
+ */
+bridge.onRestorePosition((event) => {
+  if (event.uri !== uri) return
+  if (mode === 'source' && event.position.kind === 'line') editor?.restoreTopLine(event.position.value)
 })
 
 /** Jump to a line (item 273). In Preview, switch to Source first, then jump (same as `aios.markdown`). */

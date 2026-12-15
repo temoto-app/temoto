@@ -246,6 +246,34 @@ describe('FsIndexer deferral of protected folders (TODO 805)', () => {
     expect(await waitFor(() => found(fs, 'setup-dl.zip'), 10_000)).toBe(true)
   }, 30_000)
 
+  it('TODO 1423: the walk of a directory the watch saw appear does not reach a deferred protected folder nor end the deferral', async () => {
+    const fs = make()
+    await fs.start()
+    expect(await scanDone(fs)).toBe(true)
+
+    mkdirSync(join(home, 'notes', 'moved-in', 'deep'), { recursive: true })
+    writeFileSync(join(home, 'notes', 'moved-in', 'deep', 'moved-deep.md'), 'x')
+    // A diff naming a folder inside a protected one (it should not arrive while deferred; it must stay harmless if it does).
+    await fs.enqueueChanges([
+      { type: 'create', path: join(home, 'Documents', 'sub') },
+      { type: 'create', path: join(home, 'notes', 'moved-in') }
+    ])
+    expect(await waitFor(() => found(fs, 'moved-deep.md'), 10_000)).toBe(true)
+    expect(await found(fs, 'report-doc.md')).toBe(false)
+    expect(fs.getScanStatus().tccDeferredUntil).not.toBeNull()
+  }, 30_000)
+
+  it('TODO 1423 (review): while deferred, the home listing does not add the protected folders from the disk (the scan has no rows for them)', async () => {
+    const fs = make()
+    await fs.start()
+    expect(await scanDone(fs)).toBe(true)
+    const listing = await fs.listDirectory(pathToUri(home))
+    const names = listing.entries.map((entry) => entry.name)
+    expect(names).toContain('notes')
+    for (const name of ['Desktop', 'Documents', 'Downloads']) expect(names).not.toContain(name)
+    expect(fs.getScanStatus().tccDeferredUntil).not.toBeNull()
+  }, 30_000)
+
   it('a path added to the reference scope or made a working folder also ends the deferral only when it is inside a protected folder', async () => {
     const fs = make()
     await fs.start()
@@ -401,9 +429,10 @@ describe('release of the protected folder deferral (code-review of TODO 805)', (
     expect(await found(fs, 'report-doc.md')).toBe(false)
 
     now += 4 * DAY
-    // The watch set up again at the lift delivered a diff for `~/Documents/sub` before the scan did (the row comes in with the real mtime).
+    // The watch set up again at the lift delivered a diff for `~/Documents/sub` before the scan did. Since TODO 1423 a directory that
+    // had no row comes in with mtime 0 (and a walk of it is queued); the leftover scan below must not prune it either way.
     await fs.enqueueChanges([{ type: 'update', path: join(home, 'Documents', 'sub') }])
-    expect(store.fsRowAt(join(home, 'Documents', 'sub'))?.mtimeMs).toBeGreaterThan(0)
+    expect(store.fsRowAt(join(home, 'Documents', 'sub'))).not.toBeNull()
 
     const plan = fs.plan()
     expect(plan?.deep).toBe(false)

@@ -7,7 +7,9 @@
  * port**, the same as an IP literal, and needs its own consent.
  *
  * Where the address comes from, in this order:
- *  1. the responses the AI's session really received (`webRequest.onResponseStarted` of `persist:aios-agent-web`, `details.ip`): any
+ *  1. the responses the AI's session really received (`webRequest.onResponseStarted` of `persist:aios-agent-web`, `details.ip`; TODO
+ *     1410 (14): when the session goes through main's own proxy, `details.ip` is the proxy's address and `register.ts` passes the
+ *     address the proxy connected that host and port to instead - so a WebSocket's address is known there too): any
  *     response of a page from an inner address marks that host for the page (`innerKeys`), whatever the resource type - a page that
  *     rebinds its own name for a later `fetch` is caught here;
  *  2. the main frame's own response for the URL being judged (its connected address);
@@ -233,6 +235,11 @@ export class AgentAddressBook {
     if (record.inner.has(key)) return
     if (record.inner.size >= MAX_AGENT_INNER_HOSTS) record.unknown = true
     else record.inner.add(key)
+  }
+
+  /** The look-back sweep (wave 122 bundle A): a response whose address cannot be known closes the page's reads (`unknown`). */
+  markUnknown(contentsId: number | null): void {
+    this.recordOf(contentsId).unknown = true
   }
 
   /** The page went away (its `webContents` was destroyed). */

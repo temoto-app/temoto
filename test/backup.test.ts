@@ -655,6 +655,17 @@ describe('the BottomBar badge (TODO 1318)', () => {
     expect(backupBadge({ ...base, supported: false, stale, skipped })).toBeNull()
   })
 
+  it('the incomplete badge and the settings line spell out the reason counts, in both languages, without titles (TODO 1417)', async () => {
+    const { backupBadge, skippedText } = await import('../src/renderer/src/components/BackupNoticeBadge.js')
+    const { translate } = await import('../src/renderer/src/i18n/index.js')
+    const skipped = { events: 1, threads: 0, reasons: { 'payload-too-long': 1 } }
+    expect(backupBadge({ ...base, skipped })).toEqual({ kind: 'skipped', events: 1, threads: 0, reasons: { 'payload-too-long': 1 } })
+    expect(skippedText((k, p) => translate('en', k, p), skipped)).toBe('1 events (too-long events: 1)')
+    expect(skippedText((k, p) => translate('ja', k, p), skipped)).toBe('1 件のイベント (長すぎるイベント 1 件)')
+    // A record from an older version has no reasons: the counts alone.
+    expect(skippedText((k, p) => translate('en', k, p), { events: 2, threads: 0 })).toBe('2 events')
+  })
+
   it('every failure reason has a sentence in both languages', async () => {
     const { translate } = await import('../src/renderer/src/i18n/index.js')
     for (const locale of ['en', 'ja'] as const) {
@@ -1177,6 +1188,7 @@ describe('BackupService: no backup for 3 days and dropped counts (TODO 1331 item
     expect(await service.runNow()).toEqual({ kind: 'done' })
     expect(service.status().skipped).toEqual({ events: 5, threads: 1 })
     expect(h.records.skipped).toEqual({ file: name(T0), events: 5, threads: 1 })
+    expect(h.records.skipped).not.toHaveProperty('reasons')
     // A generation that appears later (another file is the newest) is not described by the old counts.
     writeFileSync(join(h.dir, name(T0 + 60 * 1000)), 'later')
     await service.refresh()

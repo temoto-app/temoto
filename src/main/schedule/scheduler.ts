@@ -52,6 +52,7 @@ import type {
   ScheduleOverview,
   ResumeReservation
 } from '@shared/schedule.js'
+import type { Locale } from '@shared/locale.js'
 import { PLUGIN_ID_RE, type ScheduledTaskDeclaration } from '@shared/plugin.js'
 import { reasonError } from '@shared/reason.js'
 import {
@@ -1109,7 +1110,8 @@ export class JobScheduler {
    * plugins (rows of plugins that were merely disabled are kept). Added rows are disabled.
    */
   syncPluginTasks(
-    declared: readonly { readonly pluginId: string; readonly tasks: readonly ScheduledTaskDeclaration[] }[]
+    declared: readonly { readonly pluginId: string; readonly tasks: readonly ScheduledTaskDeclaration[] }[],
+    locale?: Locale
   ): void {
     if (this.stopped) return
     // TODO 952 stage 1: remember the "repeat while idle" declarations (a row's contents are only the id pair, so look it up from the declaration).
@@ -1118,7 +1120,7 @@ export class JobScheduler {
         plugin.tasks.filter((task) => task.idle === true).map((task) => taskKey(plugin.pluginId, task.id))
       )
     )
-    const result = this.store.syncPluginTasks(declared, this.now())
+    const result = this.store.syncPluginTasks(declared, this.now(), locale)
     if (result.added + result.renamed + result.removed === 0) return
     log.info('schedule.pluginTasks.synced', result)
     this.onChanged?.()

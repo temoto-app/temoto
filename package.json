@@ -1,7 +1,7 @@
 {
   "name": "aios",
   "productName": "aios",
-  "version": "0.119.2",
+  "version": "0.122.3",
   "description": "AI ネイティブなデスクトップシェル",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -45,7 +45,7 @@
     "verify:selfsign": "bash scripts/verify-selfsign.sh all",
     "verify:sign": "bash scripts/verify-sign.sh",
     "test": "vitest run",
-    "test:bundle": "vitest run test/index-bundle.test.ts test/build-stamp-bundle.test.ts test/renderer-csp.test.ts test/local-provider-bundle.test.ts",
+    "test:bundle": "vitest run test/index-bundle.test.ts test/build-stamp-bundle.test.ts test/renderer-csp.test.ts test/local-provider-bundle.test.ts test/no-print-bundle.test.ts",
     "test:watch": "vitest",
     "rebuild": "electron-rebuild -f -m . -w better-sqlite3-multiple-ciphers,@parcel/watcher",
     "postinstall": "electron-rebuild -f -m . -w better-sqlite3-multiple-ciphers,@parcel/watcher",

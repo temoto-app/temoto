@@ -71,6 +71,20 @@ export type WebViewEvent =
    * The tab shows a band with an "Open" button (the person's press is the gesture); cleared when the page moves.
    */
   | { readonly kind: 'external-blocked'; readonly url: string }
+  /**
+   * TODO 1404 (4 / 5): a page dialog the person has to answer (`alert` / `confirm`, or a `beforeunload` that kept the page from being left) in the
+   * tab in front. `null` clears the band (answered, the page moved, or the tab was switched away).
+   */
+  | { readonly kind: 'dialog'; readonly dialog: WebPageDialog | null }
+
+/** TODO 1404: what the band for a page dialog needs. The text is the page's own (shortened); it is shown, never logged. */
+export interface WebPageDialog {
+  readonly id: string
+  readonly type: 'alert' | 'confirm' | 'beforeunload'
+  /** The page's host (null if unreadable). */
+  readonly host: string | null
+  readonly message: string
+}
 
 /**
  * TODO 1221: the kinds of fullscreen of the Web contents. `page` is a fullscreen the page requested (the Fullscreen API, a video's fullscreen button), and

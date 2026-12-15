@@ -21,7 +21,7 @@
  * The urgent states (damaged DB, restore results) stay as bands in `BackupBanner`.
  */
 import { useEffect } from 'react'
-import { DATA_TRANSFER_MIN_PASSPHRASE } from '@shared/data-transfer.js'
+import { DATA_TRANSFER_MIN_PASSPHRASE, EXPORT_SKIP_REASONS, type ExportSkipCounts } from '@shared/data-transfer.js'
 import type { BackupFailure, BackupStatus } from '@shared/backup.js'
 import { useT, type Translate } from '../i18n/index.js'
 import { backupApi, initBackup, useBackup } from '../backupStore.js'
@@ -33,7 +33,7 @@ export type BackupBadge =
   | { readonly kind: 'notice' }
   | { readonly kind: 'failed'; readonly reason: BackupFailure }
   | { readonly kind: 'stale'; readonly days: number }
-  | { readonly kind: 'skipped'; readonly events: number; readonly threads: number }
+  | { readonly kind: 'skipped'; readonly events: number; readonly threads: number; readonly reasons?: ExportSkipCounts }
 
 /** Which badge to show for a state (null = none). Pure, for tests. */
 export function backupBadge(status: BackupStatus | null): BackupBadge | null {
@@ -42,19 +42,36 @@ export function backupBadge(status: BackupStatus | null): BackupBadge | null {
   if (status.passphraseSet && status.lastFailure !== null) return { kind: 'failed', reason: status.lastFailure.reason }
   if (!status.passphraseSet && status.generations.length > 0) return { kind: 'failed', reason: 'no-passphrase' }
   if (status.stale !== null) return { kind: 'stale', days: status.stale.days }
-  if (status.skipped !== null) return { kind: 'skipped', events: status.skipped.events, threads: status.skipped.threads }
+  if (status.skipped !== null) {
+    return status.skipped.reasons === undefined
+      ? { kind: 'skipped', events: status.skipped.events, threads: status.skipped.threads }
+      : { kind: 'skipped', events: status.skipped.events, threads: status.skipped.threads, reasons: status.skipped.reasons }
+  }
   return null
 }
 
 /** "N events" / "M conversations" for what a backup could not hold. Counts only. */
 export function skippedText(
   t: Translate,
-  skipped: { readonly events: number; readonly threads: number }
+  skipped: { readonly events: number; readonly threads: number; readonly reasons?: ExportSkipCounts }
 ): string {
   const parts: string[] = []
   if (skipped.events > 0) parts.push(t('backup.skipped.events', { count: skipped.events }))
   if (skipped.threads > 0) parts.push(t('backup.skipped.threads', { count: skipped.threads }))
-  return parts.join(t('backup.skipped.join'))
+  const base = parts.join(t('backup.skipped.join'))
+  const why = skippedReasonsText(t, skipped.reasons)
+  return why === '' ? base : `${base} (${why})`
+}
+
+/** "1 too-long event, 2 ..." from the reason counts (codes only; no titles). Empty when nothing is known. */
+export function skippedReasonsText(t: Translate, reasons: ExportSkipCounts | undefined): string {
+  if (reasons === undefined) return ''
+  const parts: string[] = []
+  for (const code of EXPORT_SKIP_REASONS) {
+    const count = reasons[code]
+    if (count !== undefined && count > 0) parts.push(t(`backup.skipReason.${code}`, { count }))
+  }
+  return parts.join(t('backup.skipped.reasonJoin'))
 }
 
 export function BackupNoticeBadge(): React.JSX.Element | null {

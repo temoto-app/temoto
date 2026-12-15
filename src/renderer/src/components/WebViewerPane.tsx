@@ -17,7 +17,7 @@
  *   Browser" are not shown (it is not a site). Reload reads the file again.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WebViewEvent } from '@shared/web-view.js'
+import type { WebPageDialog, WebViewEvent } from '@shared/web-view.js'
 import { webHostOf } from '@shared/web-view.js'
 import { useStore } from '../store.js'
 import { useT } from '../i18n/index.js'
@@ -129,6 +129,8 @@ export function WebViewerPane({
   const [failure, setFailure] = useState<Failure | null>(null)
   /** TODO 1376 (review): an external open / download the page asked for without the person doing anything (refused; the band offers "Open"). */
   const [externalBlocked, setExternalBlocked] = useState<string | null>(null)
+  /** TODO 1404: the page dialog (alert / confirm / beforeunload) the tab in front is waiting on. Main clears it. */
+  const [pageDialog, setPageDialog] = useState<WebPageDialog | null>(null)
   /** TODO 547: if the failure is a certificate error, whether that host's certificate can be made an exception (whether main remembers the certificate it refused). */
   const [certificate, setCertificate] = useState<WebCertificateStatus>(UNTRUSTABLE_CERTIFICATE)
   const [snapshot, setSnapshot] = useState<string | null>(null)
@@ -384,6 +386,9 @@ export function WebViewerPane({
             return
           case 'external-blocked':
             setExternalBlocked(event.url)
+            return
+          case 'dialog':
+            setPageDialog(event.dialog)
             return
           case 'media':
             // TODO 1370: the band (question / System Settings notice) and the mark of the page shown now.
@@ -645,6 +650,29 @@ export function WebViewerPane({
           <button type="button" onClick={reload}>
             {t('web.reload')}
           </button>
+        </div>
+      ) : null}
+      {pageDialog !== null ? (
+        <div className="viewer-banner web-viewer-page-dialog" role="alertdialog" data-testid="web-page-dialog">
+          <span>
+            {pageDialog.type === 'beforeunload'
+              ? t('web.dialog.beforeunload', { host: pageDialog.host ?? '' })
+              : t('web.dialog.says', { host: pageDialog.host ?? '', message: pageDialog.message })}
+          </span>
+          {pageDialog.type === 'alert' ? (
+            <button type="button" className="web-dialog-accept" onClick={() => void window.aios.web.answerDialog(pageDialog.id, true)}>
+              {t('common.close')}
+            </button>
+          ) : (
+            <>
+              <button type="button" className="web-dialog-accept" onClick={() => void window.aios.web.answerDialog(pageDialog.id, true)}>
+                {pageDialog.type === 'confirm' ? t('web.dialog.ok') : t('web.dialog.leave')}
+              </button>
+              <button type="button" onClick={() => void window.aios.web.answerDialog(pageDialog.id, false)}>
+                {pageDialog.type === 'confirm' ? t('common.cancel') : t('web.dialog.stay')}
+              </button>
+            </>
+          )}
         </div>
       ) : null}
       {externalBlocked !== null ? (

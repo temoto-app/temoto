@@ -40,14 +40,16 @@ import {
 } from '@shared/web-tabs.js'
 import { openExternalChecked } from '../open-external.js'
 import { windowOfView } from '../viewer-capture.js'
-import { log } from '../../common/logger.js'
+import { log, errorFields } from '../../common/logger.js'
 import { reasonError } from '@shared/reason.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { UI_WEB_SECTIONS, WEB_AGENT_HOSTS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
 import { WebViewHost, type AgentNavigateOutcome, type WebViewLike } from './host.js'
 import { AgentCdp, AgentCdpError, readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
 import { AgentRequestGate } from './agent-request-gate.js'
-import { AgentHostConsents, agentCookieUrlOf, agentHostKeyOf, agentSiteForgetPlan } from './agent-hosts.js'
+import { AgentHostConsents, agentCookieUrlOf, agentHostKeyOf, agentRequestPartsOf, agentSiteForgetPlan } from './agent-hosts.js'
+import { AGENT_PROXY_USER, AgentProxy } from './agent-proxy.js'
+import { readSystemProxyEndpoints } from '../os/system-proxy.js'
 import {
   refPageUrl,
   runAgentOperation,
@@ -62,6 +64,7 @@ import { agentTabsOf, type AgentTab, type AgentNavigateTarget } from './agent-ta
 import type { ReadableWebTab, TabTextOutcome } from './page-text.js'
 import { encodeScreenshot, type NativeImageLike, type ScreenshotOutcome } from '../session/viewer-screenshot.js'
 import { installChromeShim } from './chrome-shim.js'
+import { installNoPrintPreload } from './no-print.js'
 import type { WebDataStore } from './data.js'
 import {
   fetchFavicon as fetchFaviconWith,
@@ -75,7 +78,7 @@ import { chromeBookmarksBaseDir, importChromeBookmarks, listChromeProfiles } fro
 import { chromeAppBundlePath, loadChromeAppIcon } from './chrome-bookmarks.js'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import {
   LOCAL_HTML_SCHEME,
@@ -109,6 +112,15 @@ export const WEB_PARTITION = 'persist:aios-web'
 
 let configured: Session | null = null
 
+/** TODO 1427 (8): the "no `window.print()`" preload on a page session. Never throws (a view without it still has the chrome shim's own line). */
+function noPrint(ses: Session): void {
+  try {
+    installNoPrintPreload(ses, app.getAppPath())
+  } catch (err) {
+    log.warn('web.no-print.failed', errorFields(err))
+  }
+}
+
 /** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host ('no-view' if no host owns the page). */
 let downloadHandoff: ((contentsId: number, url: string) => 'opened' | 'blocked' | 'no-view') | null = null
 
@@ -133,14 +145,141 @@ const agentAddresses = new AgentAddressBook({ resolve: faviconResolve })
  */
 let agentInnerConsent: ((key: string) => boolean) | null = null
 
+/**
+ * TODO 1410 (14) (owner decisions 2026-12-13 / 2026-12-15, 7.6.10 13.4 / 13.5): main's own proxy for the AI's session (`agent-proxy.ts`).
+ * `pending` until the session is set up; `proxy` once the session goes through it - with or without a system proxy (stage 2 chains to
+ * it, `by-ip`); `failed` when the proxy could not be started (TODO 1427 (1): the AI's tabs do not open and every request of the session
+ * is refused - the earlier gate alone would let WebRTC's TCP reach inside, so it is not fallen back to). Memory only.
+ */
+let agentProxyMode: 'pending' | 'proxy' | 'failed' = 'pending'
+let agentProxy: AgentProxy | null = null
+let agentProxyPort: number | null = null
+/** The app is quitting: no proxy is started any more, and the running one is closed (12.9). */
+let agentProxyShutdown = false
+/** The AI's session is set up (the proxy set, or failed): every AI view's `ready` waits for it and fails unless the proxy is set. */
+let agentSessionSetUp: Promise<void> = Promise.resolve()
+/** The token of the proxy's Basic authentication (random per launch; given to Chromium only through `login` for the proxy's port). */
+const agentProxyToken = randomBytes(24).toString('hex')
+
 /** TODO 1388 (security review): refuses requests of the AI's session to inner hosts the person did not consent to (`agent-request-gate.ts`). */
 const agentRequests = new AgentRequestGate({
   book: agentAddresses,
   allowed: (key) => agentInnerConsent?.(key) ?? false,
   resolve: faviconResolve,
   // One line per host and stage per minute at most (review of bundle E); the host only, never the rest of the URL.
-  logRefusal: (entry) => log.warn('web.agent.request.refused', { ...entry })
+  logRefusal: (entry) => log.warn('web.agent.request.refused', { ...entry }),
+  viaProxy: () => agentProxyMode === 'proxy',
+  // TODO 1427 (1): without the proxy nothing of the AI's session goes out - while it is being set up too (a service worker kept in the
+  // session from an earlier launch, a reload) - and never after it failed.
+  unavailable: () => agentProxyMode !== 'proxy',
+  // Review A-1: this Mac's own addresses are inside here too (the same set as main's proxy).
+  localAddresses: () => thisMacAddresses()
 })
+
+/** TODO 1427 (1): resolves once the AI's session goes through main's proxy; rejects when it could not be set (the AI tab stays empty). */
+async function agentSessionReady(): Promise<void> {
+  await agentSessionSetUp
+  if (agentProxyMode !== 'proxy') throw new Error('the AI session has no proxy')
+}
+
+/**
+ * The look-back sweep / review A-4: whether the proxy cannot name the address a response of `url` came from (not recorded past the
+ * limit, or the name connected both inside and outside).
+ */
+function proxiedAddressUncertain(url: string): boolean {
+  const parts = agentRequestPartsOf(url)
+  if (parts === null || agentProxy === null) return false
+  const port = parts.port !== '' ? Number(parts.port) : parts.secure ? 443 : 80
+  return agentProxy.addressUncertain(parts.hostname, port)
+}
+
+/**
+ * TODO 1410 (14): the address the proxy connected the host of `url` to (Chromium's `details.ip` is the proxy's own address there).
+ * Undefined when the proxy has not connected it (the address book then treats the response as it treats one without an address).
+ */
+function proxiedAddressOf(url: string): string | undefined {
+  const parts = agentRequestPartsOf(url)
+  if (parts === null || agentProxy === null) return undefined
+  const port = parts.port !== '' ? Number(parts.port) : parts.secure ? 443 : 80
+  return agentProxy.addressOf(parts.hostname, port) ?? undefined
+}
+
+/** URLs whose system rule is read at start (their upstreams become never-destinations before the first page; the log's summary). */
+const PROBE_URLS = ['https://example.com/', 'http://example.com/'] as const
+
+/**
+ * TODO 1410 (14) stage 2: the system's proxy rule for `url` (a PAC script evaluated) as Chromium resolves it for a request without a
+ * session (`app.resolveProxy`): the AI's session cannot be asked once it is set to main's proxy, and the system network context is
+ * never changed by aios (spike 48: it follows the system's settings and a PAC script, and is not changed by the session's `setProxy`).
+ */
+function systemProxyRuleOf(url: string): Promise<string> {
+  return app.resolveProxy(url)
+}
+
+/** Security review 2: this Mac's own interface addresses (another name of this Mac for main's proxy). */
+function thisMacAddresses(): readonly string[] {
+  return Object.values(networkInterfaces()).flatMap((entries) => (entries ?? []).map((entry) => entry.address))
+}
+
+/** Whether a resolved proxy rule points at this Mac (`PROXY 127.0.0.1:7890`, the ClashX shape - TODO 1413 (6)). For the log only. */
+function isLoopbackProxyRule(rule: string): boolean {
+  return /\b(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?\b/i.test(rule)
+}
+
+/**
+ * TODO 1410 (14): puts the AI's session behind main's proxy. Stage 2: also when a system proxy (or a PAC script) is set - the proxy asks
+ * the system's rule per request and goes through the upstream to the address it checked (`agent-upstream.ts`). Never throws.
+ */
+async function setUpAgentProxy(ses: Session): Promise<void> {
+  let proxy: AgentProxy | null = null
+  try {
+    if (agentProxyShutdown) throw new Error('shutdown')
+    proxy = new AgentProxy({
+      token: agentProxyToken,
+      resolve: faviconResolve,
+      allowInner: (keys) => !agentProxyShutdown && keys.some((key) => (agentInnerConsent?.(key) ?? false) && agentRequests.innerApproved(key)),
+      onInnerName: (hostname) => agentAddresses.noteInnerHost(hostname),
+      upstreamOf: systemProxyRuleOf,
+      localAddresses: thisMacAddresses,
+      systemEndpoints: readSystemProxyEndpoints,
+      logRefusal: (entry) => log.warn('web.agent.proxy.refused', { ...entry })
+    })
+    const port = await proxy.listen()
+    if (agentProxyShutdown) throw new Error('shutdown')
+    // Bounded (each rule times out): the quit waits for this set-up (`closeAgentProxy`).
+    const [probe = ''] = await proxy.learnUpstreams(PROBE_URLS)
+    agentProxy = proxy
+    agentProxyPort = port
+    // The look-back sweep (wave 122 bundle A): a response cached in an earlier launch has no record of the address it came from (it
+    // could be an inner host whose consent was revoked since), so the AI's session starts with an empty cache.
+    await ses.clearCache()
+    // Review A-2: a service worker's Cache Storage answers a page without the network as well (no record of where it came from):
+    // emptied with the registered workers. The AI's session only; the person's Web view keeps its own.
+    await ses.clearStorageData({ storages: ['cachestorage', 'serviceworkers'] })
+    // `<-loopback>`: loopback and `localhost` go through the proxy too (Chromium bypasses them by default, spike 46).
+    await ses.setProxy({ mode: 'fixed_servers', proxyRules: `http://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' })
+    await ses.closeAllConnections()
+    agentProxyMode = 'proxy'
+    // The upstream's host is not logged; only whether one is set and whether it is on this Mac.
+    const upstream = probe.trim() !== '' && probe.trim().toUpperCase() !== 'DIRECT'
+    log.info('web.agent.proxy.started', { upstream, loopback: upstream && isLoopbackProxyRule(probe) })
+  } catch (error) {
+    agentProxyMode = 'failed'
+    agentProxy = null
+    agentProxyPort = null
+    await proxy?.close().catch(() => undefined)
+    if (!agentProxyShutdown) log.warn('web.agent.proxy.failed', { reason: error instanceof Error ? error.name : 'unknown' })
+  }
+}
+
+/** TODO 1410 (14): stops the AI session's proxy (12.9: before the database is closed; nothing is started after this). */
+async function closeAgentProxy(): Promise<void> {
+  agentProxyShutdown = true
+  await agentSessionSetUp.catch(() => undefined)
+  const proxy = agentProxy
+  agentProxy = null
+  await proxy?.close()
+}
 
 /**
  * Sets up the AI's session exactly once: every permission refused (no microphone / camera / fullscreen question can reach a person from
@@ -150,6 +289,7 @@ function agentWebSession(productName: string): Session {
   if (agentConfigured !== null) return agentConfigured
   const ses = session.fromPartition(AGENT_WEB_PARTITION)
   refuseAllPermissions(ses)
+  noPrint(ses)
   ses.on('will-download', (event, item) => {
     event.preventDefault()
     log.warn('web.agent.download.refused', { host: webHostOf(item.getURL()) })
@@ -161,13 +301,26 @@ function agentWebSession(productName: string): Session {
   // `note` judges its host instead and marks the page unknown for a name.
   ses.webRequest.onResponseStarted((details) => {
     const ip = (details as { readonly ip?: unknown }).ip
-    agentAddresses.note(details.webContentsId ?? null, details.url, typeof ip === 'string' ? ip : undefined, details.resourceType === 'mainFrame')
+    // TODO 1410 (14): through main's proxy `ip` is the proxy's own address; the proxy's record of where it connected stands in.
+    const address = agentProxyMode === 'proxy' ? proxiedAddressOf(details.url) : typeof ip === 'string' ? ip : undefined
+    // The look-back sweep (wave 122 bundle A): the proxy could not record every connection - a response it has no address for may have
+    // come from inside, so the page is not read without asking.
+    if (agentProxyMode === 'proxy' && proxiedAddressUncertain(details.url)) agentAddresses.markUnknown(details.webContentsId ?? null)
+    agentAddresses.note(details.webContentsId ?? null, details.url, address, details.resourceType === 'mainFrame')
   })
   // TODO 1388 (security review): before every request of the AI's session (redirect targets included, spike in wave119 bundle E), a host
   // inside the network without the person's consent is refused, and an inner response is cancelled before its body reaches the page.
   // Only this session: the person's Web view (`persist:aios-web`) is not changed.
   ses.webRequest.onBeforeRequest((details, callback) => {
-    void agentRequests.beforeRequest({ contentsId: details.webContentsId ?? null, url: details.url }).then((refuse) => {
+    const facts = {
+      contentsId: details.webContentsId ?? null,
+      url: details.url,
+      requestId: details.id,
+      mainFrame: details.resourceType === 'mainFrame',
+      // TODO 1413 (4): who issued it (absent for a load the browser started: the AI's move, the address bar, reload, history).
+      ...(typeof details.initiatorOrigin === 'string' ? { initiatorOrigin: details.initiatorOrigin } : {})
+    }
+    void agentRequests.beforeRequest(facts).then((refuse) => {
       callback(refuse ? { cancel: true } : {})
     })
   })
@@ -181,6 +334,21 @@ function agentWebSession(productName: string): Session {
     })
     callback(refuse ? { cancel: true } : {})
   })
+  // TODO 1410 (14): the proxy asks for its token; it is given only to the proxy's own port, for the AI's session (a request with no
+  // page - a service worker's - can only be of a session that was set to this port, which only the AI's is). Anything else keeps
+  // electron's default (cancelled).
+  app.on('login', (event, contents, _details, authInfo, callback) => {
+    const ours =
+      authInfo.isProxy &&
+      agentProxyPort !== null &&
+      authInfo.port === agentProxyPort &&
+      authInfo.host === '127.0.0.1' &&
+      (contents === null || contents === undefined || contents.session === ses)
+    if (!ours) return
+    event.preventDefault()
+    callback(AGENT_PROXY_USER, agentProxyToken)
+  })
+  agentSessionSetUp = setUpAgentProxy(ses)
   agentConfigured = ses
   return ses
 }
@@ -208,6 +376,15 @@ async function forgetAgentSite(ses: Session, key: unknown): Promise<void> {
   }
 }
 
+/**
+ * TODO 1410 (17 / 18): whether a tab is the person's own. `WebTab.opener` is main's mark (`'agent'` = the AI's, `'released'` = the AI's tab the
+ * person stopped and has not loaded yet; the person's own load clears it). No row (closed, evicted) cannot be told, so it is not personal:
+ * what the AI chose never reaches the person's history, Favorites or session by a mark that could not be read.
+ */
+function isPersonalTab(tab: WebTab | null): tab is WebTab {
+  return tab !== null && tab.opener === undefined
+}
+
 /** Sets up the page session exactly once. */
 function webSession(productName: string): Session {
   if (configured !== null) return configured
@@ -218,6 +395,8 @@ function webSession(productName: string): Session {
   // TODO 1370: everything else is refused until `registerWebViewHandlers` installs the microphone / camera gate on this session
   // (`installWebPermissions`). The page fetch (`webPageSession`) needs no permission at all.
   refuseAllPermissions(ses, { fullscreen: true })
+  // TODO 1427 (8): no `window.print()` even when the chrome shim could not be set up.
+  noPrint(ses)
   ses.on('will-download', (event, item, contents) => {
     event.preventDefault()
     const url = item.getURL()
@@ -601,6 +780,8 @@ export function registerWebViewHandlers(
     const ses = session.fromPartition(LOCAL_HTML_PARTITION)
     // No permission at all (not even fullscreen), and no microphone / camera question (TODO 1370's gate is not installed here).
     refuseAllPermissions(ses)
+    // TODO 1427 (8): the local view has no chrome shim (no debugger), so this preload is its only way to turn `window.print()` off.
+    noPrint(ses)
     ses.on('will-download', (event) => {
       event.preventDefault()
       log.warn('web.local.download.refused', {})
@@ -828,13 +1009,27 @@ export function registerWebViewHandlers(
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
+              // TODO 1427 (8) review: runs the session's no-print preload in subframes too (measured: without it an iframe's own `print` stays native).
+              nodeIntegrationInSubFrames: true,
               webSecurity: true,
               spellcheck: false,
               disableHtmlFullscreenWindowResize: true
             }
           })
-          const ready = installChromeShim(view.webContents)
+          // TODO 1410 (14) (owner decision 2026-12-13): WebRTC's UDP does not go through a proxy, so a page could reach an inner host
+          // with it (STUN to a loopback / LAN address, spike 46). Only UDP that goes through the proxy is allowed (none: an HTTP proxy
+          // carries no UDP), so the AI's tab has no peer-to-peer call or data channel. Set before anything is loaded.
+          view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+          // TODO 1410 (14): the first load also waits for the session's proxy to be set; TODO 1427 (1): it never happens without it.
+          const ready = Promise.all([installChromeShim(view.webContents), agentSessionReady()]).then(() => undefined)
           const agentContentsId = view.webContents.id
+          // TODO 1413 (5): a committed move of the main frame (not a same-document change) may start a new page for the name count.
+          view.webContents.on('did-navigate', () => agentRequests.mainFrameCommitted(agentContentsId))
+          // Review 7: a move that never commits (204, a download, a refused redirect) ends with these, not with `did-navigate`.
+          view.webContents.on('did-stop-loading', () => agentRequests.mainFrameEnded(agentContentsId))
+          view.webContents.on('did-fail-load', ((_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean) => {
+            if (isMainFrame) agentRequests.mainFrameEnded(agentContentsId)
+          }) as never)
           view.webContents.once('destroyed', () => {
             agentAddresses.forget(agentContentsId)
             agentRequests.forget(agentContentsId)
@@ -851,6 +1046,8 @@ export function registerWebViewHandlers(
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
+              // TODO 1427 (8) review: runs the session's no-print preload in subframes too (measured: without it an iframe's own `print` stays native).
+              nodeIntegrationInSubFrames: true,
               webSecurity: true,
               spellcheck: false,
               disableHtmlFullscreenWindowResize: true
@@ -870,6 +1067,8 @@ export function registerWebViewHandlers(
             sandbox: true,
             contextIsolation: true,
             nodeIntegration: false,
+            // TODO 1427 (8) review: runs the session's no-print preload in subframes too (measured: without it an iframe's own `print` stays native).
+            nodeIntegrationInSubFrames: true,
             webSecurity: true,
             spellcheck: false,
             // TODO 1221: do not let electron make the window fullscreen on a page's fullscreen (`WebViewHost` decides the rectangles of the window and view).
@@ -900,6 +1099,9 @@ export function registerWebViewHandlers(
         touchedAgentTabs.add(tabId)
         log.info('web.agent.touched', {})
       },
+      // TODO 1413 (4): a load the AI's page chose (`window.open` in the same view) uses no consent of the AI's or the person's moves.
+      onAgentPageChoseLoad: (contentsId, openerUrl, url) => agentRequests.pageChoseLoad(contentsId, openerUrl, url),
+      onAgentBrowserLoad: (contentsId, url) => agentRequests.browserChoseLoad(contentsId, url),
       openExternal: (url) => {
         void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
       },
@@ -920,21 +1122,28 @@ export function registerWebViewHandlers(
       // TODO 530: views are per tab. Notifications are attached to that view's tab (`tabId`), including those of hidden views.
       onNavigated: (url, full, tabId) => {
         tabs.navigated(url, full, tabId)
+        // TODO 1388 / 1410 (18): only the person's own tab is history. The AI's tab (and a tab whose mark cannot be read - no row) is not.
+        const tab = tabId === null ? tabs.viewTab : tabs.tab(tabId)
+        if (!isPersonalTab(tab)) return
         // TODO 1367: a local page is not history (nor a title / favicon of it).
         if (!full || isLocalHtmlUrl(url)) return
-        const title = (tabId === null ? tabs.viewTab : tabs.tab(tabId))?.title ?? ''
-        if (guarded('visit', () => data?.recordVisit(url, title) ?? false, false)) broadcast('history')
+        if (guarded('visit', () => data?.recordVisit(url, tab.title) ?? false, false)) broadcast('history')
       },
       onTitle: (title, tabId) => {
         tabs.titled(title, tabId)
-        const url = (tabId === null ? tabs.viewTab : tabs.tab(tabId))?.url
-        if (url !== undefined && !isLocalHtmlUrl(url) && guarded('title', () => data?.updateTitle(url, title) ?? false, false)) {
+        const tab = tabId === null ? tabs.viewTab : tabs.tab(tabId)
+        // TODO 1410 (18): the AI's page title does not retitle the person's history / Favorites rows either.
+        if (!isPersonalTab(tab)) return
+        const url = tab.url
+        if (!isLocalHtmlUrl(url) && guarded('title', () => data?.updateTitle(url, title) ?? false, false)) {
           broadcast('history')
         }
       },
       onFavicon: (urls, tabId) => {
         const tab = tabId === null ? tabs.viewTab : tabs.tab(tabId)
-        if (tab === null || isLocalHtmlUrl(tab.url)) return
+        // TODO 1410 (17): the AI picks the favicon URL (the page names it). It is never fetched for the AI's tab: the person's session
+        // (their cookies) would carry it, and the result would be written to the person's history / Favorites. The tab keeps the default icon.
+        if (!isPersonalTab(tab) || isLocalHtmlUrl(tab.url)) return
         const forUrl = tab.url
         void fetchFavicon(productName, forUrl, urls).then((image) => {
           tabs.favicon(tab.id, forUrl, image)
@@ -1040,6 +1249,11 @@ export function registerWebViewHandlers(
   ipcMain.handle(IpcChannel.webMediaAnswer, (event, id: unknown, answer: unknown) => {
     const window = windowOf(event)
     return window === null ? false : media.answer(window.id, id, answer)
+  })
+  // TODO 1404: the band's answer to a page dialog; the host re-checks the id against the dialog of the tab in front.
+  ipcMain.handle(IpcChannel.webDialogAnswer, (event, id: unknown, accept: unknown) => {
+    if (typeof id !== 'string' || typeof accept !== 'boolean') return false
+    return hostFor(event, false)?.answerDialog(id, accept) ?? false
   })
   ipcMain.handle(IpcChannel.webMediaDismissNotice, (event) => {
     const page = hostFor(event, false)?.currentPageId() ?? null
@@ -1395,6 +1609,8 @@ export function registerWebViewHandlers(
       rowsMemory?.shutdown()
       stopped = true
       media.shutdown()
+      // TODO 1410 (14): the AI session's proxy (it writes nothing; closed here so no connection outlives the quit).
+      await closeAgentProxy()
       // Wait for the running favicon backfill. If we returned without waiting, the caller's next write would
       // go to a closed DB (12.9) - since `stopped` is set, the while inside `backfillTask` does not go around again
       // and ends with just the one round now running.

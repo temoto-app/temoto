@@ -16,6 +16,13 @@ import { watchRecenter } from '../../_shared/hit-nav.js'
 export const NAV_EPSILON = 1
 
 /**
+ * Pixels short of the scroll end that still count as "at the end" (TODO 1418). CodeMirror measures row heights lazily, so the scroll
+ * height grows after a programmatic scroll and the view can rest a few rows short of the end with the last change visible. A 1 px
+ * slack made "previous" skip that change.
+ */
+export const NAV_END_SLACK = 64
+
+/**
  * The change to go to from the middle of the view. `top(i)` is the vertical position of change `i` (ascending, ties allowed) and `ref`
  * the middle of the visible range, both in the same coordinates. Next is the first change below `ref`, previous the last one above it;
  * with none in that direction it wraps to the other end. Returns -1 for no changes.
@@ -88,7 +95,7 @@ export function scrollerView(scroller: HTMLElement): Omit<NavView, 'top'> {
     viewTop: rect.top,
     viewBottom: rect.top + scroller.clientHeight,
     atStart: scroller.scrollTop <= 0,
-    atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+    atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - NAV_END_SLACK
   }
 }
 
