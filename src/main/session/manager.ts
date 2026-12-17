@@ -120,6 +120,7 @@ import { applySubagentModel } from './subtasks.js'
 import { activeBackgroundShells } from './background-shells.js'
 import { SUBTASK_STOP_GRACE_MS, stoppedSubtaskEvents } from './stop-subtasks.js'
 import { ThreadViews } from '../windows.js'
+import { RuntimeRestore, type RuntimeRestoreStats } from './runtime-restore.js'
 import { DraftConflictTracker } from './draft-conflicts.js'
 import { ViewerCommandReplies } from './viewer-command-replies.js'
 import { newApprovalItems } from '../notify.js'
@@ -411,6 +412,8 @@ export interface ScheduledRunRequest {
    * are used as before. Omitted means no role.
    */
   readonly roleId?: string
+  /** TODO 1431: `false` = the person switched the OS sandbox off for this job. Omitted means the unattended default (ON, TODO 1106). */
+  readonly osSandbox?: false
 }
 
 /**
@@ -814,6 +817,17 @@ export class SessionManager {
   private scratchSweep: Promise<void> | null = null
   /** Startup re-check of whether worktrees still exist (TODO 714). `stop()` waits for it (12.9). */
   private worktreeReconcile: Promise<void> | null = null
+  /**
+   * TODO 1415: the background restore of the listed threads' work list and context usage (`runtime-restore.ts`). While a
+   * thread is in it, `todosOf` / `contextUsageOf` answer null without reading the DB. `stop()` waits for `runtimeRestoreDone` (12.9).
+   */
+  private runtimeRestore: RuntimeRestore | null = null
+  private runtimeRestoreDone: Promise<void> | null = null
+  /**
+   * TODO 1415: threads whose restored values (non-null) no window has been told yet, because no window showed them when the
+   * restore reached them. Told on `openThread`; any delivery of the thread (`emitThread` / `emitThreads`) also covers it.
+   */
+  private readonly restoredUnsent = new Set<string>()
   /** Whether shutdown has begun. Once set, it is never reset (12.9). */
   private stopped = false
   /**
@@ -1261,19 +1275,30 @@ export class SessionManager {
   }
 
   async start(): Promise<void> {
+    // TODO 1415: the length of each synchronous step goes to one `session.start.phases` line (names, ms and counts only).
+    let phaseAt = performance.now()
+    const phase = (): number => {
+      const now = performance.now()
+      const ms = Math.round(now - phaseAt)
+      phaseAt = now
+      return ms
+    }
     // Rows deleted by the retention days are also dropped from the conversation index (TODO 860). The index process is not up yet,
     // so IndexClient queues the notice and sends it after ready.
     const pruned: { threadId: string; before: number | null }[] = []
-    this.store.applyRetention(Date.now(), (threadId, before) => pruned.push({ threadId, before }))
+    const purgedRows = this.store.applyRetention(Date.now(), (threadId, before) => pruned.push({ threadId, before }))
     if (pruned.length > 0) this.deps.index.pruneConversations(pruned)
+    const retentionMs = phase()
     // Sweep the scratch areas left empty (T23, 4.3.2). **Only reading the thread ids is synchronous**;
     // the directory operations go to the background without waiting, because making `start()` wait would delay the scan (`FsService.start`)
     // and the start of the index by that much. `stop()` waits for this Promise, so `this.store`
     // is never touched after the DB is closed (12.9).
-    const knownThreadIds = this.store.listThreads().map((thread) => thread.id)
+    // TODO 1415: ids only (in list order), not `listThreads()` (which builds every `Thread`).
+    const knownThreadIds = this.store.listThreadIds()
     this.scratchSweep = this.sweepScratch(knownThreadIds)
     // TODO 714: notice worktrees deleted outside aios. For the same reason (do not make `start()` wait) it goes to the background.
     this.worktreeReconcile = this.reconcileWorktreePresence()
+    const idsMs = phase()
     this.sweeper = setInterval(() => {
       this.sweepIdle()
       // TODO 526: on the same 1-minute period, delete abandoned threads. It runs to completion synchronously, so there is
@@ -1281,7 +1306,76 @@ export class SessionManager {
       this.purgeAbandonedThreads()
     }, IDLE_SWEEP_MS)
     void this.refreshStatus()
+    // TODO 1415: the work list and context usage of every listed thread used to be read here, inside the first list, and held
+    // main for seconds on a large profile. They are restored in the background after the list (newest thread first, a thread a
+    // window opens first); until then the list carries null for them, as for a thread that has none.
+    const restore = new RuntimeRestore(knownThreadIds, {
+      stopped: () => this.stopped,
+      lastEventSeq: (threadId) => this.store.lastEventSeq(threadId),
+      latestTodosBetween: (threadId, floor, ceil) => this.store.latestTodosBetween(threadId, floor, ceil),
+      latestTurnUsageBetween: (threadId, floor, ceil) => this.store.latestTurnUsageBetween(threadId, floor, ceil),
+      commit: (threadId, todos, usage) => this.commitRestoredRuntime(threadId, todos, usage)
+    })
+    this.runtimeRestore = restore
+    // A window that already reported its thread (`openThread` before `start()`) gets it first.
+    for (const [, threadId] of this.views.entries()) restore.prioritize(threadId)
     this.emitThreads()
+    const listMs = phase()
+    log.info('session.start.phases', {
+      retentionMs,
+      retentionThreads: pruned.length,
+      purgedRows,
+      idsMs,
+      listMs,
+      threads: knownThreadIds.length
+    })
+    this.runtimeRestoreDone = restore.run().then(
+      (stats) => this.runtimeRestoreEnded(restore, stats),
+      (err: unknown) => {
+        // A failed read leaves the rest to the old on-demand path (each thread is read the first time it is built).
+        if (this.runtimeRestore === restore) this.runtimeRestore = null
+        if (!this.stopped) log.warn('thread.runtime.restoreFailed', errorFields(err))
+      }
+    )
+  }
+
+  /** TODO 1415: the restore reached a thread. Keeps the values unless a newer one arrived meanwhile, and tells a window showing it. */
+  private commitRestoredRuntime(threadId: string, todos: TodoList | null, usage: TurnUsagePayload | null): void {
+    if (this.stopped) return
+    let found = false
+    // A value already here came from an event recorded during the walk (newer than the saved rows): keep it.
+    if (!this.todos.has(threadId)) {
+      this.todos.set(threadId, todos)
+      found ||= todos !== null
+    }
+    if (!this.contextUsage.has(threadId)) {
+      const thread = usage === null ? null : this.store.getThread(threadId)
+      const restored = usage === null || thread === null ? null : this.toContextUsage(thread, usage, thread.lastEventAt ?? 0)
+      this.contextUsage.set(threadId, restored)
+      found ||= restored !== null
+    }
+    if (!found) return
+    // Only a window that shows it needs it now; the others get it when they open it (`openThread`), so the restore does not push
+    // thousands of single rows.
+    if (this.views.viewsOf(threadId).length > 0) this.emitThread(threadId)
+    else this.restoredUnsent.add(threadId)
+  }
+
+  private runtimeRestoreEnded(restore: RuntimeRestore, stats: RuntimeRestoreStats): void {
+    if (this.runtimeRestore === restore) this.runtimeRestore = null
+    if (this.stopped) return
+    log.info('thread.runtime.restored', { ...stats })
+  }
+
+  /** TODO 1415: the thread's saved rows changed (cleared / deleted): it leaves the startup restore and is read on demand. */
+  private leaveRuntimeRestore(threadId: string): void {
+    this.runtimeRestore?.drop(threadId)
+    this.restoredUnsent.delete(threadId)
+  }
+
+  /** Waits for the startup restore of work lists and context usage (TODO 1415). For tests and the bench. */
+  async waitForRuntimeRestore(): Promise<void> {
+    await this.runtimeRestoreDone
   }
 
   /**
@@ -1332,6 +1426,10 @@ export class SessionManager {
     // TODO 714: the re-check likewise (at most one `stat`).
     await this.worktreeReconcile
     this.worktreeReconcile = null
+    // TODO 1415: the startup restore of work lists and context usage reads the DB a range at a time; it sees `stopped` before its
+    // next statement, so the wait is at most one slice (12.9).
+    await this.runtimeRestoreDone
+    this.runtimeRestoreDone = null
     // From here on, `record` / `emitThreads` / `onAgentEvent` / `onAgentExit` look at `stopped` and do not
     // touch the DB (item 79). So neither the continuation (a microtask) of an approval that `shutdown` resolved,
     // nor the `error` / exit raised by the CLI's termination, races with `before-quit` closing the DB after `stop()` returns.
@@ -2043,6 +2141,8 @@ export class SessionManager {
   private contextUsageOf(thread: Thread): ContextUsage | null {
     const cached = this.contextUsage.get(thread.id)
     if (cached !== undefined) return cached
+    // TODO 1415: still waiting for the startup restore. Do not read here (this is what held main at launch).
+    if (this.runtimeRestore?.has(thread.id) === true) return null
     const stored = this.store.latestTurnUsage(thread.id)
     const restored = stored === null ? null : this.toContextUsage(thread, stored, thread.lastEventAt ?? 0)
     this.contextUsage.set(thread.id, restored)
@@ -2053,6 +2153,7 @@ export class SessionManager {
   private todosOf(threadId: string): TodoList | null {
     const cached = this.todos.get(threadId)
     if (cached !== undefined) return cached
+    if (this.runtimeRestore?.has(threadId) === true) return null
     const restored = this.store.latestTodos(threadId)
     this.todos.set(threadId, restored)
     return restored
@@ -2158,6 +2259,8 @@ export class SessionManager {
   private emitThreads(): void {
     // After shutdown, do not read the DB (item 79 / 12.9).
     if (this.stopped) return
+    // The full list carries every value restored so far (TODO 1415).
+    this.restoredUnsent.clear()
     this.deps.events.onThreadsChanged(this.listSummaries())
   }
 
@@ -2179,6 +2282,7 @@ export class SessionManager {
     if (this.stopped) return
     const record = this.store.getThreadRecord(threadId)
     if (record === null) return
+    this.restoredUnsent.delete(threadId)
     this.deps.events.onThreadChanged(this.summarize(record))
   }
 
@@ -2543,7 +2647,9 @@ export class SessionManager {
             thinking: request.thinking,
             approvalStrict: request.approvalStrict
           },
-      request.jobId
+      request.jobId,
+      // TODO 1431: only the job's explicit OFF is passed. Otherwise the default applies (ON for a scheduled job; ON under a Teammate).
+      request.osSandbox === false ? { osSandbox: false } : {}
     )
     this.scheduledTurns.set(thread.id, '')
     // TODO 959 (review): decide the unattended turn's approval deadline once, here (the scheduler has already advanced
@@ -3223,6 +3329,9 @@ export class SessionManager {
   /** Window `viewId` (`webContents.id`) opened a thread. Clears unread (a selection change, TODO 741). */
   openThread(threadId: string, viewId: number): void {
     this.views.show(viewId, threadId)
+    // TODO 1415: a thread the startup restore has not reached yet is walked next; one it reached while no window showed it is told now.
+    this.runtimeRestore?.prioritize(threadId)
+    if (this.restoredUnsent.has(threadId)) this.emitThread(threadId)
     this.markRead(threadId, { selection: true })
     // TODO 1338 (review Y): a diff waiting for this conversation is not pushed here; the window pulls it once its viewer restore has
     // settled (`pendingViewerDiff`), so the restore cannot erase it.
@@ -3360,6 +3469,7 @@ export class SessionManager {
       this.subtaskWorktrees.forget(threadId)
       this.contextBreakdowns.forget(threadId)
       this.todos.delete(threadId)
+      this.leaveRuntimeRestore(threadId)
       this.planModes.delete(threadId)
       this.manuallyUnread.delete(threadId)
       // It was never sent, so there should be no row in the conversation index (6.1), but align with the promise that the index goes when the canonical copy goes (6.2).
@@ -3835,6 +3945,7 @@ export class SessionManager {
     this.subtaskWorktrees.forget(threadId)
     this.contextBreakdowns.forget(threadId)
     this.todos.delete(threadId)
+    this.leaveRuntimeRestore(threadId)
     this.planModes.delete(threadId)
     this.outsideWrites.forget(threadId)
     this.manuallyUnread.delete(threadId)
@@ -4209,9 +4320,9 @@ export class SessionManager {
   private async reconcileWorktreePresence(): Promise<void> {
     const exists = this.deps.pathExists ?? pathExists
     let anyThreadChanged = false
-    for (const thread of this.store.listThreads()) {
+    // TODO 1415: only the threads that have a worktree, without building every `Thread` (this part runs inside `start()`).
+    for (const thread of this.store.listThreadWorktreeUris()) {
       if (this.stopped) return
-      if (thread.worktreeUri === undefined) continue
       const path = uriToPath(thread.worktreeUri)
       const present = await exists(path)
       if (this.stopped) return
@@ -4343,6 +4454,7 @@ export class SessionManager {
     // When changed to "do not save", also delete the rows so far (to match the intent of 4.3.1).
     if (retention === 'none') {
       this.store.clearTimeline(threadId)
+      this.leaveRuntimeRestore(threadId)
       this.deps.index.removeThread(threadId)
     }
     this.emitThread(threadId)
@@ -4531,6 +4643,7 @@ export class SessionManager {
     this.store.clearTimeline(threadId)
     // The to-do list (item 118) is restored from `thread_events`, so it disappears together with the log.
     this.todos.delete(threadId)
+    this.leaveRuntimeRestore(threadId)
     // Do not mix the `!` results of deleted rows into the context later (item 116).
     this.pendingShell.delete(threadId)
     this.deps.index.removeThread(threadId)
@@ -4540,6 +4653,9 @@ export class SessionManager {
   clearAllLogs(): void {
     this.store.clearAllTimelines()
     this.todos.clear()
+    // TODO 1415: nothing is left to restore; every thread is read on demand (and finds no row).
+    this.runtimeRestore?.dropAll()
+    this.restoredUnsent.clear()
     this.deps.index.removeAllConversations()
     log.info('thread.logs.cleared', {})
     this.emitThreads()

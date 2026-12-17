@@ -102,6 +102,19 @@ describe('FileDescriber', () => {
     expect(await d.describe(pathToUri(join(dir, 'denied-link.png')))).toEqual({ status: 'skipped' })
   })
 
+  it('TODO 1414 R6: refuses a file under a symlinked folder that leads into the volumes folder or the cloud provider folder', async () => {
+    mkdirSync(join(dir, 'vol', 'movies'), { recursive: true })
+    mkdirSync(join(dir, 'Library', 'CloudStorage', 'Drive'), { recursive: true })
+    writeFileSync(join(dir, 'vol', 'movies', 'a.png'), fx.png(10, 10))
+    writeFileSync(join(dir, 'Library', 'CloudStorage', 'Drive', 'b.png'), fx.png(10, 10))
+    mkdirSync(join(dir, 'Movies'))
+    symlinkSync(join(dir, 'vol', 'movies'), join(dir, 'Movies', 'nas'))
+    symlinkSync(join(dir, 'Library', 'CloudStorage', 'Drive'), join(dir, 'Movies', 'drive'))
+    const d = new FileDescriber(gate(join(dir, 'vol')), { home: dir })
+    expect(await d.describe(pathToUri(join(dir, 'Movies', 'nas', 'a.png')))).toEqual({ status: 'skipped' })
+    expect(await d.describe(pathToUri(join(dir, 'Movies', 'drive', 'b.png')))).toEqual({ status: 'skipped' })
+  })
+
   it('compares the place case-insensitively, as every other path rule does (/volumes is /Volumes)', async () => {
     const vol = join(dir, 'Volumes')
     mkdirSync(join(vol, 'Disk'), { recursive: true })

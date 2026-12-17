@@ -222,6 +222,8 @@ const UNKNOWN_PLUGIN = '(unknown)'
 const HOST_RESOURCE_OWNER = '(host)'
 /** Only images may be shown to the app itself (filtered by extension; the contents simply do not display if `<img>` cannot decode them). */
 const HOST_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif'])
+/** TODO 1414: the videos the Files tree's hover bubble may play (muted, looping). Only what Chromium plays as is; checked again on every serve. */
+const HOST_VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.webm'])
 /** Upper bound on the app's own tokens. When exceeded, the oldest are dropped (a dropped URL is re-fetched on redraw). */
 const MAX_HOST_RESOURCES = 512
 
@@ -787,7 +789,8 @@ export class CapabilityBroker {
       if (grant === undefined) throw new CapabilityDenied('unknown-token', 'fs')
       // The app's own images (TODO 550) do not consult plugin grants. Only the image extension is re-checked on every serve.
       if (grant.pluginId === HOST_RESOURCE_OWNER) {
-        if (!HOST_IMAGE_EXTENSIONS.has(extname(grant.path).toLowerCase())) {
+        const hostExt = extname(grant.path).toLowerCase()
+        if (!HOST_IMAGE_EXTENSIONS.has(hostExt) && !HOST_VIDEO_EXTENSIONS.has(hostExt)) {
           throw new CapabilityDenied('not-image', 'fs')
         }
       } else {
@@ -851,8 +854,20 @@ export class CapabilityBroker {
    * exclusion and realpath checks are applied again by `openResource` on every serve (the same path as plugin tokens).
    */
   hostImageUrlFor(uri: string): string {
+    return this.hostUrlFor(uri, HOST_IMAGE_EXTENSIONS)
+  }
+
+  /**
+   * TODO 1414: the same as `hostImageUrlFor` for a video the hover bubble plays. Only `HOST_VIDEO_EXTENSIONS`; the serve-time checks are the same
+   * (exclusion rules, realpath, O_NOFOLLOW + fstat) and the token shares the app's own limit (`MAX_HOST_RESOURCES`).
+   */
+  hostVideoUrlFor(uri: string): string {
+    return this.hostUrlFor(uri, HOST_VIDEO_EXTENSIONS)
+  }
+
+  private hostUrlFor(uri: string, allowed: ReadonlySet<string>): string {
     const path = pathFromUri(uri)
-    if (!HOST_IMAGE_EXTENSIONS.has(extname(path).toLowerCase())) {
+    if (!allowed.has(extname(path).toLowerCase())) {
       throw new CapabilityDenied('not-image', 'fs')
     }
     // The scope is two things, the logical path and its real path (code-review 2026-10-10, a consequence of TODO 558 / 561). With `roots: [path]` alone,

@@ -1605,6 +1605,10 @@ export const ja = {
   'schedule.completed': '完了 ({count}/{max})',
   'schedule.remaining': '残り {count} 回',
   'schedule.strictBadge': '厳格モード',
+  'schedule.noSandboxBadge': 'OS サンドボックスなし',
+  'schedule.field.osSandbox': 'OS サンドボックス (シェルのコマンドの書き込み先と接続先を OS が絞る)',
+  'schedule.field.osSandboxDescription':
+    '定期実行の既定は ON。この中では動かないジョブだけ OFF にします: キーチェーンの認証情報 (gh・ssh) を使う、作業フォルダの外 (別のリポジトリ・push) に書く、など。OFF の回のシェルのコマンドは、あなたと同じ範囲に書き込み・接続できます。',
   'schedule.running': '実行中',
   'schedule.last': '前回 {when}',
   'schedule.outcome.started': '開始しました',

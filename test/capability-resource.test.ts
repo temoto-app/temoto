@@ -265,6 +265,25 @@ describe("TODO 550: aios-res:// for the app's own images (images sent from the t
   })
 })
 
+describe('TODO 1414: aios-res:// for a video the Files hover bubble plays', () => {
+  it('issues a URL only for playable video extensions, serves the bytes, and keeps images and videos apart', () => {
+    writeFileSync(file('pics', 'clip.mp4'), Buffer.from('not really a video'))
+    writeFileSync(file('pics', 'clip.avi'), Buffer.from('x'))
+    const url = viewer.hostVideoUrl(uri('pics', 'clip.mp4'))
+    expect(url).toMatch(/^aios-res:\/\/local\//)
+    expect(drain(tokenOf(url ?? '')).toString()).toBe('not really a video')
+    expect(viewer.hostVideoUrl(uri('pics', 'clip.avi'))).toBeNull()
+    expect(viewer.hostVideoUrl(uri('pics', 'a.png'))).toBeNull()
+    expect(viewer.hostVideoUrl(uri('secret', 'key.txt'))).toBeNull()
+    expect(() => broker.hostImageUrlFor(uri('pics', 'clip.mp4'))).toThrow('not-image')
+  })
+
+  it('refuses an excluded location and a missing file', () => {
+    expect(viewer.hostVideoUrl(pathToUri(join(homedir(), '.ssh', 'id.mp4')))).toBeNull()
+    expect(viewer.hostVideoUrl(uri('pics', 'gone.mp4'))).toBeNull()
+  })
+})
+
 describe('TODO 876: local images inside an answer (timelineImageUrl)', () => {
   const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
 

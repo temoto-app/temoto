@@ -3,6 +3,23 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.123.1] - 2026-12-17
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.123.0 as a build; there are no other user-visible changes.
+
+## [0.123.0] - 2026-12-16
+
+### Added
+
+- Hovering an image or video in the Files tree now shows a small preview (up to 240 px, never enlarged) above its details. Videos play silently in a loop while the hover bubble is open.
+
+### Fixed
+
+- Temoto no longer freezes for several seconds right after launch on profiles with many conversations. Each conversation's task list and context usage are now restored in the background after the window appears.
+- Quitting no longer hangs when a print dialog opened by a local HTML page is still showing. Temoto now exits a few seconds after it has finished shutting down.
+
 ## [0.122.3] - 2026-12-16
 
 ### Changed

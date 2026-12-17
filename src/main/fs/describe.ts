@@ -19,6 +19,7 @@ import { CLOUD_STORAGE_REL } from '../../common/os/macos-paths.js'
 import { openNoFollow } from '../../common/os/open-flags.js'
 import { isSameOrUnderPath, pathToUri } from '../../common/uri.js'
 import type { FsAccess } from './access.js'
+import { safeRealPath } from './safe-real-path.js'
 import { describeFromReader, handleReader, type RangeReader } from './describe/index.js'
 
 /** One file may take this long to read. After it the size and dates are returned without detail (and nothing is cached). */
@@ -120,6 +121,8 @@ export class FileDescriber {
     let real = path
     let st: Stats
     try {
+      // TODO 1414 review R6: a link in a parent folder (`~/Movies/nas -> /Volumes/NAS/movies`) is judged by its target string before it is followed.
+      if ((await safeRealPath(dirname(path), (p) => this.forbiddenPlace(p))) === null) return null
       st = await lstat(path)
       if (st.isSymbolicLink()) {
         const target = resolve(dirname(path), await readlink(path))

@@ -141,6 +141,11 @@ export interface StoredPromptAction {
   readonly approvalStrict: boolean
   /** TODO 972: the role (Teammate) to start the conversation under. Kept in the `action` JSON (no migration). Omitted means no role. */
   readonly roleId?: string
+  /**
+   * TODO 1431: `false` = start the job's conversations without the OS sandbox. Kept in the `action` JSON (no migration); omitted means ON,
+   * so a row written before this key, and a version that does not know the key, both keep the sandbox.
+   */
+  readonly osSandbox?: false
 }
 
 interface JobRow {
@@ -230,7 +235,8 @@ function parseAction(kind: string, raw: string): StoredAction | null {
     modelId: typeof modelId === 'string' ? modelId : null,
     thinking: isThinkingLevel(thinking) ? thinking : null,
     approvalStrict: record['approvalStrict'] === true,
-    ...(typeof roleId === 'string' && roleId !== '' ? { roleId } : {})
+    ...(typeof roleId === 'string' && roleId !== '' ? { roleId } : {}),
+    ...(record['osSandbox'] === false ? { osSandbox: false as const } : {})
   }
 }
 
@@ -275,7 +281,8 @@ function storedAction(input: ScheduledJobInput): StoredAction {
     modelId: action.modelId,
     thinking: action.thinking,
     approvalStrict: action.approvalStrict,
-    ...(action.roleId === undefined ? {} : { roleId: action.roleId })
+    ...(action.roleId === undefined ? {} : { roleId: action.roleId }),
+    ...(action.osSandbox === false ? { osSandbox: false as const } : {})
   }
 }
 
@@ -317,7 +324,8 @@ export function toJobInput(job: StoredJob): ScheduledJobInput {
       modelId: job.action.modelId,
       thinking: job.action.thinking,
       approvalStrict: job.action.approvalStrict,
-      ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId })
+      ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId }),
+      ...(job.action.osSandbox === false ? { osSandbox: false } : {})
     }
   }
 }

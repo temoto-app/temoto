@@ -95,6 +95,10 @@ import { trashEntries } from '../fs/trash.js'
 import { AppIconCache } from '../fs/app-icon.js'
 import { startFilesDragGuarded } from '../fs/drag.js'
 import { FileDescriber } from '../fs/describe.js'
+import { FilePreviewer } from '../fs/preview.js'
+import { PREVIEW_FETCH_SIZE } from '@shared/file-preview.js'
+import { ThumbnailCache } from '../recent/thumbnail.js'
+import { nativeThumbnailLoader, type NativeImageApi } from '../recent/thumbnail-loader.js'
 import type { FileDescribeResult } from '@shared/file-detail.js'
 import type { CreateEntryResult, NewEntryKind, RenameEntryResult } from '@shared/new-entry.js'
 import { SearchOrigins } from './search-origin.js'
@@ -897,6 +901,15 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     if (typeof uri !== 'string') return { status: 'skipped' }
     return describer.describe(uri)
   })
+
+  // TODO 1414: the preview of the same bubble. A 480 px picture (never the original) and, for a playable video, a muted-playback URL.
+  // main re-validates the URI itself (`FilePreviewer`); a failure is null, never an error.
+  const previewer = new FilePreviewer(
+    fs,
+    new ThumbnailCache(fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, PREVIEW_FETCH_SIZE), 64, 16 * 1024 * 1024),
+    { videoUrl: (uri) => viewer.hostVideoUrl(uri) }
+  )
+  ipcMain.handle(IpcChannel.fsPreview, (_event, uri: unknown) => previewer.preview(uri))
 
   ipcMain.handle(IpcChannel.fsStat, (_event, uri: unknown) => {
     try {

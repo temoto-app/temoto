@@ -391,7 +391,7 @@ Extensions run isolated and reach files only through {{app.name}}’s permission
   <li><strong>全委任モード</strong>: 上の設定でもまだ聞く承認 (外へ送る操作など) も聞かずに通します。OS サンドボックスと一緒に使うことを勧めます。</li>
   <li>CLI 自身の設定の許可リスト (<code>permissions.allow</code>) にあるものは CLI の中で通り、{{app.name}} の承認には届きません。</li>
 </ul>
-<p>スレッドの ⋯ メニューの「OS サンドボックス」で、そのスレッドのコマンドを OS のサンドボックスの中で動かせます (接続先と書ける場所の許可表は設定の「承認」)。</p>
+<p>スレッドの ⋯ メニューの「OS サンドボックス」で、そのスレッドのコマンドを OS のサンドボックスの中で動かせます (接続先と書ける場所の許可表は設定の「承認」)。定期実行の会話は既定で ON で始まります。その中では動かないジョブ (<code>gh</code> や ssh などキーチェーンの認証情報を使う、作業フォルダの外に書く) は、ジョブの編集画面のチェックボックス「OS サンドボックス」で OFF にできます。</p>
 </div>
 
 <div data-lang="en">
@@ -414,7 +414,7 @@ They do not time out while you are away.</p>
   <li><strong>Full delegation</strong>: also allows, without asking, the approvals the settings above still ask for (such as sending things out). Using it together with the OS sandbox is recommended.</li>
   <li>Anything allowed by the CLI’s own settings (<code>permissions.allow</code>) passes inside the CLI and never reaches {{app.name}}’s approvals.</li>
 </ul>
-<p>“OS Sandbox” in the thread’s ⋯ menu runs that thread’s commands inside the OS sandbox (the allowed hosts and writable paths are under Settings &gt; Approvals).</p>
+<p>“OS Sandbox” in the thread’s ⋯ menu runs that thread’s commands inside the OS sandbox (the allowed hosts and writable paths are under Settings &gt; Approvals). Scheduled runs start with it on; a job that cannot work inside it (it uses keychain credentials such as <code>gh</code> or ssh, or writes outside its working folder) can turn it off with the “OS sandbox” checkbox in the job’s editor.</p>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
 </section>

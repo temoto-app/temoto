@@ -95,6 +95,7 @@ const api: AiosApi = {
     rename: (uri, name) => ipcRenderer.invoke(IpcChannel.fsRename, uri, name),
     trash: (uris) => ipcRenderer.invoke(IpcChannel.fsTrash, uris),
     describe: (uri) => ipcRenderer.invoke(IpcChannel.fsDescribe, uri),
+    preview: (uri) => ipcRenderer.invoke(IpcChannel.fsPreview, uri),
     appIcon: (uri) => ipcRenderer.invoke(IpcChannel.fsAppIcon, uri),
     startDrag: (uris) => ipcRenderer.send(IpcChannel.fsStartDrag, uris),
     onScanStatus: (listener) => subscribe<ScanStatus>(IpcEvent.scanStatus, listener),

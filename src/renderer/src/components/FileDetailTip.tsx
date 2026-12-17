@@ -9,8 +9,9 @@
  *
  * No error is ever shown: a file that could not be described shows its name (and size / dates when main read them).
  */
-import { useEffect, useState, type HTMLAttributes, type ReactElement } from 'react'
-import type { FileDescribeResult } from '@shared/file-detail.js'
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactElement } from 'react'
+import type { FileDescribeResult, FileDetail } from '@shared/file-detail.js'
+import { PREVIEW_MAX_PLAY_PIXELS, previewDisplaySize, type FilePreview } from '@shared/file-preview.js'
 import { buildDetailView } from '../file-detail-format.js'
 import { filesDragActive } from '../files-drag.js'
 import { useT } from '../i18n/index.js'
@@ -38,6 +39,86 @@ export function skipsDetailFetch(uri: string, isDirectory: boolean): boolean {
   return isDirectory || uri.startsWith('file:///Volumes/')
 }
 
+/** The picture's size as it is shown (EXIF orientation 5..8 and a 90 / 270 rotation swap the axes). null when the header gave none. */
+export function sourceSizeOf(detail: FileDetail | null): { width: number; height: number } | null {
+  if (detail === null) return null
+  if (detail.image !== undefined) {
+    const { width, height, orientation } = detail.image
+    return orientation !== undefined && orientation >= 5 ? { width: height, height: width } : { width, height }
+  }
+  if (detail.video !== undefined) {
+    const { width, height, rotation } = detail.video
+    return rotation === 90 || rotation === 270 ? { width: height, height: width } : { width, height }
+  }
+  return null
+}
+
+/**
+ * The preview of one file (TODO 1414). The frame is reserved at once when the header gave the size (so the bubble does not jump when the
+ * picture arrives); a failure shows nothing. A video plays muted and looping only while this is mounted: unmounting pauses it and drops
+ * its source (nothing keeps reading in the background).
+ */
+export function FilePreviewView(props: { readonly uri: string; readonly detail: FileDetail | null }): ReactElement | null {
+  const { uri, detail } = props
+  const [preview, setPreview] = useState<FilePreview | null>(null)
+  // The request has finished (with or without a result): a null result must remove the reserved frame, not leave it empty.
+  const [settled, setSettled] = useState(false)
+  const [videoFailed, setVideoFailed] = useState(false)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  useEffect(() => {
+    let live = true
+    void Promise.resolve(window.aios.fs?.preview?.(uri))
+      .then((r) => {
+        if (!live) return
+        if (r !== undefined && r !== null) setPreview(r)
+        setSettled(true)
+      })
+      .catch(() => {
+        if (live) setSettled(true)
+      })
+    return () => {
+      live = false
+    }
+  }, [uri])
+  // Stop the video when the bubble goes away (the element is removed too, but pause + dropping the source ends the read at once).
+  useEffect(() => {
+    const element = videoRef.current
+    return () => {
+      if (element === null) return
+      element.pause()
+      element.removeAttribute('src')
+      element.load()
+    }
+  }, [preview])
+  const source = sourceSizeOf(detail)
+  const size = previewDisplaySize(source, preview?.image ?? null)
+  if (size === null) return null
+  const pixels = source === null ? Number.POSITIVE_INFINITY : source.width * source.height
+  const playUrl = preview !== null && !videoFailed && pixels <= PREVIEW_MAX_PLAY_PIXELS ? preview.videoUrl : null
+  // Nothing to show (the request failed or came back empty, or the video failed with no still frame): no frame at all.
+  if (settled && playUrl === null && preview?.image == null) return null
+  return (
+    <div className="file-detail-preview" style={{ width: size.width, height: size.height }} data-testid="file-detail-preview">
+      {playUrl !== null ? (
+        <video
+          ref={videoRef}
+          className="file-detail-preview-media"
+          src={playUrl}
+          poster={preview?.image?.dataUrl}
+          muted
+          loop
+          autoPlay
+          playsInline
+          preload="metadata"
+          onError={() => setVideoFailed(true)}
+        />
+      ) : preview?.image != null ? (
+        <img className="file-detail-preview-media" src={preview.image.dataUrl} alt="" draggable={false} />
+      ) : null}
+    </div>
+  )
+}
+
 export function FileDetailBody(props: { readonly uri: string; readonly name: string; readonly fetchDetail: boolean }): ReactElement {
   const { uri, name, fetchDetail } = props
   const t = useT()
@@ -57,9 +138,12 @@ export function FileDetailBody(props: { readonly uri: string; readonly name: str
     }
   }, [uri, fetchDetail])
   const view = result !== null && result.status === 'ok' ? buildDetailView(result, t, locale) : null
+  const detail = result !== null && result.status === 'ok' ? result.detail : null
+  const wantsPreview = detail !== null && (detail.image !== undefined || detail.video !== undefined)
   return (
     <div className="file-detail">
       <div className="file-detail-name">{name}</div>
+      {wantsPreview ? <FilePreviewView uri={uri} detail={detail} /> : null}
       {view === null ? null : (
         <>
           {view.kind === null ? null : <div className="file-detail-kind tooltip-dim">{view.kind}</div>}

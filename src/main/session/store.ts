@@ -85,6 +85,65 @@ import { THREADS_CWD_HISTORY_DEFERRED } from '../../common/settings-keys.js'
  */
 const THREAD_ORDER = 'ORDER BY COALESCE(last_event_at, created_at) DESC, threads.rowid DESC'
 
+/**
+ * The deciding rows of `latestTodos`: a conversation reset (item 117) or a parent tool call that carries a work list. Guarded by
+ * `json_valid` so that `json_type` does not throw on a row with broken JSON (the same as item 75).
+ */
+const LATEST_TODOS_KINDS = `(kind = 'conversation_reset'
+              OR (kind = 'tool_use'
+                  AND CASE WHEN json_valid(payload) THEN json_type(payload, '$.todos') END = 'array'))`
+
+/**
+ * The work list from the newest deciding row of `latestTodos` (TODO 1415: shared with the range form). null for a
+ * conversation reset, no row, or a broken row.
+ */
+function todosOfRow(row: { kind: string; payload: string; ts: number } | undefined): TodoList | null {
+  if (row === undefined || row.kind !== 'tool_use') return null
+  try {
+    const parsed = JSON.parse(row.payload) as { toolUseId?: unknown; todos?: unknown }
+    if (!Array.isArray(parsed.todos)) return null
+    const items: TodoItem[] = []
+    for (const raw of parsed.todos) {
+      if (typeof raw !== 'object' || raw === null) continue
+      const item = raw as Record<string, unknown>
+      const status = item['status']
+      if (typeof item['content'] !== 'string') continue
+      if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') continue
+      items.push({
+        content: item['content'],
+        activeForm: typeof item['activeForm'] === 'string' ? item['activeForm'] : null,
+        status
+      })
+    }
+    return {
+      toolUseId: typeof parsed.toolUseId === 'string' ? parsed.toolUseId : '',
+      items,
+      at: row.ts
+    }
+  } catch {
+    return null
+  }
+}
+
+/** The usage from the newest deciding row of `latestTurnUsage` (TODO 1415: shared with the range form). */
+function turnUsageOfRow(row: { kind: string; payload: string } | undefined): TurnUsagePayload | null {
+  // If there is no reply yet after a break (`/clear` / compaction, item 117), the usage is unknown.
+  if (row === undefined || row.kind !== 'turn_usage') return null
+  try {
+    const parsed = JSON.parse(row.payload) as Partial<TurnUsagePayload>
+    const n = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+    return {
+      model: typeof parsed.model === 'string' ? parsed.model : null,
+      inputTokens: n(parsed.inputTokens),
+      outputTokens: n(parsed.outputTokens),
+      cacheCreationTokens: n(parsed.cacheCreationTokens),
+      cacheReadTokens: n(parsed.cacheReadTokens)
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Upper bound on the number of events restored per thread. Older ones stay in the DB but are not drawn. */
 export const TIMELINE_LIMIT = 2000
 
@@ -2971,41 +3030,82 @@ export class ThreadStore {
   latestTodos(threadId: string): TodoList | null {
     this.selectLatestTodos ??= this.db.prepare(
       `SELECT kind, payload, ts FROM thread_events
-       WHERE thread_id = ? AND actor = 'main'
-         AND (kind = 'conversation_reset'
-              OR (kind = 'tool_use'
-                  AND CASE WHEN json_valid(payload) THEN json_type(payload, '$.todos') END = 'array'))
+       WHERE thread_id = ? AND actor = 'main' AND ${LATEST_TODOS_KINDS}
        ORDER BY seq DESC LIMIT 1`
     )
     const row = this.selectLatestTodos.get(threadId) as
       | { kind: string; payload: string; ts: number }
       | undefined
-    if (row === undefined || row.kind !== 'tool_use') return null
-    try {
-      const parsed = JSON.parse(row.payload) as { toolUseId?: unknown; todos?: unknown }
-      if (!Array.isArray(parsed.todos)) return null
-      const items: TodoItem[] = []
-      for (const raw of parsed.todos) {
-        if (typeof raw !== 'object' || raw === null) continue
-        const item = raw as Record<string, unknown>
-        const status = item['status']
-        if (typeof item['content'] !== 'string') continue
-        if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') continue
-        items.push({
-          content: item['content'],
-          activeForm: typeof item['activeForm'] === 'string' ? item['activeForm'] : null,
-          status
-        })
-      }
-      return {
-        toolUseId: typeof parsed.toolUseId === 'string' ? parsed.toolUseId : '',
-        items,
-        at: row.ts
-      }
-    } catch {
-      return null
-    }
+    return todosOfRow(row)
   }
+
+  /**
+   * TODO 1415: one bounded step of the same backward walk as `latestTodos`, over the rows with `floorSeq < seq <= ceilSeq`.
+   * `undefined` = no deciding row in that range (keep walking down); otherwise the same value `latestTodos` would return when
+   * the newest deciding row is in that range. The startup restore (`RuntimeRestore`) walks a long thread a range at a time so
+   * that no single statement holds main for long.
+   */
+  latestTodosBetween(threadId: string, floorSeq: number, ceilSeq: number): TodoList | null | undefined {
+    this.selectLatestTodosBetween ??= this.db.prepare(
+      `SELECT kind, payload, ts FROM thread_events
+       WHERE thread_id = ? AND seq <= ? AND seq > ? AND actor = 'main' AND ${LATEST_TODOS_KINDS}
+       ORDER BY seq DESC LIMIT 1`
+    )
+    const row = this.selectLatestTodosBetween.get(threadId, ceilSeq, floorSeq) as
+      | { kind: string; payload: string; ts: number }
+      | undefined
+    return row === undefined ? undefined : todosOfRow(row)
+  }
+
+  /** TODO 1415: the largest `seq` of the thread's rows (0 if none). The upper end of the bounded walks above. */
+  lastEventSeq(threadId: string): number {
+    const row = this.nextSeq.get(threadId) as { next: number }
+    return row.next - 1
+  }
+
+  /** TODO 1415: the range form of `latestTurnUsage` (same contract as `latestTodosBetween`). */
+  latestTurnUsageBetween(threadId: string, floorSeq: number, ceilSeq: number): TurnUsagePayload | null | undefined {
+    this.selectLatestTurnUsageBetween ??= this.db.prepare(
+      `SELECT kind, payload FROM thread_events
+       WHERE thread_id = ? AND seq <= ? AND seq > ? AND actor = 'main'
+         AND kind IN ('turn_usage', 'conversation_reset', 'context_compacted')
+       ORDER BY seq DESC LIMIT 1`
+    )
+    const row = this.selectLatestTurnUsageBetween.get(threadId, ceilSeq, floorSeq) as
+      | { kind: string; payload: string }
+      | undefined
+    return row === undefined ? undefined : turnUsageOfRow(row)
+  }
+
+  /**
+   * TODO 1415: the ids of the listed threads, without building `Thread` objects (`listThreads` converts every row, which at
+   * thousands of threads is tens of ms on main at launch). Same filter and order as `listThreads`.
+   */
+  listThreadIds(): string[] {
+    this.selectThreadIds ??= this.db.prepare(`SELECT id FROM threads WHERE deleted_at IS NULL ${THREAD_ORDER}`)
+    return (this.selectThreadIds.all() as { id: string }[]).map((row) => row.id)
+  }
+
+  /**
+   * TODO 1415: the listed threads that moved into a worktree (`Thread.worktreeUri` is set), as the same URI `listThreads` would
+   * give, for the startup existence re-check (TODO 714) without converting every row.
+   */
+  listThreadWorktreeUris(): { id: string; worktreeUri: string }[] {
+    this.selectThreadWorktrees ??= this.db.prepare(
+      `SELECT id, worktree_cwd FROM threads
+       WHERE deleted_at IS NULL AND worktree_cwd IS NOT NULL AND worktree_cwd <> ''
+       ${THREAD_ORDER}`
+    )
+    return (this.selectThreadWorktrees.all() as { id: string; worktree_cwd: string }[]).map((row) => ({
+      id: row.id,
+      worktreeUri: pathToUri(row.worktree_cwd)
+    }))
+  }
+
+  private selectLatestTodosBetween: Statement | null = null
+  private selectLatestTurnUsageBetween: Statement | null = null
+  private selectThreadIds: Statement | null = null
+  private selectThreadWorktrees: Statement | null = null
 
   /**
    * The last saved `turn_usage` (item 60). For restoring "the current context usage" after a restart;
@@ -3017,21 +3117,7 @@ export class ThreadStore {
     const row = this.selectLatestTurnUsage.get(threadId) as
       | { kind: string; payload: string }
       | undefined
-    // If there is no reply yet after a break (`/clear` / compaction, item 117), the usage is unknown.
-    if (row === undefined || row.kind !== 'turn_usage') return null
-    try {
-      const parsed = JSON.parse(row.payload) as Partial<TurnUsagePayload>
-      const n = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
-      return {
-        model: typeof parsed.model === 'string' ? parsed.model : null,
-        inputTokens: n(parsed.inputTokens),
-        outputTokens: n(parsed.outputTokens),
-        cacheCreationTokens: n(parsed.cacheCreationTokens),
-        cacheReadTokens: n(parsed.cacheReadTokens)
-      }
-    } catch {
-      return null
-    }
+    return turnUsageOfRow(row)
   }
 
   /**

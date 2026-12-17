@@ -4965,6 +4965,16 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
     expect(lastSpawn().osSandbox).toBeUndefined()
   })
 
+  it('TODO 1431: a job the person switched the OS sandbox off for starts without it, and is not marked as missing it', async () => {
+    const threadId = await manager.runScheduledJob({ ...request, osSandbox: false })
+    expect(threadOf(threadId)?.osSandbox).toBeUndefined()
+    expect(lastSpawn().osSandbox).toBeUndefined()
+    expect(manager.isSandboxMissing(threadId)).toBe(false)
+    // The next job without the setting is back to the unattended default.
+    const other = await manager.runScheduledJob({ ...request, jobId: 'job-other' })
+    expect(threadOf(other)?.osSandbox).toBe(true)
+  })
+
   it('if the backend does not have it, a scheduled job is also created OFF (creating it ON would make it unsendable)', async () => {
     adapter.features = { 'os-sandbox': false }
     const threadId = await manager.runScheduledJob(request)

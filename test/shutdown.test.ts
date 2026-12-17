@@ -23,6 +23,7 @@ import { log } from '../src/common/logger.js'
 import type { AgentStatus, AiosEvent } from '../src/shared/agent.js'
 import { AGENT_FEATURES, type AgentFeature } from '../src/shared/agent.js'
 import { SessionManager } from '../src/main/session/manager.js'
+import { ThreadStore } from '../src/main/session/store.js'
 import { ApprovalBroker } from '../src/main/approval/broker.js'
 import type {
   AgentAdapter,
@@ -305,6 +306,67 @@ describe('SessionManager shutdown (item 79)', () => {
     // After shutdown, the list is not delivered either (delivering it reads the DB).
     expect(threadLists.length).toBe(listsAtStop)
     errors.mockRestore()
+  })
+
+  it('TODO 1415: stop() waits for the startup restore of work lists and context usage, which reads nothing after it returns', async () => {
+    const sessionDb = new Database(':memory:')
+    runMigrations(sessionDb)
+    // Enough rows that the restore is still walking when stop() is called (many threads, each over several ranges).
+    const insertThread = sessionDb.prepare(
+      `INSERT INTO threads (id, title, cwd, created_at, updated_at, last_event_at) VALUES (?, 't', '/Users/tester/w', 1, 1, ?)`
+    )
+    const insertEvent = sessionDb.prepare(
+      `INSERT INTO thread_events (id, thread_id, session_id, seq, ts, kind, actor, payload, payload_bytes)
+       VALUES (?, ?, 's', ?, ?, 'tool_use', 'main', '{"toolUseId":"x","name":"Read","input":{}}', 40)`
+    )
+    sessionDb.transaction(() => {
+      for (let t = 0; t < 60; t += 1) {
+        insertThread.run(`t${t}`, t)
+        for (let s = 1; s <= 3000; s += 1) insertEvent.run(`t${t}-${s}`, `t${t}`, s, s)
+      }
+    })()
+    const store = new ThreadStore(sessionDb, '/Users/tester')
+    let reads = 0
+    const between = store.latestTodosBetween.bind(store)
+    store.latestTodosBetween = (id, floor, ceil) => {
+      reads += 1
+      return between(id, floor, ceil)
+    }
+    const manager = new SessionManager({
+      db: sessionDb,
+      store,
+      adapters: [new QuitAdapter()],
+      fs: { homePath: '/Users/tester', homeUri: 'file:///Users/tester', defaultReferenceDirs: () => [], isReferenceable: () => true } as unknown as FsAccess,
+      index: { pruneConversations: () => undefined, removeThread: () => undefined } as unknown as IndexClient,
+      gateway: { socketPath: '/tmp/aios-test.sock', issueToken: () => 'token', revokeToken: () => undefined } as unknown as GatewayServer,
+      gatewayCommand: '/bin/false',
+      gatewayConfigDir: '/tmp/aios-test-mcp',
+      scratchRoot: '/nonexistent/aios-test-scratch',
+      events: {
+        onEvents: () => undefined,
+        onThreadsChanged: () => undefined,
+        onThreadChanged: () => undefined,
+        onApprovalsChanged: () => undefined,
+        onAgentStatus: () => undefined
+      }
+    })
+    const infos = vi.spyOn(log, 'info')
+    const warns = vi.spyOn(log, 'warn')
+    await manager.start()
+    // Let it walk a few slices, then quit in the middle.
+    await sleep(5)
+    expect(reads).toBeGreaterThan(0)
+    await manager.stop()
+    const readsAtStop = reads
+    sessionDb.close()
+    await sleep(50)
+    // Nothing read after stop() returned (a read on the closed DB would throw and end in `thread.runtime.restoreFailed`).
+    expect(reads).toBe(readsAtStop)
+    expect(warns.mock.calls.map(([event]) => event)).not.toContain('thread.runtime.restoreFailed')
+    // It did not run to the end (the end line is written only when it was not stopped).
+    expect(infos.mock.calls.map(([event]) => event)).not.toContain('thread.runtime.restored')
+    infos.mockRestore()
+    warns.mockRestore()
   })
 
   it('the Broker immediately system-refuses requests arriving after shutdown and does not leave them pending', async () => {

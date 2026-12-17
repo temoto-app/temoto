@@ -1603,6 +1603,10 @@ export const en: Messages = {
   'schedule.completed': 'Completed ({count}/{max})',
   'schedule.remaining': '{count} runs left',
   'schedule.strictBadge': 'Strict mode',
+  'schedule.noSandboxBadge': 'No OS sandbox',
+  'schedule.field.osSandbox': 'OS sandbox (the OS limits what shell commands can write and connect to)',
+  'schedule.field.osSandboxDescription':
+    'On by default for scheduled runs. Turn it off only for a job that cannot work inside it: one that uses credentials from the keychain (gh, ssh), or writes outside its working folder (another repository, a push). Without it, the run’s shell commands can write and connect anywhere you can.',
   'schedule.running': 'Running',
   'schedule.last': 'Last: {when}',
   'schedule.outcome.started': 'started',

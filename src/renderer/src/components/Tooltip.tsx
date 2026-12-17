@@ -204,6 +204,22 @@ export function Tooltip({
     )
   }, [anchor, placement])
 
+  // TODO 1414 review R2: content that grows after it was shown (a detail that arrives, a preview frame) must be placed again, or a balloon
+  // near the window's lower edge is cut off. Only a size change triggers it, so a balloon whose content is static is placed exactly once as before.
+  useEffect(() => {
+    const element = tip.current
+    if (anchor === null || element === null || typeof ResizeObserver === 'undefined') return
+    let last = { width: element.offsetWidth, height: element.offsetHeight }
+    const observer = new ResizeObserver(() => {
+      const size = { width: element.offsetWidth, height: element.offsetHeight }
+      if (size.width === last.width && size.height === last.height) return
+      last = size
+      setPosition(placeTooltip(anchor.getBoundingClientRect(), size, { width: window.innerWidth, height: window.innerHeight }, placement))
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [anchor, placement])
+
   const props = children.props
   const describedBy = [props['aria-describedby'], anchor === null ? undefined : id].filter(Boolean).join(' ')
   const anchorProps: AnchorProps = {

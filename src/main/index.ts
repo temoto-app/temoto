@@ -142,6 +142,7 @@ import { log, errorFields } from '../common/logger.js'
 import { LOOP_SUSPENDED_EVENT, startLoopWatch, type LoopWatch } from '../common/loop-watch.js'
 import { startFileLogging, closeLogFile } from './log-file.js'
 import { ShutdownRegistry } from './shutdown-registry.js'
+import { armForcedExit } from './shutdown.js'
 import { SHUTDOWN_PLAN } from './shutdown-plan.js'
 import { VoiceTranscriber } from './voice/transcriber.js'
 import { registerVoiceHandler } from './voice/register.js'
@@ -2683,7 +2684,9 @@ async function bootstrap(): Promise<void> {
           thinking: job.action.thinking,
           approvalStrict: job.action.approvalStrict,
           // TODO 972: the role (Teammate) the job starts its conversation under (the manager falls back to the job's values if it is gone).
-          ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId })
+          ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId }),
+          // TODO 1431: the job's own "run without the OS sandbox" (omitted = the unattended default, ON).
+          ...(job.action.osSandbox === false ? { osSandbox: false } : {})
         }),
       // TODO 628: do not start a new thread; send to the existing thread through the same entry point as a normal send (item 94's reservation).
       resume: async (threadId, prompt) => {
@@ -3300,7 +3303,11 @@ function runShutdown(): void {
   // Each step is caught individually, so whichever throws, the rest are not skipped, and `app.quit()` is always
   // reached at the end. The overall limit is 30 seconds, after which `app.exit(1)` (TODO 566, `shutdown.ts`).
   void shutdownSteps.run({
-    quit: () => quitGate.finish(),
+    quit: () => {
+      // TODO 1428: everything is stopped and the DB is closed here, so a quit that a native sheet (a print dialog) keeps open may be ended by force.
+      armForcedExit({ exit: () => app.exit(0), kill: () => process.kill(process.pid, 'SIGKILL') })
+      quitGate.finish()
+    },
     // Past the limit: finish writing the log (without waiting too long) and then exit. The DB is not closed, but the WAL is recovered at the next launch.
     // A restart not registered yet is dropped (TODO 1337 item 5): what is stuck may still hold the DB, so the app does not come back on its own.
     onTimeout: () => {

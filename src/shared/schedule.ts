@@ -153,6 +153,12 @@ export interface ScheduledPromptAction {
    * standing instructions are used (the three fields above are kept only as the fallback for a deleted role). Omitted means no role.
    */
   readonly roleId?: string
+  /**
+   * TODO 1431: whether the job's conversations start with the OS sandbox (TODO 1106). **Omitted means ON** - the default for an unattended
+   * run. Only an explicit `false` (the person unticked it in the editor) starts them without it, for a job whose work the sandbox cannot
+   * allow (it needs the keychain's credentials, or writes outside the working folder). Only `false` is ever stored.
+   */
+  readonly osSandbox?: boolean
 }
 
 /**
@@ -936,7 +942,9 @@ export function validateScheduledJobInput(
       thinking,
       // TODO 1015: the default is OFF (omitted is also false). The "default ON" of 959 was overturned.
       approvalStrict: action['approvalStrict'] === true,
-      ...(roleId === null || roleId === '' ? {} : { roleId })
+      ...(roleId === null || roleId === '' ? {} : { roleId }),
+      // TODO 1431: only an explicit boolean false switches the sandbox off; anything else is the default (ON).
+      ...(action['osSandbox'] === false ? { osSandbox: false } : {})
     }
   }
 }

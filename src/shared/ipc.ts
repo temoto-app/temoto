@@ -97,6 +97,7 @@ import type { DropLinkCheck, DropTrace } from './drop-link.js'
 import type { CreateEntryResult, RenameEntryResult } from './new-entry.js'
 import type { TrashEntriesResult } from './trash.js'
 import type { FileDescribeResult } from './file-detail.js'
+import type { FilePreview } from './file-preview.js'
 import type {
   WebFindRequest,
   WebViewBounds,
@@ -215,6 +216,8 @@ export const IpcChannel = {
   fsTrash: 'aios:fs/trash',
   /** The hover detail of a Files tree row (TODO 1393): size, dates and the header-derived detail. main re-validates the URI; never throws. */
   fsDescribe: 'aios:fs/describe',
+  /** TODO 1414: the hover bubble's preview (shrunken image / video frame + playable URL). main re-validates. Does not throw. */
+  fsPreview: 'aios:fs/preview',
   /**
    * The icon of a `.app` row in the Files tree (TODO 562). main gets it with `app.getFileIcon` and returns a PNG data URL
    * (cached by path + mtime). **It does not throw**: null if it cannot be obtained, is not an `.app`, or is refused by the choke point.
@@ -1047,6 +1050,11 @@ export interface AiosApi {
      * **It does not throw**: a file that cannot be read still gets its size and dates (`detail: null`).
      */
     describe(uri: string): Promise<FileDescribeResult>
+    /**
+     * The preview for the hover bubble (TODO 1414): a shrunken picture (long side <= 480 px, never the original) and, for a video that may be played,
+     * a muted-playback URL. main re-validates the URI (`assertAllowed`, forbidden places, regular file). **It does not throw**: null = no preview.
+     */
+    preview(uri: string): Promise<FilePreview | null>
     /**
      * The icon of a `.app` (a macOS app bundle) as a PNG data URL (TODO 562). Called only for rows that are
      * visible. main re-validates the name, the choke point (read) and existence, and caches by path + mtime. **It does not throw**:

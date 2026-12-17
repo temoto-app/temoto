@@ -11,7 +11,8 @@ import type { IndexClient } from '../index/client.js'
 import { GitChangeIndex } from './git-changes.js'
 import { ScreenshotOfferPreference } from './preference.js'
 import { RecentFilesService } from './recent-files.js'
-import { THUMBNAIL_SIZE, ThumbnailCache, pngDimensions, shrinkToFit } from './thumbnail.js'
+import { THUMBNAIL_SIZE, ThumbnailCache } from './thumbnail.js'
+import { nativeThumbnailLoader, type NativeImageApi } from './thumbnail-loader.js'
 
 export interface RecentFilesRegistration {
   readonly service: RecentFilesService
@@ -36,18 +37,7 @@ export function registerRecentFilesHandlers(deps: {
     gitState: (path) => git.stateOf(path),
     screenshotOfferEnabled: () => preference.get()
   })
-  const thumbnails = new ThumbnailCache(deps.fs, async (path) => {
-    const image = await nativeImage.createThumbnailFromPath(path, { width: THUMBNAIL_SIZE, height: THUMBNAIL_SIZE })
-    if (image.isEmpty()) return null
-    // TODO 1179: `toDataURL()` stretches to the square asked for. Build from the real pixels (`toPNG()`, keeping the aspect ratio) and shrink only when the long side exceeds 384.
-    const png = image.toPNG()
-    const dims = pngDimensions(png)
-    // If the PNG header cannot be read (empty, or not a PNG), do not make a data URL that would become a broken <img>; return null (= do not show a badge).
-    if (dims === null) return null
-    const target = shrinkToFit(dims.width, dims.height, THUMBNAIL_SIZE)
-    const out = target === null ? png : nativeImage.createFromBuffer(png).resize({ ...target, quality: 'best' }).toPNG()
-    return `data:image/png;base64,${out.toString('base64')}`
-  })
+  const thumbnails = new ThumbnailCache(deps.fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, THUMBNAIL_SIZE))
 
   ipcMain.handle(IpcChannel.recentList, (_event, options: unknown): Promise<readonly RecentFile[]> => {
     const { kinds, limit } = asRecentListOptions(options)

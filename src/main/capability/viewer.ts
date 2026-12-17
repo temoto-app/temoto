@@ -232,6 +232,16 @@ export class ViewerBroker {
     }
   }
 
+  /** TODO 1414: the `aios-res://` URL of a video the Files tree's hover bubble plays. null if refused (the reason goes only to the log). */
+  hostVideoUrl(uri: string): string | null {
+    try {
+      return this.deps.broker.hostVideoUrlFor(uri)
+    } catch (err) {
+      log.debug('preview.video.denied', errorFields(err))
+      return null
+    }
+  }
+
   /**
    * The `aios-res://` URL for a local image inside an answer's Markdown (TODO 876). In addition to `hostImageUrl`,
    * **it confirms by the leading magic bytes that it is an image** (so a text file that is `.png` only by name, or credentials, are not shown).

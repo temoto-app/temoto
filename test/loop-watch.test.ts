@@ -5,12 +5,14 @@ import type { LogFields } from '../src/common/logger.js'
 function harness(opts: { reportMs?: number } = {}) {
   let t = 0
   let wall = 1_000_000
+  let cpu = 0
   let tick: (() => void) | null = null
   let cancelled = 0
   const lines: Array<{ event: string; fields: LogFields }> = []
   const watch = startLoopWatch({
     now: () => t,
     wallNow: () => wall,
+    cpuNow: () => cpu,
     schedule: (fn) => {
       tick = fn
       return () => {
@@ -25,9 +27,10 @@ function harness(opts: { reportMs?: number } = {}) {
     suspendGapMs: 2000
   })
   /** Advances the clock by `ms` and fires one tick (the timer fired `ms` after the previous one). */
-  const fire = (ms: number, asleepMs = 0): void => {
+  const fire = (ms: number, asleepMs = 0, cpuMs = 0): void => {
     t += ms
     wall += ms + asleepMs // asleep time moves only the wall clock
+    cpu += cpuMs
     tick?.()
   }
   return { watch, fire, lines, cancelled: () => cancelled }
@@ -50,6 +53,17 @@ describe('loop watch', () => {
     expect(h.lines).toHaveLength(1)
     expect(h.lines[0]?.event).toBe('main.loop.stall')
     expect(h.lines[0]?.fields).toMatchObject({ count: 2, maxMs: 600, totalMs: 800, top: '600,200', thresholdMs: 200 })
+  })
+
+  it('TODO 1415: puts the process CPU time of the late intervals on the stall line (busy vs. not scheduled)', () => {
+    const h = harness({ reportMs: 60_000 })
+    h.fire(50, 0, 40) // on time: its CPU is not counted
+    h.fire(3050, 0, 2990) // held by work: CPU close to the stall
+    h.fire(4050, 0, 15) // the process was hardly running (App Nap / paging): CPU far below the stall
+    for (let i = 0; i < 20; i++) h.fire(50, 0, 1)
+    h.watch.stop()
+    expect(h.lines).toHaveLength(1)
+    expect(h.lines[0]?.fields).toMatchObject({ count: 2, maxMs: 4000, totalMs: 7000, cpuMs: 3005 })
   })
 
   it('does not carry a reported window into the next one', () => {

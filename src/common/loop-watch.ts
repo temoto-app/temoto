@@ -18,6 +18,11 @@
  * (from `powerMonitor`): the first tick after a resume is counted as suspended as a whole. App Nap only coalesces timers: both
  * clocks advance, so the lateness is reported as a stall (it is a real delay of the loop).
  *
+ * **Was the process running at all during a stall?** (TODO 1415 stage 2) The owner's log has 3 to 6 second stalls right before and
+ * after sleep, with no slow IPC handler. `cpuMs` on the stall line is the process CPU time (user + system, all threads) spent over
+ * the late intervals of that window: close to `totalMs` means something in the process was busy (JS work, GC); far below it means
+ * the process was hardly scheduled (App Nap, paging back in after wake, the OS holding it), which no code change here can fix.
+ *
  * Only lengths and counts are logged, never what was running. No electron import, and the clocks and
  * timer are injectable so the module can also be used by the index process later. A failing `emit` is swallowed
  * (a log failure must never break the caller, in particular `stop()` during shutdown).
@@ -29,6 +34,8 @@ export interface LoopWatchOptions {
   now?: () => number
   /** Wall clock in ms. Default: `Date.now`. */
   wallNow?: () => number
+  /** CPU time the process has used, in ms (TODO 1415). Default: `process.cpuUsage()` user + system. */
+  cpuNow?: () => number
   /** Starts a repeating timer and returns its canceller. The default one is `unref`'d. */
   schedule?: (fn: () => void, ms: number) => () => void
   /** Receives the summary line (event name and fields). */
@@ -59,6 +66,11 @@ export const LOOP_SUSPENDED_EVENT = 'main.loop.suspended'
 /** How many of the longest stalls of a window are listed individually. */
 const TOP_N = 5
 
+function defaultCpuNow(): number {
+  const usage = process.cpuUsage()
+  return (usage.user + usage.system) / 1000
+}
+
 function defaultSchedule(fn: () => void, ms: number): () => void {
   const timer = setInterval(fn, ms)
   timer.unref()
@@ -73,9 +85,12 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
   const reportMs = options.reportMs ?? LOOP_WATCH_DEFAULTS.reportMs
   const suspendGapMs = options.suspendGapMs ?? LOOP_WATCH_DEFAULTS.suspendGapMs
   const wallNow = options.wallNow ?? (() => Date.now())
+  const cpuNow = options.cpuNow ?? defaultCpuNow
 
   let last = now()
   let lastWall = wallNow()
+  let lastCpu = cpuNow()
+  let stallCpuMs = 0
   let asleep = false
   let resumed = false
   let windowStart = last
@@ -99,7 +114,8 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
         totalMs: sorted.reduce((a, b) => a + b, 0),
         top: sorted.slice(0, TOP_N).join(','),
         windowMs: Math.round(at - windowStart),
-        thresholdMs
+        thresholdMs,
+        cpuMs: Math.round(stallCpuMs)
       }
       if (suspended > 0) {
         fields['suspended'] = suspended
@@ -112,6 +128,7 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
       }
     }
     stalls = []
+    stallCpuMs = 0
     suspended = 0
     suspendedMs = 0
     windowStart = at
@@ -122,8 +139,11 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
     const w = wallNow()
     const late = Math.max(0, Math.round(t - last - intervalMs))
     const wallLate = Math.round(w - lastWall - intervalMs)
+    const c = cpuNow()
+    const cpu = Math.max(0, c - lastCpu)
     last = t
     lastWall = w
+    lastCpu = c
     if (asleep || resumed) {
       // Reported by the OS: the whole lateness of this tick is sleep.
       resumed = false
@@ -137,7 +157,10 @@ export function startLoopWatch(options: LoopWatchOptions): LoopWatch {
         suspended += 1
         suspendedMs += gap
       }
-      if (late >= thresholdMs) stalls.push(late)
+      if (late >= thresholdMs) {
+        stalls.push(late)
+        stallCpuMs += cpu
+      }
     }
     if (t - windowStart >= reportMs) flush(t)
   }
