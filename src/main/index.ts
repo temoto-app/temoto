@@ -1770,6 +1770,8 @@ async function bootstrap(): Promise<void> {
 
   const broker = new CapabilityBroker({
     scope: pathScope,
+    // TODO 1433 1: the app's own images / videos refuse a path whose folders lead into the volumes folder or a cloud provider folder.
+    forbiddenPlace: (path) => access.forbiddenPlace(path),
     audit: auditLog,
     credentials,
     policyOf: (id) => pluginHost.policyOf(id),
@@ -2640,8 +2642,17 @@ async function bootstrap(): Promise<void> {
   } catch (err) {
     log.warn('web.data.unavailable', errorFields(err))
   }
+  // Wave 27 bundle B: rewriting Slack links (TODO 553) and the certificate exception for internal https (TODO 547).
+  // TODO 697: when deleting only one site, the history's URLs are also used as the target for clearing storage (read-only, main's DB).
+  // TODO 1435: registered before the web view so the restore of the kept session cookies starts first; the page views wait for it.
+  const webDataForExtras = webData
+  webExtras = registerWebExtras(settings, {
+    historyUrls: () => (webDataForExtras === null ? [] : webDataForExtras.listHistory().map((entry) => entry.url))
+  })
+  shutdownSteps.add('webExtras.shutdown', 'db', () => webExtras?.shutdown())
   webViews = registerWebViewHandlers(APP_INTERNAL_NAME, {
     data: webData,
+    sessionCookiesReady: webExtras.sessionCookiesReady,
     settings,
     defaultUserData: userDataLabel === null,
     // TODO 1221: the wording of the full-screen bubble.
@@ -2655,13 +2666,6 @@ async function bootstrap(): Promise<void> {
     }
   })
   shutdownSteps.add('webViews.shutdown', 'db', () => webViews?.shutdown())
-  // Wave 27 bundle B: rewriting Slack links (TODO 553) and the certificate exception for internal https (TODO 547).
-  // TODO 697: when deleting only one site, the history's URLs are also used as the target for clearing storage (read-only, main's DB).
-  const webDataForExtras = webData
-  webExtras = registerWebExtras(settings, {
-    historyUrls: () => (webDataForExtras === null ? [] : webDataForExtras.listHistory().map((entry) => entry.url))
-  })
-  shutdownSteps.add('webExtras.shutdown', 'db', () => webExtras?.shutdown())
 
   // Wave 18 bundle A: scheduled runs (TODO 323, 6.2.4). **Only the real instance runs on schedule**:
   // the second instance has already quit above (SingletonLock), and a proxy-verification copy (`--user-data-dir` = a copy of the real

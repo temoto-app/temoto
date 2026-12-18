@@ -9,13 +9,11 @@
  * Nothing is persisted beyond `ThumbnailCache`'s memory cache. **Never throws; every failure is null (no error is shown).**
  */
 import { lstat } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { PREVIEW_PLAYABLE_VIDEO_EXTENSIONS, type FilePreview, type FilePreviewImage } from '@shared/file-preview.js'
 import { RECENT_EXTENSIONS } from '@shared/recent-files.js'
 import { log } from '../../common/logger.js'
-import { CLOUD_STORAGE_REL } from '../../common/os/macos-paths.js'
-import { isSameOrUnderPath, pathToUri } from '../../common/uri.js'
+import { pathToUri } from '../../common/uri.js'
 import { pngDimensions, type ThumbnailCache } from '../recent/thumbnail.js'
 import type { FsAccess } from './access.js'
 import { safeRealPath } from './safe-real-path.js'
@@ -26,10 +24,9 @@ export const PREVIEW_GRACE_MS = 2000
 /** While this many abandoned picture jobs are still unsettled (stuck QuickLook / mount), new requests are refused: a hung job cannot pile up. */
 export const PREVIEW_MAX_ABANDONED = 2
 
-type Gate = Pick<FsAccess, 'assertAllowed' | 'volumesPath'>
+type Gate = Pick<FsAccess, 'assertAllowed' | 'forbiddenPlace'>
 
 export interface FilePreviewOptions {
-  readonly home?: string
   readonly timeoutMs?: number
   readonly graceMs?: number
   /** The `aios-res://` URL for a playable video (the Broker checks the extension, exclusion rules and realpath). null if refused. */
@@ -49,7 +46,6 @@ interface Waiting {
 }
 
 export class FilePreviewer {
-  private readonly home: string
   private readonly timeoutMs: number
   private readonly graceMs: number
   private running = false
@@ -62,13 +58,13 @@ export class FilePreviewer {
     private readonly thumbnails: Pick<ThumbnailCache, 'thumbnailFor'>,
     private readonly options: FilePreviewOptions
   ) {
-    this.home = options.home ?? homedir()
     this.timeoutMs = options.timeoutMs ?? PREVIEW_TIMEOUT_MS
     this.graceMs = options.graceMs ?? PREVIEW_GRACE_MS
   }
 
+  /** One place rule for every hover door: `FsAccess.forbiddenPlace` (the current exclusion rules; an allowed volume passes). */
   private forbiddenPlace(path: string): boolean {
-    return isSameOrUnderPath(path, this.gate.volumesPath) || isSameOrUnderPath(path, join(this.home, CLOUD_STORAGE_REL))
+    return this.gate.forbiddenPlace(path)
   }
 
   /** Never throws. null = no preview. */

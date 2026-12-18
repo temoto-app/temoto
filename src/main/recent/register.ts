@@ -37,7 +37,7 @@ export function registerRecentFilesHandlers(deps: {
     gitState: (path) => git.stateOf(path),
     screenshotOfferEnabled: () => preference.get()
   })
-  const thumbnails = new ThumbnailCache(deps.fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, THUMBNAIL_SIZE))
+  const thumbnails = new ThumbnailCache(deps.fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, THUMBNAIL_SIZE), undefined, undefined, undefined, (path) => deps.fs.forbiddenPlace(path))
 
   ipcMain.handle(IpcChannel.recentList, (_event, options: unknown): Promise<readonly RecentFile[]> => {
     const { kinds, limit } = asRecentListOptions(options)

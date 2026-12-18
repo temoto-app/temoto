@@ -14,6 +14,7 @@ export const ja = {
   'common.loading': '読み込み中…',
   'common.count': '{count} 件',
   'common.model': 'モデル',
+  'common.thinking': '思考の深さ',
   'common.modelNotListed': '{id} (一覧に無い)',
   'common.copyCode': 'コードをコピー',
   'common.diagramShowCode': 'コードを表示',

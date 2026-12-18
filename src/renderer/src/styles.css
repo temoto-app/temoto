@@ -2146,23 +2146,24 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .segmented button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 /* Item 112: the Plan mode toggle. The same pill shape as the segment, and the accent surface only while ON.
    Since TODO 465 (wave 23 bundle E) it is a badge shown only when ON (`.plan-toggle.on`). There is no faint OFF button. */
+/* TODO 1434: the same shape as the model / thinking buttons (`.composer-model-menu`): 1px line, 6px radius, no fill, the control height. */
 .auto-pick-toggle,
 .plan-toggle {
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1;
-  padding: 5px 10px;
-  border: none;
-  border-radius: 999px;
-  background: var(--segment-bg);
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
   color: var(--fg-dim);
   cursor: pointer;
   white-space: nowrap;
 }
 .auto-pick-toggle:hover { color: var(--fg); }
 .plan-toggle:hover { color: var(--fg); }
-.auto-pick-toggle.on { background: var(--accent-bg); color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.plan-toggle.on { background: var(--accent-bg); color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.auto-pick-toggle.on { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+.plan-toggle.on { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
 .auto-pick-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .plan-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 /*
@@ -2883,8 +2884,10 @@ textarea::placeholder { color: var(--placeholder-fg); }
  * The Plan toggle was taken out of `.composer-settings` (the Model / Thinking column) and placed next to the primary button
  * (right-aligned). The `margin-right: auto` of `.composer-settings` pushes it out as is.
  */
-.composer-actions > .auto-pick-toggle { margin-right: 8px; }
-.composer-actions > .plan-toggle { margin-right: 8px; }
+/* TODO 1434: the primary button no longer sits in this row, so the right edge is the row's own padding (no extra margin). */
+.composer-actions > .auto-pick-toggle { margin-right: 0; }
+.composer-actions > .plan-toggle { margin-right: 0; }
+.composer-actions > .auto-pick-toggle + .plan-toggle { margin-left: 6px; }
 /*
  * Item 156: aligns the vertical height of the same column in one place (`--composer-control-height`).
  * `.segmented` is the segment container; `.plan-toggle` / `.composer-send` /
@@ -2897,7 +2900,7 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .composer-buttons button.composer-interrupt,
 .composer-buttons button.composer-reserve,
 .composer-settings > button.composer-attach,
-.composer-settings > button.composer-more-models {
+.composer-settings > button.composer-model-menu {
   height: var(--composer-control-height);
   box-sizing: border-box;
 }
@@ -3107,6 +3110,9 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
   border-radius: 6px;
   background: none;
   color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
   cursor: pointer;
 }
 .composer-settings > button.composer-model-menu:hover { background: var(--hover); }
@@ -5404,3 +5410,9 @@ label.schedule-field { align-items: stretch; }
 .proposal-field dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono, monospace); }
 .proposal-body-box { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
 .proposal-body { margin: 2px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono, monospace); font-size: 12px; }
+
+/* TODO 1434: the lower row is one line of same-height controls (icons, model, thinking, usage on the left; auto-pick / plan / primary on the right).
+   When it wraps in a narrow pane, the two groups wrap as whole controls (never inside a control), and a long model name is ellipsized. */
+.composer-settings > button.composer-model-menu { flex: 0 1 auto; min-width: 0; }
+.composer-actions .auto-pick-toggle,
+.composer-actions .plan-toggle { flex: 0 0 auto; }

@@ -21,21 +21,35 @@
  *   reloaded. The certificate exceptions of 547, the Slack memory of 553, history, Favorites, and the tab memory are not touched (a different app_settings key / DB table).
  *   TODO 1388 stage 2: the same list and clearing for the AI's own session (`persist:aios-agent-web`, the "AI's browser" section of
  *   Settings) - its own seen origins, never mixed with the person's; the history is the person's, so it is not used there.
+ * - TODO 1435: the person's session cookies are kept across a restart in the encrypted DB and the cookie store is flushed at quit and after
+ *   changes (`WebSessionCookieKeeper`, `session-cookies.ts`). Clearing in "Logged-in sites" drops the kept copy too. Not for the AI's session.
  */
 import { app, ipcMain, session, webContents as allWebContents, type Session, type WebContents } from 'electron'
 import { IpcChannel } from '@shared/ipc.js'
 import type { AppSettingsStore } from '../../common/settings.js'
-import { WEB_SLACK_TEAMS, WEB_TAB_READ_CONSENT, WEB_TRUSTED_CERTIFICATES } from '../../common/settings-keys.js'
+import {
+  WEB_SESSION_COOKIES,
+  WEB_SLACK_TEAMS,
+  WEB_TAB_READ_CONSENT,
+  WEB_TRUSTED_CERTIFICATES
+} from '../../common/settings-keys.js'
 import { log } from '../../common/logger.js'
 import { registrableDomainOf } from '../../shared/web-login-sites.js'
 import { AGENT_WEB_PARTITION, WEB_PARTITION } from './register.js'
 import { SlackTeams } from './slack.js'
 import { CERT_ACCEPT, WebCertificateTrust, certErrorCodeOf } from './certificates.js'
 import { LOGIN_DATA_TYPES, LOGIN_STORAGE_TYPES, WebLoginSites } from './login-sites.js'
+import { WebSessionCookieKeeper } from './session-cookies.js'
 
 /** The entry point called before closing the DB at `before-quit` (12.9). */
 export interface WebExtrasHandle {
-  shutdown(): void
+  /** TODO 1435: takes the last copy of the session cookies and flushes the cookie store, then writes nothing more. */
+  shutdown(): Promise<void>
+  /**
+   * TODO 1435: resolves when the kept session cookies are back in `persist:aios-web` (or after a short bound). The web view's page views
+   * wait for it before their first load.
+   */
+  readonly sessionCookiesReady: Promise<void>
 }
 
 export interface WebExtrasOptions {
@@ -80,6 +94,28 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
     }
   }
 
+  // ---- TODO 1435: keep the session cookies across a restart, and flush the cookie store ----
+  // Only the person's Web view. Without a settings store (no DB) only the flushing is done.
+  const cookieKeeper = new WebSessionCookieKeeper({
+    listCookies: () => webSession.cookies.get({}),
+    setCookie: async (details) => {
+      await webSession.cookies.set({ ...details })
+    },
+    removeCookie: (url, name) => webSession.cookies.remove(url, name),
+    flush: () => webSession.cookies.flushStore(),
+    read: () => settings?.readTyped(WEB_SESSION_COOKIES) ?? null,
+    write: (value) => {
+      if (stopped || settings === null) return
+      if (value === null) settings.removeTyped(WEB_SESSION_COOKIES)
+      else settings.writeTyped(WEB_SESSION_COOKIES, value)
+    },
+    now: () => Date.now(),
+    setTimer: (run, ms) => setTimeout(run, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+  })
+  const sessionCookiesReady = cookieKeeper.ready()
+  webSession.cookies.on('changed', () => cookieKeeper.noteChanged())
+
   const watch = (contents: WebContents): void => {
     if (contents.session === agentSession) {
       contents.on('did-navigate', (_event, url) => noteOrigin(agentSeenOrigins, url))
@@ -94,12 +130,17 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
     contents.on('did-navigate', (_event, url) => {
       seen(url)
       noteOrigin(seenOrigins, url)
+      // TODO 1435 review R2: the site's kept session cookies are in use.
+      cookieKeeper.noteUsed(url)
     })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) seen(url)
     })
     // The origin of an embedded frame (such as a login iframe) also has storage (TODO 697).
-    contents.on('did-frame-navigate', (_event, url) => noteOrigin(seenOrigins, url))
+    contents.on('did-frame-navigate', (_event, url) => {
+      noteOrigin(seenOrigins, url)
+      cookieKeeper.noteUsed(url)
+    })
     contents.once('destroyed', () => slack.forget(id))
   }
   app.on('web-contents-created', (_event, contents) => {
@@ -163,7 +204,13 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
 
   // ---- TODO 697: clear login data (cookies and site storage) ----
   // TODO 1388 stage 2: one list per session - the person's Web view and the AI's own browser.
-  const loginSitesOf = (ses: Session, seen: ReadonlySet<string>, historyUrls: () => readonly string[]): WebLoginSites => {
+
+  const loginSitesOf = (
+    ses: Session,
+    seen: ReadonlySet<string>,
+    historyUrls: () => readonly string[],
+    forgetKept?: (domain: string | null) => Promise<void>
+  ): WebLoginSites => {
     const pages = (): WebContents[] => allWebContents.getAllWebContents().filter((contents) => contents.session === ses && !contents.isDestroyed())
     const reload = (domain: string | null): void => {
       for (const contents of pages()) {
@@ -190,7 +237,8 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
       clearOriginStorage: (origin) => ses.clearStorageData({ origin, storages: [...LOGIN_STORAGE_TYPES] }),
       knownUrls: () => [...pages().map((contents) => contents.getURL()), ...seen, ...historyUrls()],
       clearAll: () => ses.clearData({ dataTypes: [...LOGIN_DATA_TYPES] }),
-      reload
+      reload,
+      ...(forgetKept === undefined ? {} : { forgetKept })
     })
   }
   const loginSites = loginSitesOf(webSession, seenOrigins, () => {
@@ -200,7 +248,7 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
       log.warn('web.login.historyUnavailable', { message: err instanceof Error ? err.message : String(err) })
       return []
     }
-  })
+  }, (domain) => cookieKeeper.forget(domain))
   ipcMain.handle(IpcChannel.webLoginSitesList, () => loginSites.list())
   ipcMain.handle(IpcChannel.webLoginSitesClear, (_event, domain: unknown) => loginSites.clear(domain))
   ipcMain.handle(IpcChannel.webLoginSitesClearAll, () => loginSites.clearAll())
@@ -210,7 +258,9 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
   ipcMain.handle(IpcChannel.webAgentLoginSitesClearAll, () => agentLoginSites.clearAll())
 
   return {
-    shutdown: () => {
+    sessionCookiesReady,
+    shutdown: async () => {
+      await cookieKeeper.shutdown()
       stopped = true
     }
   }

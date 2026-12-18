@@ -906,7 +906,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // main re-validates the URI itself (`FilePreviewer`); a failure is null, never an error.
   const previewer = new FilePreviewer(
     fs,
-    new ThumbnailCache(fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, PREVIEW_FETCH_SIZE), 64, 16 * 1024 * 1024),
+    new ThumbnailCache(fs, nativeThumbnailLoader(nativeImage as unknown as NativeImageApi, PREVIEW_FETCH_SIZE), 64, 16 * 1024 * 1024, undefined, (path) => fs.forbiddenPlace(path)),
     { videoUrl: (uri) => viewer.hostVideoUrl(uri) }
   )
   ipcMain.handle(IpcChannel.fsPreview, (_event, uri: unknown) => previewer.preview(uri))

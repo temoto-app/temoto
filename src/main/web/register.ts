@@ -481,6 +481,11 @@ export interface WebViewStores {
     readonly assertAllowed: (uri: string) => string
     readonly isBundledPlugin: (pluginId: string) => boolean
   }
+  /**
+   * TODO 1435: resolves when the kept session cookies are back in the page session (`WebExtrasHandle.sessionCookiesReady`, bounded). A page
+   * view's first load waits for it, so a restored tab is sent with its login. Absent = no wait.
+   */
+  readonly sessionCookiesReady?: Promise<void>
 }
 
 /** The real path of a folder, or the folder itself if it cannot be resolved. */
@@ -1075,7 +1080,11 @@ export function registerWebViewHandlers(
             disableHtmlFullscreenWindowResize: true
           }
         })
-        const ready = installChromeShim(view.webContents)
+        // TODO 1435: the first load also waits for the kept session cookies to be back in the session.
+        const ready =
+          stores.sessionCookiesReady === undefined
+            ? installChromeShim(view.webContents)
+            : Promise.all([installChromeShim(view.webContents), stores.sessionCookiesReady]).then(() => undefined)
         // TODO 1370: which window owns this view's permission requests; a new document drops its question and its mark.
         const contents = view.webContents
         const contentsId = contents.id

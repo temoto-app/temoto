@@ -50,6 +50,7 @@ import type { PluginSettingValues } from '@shared/plugin-settings.js'
 import { tokenResourceUrl } from '@shared/uri.js'
 import { log } from '../../common/logger.js'
 import { pathToUri } from '../../common/uri.js'
+import { safeRealPathSync } from '../fs/safe-real-path.js'
 import type { AuditLog } from './audit.js'
 import type { CredentialStore } from './credentials.js'
 import { credentialOwnedBy } from './credential-owner.js'
@@ -140,6 +141,12 @@ export interface PluginPolicy {
 export interface BrokerDeps {
   /** The exclusion list. The rules of 4.4 **always** apply (7.7). */
   readonly scope: Omit<PathScope, 'roots'>
+  /**
+   * TODO 1433 1: the places that are never touched (external volumes, cloud provider folders), judged from a path string. When given, the app's own
+   * resources (`hostImageUrlFor` / `hostVideoUrlFor` and their serve in `openResource`) refuse a path whose parent folders lead into one through a
+   * symlink (`safeRealPathSync`, just before the file is opened). Omitted = no such check (tests).
+   */
+  readonly forbiddenPlace?: (path: string) => boolean
   readonly audit: AuditLog
   readonly credentials: CredentialStore
   /** Plugin ID -> policy. If absent, "no such plugin" = denied. */
@@ -260,6 +267,8 @@ export class CapabilityBroker {
     // A URI matching the exclusion list is not turned into a grant even if the user tries to open it.
     // The grant is a read grant, so the read exceptions (auto memory `.md`, item 254) pass.
     // The real path (canonical) is subject to the same check: a symlink pointing at an exclusion fails here with `symlink-escape`.
+    // TODO 1436 1: a link into a place that is not allowed is refused by string before `realpath` can hang on it.
+    this.assertHostWalk(path, true)
     const resolved = resolvePath(path, { rules: this.deps.scope.rules }, false, 'read')
     const list = this.openGrants.get(pluginId) ?? []
     const existing = list.find((entry) => entry.path === path)
@@ -754,12 +763,15 @@ export class CapabilityBroker {
     if (policy === null) throw new CapabilityDenied('unknown-plugin', 'fs')
     const path = pathFromUri(uri)
     if (!this.isOpen(pluginId, path)) throw new CapabilityDenied('no-grant', 'fs')
+    // TODO 1436 1: judged by string before `resolvePath` follows any link.
+    this.assertHostWalk(path, true)
     const resolved = resolvePath(
       path,
       { rules: this.deps.scope.rules, roots: this.openGrantRoots(pluginId, path) },
       false,
       'read'
     )
+    this.assertHostCanonical(resolved.canonical)
     let token: string | null = null
     for (const [candidate, grant] of this.resources) {
       if (grant.pluginId === pluginId && grant.path === resolved.logical) {
@@ -796,6 +808,9 @@ export class CapabilityBroker {
       } else {
         this.assertGranted(grant.pluginId, grant.path)
       }
+      // TODO 1433 review R3: before anything follows a symlink with `realpath` (which can hang on a stalled volume), walk the path by string.
+      // TODO 1436 1: the same gate for a plugin's token (a symlink into a place that is not allowed is refused, an allowed volume passes).
+      this.assertHostWalk(grant.path)
       // TODO 590: the app's own images have no "open" event (every time is effectively a re-open), so the scope is
       // re-measured with `hostImageRoots` on every serve: even a symlink itself is reachable if its real path is not excluded.
       const resolved = resolvePath(
@@ -812,6 +827,7 @@ export class CapabilityBroker {
       )
       if (!resolved.exists) throw new PathDenied('not-found')
       if (resolved.isDirectory) throw new CapabilityDenied('directory', 'fs')
+      this.assertHostCanonical(resolved.canonical)
       const fd = openChecked(resolved, constants.O_RDONLY)
       let size: number
       try {
@@ -870,6 +886,8 @@ export class CapabilityBroker {
     if (!allowed.has(extname(path).toLowerCase())) {
       throw new CapabilityDenied('not-image', 'fs')
     }
+    // TODO 1433 review R3: the string walk comes before `resolvePath` / `hostImageRoots`, which follow links with `realpath` and can hang.
+    this.assertHostWalk(path)
     // The scope is two things, the logical path and its real path (code-review 2026-10-10, a consequence of TODO 558 / 561). With `roots: [path]` alone,
     // `/tmp/x.png` (real path `/private/tmp/x.png`) or an image under a symlink would be refused with `symlink-escape`, leaving only a name label.
     // Same idea as `openGrantRoots` in the plugin path. Exclusion rules apply to the real path too (`resolvePath`).
@@ -881,6 +899,7 @@ export class CapabilityBroker {
     )
     if (!resolved.exists) throw new PathDenied('not-found')
     if (resolved.isDirectory) throw new CapabilityDenied('directory', 'fs')
+    this.assertHostCanonical(resolved.canonical)
     for (const [candidate, grant] of this.resources) {
       if (grant.pluginId === HOST_RESOURCE_OWNER && grant.path === resolved.logical) {
         return tokenResourceUrl(candidate, basename(resolved.logical))
@@ -893,6 +912,41 @@ export class CapabilityBroker {
     const token = randomBytes(16).toString('hex')
     this.resources.set(token, { pluginId: HOST_RESOURCE_OWNER, path: resolved.logical })
     return tokenResourceUrl(token, basename(resolved.logical))
+  }
+
+  /**
+   * TODO 1433 1 / review R3 (TODO 1436 1: plugin tokens too): walks the whole path (every folder and the file itself) link by link, judging each prefix and link target by string
+   * before it is touched (`safeRealPathSync`), so a link into a volume that is not allowed or the cloud provider folder is refused **before** any
+   * `realpath` can hang on it. A missing component is `not-found` (passes when `missingOk`: making a grant). Allowed volumes pass (the rules decide). Synchronous: `openResource` must be.
+   */
+  private assertHostWalk(path: string, missingOk = false): void {
+    const forbidden = this.deps.forbiddenPlace
+    if (forbidden === undefined) return
+    let real: string | null
+    try {
+      real = safeRealPathSync(path, forbidden)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        // TODO 1436 review R1: a grant of a file that is gone (a stranded draft) must still be made; the serve-time `resolvePath` reports it.
+        if (missingOk) return
+        throw new PathDenied('not-found')
+      }
+      // TODO 1436 review R2: any other errno (EACCES ...) is not a forbidden place; the string judgment has already run, so leave it to `resolvePath`.
+      return
+    }
+    if (real === null) {
+      log.info('broker.resource.forbidden-place', { path })
+      throw new PathDenied('excluded')
+    }
+  }
+
+  /** The file that will be opened (`resolved.canonical`) is judged again, by string, just before `openChecked`. */
+  private assertHostCanonical(canonical: string): void {
+    if (this.deps.forbiddenPlace?.(canonical) === true) {
+      log.info('broker.resource.forbidden-place', { path: canonical })
+      throw new PathDenied('excluded')
+    }
   }
 
   private dropResources(pluginId: string, path: string): void {

@@ -114,6 +114,13 @@ import {
 /** Upper bound per listing / search. Not unbounded even with a virtual list. */
 export const MAX_ROWS = 5000
 
+/**
+ * Up to how many entries a listing is sorted with the collator before it is cut at `MAX_ROWS` (TODO 1437 review R3). Measured with
+ * `sortForList` on synthetic names: 5,000 ~4 ms, 20,000 ~18 ms, 100,000 ~140 ms (byte order was ~39 ms). A larger folder is cut in the
+ * byte order of the folded name first (the rule before 1437) and only the kept rows are put in collation order.
+ */
+export const COLLATED_SORT_CAP = 20_000
+
 /** How long a listing waits before asking again to repair the same directory's rows (TODO 1423). */
 const REPAIR_COOLDOWN_MS = 60_000
 /** The most subtree walks one round of watch diffs queues for directories that appeared (TODO 1423). */
@@ -2283,7 +2290,7 @@ export class FsIndexer {
     const keep = hide ? keptHiddenNames(path, options.keep) : NO_NAMES
     const id = this.index.findByPath(path)
     if (id !== null) {
-      const rows = this.withKept(id, this.index.children(id, MAX_ROWS, hide, sortOrder), keep, sortOrder)
+      const rows = this.withKept(id, this.sortedChildren(id, hide, sortOrder), keep, sortOrder)
       if (rows.length > 0) {
         const present = await this.presentNames(path)
         if (present === 'missing') {
@@ -2330,6 +2337,23 @@ export class FsIndexer {
   }
 
   /**
+   * The index rows directly under `id` in the listing order (TODO 1437). SQL sorts only by the byte order of the folded name (SQLite has no
+   * language-aware collation and better-sqlite3 cannot register one), so the rows are re-sorted here with `sortForList`. One statement:
+   * it reads up to `COLLATED_SORT_CAP` + 1 rows. If the whole folder fits, it is sorted and then cut at `MAX_ROWS` (the byte-order cut
+   * could keep the wrong set). A folder over the cap keeps the byte-order cut of SQL and only re-sorts those `MAX_ROWS` rows (review R3 of
+   * wave 125: sorting 100,000 names with the collator holds the index process for ~140 ms on every expand / refresh).
+   */
+  private sortedChildren(id: number, hide: boolean, sortOrder: FileSortOrder): readonly ChildRow[] {
+    const rows = this.index.children(id, COLLATED_SORT_CAP + 1, hide, sortOrder)
+    const pool = rows.length > COLLATED_SORT_CAP ? rows.slice(0, MAX_ROWS) : rows
+    const sorted = sortForList(
+      pool.map((row) => ({ row, isDirectory: row.kind === 'directory', mtimeMs: row.mtime_ms, name: row.name })),
+      sortOrder
+    ).map((entry) => entry.row)
+    return sorted.length > MAX_ROWS ? sorted.slice(0, MAX_ROWS) : sorted
+  }
+
+  /**
    * Whether it is directly under `~/Downloads` (TODO 627). Compared with folding (NFC + lowercase, `foldPath`), so
    * differences in case or NFD do not miss it. Subfolders and other folders do not match.
    */
@@ -2343,8 +2367,8 @@ export class FsIndexer {
   }
 
   /**
-   * Adds to a hidden listing the rows starting with "." that are kept as a path (TODO 261). The order is the same as SQL
-   * (directories first, then byte order of the folded name).
+   * Adds to a hidden listing the rows starting with "." that are kept as a path (TODO 261). The order is the listing order
+   * (`compareListKeys`).
    */
   private withKept(
     parentId: number,
@@ -2534,7 +2558,7 @@ export class FsIndexer {
   /**
    * Adds symlinks to the list of index rows (TODO 558). For a name that already has a row (the scan puts a directory symlink in
    * as a directory) only the marker is set; a name that has none (a file symlink) is added with `symlinkEntry`.
-   * The order is the same as SQL (directories first, then byte order of the folded name).
+   * The order is the listing order (`compareListKeys`).
    */
   private async withSymlinks(
     parent: string,
@@ -2596,8 +2620,10 @@ export class FsIndexer {
     }
     let picked = candidates
     if (sortOrder === 'name' && candidates.length + symlinks.length > MAX_ROWS) {
-      // The name order does not read mtime, so it sorts as is without making a copy (code-review of wave 44).
-      picked = sortForList(candidates, 'name').slice(0, MAX_ROWS)
+      // The name order does not read mtime, so it sorts as is without making a copy (code-review of wave 44). Over
+      // `COLLATED_SORT_CAP` the set is cut in byte order first, the same as the index path (TODO 1437 review R3).
+      const pool = candidates.length > COLLATED_SORT_CAP ? sortForListByBytes(candidates).slice(0, MAX_ROWS) : candidates
+      picked = sortForList(pool, 'name').slice(0, MAX_ROWS)
     }
     const collected: FileEntry[] = [...symlinks]
     const parentUri = pathToUri(path)
@@ -2620,7 +2646,9 @@ export class FsIndexer {
     }
     // Sort only once, and fold each name only once (TODO 875). A folder that overflows under `modified` takes lstat of
     // every entry (64 at a time in parallel, about +130 ms for 100,000 entries; it is asynchronous, so it does not hold the JS thread).
-    const sorted = sortForList(collected, sortOrder)
+    const pool =
+      collected.length > COLLATED_SORT_CAP ? sortForListByBytes(collected, sortOrder).slice(0, MAX_ROWS) : collected
+    const sorted = sortForList(pool, sortOrder)
     return sorted.length > MAX_ROWS ? sorted.slice(0, MAX_ROWS) : sorted
   }
 
@@ -2827,19 +2855,42 @@ interface ListKey extends ListNameKey {
 }
 
 /**
+ * The name comparison of the listing (TODO 1437): the same as VS Code's Explorer (`Intl.Collator`, numeric, base sensitivity):
+ * case-insensitive, digits compared as numbers (`file2` < `file10`), language-aware order. Canonically equivalent names (NFD / NFC) compare
+ * equal. Created once per process (constructing a collator is costly).
+ *
+ * **The locale is fixed** (review R4 of wave 125): the process default follows `LANG`, which differs between a Finder launch and a
+ * terminal launch, so the order of kanji would change with how the app was started. `ja` orders Latin the same as the root order and
+ * puts kana / kanji right after Latin, kanji in JIS order (close to their reading); other scripts follow.
+ */
+const LISTING_COLLATION_LOCALE = 'ja'
+const nameCollator = new Intl.Collator(LISTING_COLLATION_LOCALE, { numeric: true, sensitivity: 'base' })
+
+/**
+ * Compares two names in the listing's name order (TODO 1437). Names the collator calls equal (`a` / `A`, `é` / `e`, NFD / NFC) are
+ * tie-broken by the folded name (NFC + lowercase) and then the raw name, so the order is total and stable across listings.
+ */
+function compareListNames(a: string, aFolded: string, b: string, bFolded: string): number {
+  const byCollator = nameCollator.compare(a, b)
+  if (byCollator !== 0) return byCollator
+  if (aFolded !== bFolded) return aFolded < bFolded ? -1 : 1
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/**
  * The listing order rule itself (TODO 872, **this one place**; the code-review of wave 44 folded the copies of `listComparator` and `sortForList`).
- * It applies the same rule as SQL (`IndexStore.children`) to rows that do not go through the index (symlinks, read on the spot, the hidden
- * rows kept as a path): directories first and then byte order of the folded name (`key`); for `modified`, only files by newest modified time first
- * (the same time by name). The special case directly under `~/Downloads` (TODO 627) is applied afterwards by `sortDownloadsEntries`.
+ * Every listing goes through it, including the index rows (SQL cuts only in byte order, TODO 1437 re-sorts them here): directories first and
+ * then the name order of `compareListNames`; for `modified`, only files by newest modified time first (the same time by name).
+ * The special case directly under `~/Downloads` (TODO 627) is applied afterwards by `sortDownloadsEntries`.
  */
 function compareListKeys(
-  a: { readonly isDirectory: boolean; readonly mtimeMs: number; readonly key: string },
-  b: { readonly isDirectory: boolean; readonly mtimeMs: number; readonly key: string },
+  a: { readonly isDirectory: boolean; readonly mtimeMs: number; readonly name: string; readonly key: string },
+  b: { readonly isDirectory: boolean; readonly mtimeMs: number; readonly name: string; readonly key: string },
   modified: boolean
 ): number {
   if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
   if (modified && !a.isDirectory && a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs
-  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+  return compareListNames(a.name, a.key, b.name, b.key)
 }
 
 /** The shape of the comparison function of `compareListKeys` (it folds on every comparison; for large sorts use `sortForList`). */
@@ -2847,8 +2898,8 @@ export function listComparator(sortOrder: FileSortOrder): (a: ListKey, b: ListKe
   const modified = sortOrder === 'modified'
   return (a, b) =>
     compareListKeys(
-      { isDirectory: a.isDirectory, mtimeMs: a.mtimeMs, key: foldPath(a.name) },
-      { isDirectory: b.isDirectory, mtimeMs: b.mtimeMs, key: foldPath(b.name) },
+      { isDirectory: a.isDirectory, mtimeMs: a.mtimeMs, name: a.name, key: foldPath(a.name) },
+      { isDirectory: b.isDirectory, mtimeMs: b.mtimeMs, name: b.name, key: foldPath(b.name) },
       modified
     )
 }
@@ -2867,9 +2918,27 @@ export function sortForList<T extends ListNameKey & { readonly mtimeMs?: number 
   const modified = sortOrder === 'modified'
   const keyed = items.map((item) => ({
     item,
-    key: { isDirectory: item.isDirectory, mtimeMs: item.mtimeMs ?? 0, key: foldPath(item.name) }
+    key: { isDirectory: item.isDirectory, mtimeMs: item.mtimeMs ?? 0, name: item.name, key: foldPath(item.name) }
   }))
   keyed.sort((a, b) => compareListKeys(a.key, b.key, modified))
+  return keyed.map((entry) => entry.item)
+}
+
+/**
+ * `sortForList` with the byte order of the folded name instead of the collator (the rule before TODO 1437). Only used to cut a folder over
+ * `COLLATED_SORT_CAP` cheaply before the collation sort (review R3). It matches the order of SQL (`IndexStore.children`).
+ */
+export function sortForListByBytes<T extends ListNameKey & { readonly mtimeMs?: number }>(
+  items: readonly T[],
+  sortOrder: FileSortOrder = 'name'
+): T[] {
+  const modified = sortOrder === 'modified'
+  const keyed = items.map((item) => ({ item, isDirectory: item.isDirectory, mtimeMs: item.mtimeMs ?? 0, key: foldPath(item.name) }))
+  keyed.sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
+    if (modified && !a.isDirectory && a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+  })
   return keyed.map((entry) => entry.item)
 }
 

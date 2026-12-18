@@ -2,7 +2,7 @@
  * TODO 1414: the preview of the Files hover bubble - the display-size arithmetic and main's re-validation (`FilePreviewer`).
  * The model, QuickLook and the real file system outside a temp directory are never touched.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 import { PREVIEW_FETCH_SIZE, PREVIEW_MAX_CSS, previewDisplaySize } from '../src/shared/file-preview.js'
 import { pathFromUri } from '../src/common/fs-policy.js'
 import { pathToUri } from '../src/common/uri.js'
+import { forbiddenPlaceOf } from '../src/main/fs/safe-real-path.js'
+import { testExclusions } from './helpers/tmp.js'
 import { FilePreviewer } from '../src/main/fs/preview.js'
 
 describe('previewDisplaySize', () => {
@@ -58,8 +60,13 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const gate = (volumes: string): { assertAllowed(uri: string): string; volumesPath: string } => ({
-  volumesPath: volumes,
+/** `allowed`: mount paths of allowed volumes. The place rule is the real one (`forbiddenPlaceOf` over the exclusion rules), with `dir` as home. */
+const gate = (volumes: string, allowed: readonly string[] = []): { assertAllowed(uri: string): string; forbiddenPlace(path: string): boolean } => ({
+  forbiddenPlace: forbiddenPlaceOf({
+    rules: () => testExclusions(dir, { volumesDir: volumes, allowedVolumes: allowed }),
+    volumesDir: () => volumes,
+    home: dir
+  }),
   assertAllowed: (uri: string) => {
     const p = pathFromUri(uri)
     if (p.includes('/denied/')) throw new Error('excluded')
@@ -73,7 +80,7 @@ const make = (
   timeoutMs?: number,
   graceMs = 10
 ): FilePreviewer =>
-  new FilePreviewer(gate(join(dir, 'vol')), { thumbnailFor: (uri: unknown) => load(uri as string) }, { home: dir, videoUrl, graceMs, ...(timeoutMs === undefined ? {} : { timeoutMs }) })
+  new FilePreviewer(gate(join(dir, 'vol')), { thumbnailFor: (uri: unknown) => load(uri as string) }, { videoUrl, graceMs, ...(timeoutMs === undefined ? {} : { timeoutMs }) })
 
 const write = (name: string, body = 'data'): string => {
   const p = join(dir, name)
@@ -221,5 +228,36 @@ describe('FilePreviewer', () => {
     writeFileSync(join(dir, 'real', 'ok.png'), 'x')
     symlinkSync(join(dir, 'real'), join(dir, 'Movies', 'fine'))
     expect(await previewer.preview(pathToUri(join(dir, 'Movies', 'fine', 'ok.png')))).not.toBeNull()
+  })
+
+  it('TODO 1433: an allowed volume is previewed directly and through a symlink; one that is not allowed is not, and a swapped link is judged again', async () => {
+    const vol = join(dir, 'vol')
+    mkdirSync(join(vol, 'Work'), { recursive: true })
+    mkdirSync(join(vol, 'Other'))
+    writeFileSync(join(vol, 'Work', 'a.png'), 'x')
+    writeFileSync(join(vol, 'Other', 'b.png'), 'x')
+    mkdirSync(join(dir, 'Movies'))
+    symlinkSync(join(vol, 'Work'), join(dir, 'Movies', 'work'))
+    symlinkSync(join(vol, 'Other'), join(dir, 'Movies', 'other'))
+    const load = vi.fn(async () => pngUrl(10, 10))
+    const previewer = new FilePreviewer(
+      gate(vol, [join(vol, 'Work')]),
+      { thumbnailFor: () => load() },
+      { videoUrl: () => null, graceMs: 10 }
+    )
+    expect(await previewer.preview(pathToUri(join(vol, 'Work', 'a.png')))).not.toBeNull()
+    expect(await previewer.preview(pathToUri(join(dir, 'Movies', 'work', 'a.png')))).not.toBeNull()
+    const calls = load.mock.calls.length
+    expect(await previewer.preview(pathToUri(join(vol, 'Other', 'b.png')))).toBeNull()
+    expect(await previewer.preview(pathToUri(join(dir, 'Movies', 'other', 'b.png')))).toBeNull()
+    mkdirSync(join(dir, 'real'))
+    writeFileSync(join(dir, 'real', 'b.png'), 'x')
+    symlinkSync(join(dir, 'real'), join(dir, 'Movies', 'swap'))
+    const u = pathToUri(join(dir, 'Movies', 'swap', 'b.png'))
+    expect(await previewer.preview(u)).not.toBeNull()
+    unlinkSync(join(dir, 'Movies', 'swap'))
+    symlinkSync(join(vol, 'Other'), join(dir, 'Movies', 'swap'))
+    expect(await previewer.preview(u)).toBeNull()
+    expect(load.mock.calls.length).toBe(calls + 1)
   })
 })

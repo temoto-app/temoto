@@ -57,6 +57,11 @@ export interface WebLoginSitesDeps {
   clearAll(): Promise<void>
   /** Reloads the tabs showing the cleared site. If `domain` is null, all of them (after "clear everything"). */
   reload(domain: string | null): void
+  /**
+   * TODO 1435: drops the cleared site's (null: every) session cookies from the copy kept across a restart, so they do not come back at the
+   * next launch. Absent for a session whose cookies are not kept (the AI's own).
+   */
+  forgetKept?(domain: string | null): Promise<void>
 }
 
 /** The URL used to remove a cookie (`cookies.remove` removes, by name, the cookie that would be sent to this URL). */
@@ -133,6 +138,11 @@ export class WebLoginSites {
         failed += 1
       }
     }
+    try {
+      await this.deps.forgetKept?.(domain)
+    } catch {
+      failed += 1
+    }
     this.deps.reload(domain)
     log.info('web.login.cleared', { host: domain, cookies: cookies.length, origins: origins.length, failed })
     if (failed > 0) throw new Error(`web.login.clear: ${failed} item(s) failed`)
@@ -141,7 +151,12 @@ export class WebLoginSites {
 
   /** Clears the login data of all sites. */
   async clearAll(): Promise<readonly LoginSite[]> {
-    await this.deps.clearAll()
+    try {
+      await this.deps.clearAll()
+    } finally {
+      // Even when clearing the session failed, the kept copy goes (the person asked to be logged out).
+      await this.deps.forgetKept?.(null)
+    }
     this.deps.reload(null)
     log.info('web.login.clearedAll')
     return this.list()

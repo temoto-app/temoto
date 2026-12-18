@@ -768,7 +768,8 @@ export class IndexStore {
 
   /**
    * The direct children (directories first, in name order. With `sortOrder: 'modified'`, files are newest first by modification time, TODO 872). With `hideDotFiles`, those starting with "." are excluded in SQL
-   * (TODO 261. If not narrowed before being cut by `limit`, the hidden ones eat the slots).
+   * (TODO 261. If not narrowed before being cut by `limit`, the hidden ones eat the slots). The name order here is only the byte order of
+   * the folded name; the listing re-sorts it language-aware (`FsIndexer.sortedChildren`, TODO 1437).
    */
   children(
     parentId: number,

@@ -11,13 +11,11 @@
  */
 import { constants, type Stats } from 'node:fs'
 import { lstat, readlink, realpath, type FileHandle } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import type { FileDescribeResult, FileDetail } from '@shared/file-detail.js'
 import { log } from '../../common/logger.js'
-import { CLOUD_STORAGE_REL } from '../../common/os/macos-paths.js'
 import { openNoFollow } from '../../common/os/open-flags.js'
-import { isSameOrUnderPath, pathToUri } from '../../common/uri.js'
+import { pathToUri } from '../../common/uri.js'
 import type { FsAccess } from './access.js'
 import { safeRealPath } from './safe-real-path.js'
 import { describeFromReader, handleReader, type RangeReader } from './describe/index.js'
@@ -29,10 +27,9 @@ export const DESCRIBE_CONCURRENCY = 2
 export const DESCRIBE_QUEUE_LIMIT = 16
 export const DESCRIBE_CACHE_SIZE = 256
 
-type Gate = Pick<FsAccess, 'assertAllowed' | 'volumesPath'>
+type Gate = Pick<FsAccess, 'assertAllowed' | 'forbiddenPlace'>
 
 export interface FileDescriberOptions {
-  readonly home?: string
   /** For tests: replaces the clock-based timeout. */
   readonly timeoutMs?: number
   /** For tests: the reader used instead of the real file (receives the size). */
@@ -50,7 +47,6 @@ export class FileDescriber {
   private readonly cache = new Map<string, Entry>()
   private active = 0
   private readonly waiting: Array<() => void> = []
-  private readonly home: string
   private readonly timeoutMs: number
   private readonly describeImpl: (reader: RangeReader, ext: string) => Promise<FileDetail>
 
@@ -58,17 +54,13 @@ export class FileDescriber {
     private readonly gate: Gate,
     options: FileDescriberOptions = {}
   ) {
-    this.home = options.home ?? homedir()
     this.timeoutMs = options.timeoutMs ?? DESCRIBE_TIMEOUT_MS
     this.describeImpl = options.describe ?? describeFromReader
   }
 
-  /** Places that are never touched (not even `lstat`): decided from the path string only. */
+  /** One place rule for every hover door: `FsAccess.forbiddenPlace` (the current exclusion rules; an allowed volume passes). */
   private forbiddenPlace(path: string): boolean {
-    // Case-folded like every other path rule (APFS is case-insensitive by default: `/volumes/NAS` is `/Volumes/NAS`).
-    if (isSameOrUnderPath(path, this.gate.volumesPath)) return true
-    if (isSameOrUnderPath(path, join(this.home, CLOUD_STORAGE_REL))) return true
-    return false
+    return this.gate.forbiddenPlace(path)
   }
 
   /** Never throws. `skipped` = show the name only. */

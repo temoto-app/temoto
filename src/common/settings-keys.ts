@@ -54,6 +54,7 @@ import {
 import { sanitizeSlackTeams, type SlackTeamMap } from '@shared/slack-link.js'
 import { sanitizeTrustedCertificates, type TrustedCertificate } from '@shared/web-certs.js'
 import { sanitizeWebMediaSites, type StoredWebMediaSite } from '@shared/web-media.js'
+import { sanitizeStoredSessionCookies, type StoredSessionCookies } from '@shared/web-session-cookies.js'
 import { sanitizeAgentHostConsents, type AgentHostConsent } from '@shared/agent-browser.js'
 import {
   DEFAULT_AUTO_SAVE_DELAY_MS,
@@ -954,6 +955,20 @@ export const WEB_MEDIA_PERMISSIONS = defineKey<readonly StoredWebMediaSite[]>(
   'web.mediaPermissions',
   'main',
   (raw) => sanitizeWebMediaSites(parseJsonRaw(raw)),
+  (v) => JSON.stringify(v)
+)
+
+/**
+ * TODO 1435 (ARCHITECTURE 5.2.1): the copy of the web view's session cookies (no expiry) kept across a restart. `{ v: 1, savedAt, cookies }`,
+ * at most 1,000 cookies / 1 MiB, a cookie not used for 30 days
+ * (its `seenAt`) is not restored. **Secret**: inside the encrypted DB only, never logged, never exported, not
+ * classified for the agent's settings tool. Removed (absent) when there is nothing to keep or "Logged-in sites" clears everything. The owner
+ * is main (`WebSessionCookieKeeper` in `src/main/web/session-cookies.ts`, passed in by `web/extras.ts`).
+ */
+export const WEB_SESSION_COOKIES = defineKey<StoredSessionCookies | null>(
+  'web.sessionCookies',
+  'main',
+  (raw) => sanitizeStoredSessionCookies(parseJsonRaw(raw)),
   (v) => JSON.stringify(v)
 )
 

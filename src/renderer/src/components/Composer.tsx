@@ -53,7 +53,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ThinkingLevel } from '@shared/agent.js'
-import { BASE_THINKING_LEVELS, nearestThinkingLevel } from '@shared/agent.js'
+import { BASE_THINKING_LEVELS, FALLBACK_THINKING, nearestThinkingLevel } from '@shared/agent.js'
 import type { Attachment, Reservation, SessionState } from '@shared/thread.js'
 import { useThreads, type MessageSettings } from '../threadStore.js'
 import { workspaceCopier } from '../thread-workspace.js'
@@ -98,8 +98,8 @@ import {
   composerSideButtons,
   composerSubmitAction
 } from '../composer-button.js'
-import { SegmentedControl } from './SegmentedControl.js'
 import { ModelPicker } from './ModelPicker.js'
+import { ThinkingPicker } from './ThinkingPicker.js'
 import { canSwitchBackendInPlace } from '@shared/backend-switch.js'
 import { ContextUsageDonut } from './ContextUsageDonut.js'
 import { Spinner } from './Spinner.js'
@@ -975,9 +975,9 @@ export function Composer({
             />
           ) : null}
           {backend !== null && backend.thinkingLevel ? (
-            <SegmentedControl
-              label="thinking"
-              value={shownThinking}
+            <ThinkingPicker
+              // While no level is decided yet (`thinking` null), show the default step instead of the bare group name (the old segment highlighted none).
+              value={shownThinking ?? nearestThinkingLevel(FALLBACK_THINKING, selectableThinking)}
               onChange={setThinking}
               options={thinkingOptions}
             />

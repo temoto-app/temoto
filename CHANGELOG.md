@@ -3,6 +3,33 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.125.1] - 2026-12-18
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.125.0 as a build; there are no other user-visible changes.
+
+## [0.125.0] - 2026-12-17
+
+### Fixed
+
+- Extensions (such as the built-in viewers) can no longer read a file through a symbolic link that leads into a place you have not allowed, such as an external volume you have not allowed or a cloud storage folder. Files on volumes you have allowed open as before.
+
+### Changed
+
+- Sorting by name in the Files tree now works like the VS Code Explorer: upper and lower case are not told apart, numbers are compared as numbers (file2 comes before file10), and accented letters and kana sort where you expect them.
+
+## [0.124.0] - 2026-12-17
+
+### Fixed
+
+- Sites you open in the Web view (Redmine, Slack and others) no longer sign you out every time Temoto restarts: login cookies that end with the browsing session are now kept across a restart (encrypted, and removed with "Logged-in sites"), and cookies are written to disk right away so a crash or an update restart does not lose them.
+- Hover details and previews in Files, thumbnails in the recent list, and pictures and videos shown in a conversation work again for files on an external volume you have allowed (0.123.0 refused every volume), while a symbolic link that leads into a place you have not allowed is now refused there too.
+
+### Changed
+
+- The row under the prompt box is tidier: the model and the thinking depth are now small menu buttons that show the current choice, on one row with the attach icons and auto-pick, all the same height and shape. Each thinking level in the menu still shows its description.
+
 ## [0.123.1] - 2026-12-17
 
 ### Changed

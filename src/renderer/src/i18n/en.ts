@@ -11,6 +11,7 @@ export const en: Messages = {
   'common.loading': 'Loading…',
   'common.count': '{count} items',
   'common.model': 'Model',
+  'common.thinking': 'Thinking',
   'common.modelNotListed': '{id} (not listed)',
   'common.copyCode': 'Copy code',
   'common.diagramShowCode': 'Show code',

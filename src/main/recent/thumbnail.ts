@@ -15,6 +15,7 @@ import { basename } from 'node:path'
 import { hasRecentThumbnail } from '@shared/recent-files.js'
 import { log, errorFields } from '../../common/logger.js'
 import type { PathAccess } from '../../common/fs-policy.js'
+import { safeRealPath } from '../fs/safe-real-path.js'
 
 export const MAX_THUMBNAILS = 400
 /** Upper limit on the total of the pictures obtained (characters of the data URL ~ bytes). A little over 100 PNGs of 384 px. */
@@ -24,6 +25,9 @@ export const MAX_THUMBNAIL_BYTES = 32 * 1024 * 1024
  * The big picture of a single-item badge (`.recent-offer.single`) is also fine at this size.
  */
 export const THUMBNAIL_SIZE = 384
+
+/** The limit on the place check (a stalled mount must not hold the caller). */
+export const THUMBNAIL_PLACE_TIMEOUT_MS = 3000
 
 export type ThumbnailLoader = (path: string) => Promise<string | null>
 
@@ -42,8 +46,35 @@ export class ThumbnailCache {
     private readonly fs: { assertAllowed(uri: string, asDirectory: boolean, access?: PathAccess): string },
     private readonly load: ThumbnailLoader,
     private readonly max: number = MAX_THUMBNAILS,
-    private readonly maxBytes: number = MAX_THUMBNAIL_BYTES
+    private readonly maxBytes: number = MAX_THUMBNAIL_BYTES,
+    private readonly placeTimeoutMs: number = THUMBNAIL_PLACE_TIMEOUT_MS,
+    /** TODO 1433: the string-only "never touch" test (`FsAccess.forbiddenPlace`). Omitted = no place check (tests). */
+    private readonly forbidden: ((path: string) => boolean) | null = null
   ) {}
+
+  /**
+   * TODO 1433 1: the real place of the path (every folder and the file itself), judged link by link before any of them is touched (`safeRealPath`), raced against a
+   * deadline. false = a symlinked folder leads into a forbidden place, a step is missing, or the mount stalled. Done on every request, just
+   * before the lstat and the load, so a link swapped after an earlier request is seen (the cache is not consulted first).
+   */
+  private async placeAllowed(path: string): Promise<boolean> {
+    const forbidden = this.forbidden
+    if (forbidden === null) return true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.placeTimeoutMs)
+    })
+    try {
+      const real = await Promise.race([safeRealPath(path, forbidden), deadline])
+      if (real === 'timeout') log.info('recent.thumbnail.timeout', { path })
+      else if (real === null) log.info('recent.thumbnail.skip', { reason: 'forbidden-place', path })
+      return real !== null && real !== 'timeout'
+    } catch {
+      return false
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
 
   async thumbnailFor(uri: unknown): Promise<string | null> {
     if (typeof uri !== 'string') return null
@@ -56,6 +87,7 @@ export class ThumbnailCache {
     const name = basename(path)
     const dot = name.lastIndexOf('.')
     if (dot <= 0 || !hasRecentThumbnail(name.slice(dot + 1))) return null
+    if (!(await this.placeAllowed(path))) return null
     let mtimeMs: number
     try {
       const stats = lstatSync(path)

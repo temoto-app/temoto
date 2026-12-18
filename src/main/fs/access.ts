@@ -43,6 +43,7 @@ import { pathToUri } from '../../common/uri.js'
 import { APPLICATIONS_DIR, ICLOUD_DRIVE_REL } from '../../common/os/macos-paths.js'
 import { log, errorFields } from '../../common/logger.js'
 import { pathFromUri, resolvePath, type PathAccess } from '../../common/fs-policy.js'
+import { forbiddenPlaceOf } from './safe-real-path.js'
 import { classifyAccessOnDisk, classifyOnDisk, classifyReferenceOnDisk } from '../../common/project-marker.js'
 import {
   DEFAULT_VOLUMES_DIR,
@@ -115,6 +116,14 @@ export class FsAccess {
   /** The Broker / ViewerBroker read this each time (the scope in `index.ts` wraps it in a getter). */
   get exclusionRules(): ExclusionRules {
     return this.rules
+  }
+
+  /**
+   * TODO 1433 review R1: a string-only "never touch" test for the walk of `safeRealPath`: a volume that is not allowed and the cloud provider folder.
+   * Reads the current rules each call, so an allowed volume passes.
+   */
+  forbiddenPlace(path: string): boolean {
+    return forbiddenPlaceOf({ rules: () => this.rules, volumesDir: () => this.volumesDir, home: this.home })(path)
   }
 
   /** Where external volumes are mounted (`/Volumes`). TODO 1393: the hover detail never touches anything under it. */
