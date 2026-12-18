@@ -96,6 +96,7 @@ import {
   MAX_COLLAPSE_OLD_AFTER_DAYS,
   MIN_COLLAPSE_OLD_AFTER_DAYS
 } from '@shared/thread-collapse.js'
+import { OfficialRepoCard } from './OfficialRepoCard.js'
 import { initUpdate, useUpdate } from '../updateStore.js'
 import type { UpdateStatus, UpdateViewerDrafts } from '@shared/update.js'
 import { displayPath, fullPath } from '@shared/uri.js'
@@ -1094,6 +1095,8 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
           </button>
         ) : null}
       </div>
+      {/* TODO 1422: a fixed card for the official repository (bundled text, no fetch). */}
+      <OfficialRepoCard />
     </div>
   )
 }

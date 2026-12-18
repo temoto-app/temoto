@@ -8,7 +8,8 @@
  * - `about:blank` (a blank tab, 522) and other schemes are not saved.
  * - A search term is cut at 200 characters and dropped if it hits the redaction table (a web step has no search term).
  * - The limit is `VIEWER_HISTORY_STORE_LIMIT` (50). The oldest steps are dropped first, and `index` is kept within the steps that remain.
- * - The display position per document (TODO 1146, `positions`) is only for the URIs of the file steps kept, and only those that passed `acceptViewerPosition`.
+ * - The display position per document (TODO 1146, `positions`) is only for the URIs of the file steps kept (and, since TODO 1427 item 10, of the
+ *   Web steps whose URL is kept as sent), and only those that passed `acceptViewerPosition`.
  * Reading opens nothing (a URL is fetched only when back / forward is pressed - 400).
  */
 import { isAbsolute } from 'node:path'
@@ -78,8 +79,10 @@ export function sanitizeViewerHistory(input: unknown, fs: FsGate): ViewerHistory
     const step = sanitizeStep(entry, fs)
     if (step === null) return
     kept.push(step)
-    // Positions are only for file steps (a web step is not drawn by the viewer plugin).
-    if (step.uri.startsWith('file:')) renames.set(step.uri, (entry as { uri: string }).uri)
+    // Positions of file steps follow the re-validated URI. A web step keeps its position (its scroll, TODO 1427 item 10) only when the URL is
+    // kept as sent: a URL main had to shorten (`persistableWebUrl`) is another page, and a position never goes to another page.
+    const sent = (entry as { uri: string }).uri
+    if (step.uri.startsWith('file:') || step.uri === sent) renames.set(step.uri, sent)
     if (position <= wanted) keptIndex = kept.length - 1
   })
   if (kept.length === 0) return null

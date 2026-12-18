@@ -24,6 +24,7 @@ import {
   type ZipEntry,
   type ZipListing
 } from './zip.js'
+import { createRestoreSlot, reportScrollOf, scrollPointOf } from '@pluginshared/view-position.js'
 import { displayName, formatModified, formatSize, reasonText, sortedEntries, summaryText } from './zip-view.js'
 
 const bridge = connect('aios.zip')
@@ -54,6 +55,21 @@ let sessionPassword: string | null = null
 let pending: { entry: ZipEntry; draft: string; error: string | null; busy: boolean; reveal: boolean } | null = null
 /** The place for the password field (made by `render`). */
 let promptHost: HTMLElement | null = null
+
+/** The display position is the list's vertical scroll (TODO 1427 item 10). A position that arrives before the list was read waits here. */
+const restore = createRestoreSlot()
+
+function scrollList(raw: unknown): void {
+  const point = scrollPointOf(raw)
+  const scroll = root?.querySelector<HTMLElement>('.zip-scroll') ?? null
+  if (point !== null && scroll !== null) scroll.scrollTop = point.top
+}
+
+bridge.onRestorePosition((event) => {
+  if (event.uri !== uri) return
+  if (listing !== null) scrollList(event.position)
+  else restore.set(event.uri, event.position)
+})
 
 root?.classList.add('zip-root')
 const find = createDomFind({
@@ -190,6 +206,7 @@ function render(): void {
   scroll.append(table)
   root.append(scroll)
   scroll.scrollTop = scrollTop
+  reportScrollOf(bridge, () => uri, scroll)
   find.refresh()
 }
 
@@ -355,6 +372,7 @@ bridge.onResource((event) => {
 
   generation++
   const gen = generation
+  restore.clear()
   uri = event.uri
   loadedKey = ''
   sessionPassword = null
@@ -385,6 +403,8 @@ bridge.onResource((event) => {
       listing = read
       sorted = sortedEntries(read.entries)
       render()
+      const held = restore.take(event.uri)
+      if (held !== null) scrollList(held)
     } catch (err) {
       if (gen !== generation) return
       // A version that failed is not remembered (the next resend rereads it).

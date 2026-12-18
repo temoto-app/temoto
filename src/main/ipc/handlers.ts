@@ -1406,6 +1406,15 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle(IpcChannel.threadSetViewerHistory, (_event, threadId: unknown, snapshot: unknown) => {
     sessions.setViewerHistory(asString(threadId, 'threadId'), snapshot)
   })
+  // TODO 1442: "Clear Viewer History". The row is deleted through the same validated write (null = nothing to keep), then every window
+  // is told so that one showing the same conversation folds its own list instead of writing it back later.
+  ipcMain.handle(IpcChannel.threadClearViewerHistory, (_event, threadId: unknown) => {
+    const id = asString(threadId, 'threadId')
+    sessions.setViewerHistory(id, null)
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IpcEvent.viewerHistoryCleared, id)
+    }
+  })
 
   // "Rewind to here" (item 113, 4.5.6). The id is a UUID assigned by main, so only `typeof` (the shape of item 86).
   // `files` accepts only a boolean true (the call after the preview was acknowledged).

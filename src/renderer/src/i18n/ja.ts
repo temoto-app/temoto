@@ -1765,6 +1765,8 @@ export const ja = {
   // ---- Wave 20 bundle D (TODO 369): viewer back / forward ----
   'viewer.back': '戻る',
   'viewer.forward': '進む',
+  // TODO 1442: right-click on the back / forward buttons.
+  'viewer.clearHistory': 'ビューアの履歴をクリア',
   // ---- Wave 38 bundle B (TODO 801): whole-window back / forward (title bar) ----
   // TODO 1257: one step is only a conversation switch.
   'nav.back': '前の会話へ戻る',
@@ -2292,6 +2294,8 @@ export const ja = {
   'update.latest': '最新の版: {version}',
   'update.latestUnknown': '最新の版: まだ確かめていません',
   'update.checkedAt': '{when} に確認',
+  'update.officialRepo.title': '公式リポジトリ: {repo}',
+  'update.officialRepo.desc': '{app} のソースコード、リリースノート、Issue は GitHub にあります。',
   'update.check': '更新を確認',
   'update.install': '入れる',
   'update.restart': '再起動して更新',

@@ -1762,6 +1762,8 @@ export const en: Messages = {
   // ---- wave 20 bundle D (TODO 369): viewer back / forward ----
   'viewer.back': 'Go Back',
   'viewer.forward': 'Go Forward',
+  // TODO 1442: right-click on the back / forward buttons.
+  'viewer.clearHistory': 'Clear Viewer History',
   // ---- wave 38 bundle B (TODO 801): window-wide back / forward (title bar) ----
   // TODO 1257: a step is a conversation switch only.
   'nav.back': 'Back to the previous conversation',
@@ -2292,6 +2294,8 @@ export const en: Messages = {
   'update.latest': 'Latest version: {version}',
   'update.latestUnknown': 'Latest version: not checked yet',
   'update.checkedAt': 'checked {when}',
+  'update.officialRepo.title': 'Official repository: {repo}',
+  'update.officialRepo.desc': 'Source, release notes and issues for {app} are on GitHub.',
   'update.check': 'Check for Updates',
   'update.install': 'Install',
   'update.restart': 'Restart to Update',

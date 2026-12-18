@@ -3,6 +3,32 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.127.1] - 2026-12-19
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.127.0 as a build; there are no other user-visible changes.
+
+## [0.127.0] - 2026-12-19
+
+### Added
+
+- Right-click the back / forward arrows in the viewer header and choose "Clear Viewer History" to empty the back / forward list of the current conversation. The file you have open stays open, and other conversations are not affected.
+
+### Changed
+
+- When you rewind and branch a conversation, the new conversation starts with the viewer's back / forward list and remembered positions of the original one. Clear them with "Clear Viewer History" if you do not need them.
+
+## [0.126.0] - 2026-12-18
+
+### Added
+
+- Settings > Update has a card that opens the official repository on GitHub in the built-in Web view.
+
+### Changed
+
+- Going back and forward in the viewer now returns to where you were in more kinds of files: images (zoom and scroll), videos (playback time; they do not start playing by themselves), Word and Excel files (the sheet and scroll), zip archives, `.diff` / `.patch` files, and Web pages (only when the address is the same).
+
 ## [0.125.1] - 2026-12-18
 
 ### Changed

@@ -35,7 +35,11 @@ import { onKeybindingsChanged, webViewKeyLabel, webViewShortcuts } from '../shor
 import { keyPlatformOf } from '../composer-keys.js'
 import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
-import { WEB_BLANK_URL, isLocalPathInput, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
+import { WEB_BLANK_URL, isLocalPathInput, isWebPageUrl, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
+import { acceptViewerPosition } from '@shared/viewer-position.js'
+import { recordViewerPosition, viewerGenerationFor } from '../viewerHistory.js'
+import { noteWebShown, takeWebRestore, webPositionOwner } from '../web-position.js'
+import { useThreads } from '../threadStore.js'
 import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
 import { markUserLoad, takeUserLoad } from '../user-load.js'
@@ -304,6 +308,23 @@ export function WebViewerPane({
     void window.aios.web.load(uri, takeUserLoad(uri))
   }, [uri, waiting, blank, activeTabId])
 
+  // TODO 1427 item 10: the display position to return to (the viewer's back / forward, a conversation switch, a restart) goes to main, which
+  // scrolls the page only once it shows this same URL and has loaded (owner decision 2026-12-18: another URL opens at its top). Once per
+  // instruction, and after the load above (IPC keeps the order). Review R1: "sent" is kept outside this component (`web-position.ts`), so a
+  // remount does not send the same instruction again over a page the person has read on.
+  const viewerLine = useStore((state) => state.viewerLine)
+  useEffect(() => {
+    if (!isWebPageUrl(uri)) return
+    const position = takeWebRestore(viewerLine, uri)
+    if (position !== null) void window.aios.web.restorePosition(uri, position)
+  }, [viewerLine, uri])
+
+  // Review R3: which conversation shows this page, so a position read when it is left (and answered after a switch) goes to that conversation.
+  const activeThreadId = useThreads((state) => state.activeThreadId)
+  useEffect(() => {
+    if (activeThreadId !== null && isWebPageUrl(uri)) noteWebShown(uri, activeThreadId)
+  }, [uri, activeThreadId])
+
   /** Enter in the URL field: if it is a loadable URL, open it in the current tab (TODO 522). If the same URL, reload. */
   const submitAddress = useCallback(() => {
     if (address === null) return
@@ -394,6 +415,14 @@ export function WebViewerPane({
             // TODO 1370: the band (question / System Settings notice) and the mark of the page shown now.
             setMedia(event.state)
             return
+          case 'position': {
+            // TODO 1427 item 10: the page's scroll, kept per URL in the viewer history like a viewer's `scroll-position`.
+            const position = acceptViewerPosition(event.position)
+            if (position === null || !isWebPageUrl(event.url)) return
+            const owner = webPositionOwner(event.url)
+            recordViewerPosition(event.url, position, owner === null ? undefined : viewerGenerationFor(owner))
+            return
+          }
         }
       }),
     [openFind, sync]

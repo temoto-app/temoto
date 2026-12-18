@@ -49,6 +49,7 @@ import { ReopenWithIcon } from '../icons/ReopenWithIcon.js'
 import { reopenDecision, reopenMenuEntries, showReopenWith } from '../viewer-reopen.js'
 import {
   activeViewerGeneration,
+  clearViewerHistory,
   closeShownView,
   noteViewerPushed,
   recordViewerPosition,
@@ -164,6 +165,44 @@ function NavButton({ id, enabled }: { readonly id: ViewerNavId; readonly enabled
         </button>
       </span>
     </Tooltip>
+  )
+}
+
+/**
+ * The back / forward pair plus its right-click menu (TODO 1442): "Clear Viewer History" empties this conversation's list only (the open
+ * file, other conversations and the Web tab row stay). The outer span also receives right-clicks on a disabled button.
+ */
+function ViewerNavGroup({
+  nav
+}: {
+  readonly nav: { readonly back: boolean; readonly forward: boolean; readonly clearable: boolean }
+}): React.JSX.Element {
+  const t = useT()
+  const { point, items, openMenu, closeMenu } = useContextMenuState()
+  return (
+    <>
+      <span
+        className="viewer-nav-group"
+        onContextMenu={(event) => {
+          // The conversation is fixed when the menu opens, so a switch while it is open cannot clear another conversation's list.
+          const threadId = useThreads.getState().activeThreadId
+          openMenu(event, [
+            {
+              key: 'clear-viewer-history',
+              label: t('viewer.clearHistory'),
+              disabled: !nav.clearable || threadId === null,
+              onSelect: () => {
+                if (threadId !== null) void clearViewerHistory(threadId)
+              }
+            }
+          ])
+        }}
+      >
+        <NavButton id="viewerBack" enabled={nav.back} />
+        <NavButton id="viewerForward" enabled={nav.forward} />
+      </span>
+      <ContextMenu point={point} items={items} onClose={closeMenu} />
+    </>
   )
 }
 
@@ -1363,10 +1402,7 @@ function FileViewerPane(): React.JSX.Element {
     <div className="viewer-pane" onPointerDownCapture={followShownFile} onFocusCapture={followShownFile}>
       <div className="viewer-header" style={accent} data-plugin-id={viewer.pluginId}>
         {/* TODO 369: back / forward (at the left end of the heading, like VS Code's Go Back / Go Forward). */}
-        <span className="viewer-nav-group">
-          <NavButton id="viewerBack" enabled={nav.back} />
-          <NavButton id="viewerForward" enabled={nav.forward} />
-        </span>
+        <ViewerNavGroup nav={nav} />
         {/* TODO 970: the always-typeable address bar (path / URL). Uses all the remaining width of the heading (`.viewer-address`). */}
         <ViewerAddressBar
           uri={uri}
@@ -1665,12 +1701,7 @@ function WebPane({ uri }: { readonly uri: string }): React.JSX.Element {
   return (
     <WebViewerPane
       uri={uri}
-      nav={
-        <span className="viewer-nav-group">
-          <NavButton id="viewerBack" enabled={nav.back} />
-          <NavButton id="viewerForward" enabled={nav.forward} />
-        </span>
-      }
+      nav={<ViewerNavGroup nav={nav} />}
     />
   )
 }

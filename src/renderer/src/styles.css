@@ -4062,6 +4062,14 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
 /* TODO 1318: "Backup failed" (the last backup failed and none succeeded since), the same shape in the error color. */
 .bottom-bar-right > .build-badge.backup-notice-badge.failed .build-badge-updated { color: var(--error-fg); }
 .update-info p { margin: 0 0 4px; }
+/* TODO 1422: the fixed card for the official repository (Settings > Update). */
+.official-repo-card { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 480px; margin-top: 12px; padding: 10px 12px; text-align: left; color: var(--fg); background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.official-repo-card:hover { background: var(--hover); }
+.official-repo-card-icon { flex: none; color: var(--accent); }
+.official-repo-card-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.official-repo-card-title { color: var(--fg-strong); font-weight: 600; }
+.official-repo-card-desc { color: var(--fg-dim); }
+.official-repo-card-url { color: var(--fg-dim); font-size: 0.9em; overflow-wrap: anywhere; }
 /* TODO 1361: the files whose unsaved viewer edits hold the update (one per line; a path may be long). */
 .update-viewer-drafts ul { margin: 0 0 4px; padding-left: 18px; }
 .update-viewer-drafts li { overflow-wrap: anywhere; }

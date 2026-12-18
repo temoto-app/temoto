@@ -51,10 +51,15 @@ const CARRIERS: readonly WorkspaceCarrier[] = [
  * itself has already happened; a missing piece only means that part starts empty). Resolves to the names that failed, which are
  * also reported to main for the log (no value, no UI).
  */
-export async function copyThreadWorkspace(fromId: string, toId: string): Promise<readonly string[]> {
+export async function copyThreadWorkspace(
+  fromId: string,
+  toId: string,
+  only?: readonly string[]
+): Promise<readonly string[]> {
   const failed: string[] = []
   if (fromId === toId) return failed
   for (const carrier of CARRIERS) {
+    if (only !== undefined && !only.includes(carrier.name)) continue
     try {
       await carrier.copy(fromId, toId)
     } catch {
@@ -76,6 +81,15 @@ export async function copyThreadWorkspace(fromId: string, toId: string): Promise
  * The `beforeOpen` hook for a handoff-shaped path (TODO 1337 (8)): "continue in a lighter new conversation" (961) and the backend
  * switch after a send (1018) both create a new conversation for the same work, so both copy the workspace the same way.
  */
-export function workspaceCopier(fromId: string): (newThreadId: string) => Promise<readonly string[]> {
-  return (newThreadId) => copyThreadWorkspace(fromId, newThreadId)
+export function workspaceCopier(
+  fromId: string,
+  only?: readonly string[]
+): (newThreadId: string) => Promise<readonly string[]> {
+  return (newThreadId) => copyThreadWorkspace(fromId, newThreadId, only)
 }
+
+/**
+ * What a rewind branch (113) copies (TODO 1337 (9), owner decision 2026-12-19): the viewer's ← → list and the remembered viewer
+ * display only. The Web tab row, the Files ← → and the dismissed viewer selection start fresh; a handoff still copies everything.
+ */
+export const REWIND_CARRIERS: readonly string[] = ['viewerMemory', 'viewerHistory']

@@ -5,6 +5,7 @@
  * heading, the search field, and the rectangle the page overlays; it tells main the rectangle and show / hide over IPC.
  * It depends on neither the DOM nor electron (tests can build plain objects).
  */
+import type { ViewerScrollPosition } from './plugin.js'
 import { rowKeyMatches } from './keybindings.js'
 import type { WebMediaState } from './web-media.js'
 import { LOCAL_HTML_LOG_HOST, LOCAL_HTML_PROTOCOL } from './local-html.js'
@@ -76,6 +77,11 @@ export type WebViewEvent =
    * tab in front. `null` clears the band (answered, the page moved, or the tab was switched away).
    */
   | { readonly kind: 'dialog'; readonly dialog: WebPageDialog | null }
+  /**
+   * TODO 1427 item 10: the scroll of the page committed at `url` (the display position, ARCHITECTURE 5.3.2), read after the person's input settled
+   * or before the page was left. The renderer keeps it in the viewer history of the conversation showing `url` (`recordViewerPosition`).
+   */
+  | { readonly kind: 'position'; readonly url: string; readonly position: ViewerScrollPosition }
 
 /** TODO 1404: what the band for a page dialog needs. The text is the page's own (shortened); it is shown, never logged. */
 export interface WebPageDialog {

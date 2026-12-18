@@ -862,17 +862,25 @@ export type CodeNavAction = 'declaration' | 'references'
 /**
  * The unit of a document's display position (TODO 1146, ARCHITECTURE 5.3 "viewer back / forward"). The meaning is decided per viewer:
  * `line` is the topmost line on screen (1-based, `aios.text`), `page` is the page (1-based, `aios.pdf` in stage 2),
- * `offset` is the vertical scroll amount (CSS px, an integer of 0 or more, the `aios.markdown` preview in stage 2).
+ * `offset` is the vertical scroll amount (CSS px, an integer of 0 or more, the `aios.markdown` preview in stage 2),
+ * `time` is a playback time in seconds (0 or more, TODO 1427 item 10, `aios.video`).
  */
-export type ViewerScrollPositionKind = 'line' | 'page' | 'offset'
+export type ViewerScrollPositionKind = 'line' | 'page' | 'offset' | 'time'
 
 /**
  * A document's display position (TODO 1146). The viewer reports it to the host with `scroll-position`, and the host returns it with `restore-position`.
  * The host does not interpret the contents; it only keeps it per URI (together with the back / forward history, left in main). Validation is in `shared/viewer-position.ts`.
+ *
+ * TODO 1427 item 10 added three optional parts, each meaningful only to the viewer that reports it (a viewer ignores the parts it does not use):
+ * `x` is the horizontal scroll amount (CSS px, an integer of 0 or more: an image, a sheet, a Web page), `zoom` is the scale (an image,
+ * `aios.image`), and `part` is a 1-based numbered part of the document (the sheet of a workbook, `aios.office`).
  */
 export interface ViewerScrollPosition {
   readonly kind: ViewerScrollPositionKind
   readonly value: number
+  readonly x?: number
+  readonly zoom?: number
+  readonly part?: number
 }
 
 /**

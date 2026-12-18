@@ -12,7 +12,8 @@ import '@pluginshared/viewer.css'
 import { connect, type ViewerResourceEvent } from '@pluginshared/bridge.js'
 import { vt } from '@pluginshared/i18n.js'
 import { plainSelection } from '@pluginshared/selection.js'
-import { mountPatchView, patchRenderKey } from './patch-view.js'
+import { mountPatchView, patchRenderKey, type PatchViewHandle } from './patch-view.js'
+import { createRestoreSlot, reportScrollOf, scrollPointOf } from '@pluginshared/view-position.js'
 import { layoutFor, mountDiffView, type DiffLayout, type DiffLayoutSource, type DiffView } from './diff-view.js'
 import { UI_THREAD_LIMITS } from './coarse-diff.js'
 import { diffJobFor, runDiffJob, type DiffJobResult } from './diff-work.js'
@@ -27,6 +28,24 @@ const root = document.getElementById('root')
  */
 let layout: DiffLayout = 'unified'
 let view: { readonly destroy: () => void } | null = null
+/**
+ * The patch view of a `.diff` / `.patch` file on screen and its URI (TODO 1427 item 10). Only a file has a place in the viewer's history;
+ * a temporary diff (no URI) has no display position.
+ */
+let patch: { readonly uri: string; readonly handle: PatchViewHandle } | null = null
+/** A position from the host that arrived before the patch was drawn. */
+const restore = createRestoreSlot()
+
+function scrollPatch(handle: PatchViewHandle, raw: unknown): void {
+  const point = scrollPointOf(raw)
+  if (point === null) return
+  handle.scroller.scrollTop = point.top
+}
+
+bridge.onRestorePosition((event) => {
+  if (patch !== null && patch.uri === event.uri) scrollPatch(patch.handle, event.position)
+  else restore.set(event.uri, event.position)
+})
 /** The diff view drawn last (null for a patch / message), to read the current change before a redraw. */
 let diffView: DiffView | null = null
 /** Set when different contents arrive: the next draw starts at the first change instead of the one that was current (TODO 1339). */
@@ -81,6 +100,8 @@ function showComputing(): void {
 
 function message(text: string): void {
   clearComputing()
+  patch = null
+  restore.clear()
   replaceShown(null)
   lastPatchKey = null
   diffView = null
@@ -146,12 +167,20 @@ function render(): void {
     view = null
     root.textContent = ''
     replaceShown(null)
-    view = mountPatchView(root, {
+    const handle = mountPatchView(root, {
       text: event.resource.text,
       truncated: event.resource.truncated,
       emptyLabel: vt('noPatch'),
       truncatedLabel: vt('truncated')
     })
+    view = handle
+    patch = event.uri === '' ? null : { uri: event.uri, handle }
+    if (patch !== null) {
+      const uri = event.uri
+      reportScrollOf(bridge, () => uri, handle.scroller)
+      const held = restore.take(uri)
+      if (held !== null) scrollPatch(handle, held)
+    }
     return
   }
   if (event.resource.kind !== 'diff') {
@@ -179,6 +208,8 @@ function render(): void {
   chunkMemo = resetChunk ? 0 : Math.max(diffView?.chunk ?? chunkMemo, 0)
   resetChunk = false
   view?.destroy()
+  patch = null
+  restore.clear()
   replaceShown(event.uri)
   diffView = mountDiffView(root, {
     before: event.resource.before,

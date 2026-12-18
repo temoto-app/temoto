@@ -131,6 +131,66 @@ export async function copyViewerHistoryTo(fromId: string, toId: string): Promise
   writer.schedule(toId, () => historyOf(toId))
 }
 
+/**
+ * TODO 1442 ("Clear Viewer History", like VS Code's Clear Editor History): empties the back / forward list and the remembered display
+ * positions of ONE conversation. The file on screen stays: it becomes the only step (or nothing, when no file is shown), so the arrows
+ * cannot be pressed. Other conversations, the Web tab row and the open file are not touched.
+ *
+ * - The read-back is settled first (or forced): a later read-back must not bring the stored steps back (`adoptStored` takes the stored
+ *   list when the current one has at most one step). A conversation whose read-back failed is marked read back, because the cleared
+ *   state is what the user asked to be stored.
+ * - A pending "return to the remembered position" instruction (`viewerLine` with a position) is dropped, so it cannot scroll to an old position afterwards.
+ * - The result goes to main through the usual throttled write (an empty list deletes the stored row; main re-validates anyway).
+ */
+export async function clearViewerHistory(threadId: string): Promise<void> {
+  // Main deletes the saved row and tells every window (`foldClearedHistory` below), so a second window showing the same conversation
+  // folds its own list too and cannot write it back later. Failing to reach main still clears this window.
+  try {
+    await window.aios.threads.clearViewerHistory?.(threadId)
+  } catch {
+    // The local fold below still happens and is written like any change.
+  }
+  await foldClearedHistory(threadId)
+}
+
+/**
+ * Folds one conversation's list in this window to the file on screen (see `clearViewerHistory`). Also what a window runs when main says
+ * another window cleared that conversation. Does nothing for a conversation this window never loaded, or one already folded (folding twice is harmless: the same list is
+ * written, which the writer's signature check skips).
+ */
+export async function foldClearedHistory(threadId: string): Promise<void> {
+  if (!hydrating.has(threadId) && !hydrated.has(threadId) && useStore.getState().viewerHistories[threadId] === undefined) return
+  await hydrateViewerHistory(threadId)
+  hydrating.set(threadId, Promise.resolve())
+  hydrated.add(threadId)
+  const store = useStore.getState()
+  const isActive = useThreads.getState().activeThreadId === threadId
+  const before = historyOf(threadId)
+  const current = before.entries[before.index]
+  const shown = isActive ? store.selectedUri : (current?.uri ?? null)
+  const next =
+    shown === null
+      ? EMPTY_HISTORY
+      : recordVisit(EMPTY_HISTORY, {
+          uri: shown,
+          highlight: isActive ? store.highlightQuery : (current?.highlight ?? null),
+          now: Date.now(),
+          byKeys: false
+        })
+  store.setViewerHistory(threadId, next)
+  if (isActive && store.viewerLine !== null && 'position' in store.viewerLine) useStore.setState({ viewerLine: null })
+  writer.schedule(threadId, () => historyOf(threadId))
+}
+
+/**
+ * Whether a list holds anything a clear would remove: more than one step, or a remembered position for a file other than the one kept
+ * (the kept file's own position is reported again by scrolling, so it does not make the list "clearable" right after a clear).
+ */
+export function hasHistoryToClear(history: ViewerHistory, keptUri: string | null): boolean {
+  if (history.entries.length > 1) return true
+  return Object.keys(history.positions ?? {}).some((uri) => uri !== keptUri)
+}
+
 /** Back / forward. true if it moved. */
 export function navigateViewer(direction: HistoryDirection): boolean {
   const store = useStore.getState()
@@ -242,14 +302,19 @@ export function runViewerNav(id: ViewerNavId): void {
 }
 
 /** Whether the heading's buttons are enabled or disabled (ViewerPane). The selector returns only booleans (avoiding the React #185 pitfall). */
-export function useViewerNavState(): { readonly back: boolean; readonly forward: boolean } {
+export function useViewerNavState(): { readonly back: boolean; readonly forward: boolean; readonly clearable: boolean } {
   const threadId = useThreads((state) => state.activeThreadId)
   // Select only booleans: with the position reports (TODO 1146) the history value changes on every scroll, but the buttons are not redrawn.
   const historyIn = (state: ReturnType<typeof useStore.getState>): ViewerHistory =>
     threadId === null ? EMPTY_HISTORY : (state.viewerHistories[threadId] ?? EMPTY_HISTORY)
   const back = useStore((state) => canStep(historyIn(state), state.selectedUri, 'back'))
   const forward = useStore((state) => canStep(historyIn(state), state.selectedUri, 'forward'))
-  return { back, forward }
+  // TODO 1442: anything to clear = more than one step or a remembered position.
+  const clearable = useStore((state) => {
+    const history = historyIn(state)
+    return hasHistoryToClear(history, history.entries[history.index]?.uri ?? null)
+  })
+  return { back, forward, clearable }
 }
 
 /** Placed in App only once. Call it **after `useViewerMemory()`** (record after the restore on a thread switch). */
@@ -294,6 +359,9 @@ export function useViewerHistory(): void {
       }),
     []
   )
+
+  // Another window cleared a conversation (TODO 1442): fold this window's list for it so it cannot be written back over the clear.
+  useEffect(() => window.aios.threads.onViewerHistoryCleared?.((threadId) => void foldClearedHistory(threadId)), [])
 
   // Keys (Ctrl+- / Ctrl+Shift+-, otherwise Alt+Left / Alt+Right) and the mouse's back / forward buttons (mac). Those pressed inside the viewer (OOPIF)
   // are sent back by the bridge and come from `runViewerShortcut` to the same `runViewerNav`.

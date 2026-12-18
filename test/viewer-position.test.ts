@@ -198,7 +198,8 @@ describe('main storage (sanitizeViewerHistory / ViewerHistoryService)', () => {
       },
       fs
     )
-    expect(out?.positions).toEqual({ [A]: line(3000) })
+    // TODO 1427 item 10: a Web page's scroll is kept too (its URL is kept as sent).
+    expect(out?.positions).toEqual({ [A]: line(3000), 'https://example.com/docs': { kind: 'offset', value: 10 } })
   })
 
   it('does not write positions when there are none or all are broken', () => {

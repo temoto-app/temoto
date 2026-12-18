@@ -1910,6 +1910,286 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'mcp-connecting-badge-before-first-message',
+    ref: 'TODO 869 (field check: "MCP connecting" before the first message): while a connector is pending the heading shows "MCP connecting (1)" and the first message is not answered; when it connects the badge goes and the reply comes',
+    title: 'with one connector pending for 3.5 s, the badge shows "MCP connecting" with no reply yet, then the badge goes and the reply arrives',
+    async run(d) {
+      // The fake backend answers `mcp_status` with one pending connector only while this file exists (the app does not wait otherwise).
+      const marker = join(d.tmpDir, 'mcp-pending')
+      writeFileSync(marker, '3500')
+      try {
+        await d.newThread('full-mcp-wait')
+        const probe = `mcp-wait ${Date.now().toString(36)}`
+        const reply = `Short reply to: ${probe}`
+        await d.typeAndSend(probe)
+        const badge = `(() => { const b = document.querySelector('.thread-mcp button[disabled]'); return b === null ? null : b.textContent })()`
+        const shown = await d.until('the "MCP connecting" badge is shown', badge, (v) => typeof v === 'string' && /MCP 接続中|MCP connecting/.test(v), 15_000)
+        if (!/\(1\)/.test(shown)) throw new Error(`the badge does not count one pending connector: ${JSON.stringify(shown)}`)
+        if ((await d.evaluate(bodyText)).includes(reply)) throw new Error('the reply was already shown while the badge said connecting')
+        await d.until('the reply arrives once the connector is connected', bodyText, (t) => t.includes(reply), 20_000)
+        const after = await d.evaluate(badge)
+        if (after !== null) throw new Error(`the connecting badge is still there after the reply: ${JSON.stringify(after)}`)
+      } finally {
+        rmSync(marker, { force: true })
+      }
+    }
+  },
+  {
+    id: 'cache-bar-subdued-under-handoff-threshold',
+    ref: 'TODO 996 (field check): below 150k tokens the cache-expired strip is light gray with no button; at 150k or more it is the plain strip with the hand-off button',
+    title: 'an expired cache with 124k tokens shows the subdued strip without a button, and with 200k tokens the normal strip with the hand-off button',
+    async run(d) {
+      const marker = join(d.tmpDir, 'cache-read')
+      // The page's clock runs 3 hours ahead (this window only), so the 1-hour cache of the fake turn is already over when the turn ends.
+      const shift = (on) =>
+        d.evaluate(`(() => {
+          if (window.__smokeRealNow === undefined) window.__smokeRealNow = Date.now
+          const real = window.__smokeRealNow
+          Date.now = ${on} ? () => real.call(Date) + 3 * 3600 * 1000 : real
+          return true
+        })()`)
+      const strip = `(() => {
+        const el = document.querySelector('.cache-bar')
+        return el === null ? null : { subdued: el.classList.contains('subdued'), button: el.querySelector('.cache-bar-button') !== null, text: el.textContent }
+      })()`
+      try {
+        await shift(true)
+        writeFileSync(marker, '124000')
+        await d.newThread('full-cache-small')
+        const small = `cache-small ${Date.now().toString(36)}`
+        await sendAndExpect(d, small, `Short reply to: ${small}`)
+        const quiet = await d.until('the cache strip is shown (subdued)', strip, (v) => v !== null, 15_000)
+        if (!quiet.subdued) throw new Error(`under 150k the strip is not subdued: ${JSON.stringify(quiet)}`)
+        if (quiet.button) throw new Error('under 150k the strip offers a button')
+        if (!quiet.text.includes('124')) throw new Error(`the strip does not name about 124k tokens: ${JSON.stringify(quiet.text)}`)
+        writeFileSync(marker, '200000')
+        await d.newThread('full-cache-large')
+        const large = `cache-large ${Date.now().toString(36)}`
+        await sendAndExpect(d, large, `Short reply to: ${large}`)
+        const loud = await d.until('the plain cache strip is shown with the hand-off button', strip, (v) => v !== null && v.button, 20_000)
+        if (loud.subdued) throw new Error(`at 200k the strip is subdued: ${JSON.stringify(loud)}`)
+      } finally {
+        rmSync(marker, { force: true })
+        await shift(false)
+      }
+    }
+  },
+  {
+    id: 'decision-scrolls-to-bottom-only-when-spoken',
+    ref: 'TODO 906 (911 2): an ordinary Allow leaves the reading position alone; a refusal with a message (the user speaking) brings a long timeline to the bottom',
+    title: 'in a long conversation, Allow keeps the scrolled-up position while the turn runs, and Deny with text jumps to the bottom',
+    timeoutMs: 90_000,
+    async run(d) {
+      const id = await d.newThread('full-scroll')
+      await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+      await sendAndExpect(d, 'bulk 400', 'bulk line 400', 40_000)
+      // The reply after the decision lasts 5 s (a fake-backend knob), so the position can be read while the turn is still open
+      // (the "move to the head of the answer" at the end of a turn would otherwise hide where the position went).
+      const marker = join(d.tmpDir, 'after-decision-ms')
+      writeFileSync(marker, '5000')
+      const box = `(() => { const b = document.querySelector('.thread-body'); return b === null ? null : { top: Math.round(b.scrollTop), max: Math.round(b.scrollHeight - b.clientHeight) } })()`
+      const idle = () => d.until('the turn is over', `(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`, (v) => v === 'idle', 20_000)
+      const waitForCard = () => eventually('the approval card appears', async () => ((await d.evaluate(`(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`)) > 0 ? true : undefined))
+      const scrollUp = async () => {
+        await d.evaluate(`(() => { document.querySelector('.thread-body').scrollTop = 0; return true })()`)
+        const at = await d.until('the timeline is scrolled to the top', box, (v) => v !== null && v.top < 5, 5_000)
+        if (at.max < 1500) throw new Error(`the timeline is too short to tell positions apart: ${JSON.stringify(at)}`)
+      }
+      try {
+        // An ordinary Allow: nothing the user said, so the position stays where they were reading.
+        await d.typeAndSend('rm')
+        await waitForCard()
+        await scrollUp()
+        if (!(await answerPending(d))) throw new Error('no row on the approval card')
+        await d.until('the reply to the decision is streaming', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+        await delay(1200)
+        const kept = await d.evaluate(box)
+        if (kept.top > 200) throw new Error(`an ordinary Allow moved the reading position: ${JSON.stringify(kept)}`)
+        await idle()
+        // Deny with a message is the user's own words: it brings the timeline to the bottom like a send.
+        await d.typeAndSend('rm')
+        await waitForCard()
+        await scrollUp()
+        const typed = await d.evaluate(`(() => { const ta = document.querySelector('.approval-prompt .question-other-input'); if (!ta) return false; ta.focus(); return document.activeElement === ta })()`)
+        if (!typed) throw new Error('the Deny row has no text field')
+        await d.send('Input.insertText', { text: 'do something else' })
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
+        await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...key })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+        const bottom = await d.until('a refusal with a message brings the timeline to the bottom', box, (v) => v !== null && v.max - v.top < 40 && v.top > 1000, 2_500)
+        // The end of a turn also moves to the answer (the bottom here), so the jump only counts if the turn was still open.
+        const state = await d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`)
+        if (state === 'idle') throw new Error('the turn had already ended when the bottom was seen, so the jump cannot be told from the end-of-turn move')
+        await idle()
+        return `kept ${kept.top} of ${kept.max}, then bottom ${bottom.top} of ${bottom.max}`
+      } finally {
+        rmSync(marker, { force: true })
+      }
+    }
+  },
+  {
+    id: 'search-jump-stays-while-rows-arrive',
+    ref: 'TODO 940 (949): jumping to a conversation search hit in a running conversation is not pulled back to the bottom as rows keep arriving',
+    title: 'after a conversation search hit is pressed while a long turn is still adding rows, the hit stays on screen for the next seconds',
+    timeoutMs: 90_000,
+    async run(d) {
+      const id = await d.newThread('full-search-jump')
+      const token = `zzuniq${Date.now().toString(36)}`
+      await sendAndExpect(d, token, `Short reply to: ${token}`)
+      await sendAndExpect(d, 'bulk 400', 'bulk line 400', 40_000)
+      // The first row of a long turn that keeps adding rows (100 rows, then 250 ms, 30 times).
+      await d.typeAndSend('bulk 3000 250')
+      await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Search|検索/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (!item) return false; item.click(); return true })()`)
+      await eventually('the conversation search input is there', async () => ((await d.evaluate(`!![...document.querySelectorAll('.search-header .search-input')].find((i) => !i.disabled && i.placeholder.includes('💬'))`)) ? true : undefined), 10_000)
+      await d.evaluate(`(() => { const input = [...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('💬')); input.focus(); return true })()`)
+      await d.send('Input.insertText', { text: token })
+      await d.until('a conversation hit is listed', `(() => document.querySelectorAll('.search-hit').length)()`, (n) => n >= 1, 15_000)
+      const running = () => d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`)
+      // The target rows are the ones that say the token (the question and the short reply); they are far above the end of the timeline.
+      const onScreen = `(() => {
+        const box = document.querySelector('.thread-body')
+        const rows = [...box.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.includes(${JSON.stringify(token)}))
+        const b = box.getBoundingClientRect()
+        const inside = rows.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom })
+        return { rows: rows.length, inside: inside.length, top: Math.round(box.scrollTop), max: Math.round(box.scrollHeight - box.clientHeight) }
+      })()`
+      if ((await running()) === 'idle') throw new Error('the long turn had already ended before the hit was pressed')
+      await d.evaluate(`(() => { document.querySelector('.search-hit').click(); return true })()`)
+      const first = await d.until('the hit row is on screen after the jump', onScreen, (v) => v.inside > 0, 10_000)
+      // The rows keep arriving for several seconds; the position must not be pulled to the bottom meanwhile.
+      await delay(2500)
+      const later = await d.evaluate(onScreen)
+      if (later.inside === 0) throw new Error(`the position was pulled away from the hit while rows kept arriving: ${JSON.stringify({ first, later })}`)
+      if ((await running()) === 'idle') throw new Error('the turn ended before the position was read, so this proves nothing')
+      await d.until('the long turn ends', `(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`, (v) => v === 'idle', 40_000)
+      await showThreadsMode(d)
+      return `after the jump ${JSON.stringify(first)}, 2.5 s later ${JSON.stringify(later)}`
+    }
+  },
+  {
+    id: 'teammate-heading-groups-folds-and-starts-conversations',
+    ref: 'TODO 972 (field check): a Teammate is a heading over its conversations with a count, the chevron folds them, and the heading\'s button starts a new conversation under it',
+    title: 'two conversations of a Teammate sit under one heading with the count 2, folding hides them, and the heading button adds a third',
+    async run(d) {
+      const name = `Mate ${Date.now().toString(36)}`
+      const roles = await d.evaluate(`(async () => (await window.aios.roles.create({ name: ${JSON.stringify(name)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, instructions: '', modelId: null, thinking: null })).map((r) => ({ id: r.id, name: r.name })))()`)
+      const role = roles.find((r) => r.name === name)
+      if (role === undefined) throw new Error(`the Teammate is not in the list: ${JSON.stringify(roles)}`)
+      for (const title of ['mate-row-a', 'mate-row-b']) {
+        await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${d.work}`)}, title: ${JSON.stringify(title)}, roleId: ${JSON.stringify(role.id)} }).then(() => true)`)
+      }
+      // The Teammate's own rows are the "grouped" ones that follow its heading; the first row without that class belongs to something else.
+      const heading = `(() => {
+        const el = document.querySelector(${JSON.stringify(`.thread-role[data-role-key="${role.id}"]`)})
+        if (el === null) return null
+        const rows = []
+        for (let n = el.nextElementSibling; n !== null && n.classList.contains('thread-row') && n.classList.contains('grouped'); n = n.nextElementSibling) {
+          rows.push(n.textContent)
+        }
+        return { collapsed: el.classList.contains('collapsed'), count: el.querySelector('.thread-role-count')?.textContent ?? null, rows: rows.filter((r) => r.includes('mate-row')).length, total: rows.length }
+      })()`
+      const open = await d.until('the Teammate heading lists both conversations', heading, (v) => v !== null && v.count === '2' && v.rows === 2, 15_000)
+      if (open.collapsed) throw new Error('the heading starts folded')
+      await d.evaluate(clickSelector(`.thread-role[data-role-key="${role.id}"] .thread-role-toggle`))
+      const folded = await d.until('folding hides the rows and keeps the count', heading, (v) => v !== null && v.collapsed && v.rows === 0 && v.count === '2', 10_000)
+      await d.evaluate(clickSelector(`.thread-role[data-role-key="${role.id}"] .thread-role-toggle`))
+      await d.until('unfolding shows the rows again', heading, (v) => v !== null && !v.collapsed && v.rows === 2, 10_000)
+      await d.evaluate(clickSelector(`.thread-role[data-role-key="${role.id}"] .thread-role-new`))
+      await d.until('the heading button added a third conversation under the heading', heading, (v) => v !== null && v.count === '3' && v.total === 3, 15_000)
+      return `open ${JSON.stringify(open)}, folded ${JSON.stringify(folded)}`
+    }
+  },
+  {
+    id: 'teammate-grant-covers-the-same-teammate-only',
+    ref: 'TODO 983 stage 4 (field check): "Always allow for this Teammate" in a strict conversation stops the question in the same Teammate\'s other conversations, not in another Teammate\'s, and removing the row asks again',
+    title: 'allowing a command for a Teammate shows a row in its table, a second conversation of it runs without a card, another Teammate\'s still asks, and removing the row asks again',
+    timeoutMs: 90_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const make = async (name) => {
+        const roles = await d.evaluate(`(async () => (await window.aios.roles.create({ name: ${JSON.stringify(name)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, instructions: '', modelId: null, thinking: null, approvalStrict: true })).map((r) => ({ id: r.id, name: r.name })))()`)
+        return roles.find((r) => r.name === name).id
+      }
+      const mateA = await make(`GrantMate A ${tag}`)
+      const mateB = await make(`GrantMate B ${tag}`)
+      const start = async (title, roleId) => {
+        await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${d.work}`)}, title: ${JSON.stringify(title)}, roleId: ${JSON.stringify(roleId)} }).then(() => true)`)
+        await d.selectThread(title)
+      }
+      const cardRows = `(() => [...document.querySelectorAll('.approval-prompt .question-choice')].map((e) => e.textContent))()`
+      const waitCard = () => eventually('the approval card appears', async () => { const rows = await d.evaluate(cardRows); return rows.length > 0 ? rows : undefined })
+      // The first conversation of Teammate A: strict from the Teammate's own setting, so the card has the Teammate row.
+      await start(`grant-a1-${tag}`, mateA)
+      await d.typeAndSend('rm')
+      const rows = await waitCard()
+      const row = rows.findIndex((r) => /Teammate|チームメイト/.test(r) && r.includes(`GrantMate A ${tag}`))
+      if (row < 0) throw new Error(`no row for the Teammate on the card: ${JSON.stringify(rows)}`)
+      await d.evaluate(`(() => { const el = document.querySelectorAll('.approval-prompt .question-choice')[${row}]; el.click(); return true })()`)
+      await d.until('the allowed command runs', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+      const grants = await d.evaluate(`window.aios.approvals.roleGrants(${JSON.stringify(`role:${mateA}`)}).then((r) => r.length)`)
+      if (grants !== 1) throw new Error(`the Teammate's table has ${grants} row(s), expected 1`)
+      // A second conversation of the same Teammate: no card, the command goes through.
+      await start(`grant-a2-${tag}`, mateA)
+      const skip = d.appLog().length
+      await d.typeAndSend('rm')
+      await d.until('the second conversation of the Teammate runs without asking', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+      if (approvalEventsSince(d.appLog(), skip, 'Bash').some((e) => e.kind === 'queued')) throw new Error('the same Teammate was asked again')
+      // Another Teammate is asked.
+      await start(`grant-b1-${tag}`, mateB)
+      await d.typeAndSend('rm')
+      await waitCard()
+      if (!(await answerPending(d))) throw new Error('no row on the other Teammate\'s card')
+      await d.until('the other Teammate\'s command runs after the answer', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+      // Removing the row (the table's ✕) makes the same Teammate ask again.
+      const ids = await d.evaluate(`window.aios.approvals.roleGrants(${JSON.stringify(`role:${mateA}`)}).then((r) => r.map((x) => x.id))`)
+      const removed = await d.evaluate(`window.aios.approvals.removeRoleGrant(${JSON.stringify(`role:${mateA}`)}, ${JSON.stringify(ids[0])})`)
+      if (removed !== true) throw new Error('the grant row was not removed')
+      await start(`grant-a3-${tag}`, mateA)
+      await d.typeAndSend('rm')
+      await waitCard()
+      await answerPending(d)
+      await d.until('the third conversation runs after the answer', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+    }
+  },
+  {
+    id: 'scheduled-run-open-url-asks-without-always-row',
+    ref: 'TODO 1289 / 972 (field check): a scheduled job\'s conversation that tries to open a URL is queued with the unattended reason and no "always allow" row, and sits under its Teammate\'s heading',
+    title: 'run now on a job that opens a URL queues one approval with the unattended reason, the card has only Allow and Deny, and the conversation is under the Teammate',
+    timeoutMs: 60_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const name = `JobMate ${tag}`
+      const roles = await d.evaluate(`(async () => (await window.aios.roles.create({ name: ${JSON.stringify(name)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, instructions: '', modelId: null, thinking: null })).map((r) => ({ id: r.id, name: r.name })))()`)
+      const roleId = roles.find((r) => r.name === name).id
+      const jobName = `smoke-job-${tag}`
+      const prompt = `ptool =openUrl ${JSON.stringify({ url: 'http://127.0.0.1:9/' })}`
+      const jobs = await d.evaluate(`(async () => (await window.aios.schedule.create({ name: ${JSON.stringify(jobName)}, enabled: false, spec: { kind: 'interval', minutes: 60 }, action: { kind: 'prompt', prompt: ${JSON.stringify(prompt)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, modelId: null, thinking: null, approvalStrict: false, roleId: ${JSON.stringify(roleId)} } })).jobs.map((j) => ({ id: j.id, name: j.name })))()`)
+      const job = jobs.find((j) => j.name === jobName)
+      if (job === undefined) throw new Error('the job was not created')
+      await d.evaluate(`window.aios.schedule.runNow(${JSON.stringify(job.id)}).then(() => true)`)
+      const item = await eventually('the unattended open-URL request is queued', async () => {
+        const list = await d.evaluate(`window.aios.approvals.list().then((l) => l.map((i) => ({ id: i.id, tool: i.toolName, thread: i.threadId, reason: i.reason?.kind ?? null, action: i.reason?.action ?? null })))`)
+        return list.find((i) => i.tool === 'mcp__aios__openUrl' && i.reason === 'unattended')
+      }, 20_000)
+      if (item.action !== 'open-url') throw new Error(`the reason names ${item.action}`)
+      try {
+        await eventually('the job conversation row is pressed', async () => ((await d.clickByText('.thread-row', jobName)) ? true : undefined), 15_000)
+        const rows = await eventually('the card is shown on the job conversation', async () => { const r = await d.evaluate(`(() => [...document.querySelectorAll('.approval-prompt .question-choice')].map((e) => e.textContent))()`); return r.length > 0 ? r : undefined })
+        if (rows.length !== 2) throw new Error(`the card should have only Allow and Deny: ${JSON.stringify(rows)}`)
+        const text = await d.evaluate(`(() => document.querySelector('.approval-prompt')?.textContent ?? '')()`)
+        if (!/unattended run|無人の実行/.test(text)) throw new Error(`the card does not give the unattended reason: ${text.slice(0, 200)}`)
+        const under = await d.evaluate(`(() => {
+          const el = document.querySelector(${JSON.stringify(`.thread-role[data-role-key="${roleId}"]`)})
+          return el === null ? null : { count: el.querySelector('.thread-role-count')?.textContent ?? null, row: el.nextElementSibling?.classList.contains('thread-row') === true && el.nextElementSibling.textContent.includes(${JSON.stringify(jobName)}) }
+        })()`)
+        if (under === null || under.count !== '1' || !under.row) throw new Error(`the job conversation is not under the Teammate heading: ${JSON.stringify(under)}`)
+      } finally {
+        await d.evaluate(`window.aios.approvals.decide(${JSON.stringify(item.id)}, { kind: 'deny' }).then(() => true)`).catch(() => undefined)
+      }
+    }
+  },
+  {
     id: 'restart-keeps-state',
     ref: 'TODO 1349 / T19 (persistence): a conversation, its reply and the settings survive a quit and a start',
     title: 'after SIGTERM and a new start on the same profile the conversation, its reply and a setting are back',

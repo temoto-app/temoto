@@ -155,6 +155,8 @@ const api: AiosApi = {
     setViewerState: (threadId, uri, highlight) =>
       ipcRenderer.invoke(IpcChannel.threadSetViewerState, threadId, uri, highlight),
     viewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadViewerHistory, threadId),
+    clearViewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadClearViewerHistory, threadId),
+    onViewerHistoryCleared: (listener) => subscribe<string>(IpcEvent.viewerHistoryCleared, listener),
     workspaceCopyFailed: (threadId, kinds) => ipcRenderer.send(IpcChannel.threadWorkspaceCopyFailed, threadId, kinds),
     setViewerHistory: (threadId, snapshot) =>
       ipcRenderer.invoke(IpcChannel.threadSetViewerHistory, threadId, snapshot),
@@ -466,6 +468,7 @@ const api: AiosApi = {
     focus: () => ipcRenderer.invoke(IpcChannel.webFocus),
     find: (request) => ipcRenderer.invoke(IpcChannel.webFind, request),
     stopFind: () => ipcRenderer.invoke(IpcChannel.webStopFind),
+    restorePosition: (url, position) => ipcRenderer.invoke(IpcChannel.webRestorePosition, url, position),
     close: () => ipcRenderer.invoke(IpcChannel.webClose),
     onEvent: (listener) => subscribe<WebViewEvent>(IpcEvent.webEvent, listener),
     // Wave 26 bundle A: tabs, history, Favorites (TODO 522)

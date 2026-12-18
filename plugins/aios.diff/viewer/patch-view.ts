@@ -171,6 +171,8 @@ export interface PatchViewHandle {
   readonly hunk: number
   next(): void
   prev(): void
+  /** The element that scrolls (TODO 1427 item 10: its vertical scroll is the display position of a `.diff` / `.patch` file). */
+  readonly scroller: HTMLElement
   readonly destroy: () => void
 }
 
@@ -294,6 +296,7 @@ export function mountPatchView(
     },
     next: () => nav?.next(),
     prev: () => nav?.prev(),
+    scroller: wrap,
     destroy: () => {
       nav?.destroy()
       bar?.remove()

@@ -132,7 +132,8 @@ import type {
   TransientPayloadKind,
   ViewerAssociationEntry,
   ViewerChoices,
-  ViewerCommandResponse
+  ViewerCommandResponse,
+  ViewerScrollPosition
 } from './plugin.js'
 import type { PluginSurfacesSnapshot } from './plugin-surfaces.js'
 import type { PluginSearchResponse } from './plugin-search.js'
@@ -326,6 +327,7 @@ export const IpcChannel = {
   /** Reading and writing the viewer's back / forward history (TODO 772). */
   threadViewerHistory: 'aios:thread/viewerHistory',
   threadSetViewerHistory: 'aios:thread/setViewerHistory',
+  threadClearViewerHistory: 'aios:thread/clearViewerHistory',
   /** TODO 1337 (11): a part of the workspace copy failed (kind names only, fire and forget). main re-validates and writes one log line. */
   threadWorkspaceCopyFailed: 'aios:thread/workspaceCopyFailed',
   /** "Rewind to here" (item 113, 4.5.6): preview and execution. */
@@ -619,6 +621,8 @@ export const IpcChannel = {
   webFocus: 'aios:web/focus',
   webFind: 'aios:web/find',
   webStopFind: 'aios:web/stopFind',
+  /** TODO 1427 item 10: scroll the shown Web page back to a display position (only when it shows the same URL). */
+  webRestorePosition: 'aios:web/restorePosition',
   webClose: 'aios:web/close',
   // Wave 26 bundle A: the web tabs, history, Favorites and the three windows of the Sidebar (TODO 522, 5.2.1). Tabs belong to the calling window.
   webTabs: 'aios:web/tabs',
@@ -904,6 +908,8 @@ export const IpcEvent = {
   webTabsChanged: 'aios:web/tabs:changed',
   /** History / Favorites changed (TODO 522, `WebDataChange`). To **all windows** (the contents are not carried; the receiver queries again). */
   webDataChanged: 'aios:web/data:changed',
+  /** A conversation's viewer back / forward history was cleared (TODO 1442). To **all windows**; each folds its own in-memory list. Carries the thread id. */
+  viewerHistoryCleared: 'aios:thread/viewerHistoryCleared',
   /** The keyboard shortcut assignments changed (TODO 549, `KeybindingOverrides`). To **all windows**. */
   keybindingsChanged: 'aios:keybindings/changed',
   /** The auto-update state changed (TODO 103, `UpdateStatus`). To **all windows** (one for the whole app). */
@@ -1167,6 +1173,12 @@ export interface AiosApi {
     viewerHistory(threadId: string): Promise<ViewerHistorySnapshot | null>
     /** Saves the history. main re-validates each step (exclusion rules, secrets, `about:blank`) and cuts at 50 steps. */
     setViewerHistory(threadId: string, snapshot: ViewerHistorySnapshot): Promise<void>
+    /**
+     * TODO 1442: clears one conversation's saved history (the row is deleted) and tells every window (`onViewerHistoryCleared`), so a
+     * second window showing the same conversation cannot write its older list back.
+     */
+    clearViewerHistory(threadId: string): Promise<void>
+    onViewerHistoryCleared(listener: (threadId: string) => void): Unsubscribe
     /** TODO 1337 (11): reports the kinds whose workspace copy failed (names only, no values). It does not wait for a reply. */
     workspaceCopyFailed(threadId: string, kinds: readonly string[]): void
     /**
@@ -1909,6 +1921,11 @@ export interface AiosApi {
     focus(): Promise<void>
     find(request: WebFindRequest): Promise<void>
     stopFind(): Promise<void>
+    /**
+     * TODO 1427 item 10: scroll the shown page back to `position` once it shows `url` and has loaded (the viewer's back / forward, a
+     * conversation switch, a restart). Another URL is never scrolled. main re-validates both values.
+     */
+    restorePosition(url: string, position: ViewerScrollPosition): Promise<boolean>
     /**
      * The pane was detached (switched to a file, another conversation, the shown tab was closed): main hides the views and keeps them
      * alive, and closes them if the pane does not come back within 10 minutes (TODO 580). There is no "close them all" request since

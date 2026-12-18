@@ -22,6 +22,13 @@ import { plainSelection } from '@pluginshared/selection.js'
 import { viewerLinkAction } from '@shared/link.js'
 import { MAX_OFFICE_BYTES, convertDocx, officeKindOf, readWorkbook, type Workbook } from './office.js'
 import { initialWindow, sheetExtent, type SheetWindow } from '@pluginshared/sheet.js'
+import {
+  createRestoreSlot,
+  scrollPointOf,
+  scrollPositionOf,
+  sheetPositionOf,
+  sheetViewOf
+} from '@pluginshared/view-position.js'
 import { renderSheetFooter, renderSheetTable, type SheetSizing } from '@pluginshared/sheet-view.js'
 import {
   clipRect,
@@ -82,6 +89,54 @@ import {
 import { cellLockOf } from './workbook.js'
 
 const bridge = connect('aios.office')
+
+/**
+ * The display position (TODO 1427 item 10, ARCHITECTURE 5.3.2): docx is the document's vertical scroll; xlsx is the sheet (`part`) and its
+ * scroll. A position that arrives before the file has been read and drawn waits here.
+ */
+const restore = createRestoreSlot()
+
+/** Reports the current view: the sheet and its scroll (xlsx) or the document's scroll (docx). Nothing while nothing is drawn. */
+function reportView(): void {
+  if (uri === '' || root === null) return
+  const sheetScroll = root.querySelector<HTMLElement>('.office-sheet-scroll')
+  if (workbook !== null) {
+    const point = { top: sheetScroll?.scrollTop ?? 0, left: sheetScroll?.scrollLeft ?? 0 }
+    bridge.reportScrollPosition(uri, sheetPositionOf({ sheet: activeSheet, ...point }))
+    return
+  }
+  const doc = root.querySelector<HTMLElement>('.office-doc')
+  if (doc !== null) bridge.reportScrollPosition(uri, scrollPositionOf({ top: doc.scrollTop, left: 0 }))
+}
+
+/** Returns to a reported view. A position of another unit (a docx scroll for a workbook, or the reverse) is ignored. */
+function applyView(raw: unknown): void {
+  if (root === null) return
+  if (workbook !== null) {
+    const view = sheetViewOf(raw, workbook.sheets.length)
+    if (view === null) return
+    if (view.sheet !== activeSheet) {
+      activeSheet = view.sheet
+      selection = null
+      rangeEnd = null
+      editing = null
+      notice = null
+      renderWorkbook()
+    }
+    root.querySelector<HTMLElement>('.office-sheet-scroll')?.scrollTo(view.left, view.top)
+    return
+  }
+  const point = scrollPointOf(raw)
+  const doc = root.querySelector<HTMLElement>('.office-doc')
+  if (point !== null && doc !== null) doc.scrollTop = point.top
+}
+
+bridge.onRestorePosition((event) => {
+  if (event.uri !== uri) return
+  // Drawn: apply now. Still reading: `showDocx` / `showXlsx` take it after drawing.
+  if (workbook !== null || root?.querySelector('.office-doc') != null) applyView(event.position)
+  else restore.set(event.uri, event.position)
+})
 const root = document.getElementById('root')
 
 /** The file being shown (the destination of the selection report). */
@@ -240,8 +295,11 @@ async function showDocx(bytes: ArrayBuffer, gen: number): Promise<void> {
   // `result.html` is a string after DOMPurify (office.ts).
   body.innerHTML = result.html
   body.addEventListener('click', onLinkClick)
+  body.addEventListener('scroll', reportView, { passive: true })
   root.append(body)
   find.refresh()
+  const held = restore.take(uri)
+  if (held !== null) applyView(held)
 }
 
 /** The size of the current sheet's display (when editable, one extra row and column is added at the right and bottom so empty cells can be written too). */
@@ -646,6 +704,8 @@ function redrawKeepingInput(): void {
   if (editing !== null && typed !== null) editing = { ...editing, initial: typed }
   renderWorkbook()
   if (editing !== null) focusCellInput()
+  const held = restore.take(uri)
+  if (held !== null) applyView(held)
 }
 
 /** End input. If `value` is absent, it is a cancel. If it could be committed, only then does it move by `move`. */
@@ -763,6 +823,8 @@ function renderWorkbook(): void {
         notice = null
         renderWorkbook()
         root.querySelector('.office-sheet-scroll')?.scrollTo(0, 0)
+        // The sheet is part of the position, and a sheet already at the top fires no scroll event.
+        reportView()
       })
       tabs.append(tab)
     })
@@ -892,6 +954,7 @@ function renderWorkbook(): void {
   )
   scroll.scrollTop = scrollTop
   scroll.scrollLeft = scrollLeft
+  scroll.addEventListener('scroll', reportView, { passive: true })
   drawRange()
   reportRange()
   find.refresh()
@@ -1083,6 +1146,8 @@ async function showXlsx(bytes: ArrayBuffer, gen: number, draft: string | null, k
   if (typing !== null && lockAt(typing.row, typing.col) === null) editing = typing
   renderWorkbook()
   if (editing !== null) focusCellInput()
+  const held = restore.take(uri)
+  if (held !== null) applyView(held)
 }
 
 bridge.onResource((event) => {
@@ -1101,6 +1166,8 @@ bridge.onResource((event) => {
 
   generation++
   const gen = generation
+  // A position held for an earlier read is not this one's (the host sends a restore right after this `resource`).
+  restore.clear()
   if (uri !== '' && uri !== event.uri) bridge.reportSelection(uri, null)
   // A reread of the same file (after a save) keeps the sheet, the selected cell and the range, and does not insert "loading".
   const sameFile = uri === event.uri && workbook !== null

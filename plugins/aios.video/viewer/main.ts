@@ -18,6 +18,7 @@ import { vt } from '@pluginshared/i18n.js'
 import { connectFilterModes, mountZoom } from '@pluginshared/zoom.js'
 import { uriExtension } from '@shared/uri.js'
 import { transientFileBaseName } from '@shared/transient-file.js'
+import { createRestoreSlot, mediaTimeOf, shouldReportPlayback, timePositionOf } from '@pluginshared/view-position.js'
 
 const bridge = connect('aios.video')
 const root = document.getElementById('root')
@@ -33,6 +34,7 @@ const showFilterModes = connectFilterModes(bridge)
 
 function message(text: string, uri: string): void {
   showFilterModes(uri, null)
+  restore.clear()
   if (root === null) return
   root.textContent = ''
   const div = document.createElement('div')
@@ -47,6 +49,7 @@ function message(text: string, uri: string): void {
  */
 function fallback(uri: string, isAudio = false): void {
   showFilterModes(uri, null)
+  restore.clear()
   if (root === null) return
   root.textContent = ''
   const frame = document.createElement('div')
@@ -77,7 +80,47 @@ function extensionOf(uri: string, label: string): string {
 }
 
 /** The `<video>` now shown and its URL. If the contents change, the URL changes too (`withCacheBust`). */
-let shown: { readonly url: string; readonly video: HTMLMediaElement } | null = null
+let shown: { readonly url: string; readonly video: HTMLMediaElement; readonly uri: string } | null = null
+
+/** A playback time from the host that arrived before the media's metadata (TODO 1427 item 10). */
+const restore = createRestoreSlot()
+
+/**
+ * The display position of a video / audio is its playback time (TODO 1427 item 10, ARCHITECTURE 5.3.2). It is restored **paused**: setting
+ * `currentTime` never starts playback (nothing here calls `play`, and the element has no `autoplay`).
+ */
+function seekTo(media: HTMLMediaElement, raw: unknown): void {
+  const time = mediaTimeOf(raw, media.duration)
+  if (time !== null) media.currentTime = time
+}
+
+bridge.onRestorePosition((event) => {
+  const media = shown?.video
+  // HAVE_METADATA (1): before it, a seek is not possible yet.
+  if (media !== undefined && shown?.uri === event.uri && media.readyState >= 1) seekTo(media, event.position)
+  else restore.set(event.uri, event.position)
+})
+
+/** Reports the playback time of `media` (shown for `uri`): at once on a pause / seek / end, and every few seconds while playing. */
+function trackTime(media: HTMLMediaElement, uri: string): void {
+  if (uri === '') return
+  let last: number | null = null
+  const report = (force: boolean): void => {
+    const now = media.currentTime
+    if (!force && !shouldReportPlayback(last, now)) return
+    const position = timePositionOf(now)
+    if (position === null) return
+    last = now
+    bridge.reportScrollPosition(uri, position)
+  }
+  media.addEventListener('loadedmetadata', () => {
+    last = media.currentTime
+    const held = restore.take(uri)
+    if (held !== null) seekTo(media, held)
+  })
+  media.addEventListener('timeupdate', () => report(false))
+  for (const name of ['pause', 'seeked', 'ended']) media.addEventListener(name, () => report(true))
+}
 
 bridge.onResource((event) => {
   if (root === null) return
@@ -109,7 +152,9 @@ bridge.onResource((event) => {
     const audio = document.createElement('audio')
     audio.controls = true
     audio.src = url
-    shown = { url, video: audio }
+    shown = { url, video: audio, uri: event.uri }
+    restore.clear()
+    trackTime(audio, event.uri)
     audio.addEventListener('error', () => fallback(event.uri, true))
     frame.append(audio)
     root.append(frame)
@@ -120,7 +165,9 @@ bridge.onResource((event) => {
   const video = document.createElement('video')
   video.controls = true
   video.src = url
-  shown = { url, video }
+  shown = { url, video, uri: event.uri }
+  restore.clear()
+  trackTime(video, event.uri)
   // For `.mov` and the like, the codec cannot be known from the extension alone. If Chromium cannot play it, it falls here.
   video.addEventListener('error', () => fallback(event.uri))
   frame.append(video)

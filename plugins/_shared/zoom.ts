@@ -5,6 +5,8 @@
  * so even on Retina, 1x means 1 image px = 1 physical px (Dot by Dot).
  * The upper half (pure computation) is tested by `test/viewer-zoom.test.ts`. The lower half is DOM.
  * Neither the scale nor the filter is remembered (owner decision 2026-11-08): each open starts at the initial scale and Nearest.
+ * TODO 1427 item 10 (owner decision 2026-12-18): going back to an image with the viewer's back / forward or a conversation switch returns
+ * to the scale and scroll it was left at (`view` / `restore`, the display position of ARCHITECTURE 5.3.2). A new open still starts fresh.
  *
  * Switching the filter (interpolation) is drawn by the host's heading (TODO 1200, wave 81 bundle C, ARCHITECTURE 7.4.12): the viewer puts the selectable interpolations and
  * the current one into the bridge's `view-modes` via `reportFilterModes`, and passes the host's `set-view-mode` to
@@ -101,6 +103,10 @@ export interface ZoomController {
   /** The interpolation chosen in the host's heading (TODO 1200). */
   setFilter(filter: ZoomFilter): void
   readonly filter: ZoomFilter
+  /** The scale and the frame's scroll now (TODO 1427 item 10). null before the natural size is known. */
+  view(): { readonly scale: number; readonly top: number; readonly left: number } | null
+  /** Returns to a view reported before (TODO 1427 item 10). Ignored before the natural size is known. The scale is clamped to the range. */
+  restore(view: { readonly scale: number; readonly top: number; readonly left: number }): void
 }
 
 /**
@@ -150,7 +156,11 @@ export function mountZoom(
   bar: HTMLElement,
   stage: HTMLElement,
   target: HTMLElement,
-  options: { readonly shrinkToFit?: boolean } = {}
+  options: {
+    readonly shrinkToFit?: boolean
+    /** Called when the person changed the view (zoomed or scrolled the frame), for the display position (TODO 1427 item 10). */
+    readonly onViewChange?: () => void
+  } = {}
 ): ZoomController {
   previousMount?.abort()
   const mount = new AbortController()
@@ -195,6 +205,8 @@ export function mountZoom(
     const after = target.getBoundingClientRect()
     stage.scrollLeft += after.left + fx * after.width - px
     stage.scrollTop += after.top + fy * after.height - py
+    // A zoom that does not move the scroll (a picture smaller than the frame) fires no scroll event.
+    options.onViewChange?.()
   }
 
   minus.addEventListener('click', () => setScale(stepScale(scale, -1)))
@@ -212,6 +224,13 @@ export function mountZoom(
   )
   // When the window size or dpr changes, recompute the CSS size (keeps 1 image px = 1 physical px).
   window.addEventListener('resize', apply, { signal: mount.signal })
+  stage.addEventListener(
+    'scroll',
+    () => {
+      if (natural !== null) options.onViewChange?.()
+    },
+    { passive: true, signal: mount.signal }
+  )
 
   return {
     setNatural(width, height) {
@@ -235,6 +254,16 @@ export function mountZoom(
     },
     get filter() {
       return filter
+    },
+    view() {
+      return natural === null ? null : { scale, top: stage.scrollTop, left: stage.scrollLeft }
+    },
+    restore(next) {
+      if (natural === null) return
+      scale = clampScale(next.scale)
+      apply()
+      stage.scrollTop = next.top
+      stage.scrollLeft = next.left
     }
   }
 }

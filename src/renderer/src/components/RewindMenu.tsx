@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react'
 import type { ForkOrigin, RewindPreview } from '@shared/thread.js'
 import { TRANSCRIPT_EVENT_ID_PREFIX } from '@shared/thread.js'
 import { useThreads } from '../threadStore.js'
+import { REWIND_CARRIERS, workspaceCopier } from '../thread-workspace.js'
 import { describeReason, useT } from '../i18n/index.js'
 import { threadTitleLabel } from '../thread/title.js'
 
@@ -85,7 +86,7 @@ export function RewindMenu({ eventId }: { eventId: string }): React.JSX.Element 
 
   const run = (files: boolean): void => {
     setPhase({ kind: 'working' })
-    void rewind(threadId, eventId, files).then((ok) => {
+    void rewind(threadId, eventId, files, workspaceCopier(threadId, REWIND_CARRIERS)).then((ok) => {
       if (!ok) setPhase({ kind: 'failed', message: useThreads.getState().error ?? '' })
     })
   }

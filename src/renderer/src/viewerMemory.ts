@@ -185,13 +185,19 @@ export function useViewerMemory(): void {
       // The history is not read back yet (the first open of this conversation after a start): the position is not known now. Wait for the
       // read-back, and if the same conversation still shows the same file and nothing else was asked of the viewer, restore then.
       const restoredUri = memory.uri
-      if (restoredUri !== null && history === undefined && !isWebViewerUrl(restoredUri)) {
+      if (restoredUri !== null && history === undefined) {
         void hydrateViewerHistory(activeThreadId).then(() => {
           if (seq !== restoreSeq || useThreads.getState().activeThreadId !== activeThreadId) return
           const state = useStore.getState()
           if (state.selectedUri !== restoredUri || state.viewerLine !== null || state.transient !== null) return
           const late = positionOf(state.viewerHistories[activeThreadId]?.positions, restoredUri)
           if (late === undefined) return
+          // TODO 1427 item 10: a Web page is not selected again (that would count as a new request to show it); main is asked to scroll
+          // the page directly, and does so only while it shows this same URL.
+          if (isWebViewerUrl(restoredUri)) {
+            void window.aios.web.restorePosition(restoredUri, late)
+            return
+          }
           withNavigating(() =>
             state.select(restoredUri, {
               ...(memory.highlight === null ? {} : { highlight: memory.highlight }),

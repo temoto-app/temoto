@@ -33,6 +33,8 @@
  *     issued passes (`isLocalPage`); its view is made in the local session (`createView({ url })`) and is never reused for a Web page or
  *     another file (the kind is checked on every `load`). Its main frame stays on that one document (`localNavigationDecision`):
  *     `http(s)` / `mailto:` go to the OS browser, and new windows are never made in it.
+ *   - TODO 1427 item 10: the page's scroll is its display position (`page-position.ts`, ARCHITECTURE 5.3.2). It is read after the person's input
+ *     settles and before the page is left, sent as `position`, and a `restorePosition` scrolls the shown view only on the same URL.
  *
  * It holds and keeps no body text (constraints 9 / 10). Logs go only as far as the host name (5.1.1).
  */
@@ -74,6 +76,17 @@ import {
   type PageDialogAudience
 } from './page-dialog.js'
 import { agentScrollScript, parseScrollResult, type AgentScrollOutcome, type DebuggerLike } from './agent-snapshot.js'
+import {
+  PAGE_POSITION_SCRIPT,
+  WEB_POSITION_REPORT_MS,
+  WEB_RESTORE_RETRY_MS,
+  WEB_RESTORE_WAIT_MS,
+  mayScrollPage,
+  pageScrollScript,
+  parsePagePosition
+} from './page-position.js'
+import type { ViewerScrollPosition } from '@shared/plugin.js'
+import { acceptViewerPosition } from '@shared/viewer-position.js'
 
 /** The part of electron's `WebContents` that is used here. */
 export interface WebContentsLike {
@@ -388,7 +401,130 @@ export class WebViewHost {
    */
   private readonly agentInput = new WeakMap<WebViewLike, { depth: number; endedAt: number }>()
 
+  /** TODO 1427 item 10: the pending read of a view's scroll after the person's input (a timer handle). */
+  private readonly positionTimers = new Map<WebViewLike, unknown>()
+  /** TODO 1427 item 10: when the person last gave input in a view (a restore's second application yields to it). */
+  private readonly touchedAt = new WeakMap<WebViewLike, number>()
+  /** TODO 1427 item 10: the position to restore once the shown view has `url` committed and loaded. */
+  private restoreWant: {
+    readonly url: string
+    readonly position: ViewerScrollPosition
+    readonly until: number
+    /** Review R2: the view the restore is for (the one shown when it was asked). Another view never gets it, even on the same URL. */
+    readonly view: WebViewLike | null
+  } | null = null
+
   constructor(private readonly deps: WebViewHostDeps) {}
+
+  private nowMs(): number {
+    return this.deps.now?.() ?? Date.now()
+  }
+
+  private setTimer(fn: () => void, ms: number): unknown {
+    return (this.deps.setTimer ?? ((f: () => void, t: number) => setTimeout(f, t)))(fn, ms)
+  }
+
+  private clearTimer(handle: unknown): void {
+    if (this.deps.clearTimer !== undefined) this.deps.clearTimer(handle)
+    else clearTimeout(handle as ReturnType<typeof setTimeout>)
+  }
+
+  /** TODO 1427 item 10: the person gave input in `view` that may scroll it: read its position once the input settles. */
+  private schedulePositionRead(view: WebViewLike): void {
+    const previous = this.positionTimers.get(view)
+    if (previous !== undefined) this.clearTimer(previous)
+    this.positionTimers.set(
+      view,
+      this.setTimer(() => {
+        this.positionTimers.delete(view)
+        void this.readPosition(view)
+      }, WEB_POSITION_REPORT_MS)
+    )
+  }
+
+  /** TODO 1427 item 10: the page is about to be left (another tab, hidden, a navigation): read a pending position now. */
+  private flushPositionRead(view: WebViewLike | null): void {
+    if (view === null) return
+    const timer = this.positionTimers.get(view)
+    if (timer === undefined) return
+    this.clearTimer(timer)
+    this.positionTimers.delete(view)
+    void this.readPosition(view)
+  }
+
+  private dropPositionRead(view: WebViewLike): void {
+    const timer = this.positionTimers.get(view)
+    if (timer !== undefined) this.clearTimer(timer)
+    this.positionTimers.delete(view)
+  }
+
+  /**
+   * TODO 1427 item 10: reads `view`'s scroll in the isolated world and sends it as the position of the page committed in it. A result for
+   * another URL (the page moved meanwhile) is dropped. Only Web pages (not a local HTML page, whose URL lives for one launch).
+   */
+  private async readPosition(view: WebViewLike): Promise<void> {
+    const contents = view.webContents
+    const url = this.committed.get(view)
+    if (this.closed || contents.isDestroyed() || url === undefined || !isWebViewerUrl(url) || this.localEntry.has(view)) return
+    if (contents.executeJavaScriptInIsolatedWorld === undefined) return
+    let result: unknown
+    try {
+      result = await contents.executeJavaScriptInIsolatedWorld(PAGE_TEXT_WORLD_ID, [{ code: PAGE_POSITION_SCRIPT }])
+    } catch {
+      return
+    }
+    const parsed = parsePagePosition(result)
+    if (parsed === null || parsed.url !== url || this.committed.get(view) !== url || this.closed) return
+    this.deps.send({ kind: 'position', url, position: parsed.position })
+  }
+
+  /**
+   * TODO 1427 item 10: scroll the shown page back to `position` when it shows `url` (owner decision 2026-12-18: the same URL only; another URL
+   * opens at its top). Waits for the page to be committed and loaded (up to `WEB_RESTORE_WAIT_MS`). False if refused (the renderer's
+   * values are not trusted).
+   */
+  restorePosition(url: unknown, raw: unknown): boolean {
+    if (this.closed || !isWebViewerUrl(url)) return false
+    const position = acceptViewerPosition(raw)
+    if (position === null || position.kind !== 'offset') return false
+    // The renderer asks after its `load` (IPC keeps the order), so the shown view is the one that load picked or made.
+    this.restoreWant = { url, position, until: this.nowMs() + WEB_RESTORE_WAIT_MS, view: this.view }
+    this.tryRestore(this.view)
+    return true
+  }
+
+  /** Applies the waiting restore to `view` if it is the shown view, loaded, with the restore's URL committed. */
+  private tryRestore(view: WebViewLike | null): void {
+    const want = this.restoreWant
+    if (want === null || view === null || view !== this.view) return
+    // Review R2: only the view it was asked for, and never in the AI's tab (the AI scrolls its own page) or while the AI is operating a page.
+    if (view !== want.view || this.agentViews.has(view)) {
+      this.restoreWant = null
+      return
+    }
+    if (this.agentInputActive(view)) return
+    if (this.nowMs() > want.until) {
+      this.restoreWant = null
+      return
+    }
+    const contents = view.webContents
+    if (contents.isDestroyed() || contents.isLoading?.() === true || this.committed.get(view) !== want.url) return
+    this.restoreWant = null
+    const at = this.nowMs()
+    this.scrollPage(view, want)
+    this.setTimer(() => {
+      // A page that grew after loading: once more, unless the person touched the page or it moved on.
+      if ((this.touchedAt.get(view) ?? -1) >= at || this.view !== view || this.agentInputActive(view)) return
+      this.scrollPage(view, want)
+    }, WEB_RESTORE_RETRY_MS)
+  }
+
+  private scrollPage(view: WebViewLike, want: { readonly url: string; readonly position: ViewerScrollPosition }): void {
+    const contents = view.webContents
+    const code = pageScrollScript(want.position)
+    if (code === null || contents.isDestroyed() || this.committed.get(view) !== want.url) return
+    contents.executeJavaScriptInIsolatedWorld?.(PAGE_TEXT_WORLD_ID, [{ code }]).catch(() => undefined)
+  }
 
   /** TODO 1388: whether tab `key` should be shown in the AI's session. */
   private wantsAgent(key: string): boolean {
@@ -653,6 +789,8 @@ export class WebViewHost {
     if (options?.user === true && !this.localEntry.has(view) && !this.background.has(view)) this.userNavigation.set(view, this.deps.now?.() ?? Date.now())
     // TODO 1388 (3.1): a person loaded another address in the AI's tab (the URL field, History): the AI is told once.
     if (options?.user === true && this.agentViews.has(view)) this.deps.onAgentTabTouched?.(key)
+    // TODO 1427 item 10: the view's current page is being left: its last scroll is read while it is still there.
+    this.flushPositionRead(view)
     this.pageInitiated.delete(view)
     this.failedLoad.delete(view)
     this.pending.delete(view)
@@ -923,6 +1061,7 @@ export class WebViewHost {
     this.closedByPage = null
     this.wantVisible = false
     const view = this.view
+    this.flushPositionRead(view)
     this.releasePageDialog(view)
     this.view = null
     if (view !== null && !view.webContents.isDestroyed()) {
@@ -1217,11 +1356,13 @@ export class WebViewHost {
     if (this.view === view) return
     this.exitFullscreen('switch') // TODO 1221: moved to another tab (Chrome also exits fullscreen when you switch tabs)
     const previous = this.view
+    this.flushPositionRead(previous)
     this.releasePageDialog(previous)
     this.view = view
     previous?.setVisible(false)
     if (this.lastBounds !== null) this.setBounds(this.lastBounds)
     view.setVisible(this.wantVisible)
+    this.tryRestore(view)
     // Align the renderer's "loading" with the swapped-in view (so the previous view's value does not remain).
     this.deps.send({ kind: 'loading', loading: view.webContents.isLoading?.() === true })
     this.noteCurrentPage()
@@ -1348,6 +1489,7 @@ export class WebViewHost {
   /** Remove the view and close it. */
   private discard(key: string, view: WebViewLike): void {
     if (this.fullscreen?.view === view) this.exitFullscreen('discard')
+    this.dropPositionRead(view)
     this.views.delete(key)
     this.forgetPageDialog(view)
     if (this.view === view) this.view = null
@@ -1379,6 +1521,7 @@ export class WebViewHost {
     this.muteIfSilenced(view)
     this.wire(view, key)
     const previous = this.view
+    this.flushPositionRead(previous)
     this.releasePageDialog(previous)
     this.view = view
     previous?.setVisible(false)
@@ -1406,6 +1549,8 @@ export class WebViewHost {
       if (local && !localGuardApplies(event.isMainFrame)) return
       const decision = this.decide(view, url)
       if (decision === 'allow') {
+        // TODO 1427 item 10: the page is being left; its last scroll is read while it is still there.
+        if (event.isMainFrame !== false) this.flushPositionRead(view)
         if (kind === 'navigate') {
           // A link clicked in the page right after the user's input is a user navigation (tied to it, not to the clock).
           const stamp = this.activatedAt.get(view)
@@ -1432,6 +1577,12 @@ export class WebViewHost {
     // presses and keys (`input-event`) as the gesture that lets one link go to the OS.
     // TODO 1388 (7.): the AI's own input (the debugger's, stage 2) is not a person's: it neither opens the gate nor counts as a touch.
     contents.on('input-event', ((_event: unknown, input: unknown) => {
+      // TODO 1427 item 10: the person's own scrolling (a wheel, keys, the scroll bar) is what the display position follows. The AI's input is not.
+      if (mayScrollPage(input) && !this.agentInputActive(view)) {
+        this.touchedAt.set(view, this.nowMs())
+        if (this.view === view && this.restoreWant !== null) this.restoreWant = null
+        this.schedulePositionRead(view)
+      }
       if (!isActivationInput(input) || this.agentInputActive(view)) return
       this.activatedAt.set(view, this.deps.now?.() ?? Date.now())
       if (this.agentViews.has(view) && tabId !== null && live()) this.deps.onAgentTabTouched?.(tabId)
@@ -1524,6 +1675,7 @@ export class WebViewHost {
       this.pending.delete(view)
       this.userNavigation.delete(view)
       send({ kind: 'loading', loading: false })
+      this.tryRestore(view)
     }) as never)
     contents.on('did-fail-load', ((
       _event: unknown,

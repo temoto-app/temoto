@@ -286,8 +286,15 @@ interface ThreadState {
    * "Rewind to here" (item 113, 4.5.6). Has main create a new thread branched from the state just before the user's message `eventId`, and opens it.
    * If `files` is true the files are also rewound (called after the preview is accepted).
    * A failure is put in `error` and returns false. The original thread is untouched.
+   * `beforeOpen` (TODO 1337 (9)) copies the original's workspace state (viewer ← → list, Files, ...) to the branch like a handoff does;
+   * what is copied is the state now, not the state at the rewound point (the list has no times). Its failure does not stop the opening.
    */
-  rewind(threadId: string, eventId: string, files: boolean): Promise<boolean>
+  rewind(
+    threadId: string,
+    eventId: string,
+    files: boolean,
+    beforeOpen?: (newThreadId: string) => Promise<unknown>
+  ): Promise<boolean>
   /**
    * "Lighten and continue in a new conversation" (TODO 961). Has main create a new thread and opens it, moving the original thread's draft over
    * (main attaches the handoff text to the first send). A failure is put in `error` and returns false. The original thread is untouched.
@@ -1072,7 +1079,7 @@ export const useThreads = create<ThreadState>((set, get) => {
     await window.aios.threads.interrupt(threadId)
   },
 
-  async rewind(threadId, eventId, files): Promise<boolean> {
+  async rewind(threadId, eventId, files, beforeOpen): Promise<boolean> {
     let thread
     try {
       thread = await window.aios.threads.rewind(threadId, eventId, { files })
@@ -1080,6 +1087,7 @@ export const useThreads = create<ThreadState>((set, get) => {
       set({ error: messageOf(err) })
       return false
     }
+    if (beforeOpen !== undefined) await beforeOpen(thread.id).catch(() => undefined)
     await openCreated(thread)
     return true
   },

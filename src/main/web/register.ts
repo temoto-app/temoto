@@ -1234,6 +1234,11 @@ export function registerWebViewHandlers(
   ipcMain.handle(IpcChannel.webFocus, (event) => hostFor(event, false)?.focus())
   ipcMain.handle(IpcChannel.webFind, (event, request: unknown) => hostFor(event, false)?.find(request))
   ipcMain.handle(IpcChannel.webStopFind, (event) => hostFor(event, false)?.stopFind())
+  // TODO 1427 item 10: the host re-validates the URL and the position, and scrolls only the page committed at that URL.
+  ipcMain.handle(
+    IpcChannel.webRestorePosition,
+    (event, url: unknown, position: unknown) => hostFor(event, false)?.restorePosition(url, position) ?? false
+  )
   // The ViewerPane's web page came off (switched to a file, another conversation, the shown tab was closed): hide the views and keep
   // them alive for `WEB_HIDDEN_VIEWS_TTL_MS` (TODO 580). TODO 1326 removed the ViewerPane's close button, the only caller that asked
   // to close every view, so there is no reason argument any more (arguments are ignored). Muting while the viewer is off the

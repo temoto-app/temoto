@@ -140,6 +140,25 @@ describe('copyThreadWorkspace (wiring)', () => {
     expect(filerOf('dst')).not.toBe(sourceFiler)
   })
 
+  it('a rewind branch copies the viewer ← → list and display only, not Files, the Web tabs or the dismissed selection (TODO 1337 (9))', async () => {
+    const sourceViewer = viewerOf('src')
+    const rewind = vi.fn(async () => ({
+      id: 'dst',
+      forkOrigin: { threadId: 'src', eventId: 'e1', files: false }
+    }))
+    ;(window as unknown as { aios: { threads: Record<string, unknown> } }).aios.threads['rewind'] = rewind
+    threads.useThreads.setState({ selectThread: vi.fn(async () => undefined) } as never)
+    expect(
+      await threads.useThreads.getState().rewind('src', 'e1', false, workspace.workspaceCopier('src', workspace.REWIND_CARRIERS))
+    ).toBe(true)
+    expect(viewerOf('dst')).toEqual(sourceViewer)
+    vi.advanceTimersByTime(400)
+    expect(setViewerState).toHaveBeenCalledWith('dst', B, 'needle')
+    expect(filerOf('dst')).toBeUndefined()
+    expect(threads.useThreads.getState().dismissedSelections['dst']).toBeUndefined()
+    expect(copyTabs).not.toHaveBeenCalled()
+  })
+
   it('writes to main only for the new conversation, through the usual checked calls; the new one is not read back', async () => {
     await workspace.copyThreadWorkspace('src', 'dst')
     vi.advanceTimersByTime(400)
@@ -499,5 +518,38 @@ describe('the handoff keeps the screen as it was (review Y)', () => {
     expect(store.useStore.getState().selectedUri).toBe(A)
     await new Promise((resolve) => setTimeout(resolve, 350))
     expect(setViewerState).toHaveBeenCalledWith('dst', A, 'q')
+  })
+})
+
+describe('threadStore.rewind copies the workspace before opening the branch (TODO 1337 (9))', () => {
+  beforeEach(() => {
+    vi.resetModules()
+  })
+
+  it('beforeOpen gets the branch id and finishes before it is opened; a failing copy does not stop the opening', async () => {
+    const order: string[] = []
+    ;(window as unknown as { aios: unknown }).aios = {
+      threads: { rewind: vi.fn(async () => ({ id: 'dst', forkOrigin: { handoff: true } })) }
+    }
+    const threads = await import('../src/renderer/src/threadStore.js')
+    threads.useThreads.setState({
+      selectThread: vi.fn(async (id: string) => {
+        order.push(`open:${id}`)
+      })
+    } as never)
+    expect(
+      await threads.useThreads.getState().rewind('src', 'e1', false, async (id) => {
+        await Promise.resolve()
+        order.push(`copy:${id}`)
+      })
+    ).toBe(true)
+    expect(order).toEqual(['copy:dst', 'open:dst'])
+    order.length = 0
+    expect(
+      await threads.useThreads.getState().rewind('src', 'e1', false, async () => {
+        throw new Error('copy failed')
+      })
+    ).toBe(true)
+    expect(order).toEqual(['open:dst'])
   })
 })
