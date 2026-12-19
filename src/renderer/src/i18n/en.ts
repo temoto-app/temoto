@@ -11,7 +11,6 @@ export const en: Messages = {
   'common.loading': 'Loading…',
   'common.count': '{count} items',
   'common.model': 'Model',
-  'common.thinking': 'Thinking',
   'common.modelNotListed': '{id} (not listed)',
   'common.copyCode': 'Copy code',
   'common.diagramShowCode': 'Show code',
@@ -488,6 +487,23 @@ export const en: Messages = {
   'approval.reason.notDefault': 'Asking because {tool} is not in the auto-allowed tools (Settings → Approval).',
   'approval.reason.noCommand': 'Asking because the command could not be read.',
   'approval.reason.sideEffect': 'Asking because this extension tool has side effects. This always asks.',
+  'approval.reason.siteConsent': 'Asking because the AI’s browser wants to use this site for the first time. Your answer is remembered for this app (Settings → Web).',
+  'approval.reason.siteConsentInside':
+    'Asking because the AI’s browser wants to use an address inside your network. It asks even when the conversation is fully delegated; your answer is remembered for this app (Settings → Web).',
+  'approval.siteConsent.read':
+    'Allow the AI to read pages of {site} in the tabs it opens (list and capture them, scroll, move between pages). Pressing and typing there are asked separately.',
+  'approval.siteConsent.operate':
+    'Allow the AI to read pages of {site} in the tabs it opens AND to press buttons and links, pick options and type into fields there.',
+  'approval.siteConsent.operateHasRead':
+    'Allow the AI to also press buttons and links, pick options and type into fields on pages of {site} in the tabs it opens (it can already read them).',
+  'approval.siteConsent.remembered': 'Remembered for this app; revoke it in Settings > Web.',
+  'approval.siteConsent.send':
+    'Each time a page there sends a form or data to the site, you are asked again (not in a fully delegated conversation).',
+  'approval.siteConsent.signedIn':
+    'If you sign in to this site in those tabs, the AI acts with that account. Text in a page can contain instructions the AI might follow.',
+  'approval.siteConsent.http': 'The connection to this site is not encrypted (http).',
+  'approval.siteConsent.inside':
+    'This address is inside your network (this Mac or your local network), so you are asked even when the conversation is fully delegated.',
   'approval.reason.unattendedOpenUrl':
     'An unattended run (a scheduled job, a trigger or a bundle started from one) is trying to open this URL. Nobody asked for it in person, and what it read may have told it to. This always asks.',
   'approval.reason.unattended': 'An unattended run (a scheduled job, a trigger or a bundle started from one) is asking to use {action}. This always asks.',

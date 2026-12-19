@@ -158,6 +158,8 @@ export interface PluginToolDeclaration {
   readonly name: string
   /** The heading in the list (optional). */
   readonly title?: string
+  /** TODO 1452 (2): the heading shown to a person, per display language (falls back to `title`). Not part of the tool fingerprint. */
+  readonly displayTitle?: LocalizedText
   /** The description shown to the model. */
   readonly description: string
   /** The JSON Schema of the arguments (a small subset, `tool-schema.ts`). The top level is `type: "object"`. */

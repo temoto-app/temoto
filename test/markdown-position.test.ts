@@ -79,14 +79,32 @@ describe('aios.markdown view position (TODO 1146 stage 2)', () => {
     expect(body.scrollTop).toBe(300)
   })
 
-  it('Preview: ignores other units (line / page) and messages addressed to another file', () => {
+  it('Preview: ignores a page position and messages addressed to another file', () => {
     resource()
     const body = root.querySelector<HTMLElement>('.markdown-body')!
-    handlers.onRestorePosition?.({ uri: URI, position: { kind: 'line', value: 5 } } as never)
     handlers.onRestorePosition?.({ uri: URI, position: { kind: 'page', value: 5 } } as never)
+    handlers.onRestorePosition?.({ uri: 'file:///other.md', position: { kind: 'line', value: 300 } } as never)
     handlers.onRestorePosition?.({ uri: 'file:///other.md', position: { kind: 'offset', value: 300 } } as never)
     expect(body.scrollTop).toBe(0)
     expect(restoreTopLine).not.toHaveBeenCalled()
+    expect(root.querySelector('.markdown-body')).not.toBeNull()
+  })
+
+  it('TODO 1451: a line position while Preview is drawn switches to Source and restores that line', () => {
+    resource()
+    handlers.onRestorePosition?.({ uri: URI, position: { kind: 'line', value: 5 } } as never)
+    expect(root.querySelector('.markdown-body')).toBeNull()
+    expect(restoreTopLine).toHaveBeenCalledWith(5)
+  })
+
+  it('TODO 1451: switching the view reports the view for Back (a line for Source, an offset for Preview)', () => {
+    resource()
+    handlers.onSetViewMode?.('source' as never)
+    handlers.onSetViewMode?.('preview' as never)
+    expect(reports).toEqual([
+      { uri: URI, position: { kind: 'line', value: 1 } },
+      { uri: URI, position: { kind: 'offset', value: 0 } }
+    ])
   })
 
   it('Source: reports the top line as line and restores by line; does not use offset', () => {
@@ -94,7 +112,7 @@ describe('aios.markdown view position (TODO 1146 stage 2)', () => {
     handlers.onSetViewMode?.('source' as never)
     expect(topLineHandler).toBeDefined()
     topLineHandler?.(120)
-    expect(reports).toEqual([{ uri: URI, position: { kind: 'line', value: 120 } }])
+    expect(reports.at(-1)).toEqual({ uri: URI, position: { kind: 'line', value: 120 } })
 
     handlers.onRestorePosition?.({ uri: URI, position: { kind: 'offset', value: 300 } } as never)
     expect(restoreTopLine).not.toHaveBeenCalled()

@@ -36,12 +36,13 @@ afterEach(() => {
 const user = (id: string, text: string): TimelineItem => ({ kind: 'user', id, ts: 0, text })
 const answer = (id: string, text: string): TimelineItem => ({ kind: 'assistant', id, ts: 0, text, actor: 'main' })
 
-function fakeHandle(stickyId: string | null, jumpToQuestion = vi.fn()): JumpNavHandle {
+function fakeHandle(stickyId: string | null, jumpToQuestion = vi.fn(), narrow = false): JumpNavHandle {
   const noop = (): void => {}
   return {
     nav: HIDDEN_JUMP_NAV,
     flashId: null,
     stickyId,
+    narrow,
     sync: noop,
     jumpFirst: noop,
     jumpPrev: noop,
@@ -64,6 +65,11 @@ describe('StickyQuestion (TODO 355)', () => {
     const buttons = host.querySelectorAll('.sticky-question')
     expect(buttons).toHaveLength(1)
     expect(host.querySelector('.sticky-question-text')?.textContent).toBe('Line 1 Line 2 Line 3')
+  })
+
+  it('draws nothing in a narrow pane (TODO 1448)', () => {
+    act(() => root.render(createElement(StickyQuestion, { handle: fakeHandle('q1', vi.fn(), true), items })))
+    expect(host.innerHTML).toBe('')
   })
 
   it('pressing it jumps to that question', () => {
@@ -139,6 +145,17 @@ describe("stickyId of useJumpNav (TODO 355, riding on JumpNav's sync)", () => {
     expect(handle!.stickyId).toBeNull()
     scrollTo(2000) // In the middle of response 2.
     expect(handle!.stickyId).toBe('q2')
+  })
+
+  it('narrow follows the pane width (TODO 1448)', () => {
+    installFakeLayout(() => scroller)
+    act(() => root.render(createElement(Harness)))
+    Object.defineProperty(scroller!, 'clientWidth', { configurable: true, value: 300 })
+    scrollTo(500)
+    expect(handle!.narrow).toBe(true)
+    Object.defineProperty(scroller!, 'clientWidth', { configurable: true, value: 800 })
+    scrollTo(500)
+    expect(handle!.narrow).toBe(false)
   })
 
   it('jumpToQuestion places it at the top with margin and highlights the landing point (same as the jump box)', () => {

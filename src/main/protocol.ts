@@ -20,7 +20,7 @@ import { LOCAL_HTML_SCHEME } from '@shared/local-html.js'
 import { log, errorFields } from '../common/logger.js'
 import { parseRange, resourceHeaders, type OpenedResource } from './capability/resource.js'
 import { VIEWER_CSP_CEILING } from './capability/viewer-csp.js'
-import type { PluginHost } from './plugin/host.js'
+import type { LateSource } from './late-source.js'
 import { conversionResponse, convertForDisplay, needsDisplayConversion } from './image/display.js'
 
 const SCHEME = RESOURCE_SCHEME.slice(0, -1)
@@ -81,17 +81,21 @@ export interface ResourceSource {
 }
 
 /**
- * Call after app.whenReady().
+ * Call after app.whenReady() and **before the first window loads** (TODO 1449): a document only gets loaders for the schemes handled
+ * when it commits. The Broker comes later in the launch (after the DB key), so it is passed as a `LateSource`: a request that comes
+ * before it waits (bounded), and one after the shutdown began gets 503 without reaching the Broker.
  *
  * **The body is not read** (review D-5). It used to read up to 2 MB with `readResource` and throw it away before serving.
  * Now it streams the fd the Broker inspected and opened (O_NOFOLLOW + fstat done) as is. Only one Range is accepted
  * (the PDF viewer fetches by range).
  */
-export function handleResourceScheme(source: ResourceSource): void {
+export function handleResourceScheme(late: LateSource<ResourceSource>): void {
   protocol.handle(SCHEME, async (request) => {
     const token = resourceTokenOf(request.url)
     // The token is itself the permission (a capability), so the URL is not logged.
     if (token === null) return new Response(null, { status: 400 })
+    const source = await late.get()
+    if (source === null) return new Response(null, { status: 503 })
     let opened: OpenedResource
     try {
       opened = source.openResource(token)
@@ -155,9 +159,13 @@ export function handleResourceScheme(source: ResourceSource): void {
  * As a consequence:
  *  - `'self'` cannot be written in the HTML's CSP (it matches no origin). Write it by scheme.
  *  - Module scripts are fetched with CORS, so `access-control-allow-origin` is needed.
+ *
+ * Registered before the first window as `handleResourceScheme` is (TODO 1449); the plugin host is a `LateSource` for the same reason.
  */
-export function handlePluginScheme(plugins: PluginHost): void {
+export function handlePluginScheme(late: LateSource<PluginDirectorySource>): void {
   protocol.handle(PLUGIN, async (request) => {
+    const plugins = await late.get()
+    if (plugins === null) return new Response(null, { status: 503 })
     try {
       const file = pluginFileOf(plugins, request.url)
       if (typeof file === 'number') return new Response(null, { status: file })

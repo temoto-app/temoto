@@ -14,7 +14,6 @@ export const ja = {
   'common.loading': '読み込み中…',
   'common.count': '{count} 件',
   'common.model': 'モデル',
-  'common.thinking': '思考の深さ',
   'common.modelNotListed': '{id} (一覧に無い)',
   'common.copyCode': 'コードをコピー',
   'common.diagramShowCode': 'コードを表示',
@@ -489,6 +488,22 @@ export const ja = {
   'approval.reason.notDefault': '{tool} は自動で許可するツールに入っていないので聞いています (設定 → 承認)。',
   'approval.reason.noCommand': 'コマンドが読めなかったので聞いています。',
   'approval.reason.sideEffect': '副作用のある拡張機能の道具なので聞いています。これは毎回聞きます。',
+  'approval.reason.siteConsent': 'AI のブラウザがこのサイトを初めて使おうとしているので聞いています。答えはこのアプリで覚えます (設定 → Web)。',
+  'approval.reason.siteConsentInside':
+    'AI のブラウザがネットワークの内側のアドレスを使おうとしているので聞いています。完全に任せた会話でも聞きます。答えはこのアプリで覚えます (設定 → Web)。',
+  'approval.siteConsent.read':
+    'AI が開いたタブで {site} のページを読むことを許可します (一覧・画面の取得・スクロール・ページの移動)。ボタンの押下や入力は別に聞きます。',
+  'approval.siteConsent.operate':
+    'AI が開いたタブで {site} のページを読むことに加えて、ボタンやリンクの押下・選択肢の選択・欄への入力も許可します。',
+  'approval.siteConsent.operateHasRead':
+    'AI が開いたタブで {site} のページのボタンやリンクの押下・選択肢の選択・欄への入力も許可します (読むことはすでに許可済みです)。',
+  'approval.siteConsent.remembered': 'このアプリで覚えます。取り消しは 設定 → Web で。',
+  'approval.siteConsent.send': 'そこのページがフォームやデータをサイトへ送るたびに、また聞きます (完全に任せた会話を除く)。',
+  'approval.siteConsent.signedIn':
+    'そのタブでこのサイトにサインインすると、AI はそのアカウントで動きます。ページの文に、AI が従ってしまう指示が含まれていることがあります。',
+  'approval.siteConsent.http': 'このサイトへの接続は暗号化されていません (http)。',
+  'approval.siteConsent.inside':
+    'このアドレスはネットワークの内側 (この Mac や LAN) なので、完全に任せた会話でも聞きます。',
   'approval.reason.unattendedOpenUrl':
     '無人の実行 (定時ジョブ・トリガー・そこから起こした束) がこの URL を開こうとしています。人が頼んだものではなく、読んだ文に従っているかもしれません。これは毎回聞きます。',
   'approval.reason.unattended': '無人の実行 (定時ジョブ・トリガー・そこから起こした束) が {action} を使おうとしています。これは毎回聞きます。',

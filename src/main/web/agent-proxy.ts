@@ -186,14 +186,11 @@ export function agentProxyPlainTarget(
 }
 
 /**
- * The consent keys a target can stand for (`AgentHostConsents` keys). A tunnel has no scheme, so an address-like host on a default port
- * is both its key without the port (what `https://10.0.0.5/` and `http://10.0.0.5/` are keyed as) and with it; a name is always keyed
- * with its port (`innerAgentHostKeyOf`).
+ * The consent keys a target can stand for (`AgentHostConsents` keys): its host with its port (`10.0.0.5:443`, `nas.example:80`).
+ * TODO 1413 (7): every exact or inner key writes its port, including the scheme's default, so a tunnel's target names one key.
  */
 export function agentProxyConsentKeys(target: AgentProxyTarget): readonly string[] {
-  const withPort = `${target.hostname}:${target.port}`
-  if (!isExactAgentHost(target.hostname)) return [withPort]
-  return target.port === 80 || target.port === 443 ? [target.hostname, withPort] : [withPort]
+  return [`${target.hostname}:${target.port}`]
 }
 
 /** Headers that belong to one hop only (never forwarded either way), plus the ones named in `Connection`. */

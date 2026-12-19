@@ -23,6 +23,7 @@ import { isWebViewerUrl, MAX_EXTERNAL_URL_LENGTH } from '@shared/open-external.j
 import {
   GATEWAY_TOOL_PREFIX,
   workingCwdUri,
+  type ApprovalSiteConsentReason,
   type ApprovalSubtask,
   type GrantSubject,
   type PendingViewerDiff,
@@ -2061,7 +2062,7 @@ export class GatewayRequests {
        * (the gated one of TODO 1060), and is asked even in full-delegation mode (TODO 1175).
        */
       readonly ask:
-        | { readonly alwaysAsk: true; readonly settingsGate?: true; readonly delegationAsks?: true }
+        | { readonly alwaysAsk: true; readonly settingsGate?: true; readonly delegationAsks?: true; readonly siteConsent?: Omit<ApprovalSiteConsentReason, 'kind'> }
         | { readonly egress: string }
         // TODO 1289: a gateway tool an unattended turn wants (the action name, `UNATTENDED_OPEN_URL_ACTION`). Asked every time, never delegated.
         | { readonly unattended: string }
@@ -2871,7 +2872,17 @@ export class GatewayRequests {
       toolUseId: null,
       subtask: false,
       // TODO 1407 (3): reading a public site passes in full delegation (as before); the first press / type on a site is asked even there.
-      ask: level === 'operate' || inner ? { alwaysAsk: true, delegationAsks: true } : { alwaysAsk: true }
+      ask: {
+        alwaysAsk: true,
+        ...(level === 'operate' || inner ? { delegationAsks: true as const } : {}),
+        // TODO 1452 (3): lets the card say what is true (asked until answered, then remembered) and be written in the display language.
+        siteConsent: {
+          level,
+          hasRead: level === 'operate' && this.host.webTabs?.agent?.hosts.has(site, 'read') === true,
+          inside: inner,
+          plainHttp: isPlainHttp(url)
+        }
+      }
     })
     if (result.allowed && (!inner || result.by === 'user')) return null
     if (result.allowed) log.warn('gateway.browser.consent.not-person', { site, by: result.by })

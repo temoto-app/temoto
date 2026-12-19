@@ -199,11 +199,11 @@ describe('main\'s proxy for the AI session: one lookup decides and connects (TOD
     expect(agentProxyPlainTarget('/relative')).toBeNull()
   })
 
-  it('a tunnel stands for the consent keys of every scheme it can carry', () => {
+  it('a tunnel stands for the one consent key of its host and port (the default port is part of every key, TODO 1413 (7))', () => {
     expect(agentProxyConsentKeys({ hostname: 'nas.example', port: 443 })).toEqual(['nas.example:443'])
-    expect(agentProxyConsentKeys({ hostname: '10.0.0.5', port: 443 })).toEqual(['10.0.0.5', '10.0.0.5:443'])
+    expect(agentProxyConsentKeys({ hostname: '10.0.0.5', port: 443 })).toEqual(['10.0.0.5:443'])
     expect(agentProxyConsentKeys({ hostname: '10.0.0.5', port: 8080 })).toEqual(['10.0.0.5:8080'])
-    expect(agentProxyConsentKeys({ hostname: 'localhost', port: 80 })).toEqual(['localhost', 'localhost:80'])
+    expect(agentProxyConsentKeys({ hostname: 'localhost', port: 80 })).toEqual(['localhost:80'])
   })
 
   it('without the token: 407 for a tunnel and for a plain request; nothing is resolved or connected', async () => {
@@ -292,7 +292,7 @@ describe('main\'s proxy for the AI session: one lookup decides and connects (TOD
     const { port } = await startProxy(f, {
       allowInner: (keys) => {
         asked.push([...keys])
-        return keys.includes('rebind.test:6379') || keys.includes('10.0.0.9')
+        return keys.includes('rebind.test:6379') || keys.includes('10.0.0.9:443')
       }
     })
     const allowed = await connectThrough(port, 'rebind.test:6379')
@@ -302,7 +302,7 @@ describe('main\'s proxy for the AI session: one lookup decides and connects (TOD
     expect((await connectThrough(port, 'rebind.test:6380')).status).toContain('403')
     expect((await connectThrough(port, '10.0.0.9:443')).status).toContain('200')
     expect((await connectThrough(port, '10.0.0.9:8443')).status).toContain('403')
-    expect(asked).toContainEqual(['10.0.0.9', '10.0.0.9:443'])
+    expect(asked).toContainEqual(['10.0.0.9:443'])
   })
 
   it('lookups are bounded: a full queue is refused at once; close() ends the waiting ones and every open tunnel (12.9)', async () => {

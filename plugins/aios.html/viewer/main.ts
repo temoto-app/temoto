@@ -241,11 +241,17 @@ bridge.onResource((event) => {
 /**
  * TODO 1424: the position previously viewed in this file, returned by the viewer's Back / Forward (one-shot, after `resource`). Only Source has a
  * position the viewer can set: the Preview frame is a sandboxed document with no scripts and another origin, so its scroll amount can be
- * neither read nor set from here (see `PREVIEW_SANDBOX`). A line position while Preview is drawn is dropped.
+ * neither read nor set from here (see `PREVIEW_SANDBOX`). A line position while Preview is drawn switches to Source (TODO 1451); an offset is ignored.
  */
 bridge.onRestorePosition((event) => {
-  if (event.uri !== uri) return
-  if (mode === 'source' && event.position.kind === 'line') editor?.restoreTopLine(event.position.value)
+  if (event.uri !== uri || root === null || event.position.kind !== 'line') return
+  // TODO 1451: a line position means the file was left in Source. The iframe is rebuilt after another kind of viewer was in between and starts in
+  // Preview, so draw Source first (the heading's switch follows through `view-modes`).
+  if (mode !== 'source') {
+    mode = 'source'
+    render()
+  }
+  editor?.restoreTopLine(event.position.value)
 })
 
 /** Jump to a line (item 273). In Preview, switch to Source first, then jump (same as `aios.markdown`). */
@@ -268,6 +274,8 @@ bridge.onSetViewMode((next) => {
   if (root === null || !isViewerDisplayMode(next) || next === mode) return
   mode = next
   render()
+  // TODO 1451: Preview cannot report a scroll amount, so the switch itself is what the host remembers for Back: a line means Source, an offset Preview.
+  if (uri !== '') bridge.reportScrollPosition(uri, next === 'source' ? { kind: 'line', value: 1 } : { kind: 'offset', value: 0 })
 })
 
 /** The raw full path of a dropped file (TODO 366 / 407). Insert at the caret only when Source is editable. */

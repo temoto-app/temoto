@@ -248,22 +248,22 @@ const delegated = { policy: { ...DEFAULT_APPROVAL_POLICY, fullDelegation: true }
 /** URLs whose host is inside the network, in the spellings that reach the same address, with the key the person is asked about. */
 const INNER: readonly (readonly [string, string])[] = [
   ['http://127.0.0.1:8080/', '127.0.0.1:8080'],
-  ['http://0x7f.0.0.1/', '127.0.0.1'],
-  ['http://2130706433/', '127.0.0.1'],
+  ['http://0x7f.0.0.1/', '127.0.0.1:80'],
+  ['http://2130706433/', '127.0.0.1:80'],
   ['http://017700000001:9000/', '127.0.0.1:9000'],
-  ['http://127.1/', '127.0.0.1'],
-  ['http://0/', '0.0.0.0'],
+  ['http://127.1/', '127.0.0.1:80'],
+  ['http://0/', '0.0.0.0:80'],
   ['http://[::1]:3000/', '[::1]:3000'],
-  ['http://[::ffff:127.0.0.1]/', '[::ffff:7f00:1]'],
+  ['http://[::ffff:127.0.0.1]/', '[::ffff:7f00:1]:80'],
   ['http://[::ffff:192.168.1.1]:8443/', '[::ffff:c0a8:101]:8443'],
-  ['http://[fe80::1]/', '[fe80::1]'],
-  ['http://192.168.1.1/', '192.168.1.1'],
+  ['http://[fe80::1]/', '[fe80::1]:80'],
+  ['http://192.168.1.1/', '192.168.1.1:80'],
   ['http://10.0.0.1:8000/', '10.0.0.1:8000'],
-  ['http://169.254.169.254/', '169.254.169.254'],
+  ['http://169.254.169.254/', '169.254.169.254:80'],
   ['http://localhost:5173/', 'localhost:5173'],
   ['http://LOCALHOST.:5173/', 'localhost:5173'],
-  ['http://app.localhost/', 'app.localhost'],
-  ['http://intranet/', 'intranet'],
+  ['http://app.localhost/', 'app.localhost:80'],
+  ['http://intranet/', 'intranet:80'],
   ['http://intranet.:8080/', 'intranet:8080'],
   ['https://router.example.org/', 'router.example.org:443'],
   ['http://printer.local:631/', 'printer.local:631'],
@@ -275,8 +275,8 @@ const INNER: readonly (readonly [string, string])[] = [
 const PUBLIC: readonly (readonly [string, string])[] = [
   ['https://news.example/', 'news.example'],
   ['https://www.news.example:8443/a', 'news.example'],
-  ['http://8.8.8.8/', '8.8.8.8'],
-  ['https://[2606:4700::1111]/', '[2606:4700::1111]']
+  ['http://8.8.8.8/', '8.8.8.8:80'],
+  ['https://[2606:4700::1111]/', '[2606:4700::1111]:443']
 ]
 
 describe('which keys are inside the network (one function for the judgment and the key)', () => {
@@ -310,7 +310,7 @@ describe('full delegation asks the person before the AI goes inside the network 
       const refused = fixture(delegated)
       const no = await answered(refused, 'browserNavigate', { tabId: 'a1', url }, 'deny')
       expect(no.asked).toEqual([expect.objectContaining({ site: key, level: 'read', inside: true })])
-      expect(no.reasons).toEqual(['side-effect'])
+      expect(no.reasons).toEqual(['site-consent'])
       expect(no.result).toMatchObject({ needsConsent: true, site: key })
       expect(refused.calls).toEqual([])
       expect(refused.hosts.has(key)).toBe(false)
@@ -365,7 +365,7 @@ describe('full delegation asks the person before the AI goes inside the network 
     f.press.navigate = 'http://192.168.1.1/admin'
     f.press.frame = 'http://localhost:8080/frame'
     const pressed = await answered(f, 'browserClick', { tabId: 'a1', ref: 'e1' }, 'deny')
-    expect(pressed.asked.map((input) => input['site'])).toEqual(['192.168.1.1', 'localhost:8080'])
+    expect(pressed.asked.map((input) => input['site'])).toEqual(['192.168.1.1:80', 'localhost:8080'])
     expect(pressed.result).toMatchObject({ ok: true, blocked: ['http://192.168.1.1/admin', 'http://localhost:8080/frame'] })
     // A public frame and a public navigation still pass on their own.
     const g = fixture(delegated)
@@ -380,13 +380,13 @@ describe("openUrl makes the AI's tab: an address inside the network is the same 
     it(`newTab ${newTab}: full delegation asks before the window is told to open it; refused -> nothing opened`, async () => {
       const f = fixture(delegated)
       const no = await answered(f, 'openUrl', { url: 'http://192.168.1.1/setup?x=1', newTab }, 'deny')
-      expect(no.asked).toEqual([expect.objectContaining({ site: '192.168.1.1', inside: true, url: 'http://192.168.1.1/setup' })])
-      expect(no.result).toMatchObject({ opened: false, needsConsent: true, site: '192.168.1.1' })
+      expect(no.asked).toEqual([expect.objectContaining({ site: '192.168.1.1:80', inside: true, url: 'http://192.168.1.1/setup' })])
+      expect(no.result).toMatchObject({ opened: false, needsConsent: true, site: '192.168.1.1:80' })
       expect(f.opened).toEqual([])
       const yes = await answered(f, 'openUrl', { url: 'http://192.168.1.1/setup', newTab }, 'allow')
       expect(yes.result).toMatchObject({ opened: true })
       expect(f.opened).toEqual(['http://192.168.1.1/setup'])
-      expect(f.hosts.has('192.168.1.1')).toBe(true)
+      expect(f.hosts.has('192.168.1.1:80')).toBe(true)
     })
   }
 
@@ -446,7 +446,7 @@ describe('no other way passes an inner consent on its own', () => {
     for (const options of [{}, { strict: true }, { role: true, grants }, { ...delegated, strict: true }, { ...delegated, role: true, grants }]) {
       const f = fixture(options)
       const result = await answered(f, 'browserNavigate', { tabId: 'a1', url: 'http://192.168.1.1/' }, 'deny')
-      expect(result.asked, JSON.stringify(Object.keys(options))).toEqual([expect.objectContaining({ site: '192.168.1.1', inside: true })])
+      expect(result.asked, JSON.stringify(Object.keys(options))).toEqual([expect.objectContaining({ site: '192.168.1.1:80', inside: true })])
       expect(f.calls).toEqual([])
     }
   })
@@ -454,8 +454,8 @@ describe('no other way passes an inner consent on its own', () => {
   it("an allow that was not the person's own answer does not grant an inner key (a public key it does)", async () => {
     const f = fixture({ approve: async () => ({ allowed: true, by: 'default', message: '' }) })
     const inner = (await f.requests.handle({ sessionId: 's1', kind: 'browserNavigate', payload: { tabId: 'a1', url: 'http://192.168.1.1/' } })) as Record<string, unknown>
-    expect(inner).toMatchObject({ needsConsent: true, site: '192.168.1.1' })
-    expect(f.hosts.has('192.168.1.1')).toBe(false)
+    expect(inner).toMatchObject({ needsConsent: true, site: '192.168.1.1:80' })
+    expect(f.hosts.has('192.168.1.1:80')).toBe(false)
     expect(f.calls).toEqual([])
     await expect(f.requests.handle({ sessionId: 's1', kind: 'browserNavigate', payload: { tabId: 'a1', url: 'https://news.example/' } })).resolves.toMatchObject({ ok: true })
     expect(f.hosts.has('news.example')).toBe(true)
@@ -466,7 +466,7 @@ describe('stored consents from before the decision', () => {
   it("an inner key without the person's mark is asked again (full delegation may have passed it); operate and public entries stay", async () => {
     const stored: AgentHostConsent[] = [
       { domain: 'shop.example', grantedAt: 1, operate: true },
-      { domain: '192.168.1.1', grantedAt: 1 },
+      { domain: '192.168.1.1:80', grantedAt: 1 },
       { domain: 'router.example.org:443', grantedAt: 1 },
       { domain: 'localhost:3000', grantedAt: 1, operate: true },
       { domain: 'news.example', grantedAt: 1 }
@@ -482,15 +482,39 @@ describe('stored consents from before the decision', () => {
       expect((await answered(f, 'browserNavigate', { tabId: 'a1', url }, 'allow')).asked.length, url).toBe(asks ? 1 : 0)
     }
     // What the person allowed now carries the mark, and taking back operating keeps it.
-    expect(f.stored.list).toContainEqual({ domain: '192.168.1.1', grantedAt: expect.any(Number), asked: true })
+    expect(f.stored.list).toContainEqual({ domain: '192.168.1.1:80', grantedAt: expect.any(Number), asked: true })
     f.hosts.revoke('localhost:3000', 'operate')
     expect(f.hosts.has('localhost:3000')).toBe(true)
     expect(f.hosts.has('localhost:3000', 'operate')).toBe(false)
   })
 
+  it('TODO 1413 (7) (R5): a consent to http: of an address is not one to https: (the default port is in the key); an old portless key is asked again', async () => {
+    const f = fixture({ stored: [{ domain: 'shop.example', grantedAt: 1, operate: true }, { domain: '192.168.1.1:80', grantedAt: 1, asked: true }] })
+    expect((await answered(f, 'browserNavigate', { tabId: 'a1', url: 'http://192.168.1.1/' }, 'deny')).asked).toEqual([])
+    const secure = await answered(f, 'browserNavigate', { tabId: 'a1', url: 'https://192.168.1.1/' }, 'deny')
+    expect(secure.asked).toEqual([expect.objectContaining({ site: '192.168.1.1:443', inside: true })])
+    // Stored before the port was written: it stood for both schemes, so it is in force for neither (even with the person's mark),
+    // whether inner (an address, localhost, a single label) or a public address.
+    const old = fixture({
+      stored: [
+        { domain: 'shop.example', grantedAt: 1, operate: true },
+        { domain: '192.168.1.1', grantedAt: 1, asked: true },
+        { domain: 'localhost', grantedAt: 1, operate: true },
+        { domain: 'intranet', grantedAt: 1, asked: true },
+        { domain: '[fe80::1]', grantedAt: 1, asked: true },
+        { domain: '8.8.8.8', grantedAt: 1 },
+        { domain: 'news.example', grantedAt: 1 }
+      ]
+    })
+    expect(old.hosts.list().map((entry) => entry.domain)).toEqual(['shop.example', 'news.example'])
+    for (const url of ['http://192.168.1.1/', 'https://192.168.1.1/']) {
+      expect((await answered(old, 'browserNavigate', { tabId: 'a1', url }, 'deny')).asked, url).toHaveLength(1)
+    }
+  })
+
   it('the sanitizer keeps only a literal true mark', () => {
-    const f = fixture({ stored: [{ domain: '10.0.0.1', grantedAt: 1, asked: 'yes' } as unknown as AgentHostConsent] })
-    expect(f.hosts.has('10.0.0.1')).toBe(false)
+    const f = fixture({ stored: [{ domain: '10.0.0.1:80', grantedAt: 1, asked: 'yes' } as unknown as AgentHostConsent] })
+    expect(f.hosts.has('10.0.0.1:80')).toBe(false)
   })
 })
 

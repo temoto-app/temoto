@@ -18,6 +18,7 @@ vi.mock('electron', () => ({
 }))
 
 const { handlePluginScheme } = await import('../src/main/protocol.js')
+const { LateSource } = await import('../src/main/late-source.js')
 const { VIEWER_CSP_CEILING, allowViewerFrameNavigation, parseCsp } = await import('../src/main/capability/viewer-csp.js')
 
 const repoRoot = new URL('..', import.meta.url).pathname
@@ -37,7 +38,9 @@ afterAll(() => rmSync(base, { recursive: true, force: true }))
 
 function serve(url: string): Promise<Response> {
   const plugins = { servingDirectoryOf: (id: string) => (id === 'test.nocsp' ? base : null) }
-  handlePluginScheme(plugins as never)
+  const late = new LateSource<{ servingDirectoryOf(id: string): string | null }>()
+  late.set(plugins)
+  handlePluginScheme(late as never)
   const handler = handlers.get('aios-plugin')
   if (handler === undefined) throw new Error('not registered')
   return handler(new Request(url))

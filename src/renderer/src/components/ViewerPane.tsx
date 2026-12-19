@@ -56,7 +56,7 @@ import {
   runViewerNav,
   useViewerNavState
 } from '../viewerHistory.js'
-import { acceptViewerPosition } from '@shared/viewer-position.js'
+import { acceptViewerPosition, positionOf } from '@shared/viewer-position.js'
 import { viewerNavKeyLabel, type ViewerNavId } from '../shortcuts.js'
 import { currentKeybindings, searchKeyLabel, symbolsKeyLabel, viewerEditorKeyLabel } from '../shortcuts.js'
 import { keyPlatformOf } from '../composer-keys.js'
@@ -297,8 +297,15 @@ function FileViewerPane(): React.JSX.Element {
   const pushedUri = useRef<string | null>(null)
   /** The temporary display this viewer opened itself with `open-diff` (compared by identity with `store.transient`). */
   const ownedDiff = useRef<unknown>(null)
-  /** The "go to this line" number already sent to the viewer (item 273). Numbers are not reused even if the iframe is replaced. */
-  const sentLineNonce = useRef(0)
+  /** The file the previous pane instance was drawing when it went away (TODO 1447); its position is handed back on the first `resource`. */
+  const restoreOnMount = useRef<string | null>(shownWhenUnmounted)
+  useEffect(() => {
+    shownWhenUnmounted = null
+    const mark = pushedUri
+    return () => {
+      shownWhenUnmounted = mark.current
+    }
+  }, [])
   /** The "re-center on the hit" number already sent to the viewer (TODO 446). */
   const sentRecenterNonce = useRef(0)
   /** Version per content read (items 309-2 / 303). It does not change on a resend, and is the marker by which the viewer keeps its body. */
@@ -639,6 +646,16 @@ function FileViewerPane(): React.JSX.Element {
     target.port.postMessage(message)
     pushedUri.current = uri
     lastPush.current = pushed
+    // TODO 1447: the pane was folded / replaced while this file was on screen, so this iframe starts at the top. Hand back the position
+    // the person had read on to (the history's own record, not an old Back instruction), unless an instruction for this file is still waiting.
+    if (restoreOnMount.current === uri) {
+      restoreOnMount.current = null
+      const waiting = useStore.getState().viewerLine
+      const threadId = useThreads.getState().activeThreadId
+      const position = threadId === null ? undefined : positionOf(useStore.getState().viewerHistories[threadId]?.positions, uri)
+      const pending = waiting !== null && waiting.uri === uri && waiting.nonce > sentLineNonceMark.current
+      if (position !== undefined && !pending) target.port.postMessage({ type: 'restore-position', uri, position } satisfies ViewerHostMessage)
+    }
   }, [uri, viewer, loaded, editable, theme, locale, highlightQuery, keybindings, t])
 
   // Switching to another conversation that shows the same file does not resend `resource`, so tell the viewer the new conversation's token
@@ -659,10 +676,10 @@ function FileViewerPane(): React.JSX.Element {
   const pushLine = useCallback(() => {
     const target = port.current
     if (target === null) return
-    const message = revealMessageFor(viewerLine, pushedUri.current, sentLineNonce.current)
+    const message = revealMessageFor(viewerLine, pushedUri.current, sentLineNonceMark.current)
     if (message === null || viewerLine === null) return
     target.port.postMessage(message)
-    sentLineNonce.current = viewerLine.nonce
+    sentLineNonceMark.current = viewerLine.nonce
   }, [viewerLine])
 
   /**
@@ -1672,6 +1689,15 @@ function FileViewerPane(): React.JSX.Element {
     </div>
   )
 }
+
+/**
+ * The last "go to this line" number sent to a viewer in this window (item 273; nonces are window-wide and only grow, and are not reused even
+ * if the iframe is replaced). Kept outside the component (TODO 1447): the store's `viewerLine` outlives a remount (the viewer folded and
+ * opened again), and a component-local mark would resend an old Back position over the place the person had read on to.
+ */
+const sentLineNonceMark = { current: 0 }
+/** The file the last unmounted file pane was drawing (TODO 1447). Read once by the next pane; set to null when it mounts. */
+let shownWhenUnmounted: string | null = null
 
 /**
  * If there is a temporary display (item 104, diff), bring it to the front and hide the file's viewer **while keeping it alive in the background**

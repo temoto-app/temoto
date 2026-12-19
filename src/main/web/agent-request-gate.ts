@@ -141,7 +141,7 @@ function originOf(url: string): string {
   }
 }
 
-/** The inner key an origin stands for (`http://10.0.0.5` -> `10.0.0.5`, `https://nas.example` -> `nas.example:443`); null when none. */
+/** The inner key an origin stands for (`http://10.0.0.5` -> `10.0.0.5:80`, `https://nas.example` -> `nas.example:443`); null when none. */
 function originKey(origin: string): string | null {
   const parts = agentRequestPartsOf(`${origin}/`)
   return parts === null ? null : innerAgentHostKeyOfParts(parts)

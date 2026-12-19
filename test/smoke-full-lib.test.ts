@@ -3,6 +3,7 @@
  * Electron is never started here.
  */
 import { describe, expect, it } from 'vitest'
+import { strFromU8, unzipSync } from 'fflate'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
 import * as lib from '../scripts/smoke/full-lib.mjs'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
@@ -15,6 +16,18 @@ describe('smoke:full helpers', () => {
     expect(png.readUInt32BE(16)).toBe(16)
     expect(png.readUInt32BE(20)).toBe(16)
     expect(png.subarray(png.length - 8, png.length - 4).toString('ascii')).toBe('IEND')
+  })
+
+  it('builds the office, zip and diff files the position checks open (TODO 1441)', () => {
+    const names = (bytes: Uint8Array) => Object.keys(unzipSync(bytes)).sort()
+    expect(names(lib.longDocx(5))).toEqual(['[Content_Types].xml', '_rels/.rels', 'word/document.xml'])
+    const book = unzipSync(lib.twoSheetXlsx(4))
+    expect(strFromU8(book['xl/workbook.xml'] ?? new Uint8Array())).toContain('name="Second"')
+    expect(strFromU8(book['xl/worksheets/sheet2.xml'] ?? new Uint8Array())).toContain('second-4')
+    expect(names(lib.manyEntryZip(3))).toEqual(['entry-000.txt', 'entry-001.txt', 'entry-002.txt'])
+    const patch: string = lib.longPatch(20)
+    expect(patch.startsWith('diff --git a/long.txt b/long.txt\n')).toBe(true)
+    expect(patch).toContain('+new 15\n')
   })
 
   it('reads the gateway tool results from the fake backend log exactly, whatever the timeline shows', () => {
@@ -73,5 +86,30 @@ describe('smoke:full helpers', () => {
     expect(row.notRun).toEqual(['c', 'd'])
     expect(row.error).toContain('b timed out')
     expect(row.error).toContain('2 check(s) not run')
+  })
+
+  it('builds the column-width workbook and the many-hunk patch of wave 130 bundle 2', () => {
+    const book = unzipSync(lib.colWidthXlsx(3))
+    const sheet = strFromU8(book['xl/worksheets/sheet1.xml'] ?? new Uint8Array())
+    expect(sheet).toContain('<col min="2" max="2" width="40" customWidth="1"/>')
+    expect(sheet).toContain('wide-3')
+    const patch: string = lib.manyHunkPatch(3)
+    expect(patch.match(/^@@ /gm)?.length).toBe(3)
+    expect(patch).toContain('@@ -41,5 +41,5 @@ hunk 3\n')
+  })
+})
+
+describe('smoke:full Files tree helpers (wave 130)', () => {
+  it('lists the name-order files in the order of the collator the index uses (ja, numeric, base)', () => {
+    const collator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' })
+    const names: string[] = [...lib.NAME_ORDER_FILES]
+    expect([...names].reverse().sort(collator.compare)).toEqual(names)
+    // Ten: the "… N more" row (TODO 904) starts at eleven.
+    expect(names).toHaveLength(10)
+  })
+
+  it('builds a row expression that names the row it looks for', () => {
+    const expr: string = lib.treeRowCenterExpr('a "quoted" name.png')
+    expect(expr).toContain(JSON.stringify('a "quoted" name.png'))
   })
 })

@@ -76,6 +76,8 @@ export function triggerQueueLimit(rule: { readonly batchMinutes: number; readonl
 export interface TriggerSourceTool {
   readonly name: string
   readonly title?: string
+  /** TODO 1452 (2): the heading per display language (preferred over `title` in the editor's choices). */
+  readonly displayTitle?: LocalizedText
   readonly description: string
   readonly sideEffect?: boolean
   /** TODO 1392 stage 3a: the manifest's `proposal` declaration (a bundled extension's side-effect tool a rule can let a conversation propose). */
@@ -121,11 +123,16 @@ function sameOwner(entry: TriggerSourceEntry, ownerIdentity: string | null): boo
  * TODO 1227: tools a rule can allow in an unattended turn. **Only tools without `sideEffect` of a non-bundled extension** (read tools of a bundled extension
  * pass even without a rule, so they are not candidates. A tool with side effects cannot be allowed in an unattended turn).
  */
-export function triggerToolChoices(entry: TriggerSourceEntry): readonly TriggerToolChoice[] {
+export function triggerToolChoices(entry: TriggerSourceEntry, locale: Locale = DEFAULT_LOCALE): readonly TriggerToolChoice[] {
   return [...allowableTools(entry).keys()].flatMap((name) => {
     const tool = entry.tools?.find((item) => item.name === name)
-    return tool === undefined ? [] : [{ name: tool.name, title: tool.title ?? tool.name, description: tool.description }]
+    return tool === undefined ? [] : [{ name: tool.name, title: toolHeading(tool, locale), description: tool.description }]
   })
+}
+
+/** TODO 1452 (2): the heading of a tool in the display language (`displayTitle`, then `title`, then the name). */
+function toolHeading(tool: TriggerSourceTool, locale: Locale): string {
+  return tool.displayTitle === undefined ? (tool.title ?? tool.name) : resolveLocalizedText(tool.displayTitle, locale)
 }
 
 /** TODO 1227 (fix X): the name of a tool a rule can allow -> the fingerprint of the current declaration (the same range as `triggerToolChoices`). */
@@ -155,10 +162,10 @@ export function proposableTools(entry: TriggerSourceEntry): ReadonlyMap<string, 
 }
 
 /** TODO 1392 stage 3a: the choices shown in a rule's editor for `proposableTools`. */
-export function triggerProposalChoices(entry: TriggerSourceEntry): readonly TriggerToolChoice[] {
+export function triggerProposalChoices(entry: TriggerSourceEntry, locale: Locale = DEFAULT_LOCALE): readonly TriggerToolChoice[] {
   return [...proposableTools(entry).keys()].flatMap((name) => {
     const tool = entry.tools?.find((item) => item.name === name)
-    return tool === undefined ? [] : [{ name: tool.name, title: tool.title ?? tool.name, description: tool.description }]
+    return tool === undefined ? [] : [{ name: tool.name, title: toolHeading(tool, locale), description: tool.description }]
   })
 }
 
@@ -391,6 +398,14 @@ export class TriggerService {
       dropped += 1
     }
     log.info('trigger.plugin.dropped', { pluginId, dropped })
+    this.options.onChanged?.()
+  }
+
+  /**
+   * TODO 1452 (1): the overview depends on which extensions are enabled (`overview()` hides a disabled extension's triggers), so the owner of that
+   * state (`PluginHost`) calls this on every change; the screen otherwise kept the launch-time list until a restart.
+   */
+  notifyChanged(): void {
     this.options.onChanged?.()
   }
 
@@ -752,8 +767,8 @@ export class TriggerService {
           })),
           pluginEnabled: entry.enabled,
           bundled: entry.bundled === true,
-          toolChoices: triggerToolChoices(entry),
-          proposalChoices: triggerProposalChoices(entry),
+          toolChoices: triggerToolChoices(entry, this.locale()),
+          proposalChoices: triggerProposalChoices(entry, this.locale()),
           rule: this.viewRule(entry, trigger.id),
           autoDisabled: this.pendingOwnerReason(entry, trigger.id),
           today: { accepted: stats.accepted, capped: stats.capped },

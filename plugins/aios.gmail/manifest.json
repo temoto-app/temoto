@@ -135,6 +135,7 @@
       {
         "name": "createReplyDraft",
         "title": "Create a reply draft",
+        "displayTitle": { "ja": "返信の下書きを作る", "en": "Create a reply draft" },
         "description": "Create a Gmail DRAFT reply to a mail thread. Give the thread id (the part of the Ref's uri between gmail:// and the next /) and the reply text. The recipient, subject and threading are decided by aios from the mail itself; do not put them in the text. In an unattended conversation this does NOT create anything: it queues a proposal that the user approves later. A draft is never sent.",
         "sideEffect": true,
         "proposal": {

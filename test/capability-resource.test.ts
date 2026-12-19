@@ -316,6 +316,37 @@ describe('TODO 876: local images inside an answer (timelineImageUrl)', () => {
     expect(viewer.timelineImageUrl(uri('pics', 'gone.png'))).toBeNull()
   })
 
+  it('TODO 1413 (10): a real image in an excluded place is refused by the exclusion (not by being missing); one inside node_modules is issued (1324)', () => {
+    // An ancestor rule (`pathSuffixes`, `/.git/objects`) on a file that exists: refused as `excluded`.
+    mkdirSync(file('proj', '.git', 'objects'), { recursive: true })
+    writeFileSync(file('proj', '.git', 'objects', 'x.png'), PNG_HEAD)
+    expect(() => broker.hostImageUrlFor(uri('proj', '.git', 'objects', 'x.png'))).toThrow('excluded')
+    expect(viewer.timelineImageUrl(uri('proj', '.git', 'objects', 'x.png'))).toBeNull()
+    // A missing file is a different reason (the rows above that use a missing file pass on this, not on the exclusion).
+    expect(() => broker.hostImageUrlFor(uri('pics', 'gone.png'))).toThrow('not-found')
+    // A credentials folder (a prefix rule of the home): a broker whose home is a folder of the test tree, with a real image in `~/.ssh`.
+    const home = file('home')
+    mkdirSync(join(home, '.ssh'), { recursive: true })
+    writeFileSync(join(home, '.ssh', 'id.png'), PNG_HEAD)
+    const homeRules = testExclusions(home)
+    const homeBroker = new CapabilityBroker({
+      scope: { rules: homeRules },
+      audit,
+      credentials: new CredentialStore(dbDir, { available: () => false, seal: () => Buffer.alloc(0), open: () => '' }),
+      policyOf: () => null,
+      index: { put: async () => undefined, remove: async () => undefined },
+      notify: () => undefined
+    })
+    const homeViewer = new ViewerBroker({ broker: homeBroker, audit, scope: { rules: homeRules }, resolveViewer })
+    expect(() => homeBroker.hostImageUrlFor(pathToUri(join(home, '.ssh', 'id.png')))).toThrow('excluded')
+    expect(homeViewer.timelineImageUrl(pathToUri(join(home, '.ssh', 'id.png')))).toBeNull()
+    // The read gate judges only the final name (owner decision 2026-11-23, TODO 1324): a file inside `node_modules` is readable by its
+    // direct path, so an image there is shown (the smoke of wave 120 saw this; it is the decided behaviour, not a missed exclusion).
+    mkdirSync(file('proj', 'node_modules'), { recursive: true })
+    writeFileSync(file('proj', 'node_modules', 'x.png'), PNG_HEAD)
+    expect(viewer.timelineImageUrl(uri('proj', 'node_modules', 'x.png'))).toMatch(/^aios-res:\/\/local\//)
+  })
+
   it('returns null for a symlink to an excluded target, and issues for a symlink to an image that is not excluded', () => {
     writeFileSync(file('secret', 'id_rsa'), PNG_HEAD)
     symlinkSync(file('secret', 'id_rsa'), file('pics', 'sneaky.png'))

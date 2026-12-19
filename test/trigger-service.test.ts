@@ -725,6 +725,32 @@ describe('TriggerService: queue', () => {
 })
 
 describe('TriggerService: list and rules', () => {
+  it('TODO 1452 (2): the proposal choices use the tool displayTitle in the display language, falling back to title', () => {
+    entries = [
+      {
+        ...entries[0]!,
+        bundled: true,
+        tools: [
+          { name: 'draft', title: 'Create a draft', displayTitle: { ja: '下書きを作る', en: 'Create a draft' }, description: 'd', sideEffect: true, proposal: {}, fingerprint: 'f1' },
+          { name: 'plain', title: 'Plain title', description: 'd', sideEffect: true, proposal: {}, fingerprint: 'f2' }
+        ]
+      }
+    ]
+    const titles = (locale: 'en' | 'ja'): string[] => service({ locale }).overview().triggers[0]!.proposalChoices.map((choice) => choice.title)
+    expect(titles('ja')).toEqual(['下書きを作る', 'Plain title'])
+    expect(titles('en')).toEqual(['Create a draft', 'Plain title'])
+  })
+
+  it('TODO 1452 (1): notifyChanged pushes, and the overview follows an extension being enabled / disabled', () => {
+    const triggers = service()
+    expect(triggers.overview().triggers).toHaveLength(1)
+    entries = entries.map((entry) => ({ ...entry, enabled: false }))
+    const before = changes
+    triggers.notifyChanged()
+    expect(changes).toBe(before + 1)
+    expect(triggers.overview().triggers).toHaveLength(0)
+  })
+
   it('shows declarations of enabled extensions only (triggers of a disabled extension are hidden), a rule is disabled by default, and a rule for an undeclared trigger is refused', () => {
     entries = [...entries, { pluginId: 'aios.other', pluginName: 'Other', enabled: false, triggers: [{ id: 'x', name: 'X' }] }]
     const triggers = service()

@@ -58,6 +58,29 @@ const WAITING_HOLD_KEYS = {
   drill: 'thread.auth.waitingHold.drill'
 } as const satisfies Record<LoginResendHold, string>
 
+/** A decorative padlock (inline SVG, currentColor) that makes the bar read as a sign-in guide rather than an error. */
+function AuthIcon(): React.JSX.Element {
+  return (
+    <svg
+      className="auth-icon"
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2" />
+      <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+      <circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 export function AuthExpiredBar({ threadId }: { threadId: string }): React.JSX.Element {
   const t = useT()
   const [sending, setSending] = useState(false)
@@ -117,6 +140,7 @@ export function AuthExpiredBar({ threadId }: { threadId: string }): React.JSX.El
 
   return (
     <div className={`timeline-note resume auth-expired${loggedIn ? ' logged-in' : ''}${waiting ? ' waiting' : ''}`} role="status">
+      <AuthIcon />
       {waiting ? (
         <span className="resume-note auth-waiting-note">
           {t('thread.auth.waiting', { time: until })}{' '}
@@ -144,7 +168,7 @@ export function AuthExpiredBar({ threadId }: { threadId: string }): React.JSX.El
       ) : loggedIn ? null : (
         <button
           type="button"
-          className="resume-button auth-login-button"
+          className="resume-button auth-login-button primary"
           title={t('thread.auth.loginTitle')}
           onClick={() => void startLogin(t, threadId)}
         >
@@ -161,7 +185,7 @@ export function AuthExpiredBar({ threadId }: { threadId: string }): React.JSX.El
       </button>
       <button
         type="button"
-        className="resume-button auth-resend-button"
+        className={`resume-button auth-resend-button${loggedIn && !waiting ? ' primary' : ''}`}
         title={t('thread.auth.resendTitle')}
         disabled={sending}
         onClick={() => void resend()}

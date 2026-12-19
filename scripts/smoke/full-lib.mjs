@@ -7,6 +7,7 @@
  */
 import { Buffer } from 'node:buffer'
 import { deflateSync } from 'node:zlib'
+import { strToU8, zipSync } from 'fflate'
 
 /** The suffix of a `smoke:full` run directory under `out/smoke/` (the quick smoke's directories have none). */
 export const FULL_RUN_SUFFIX = '-full'
@@ -66,6 +67,54 @@ export function checkerPng(width, height) {
     pngChunk('IDAT', deflateSync(raw)),
     pngChunk('IEND', Buffer.alloc(0))
   ])
+}
+
+const OOXML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+const OOXML_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const OOXML_PKG_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const OOXML_TYPES = 'http://schemas.openxmlformats.org/package/2006/content-types'
+const zipText = (files) => zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)])))
+
+/** TODO 1441: a minimal .docx with `paragraphs` numbered paragraphs (long enough to scroll). */
+export function longDocx(paragraphs) {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const body = Array.from({ length: paragraphs }, (_, i) => `<w:p><w:r><w:t>Paragraph ${i + 1} of the long document</w:t></w:r></w:p>`).join('')
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    '_rels/.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/document.xml': `${OOXML}<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`
+  })
+}
+
+/** TODO 1441: a minimal .xlsx with two sheets ("First" / "Second") of `rows` rows each; column A says which sheet (`second-1`, ...). */
+export function twoSheetXlsx(rows) {
+  const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const sheet = (tag) =>
+    `${OOXML}<worksheet xmlns="${S}"><sheetData>` +
+    Array.from({ length: rows }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${tag}-${i + 1}</t></is></c><c r="B${i + 1}"><v>${i}</v></c></row>`).join('') +
+    '</sheetData></worksheet>'
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`,
+    '_rels/.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/_rels/workbook.xml.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${OOXML_REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
+    'xl/workbook.xml': `${OOXML}<workbook xmlns="${S}" xmlns:r="${OOXML_REL}"><sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    'xl/worksheets/sheet1.xml': sheet('first'),
+    'xl/worksheets/sheet2.xml': sheet('second')
+  })
+}
+
+/** TODO 1441: a zip of `count` small text entries (a list long enough to scroll). */
+export function manyEntryZip(count) {
+  const files = {}
+  for (let i = 0; i < count; i++) files[`entry-${String(i).padStart(3, '0')}.txt`] = `entry ${i}\n`
+  return zipText(files)
+}
+
+/** TODO 1441: a unified diff of one file with `lines` lines, every tenth one changed (long enough to scroll). */
+export function longPatch(lines) {
+  const out = ['diff --git a/long.txt b/long.txt', '--- a/long.txt', '+++ b/long.txt', `@@ -1,${lines} +1,${lines} @@`]
+  for (let i = 0; i < lines; i++) out.push(i % 10 === 5 ? `-old ${i}\n+new ${i}` : ` line ${i}`)
+  return `${out.join('\n')}\n`
 }
 
 /** A unified diff with one file and one changed line (what `aios.diff` shows for a `.patch` file). */
@@ -200,4 +249,89 @@ export function abortedResult(timedOutId, notRunIds) {
     error: `stopped because ${timedOutId} timed out (it may still be driving the app): ${notRunIds.length} check(s) not run${notRunIds.length > 0 ? ` (${notRunIds.join(', ')})` : ''}`,
     notRun: notRunIds
   }
+}
+
+/**
+ * Wave 130 bundle 1 (TODO 1432 / 1439 / 1403): page expressions for the Files tree checks. Pure string builders, like the rest of
+ * this file. The tree is virtualized (the rows of /tmp come first), so a row that is not drawn yet makes the expression scroll the
+ * tree one step and return null; the caller polls it.
+ */
+
+/** The centre of the Files tree row whose own label is exactly `name` (scrolled into the middle), or null after one scroll step. */
+export function treeRowCenterExpr(name) {
+  return `(() => {
+  const label = (e) => e.innerText.split(String.fromCharCode(10)).map((x) => x.trim()).filter((x) => x !== '' && x !== '▸' && x !== '▾')
+  const rows = [...document.querySelectorAll('[role=treeitem]')]
+  const row = rows.find((e) => label(e).includes(${JSON.stringify(name)}))
+  if (!row) {
+    let box = rows[0] ?? null
+    while (box && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement
+    if (box) { window.__rowScan = ((window.__rowScan ?? -400) + 400) % (box.scrollHeight + 400); box.scrollTop = window.__rowScan }
+    return null
+  }
+  row.scrollIntoView({ block: 'center' })
+  const r = row.getBoundingClientRect()
+  return { x: Math.round(r.left + Math.min(60, r.width / 3)), y: Math.round(r.top + r.height / 2), expanded: row.getAttribute('aria-expanded') }
+})()`
+}
+
+/** What the Files hover bubble shows now: its text lines, the preview frame and picture, and the row it describes. null when none. */
+export const FILE_TIP_STATE = `(() => {
+  const tip = document.querySelector('.file-detail-tip')
+  if (!tip) return null
+  const frame = tip.querySelector('.file-detail-preview')
+  const img = frame?.querySelector('img') ?? null
+  const described = document.querySelector('[role=treeitem][aria-describedby]')
+  return {
+    lines: tip.innerText.split(String.fromCharCode(10)).map((x) => x.trim()).filter(Boolean),
+    frame: frame ? { w: Math.round(frame.getBoundingClientRect().width), h: Math.round(frame.getBoundingClientRect().height) } : null,
+    img: img ? { natural: [img.naturalWidth, img.naturalHeight], complete: img.complete } : null,
+    describedRow: described ? described.innerText.trim() : null
+  }
+})()`
+
+/**
+ * The file names of the name-order check (TODO 1437 / 1439 2) in the order the Files tree must list them with the name sort: case mixed,
+ * `file2` before `file10`, kana by reading. Ten, so the "… N more" row (TODO 904) does not cut the folder.
+ */
+export const NAME_ORDER_FILES = Object.freeze([
+  'full-ord-Apple.txt',
+  'full-ord-apricot.txt',
+  'full-ord-Banana.txt',
+  'full-ord-file2.txt',
+  'full-ord-File3.txt',
+  'full-ord-file10.txt',
+  'full-ord-あめ.txt',
+  'full-ord-かき.txt',
+  'full-ord-がっこう.txt',
+  'full-ord-ぎんこう.txt'
+])
+
+/**
+ * Wave 130 bundle 2 (TODO 1399 (19)): a one-sheet .xlsx whose column B is declared wide (`<col min="2" max="2" width="40">`) and
+ * column C narrow (width 4); A says the row, B and C carry text. The viewer should draw B wider than C (the file's widths are shown).
+ */
+export function colWidthXlsx(rows) {
+  const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const sheet =
+    `${OOXML}<worksheet xmlns="${S}"><cols><col min="2" max="2" width="40" customWidth="1"/><col min="3" max="3" width="4" customWidth="1"/></cols><sheetData>` +
+    Array.from({ length: rows }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i + 1}</v></c><c r="B${i + 1}" t="inlineStr"><is><t>wide-${i + 1}</t></is></c><c r="C${i + 1}" t="inlineStr"><is><t>n-${i + 1}</t></is></c></row>`).join('') +
+    '</sheetData></worksheet>'
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`,
+    '_rels/.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/_rels/workbook.xml.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    'xl/workbook.xml': `${OOXML}<workbook xmlns="${S}" xmlns:r="${OOXML_REL}"><sheets><sheet name="Widths" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/worksheets/sheet1.xml': sheet
+  })
+}
+
+/** Wave 130 bundle 2 (TODO 1426 (4) / 1418): a unified diff of one file with `count` hunks of one changed line each (`@@ … @@ hunk N`). */
+export function manyHunkPatch(count) {
+  const out = ['diff --git a/many.txt b/many.txt', '--- a/many.txt', '+++ b/many.txt']
+  for (let k = 0; k < count; k++) {
+    const start = k * 20 + 1
+    out.push(`@@ -${start},5 +${start},5 @@ hunk ${k + 1}`, ` a${k}`, ` b${k}`, `-old ${k}`, `+new ${k}`, ` c${k}`, ` d${k}`)
+  }
+  return `${out.join('\n')}\n`
 }

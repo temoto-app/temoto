@@ -49,11 +49,14 @@ describe('the key of a site consent (registrable domain; an address keeps host a
 
   it('a private address, localhost or an intranet name is its own key with the port (a public consent never covers it)', () => {
     expect(agentHostKeyOf('http://192.168.1.10:8080/admin')).toBe('192.168.1.10:8080')
-    expect(agentHostKeyOf('http://10.0.0.1/')).toBe('10.0.0.1')
+    expect(agentHostKeyOf('http://10.0.0.1/')).toBe('10.0.0.1:80')
+    // TODO 1413 (7) (R5): the scheme's default port is part of the key, so http: and https: of one address are two consents.
+    expect(agentHostKeyOf('https://10.0.0.1/')).toBe('10.0.0.1:443')
+    expect(agentHostKeyOf('http://10.0.0.1:443/')).toBe('10.0.0.1:443')
     expect(agentHostKeyOf('http://localhost:3000/')).toBe('localhost:3000')
     expect(agentHostKeyOf('http://[::1]:8080/')).toBe('[::1]:8080')
-    expect(agentHostKeyOf('http://intranet/wiki')).toBe('intranet')
-    expect(agentHostKeyOf('http://app.localhost/')).toBe('app.localhost')
+    expect(agentHostKeyOf('http://intranet/wiki')).toBe('intranet:80')
+    expect(agentHostKeyOf('http://app.localhost/')).toBe('app.localhost:80')
   })
 
   it('anything the Web view would not show has no key: file:, data:, aios-local:, credentials', () => {
@@ -677,16 +680,16 @@ describe('the browser tools (gateway flow)', () => {
     f.state.afterUrl = 'http://192.168.1.1/admin'
     const deny = { ...f.deps, askConsent: async (site: string) => (f.asked.push(site), 'no') }
     const read = (await runBrowserTool(deny, 'browserSnapshot', 't1', {})) as Record<string, unknown>
-    expect(read).toMatchObject({ redirected: true, needsConsent: true, site: '192.168.1.1' })
+    expect(read).toMatchObject({ redirected: true, needsConsent: true, site: '192.168.1.1:80' })
     expect(read['text']).toBeUndefined()
     const moved = (await runBrowserTool(deny, 'browserNavigate', 't1', { action: 'reload' })) as Record<string, unknown>
-    expect(moved).toMatchObject({ redirected: true, site: '192.168.1.1' })
+    expect(moved).toMatchObject({ redirected: true, site: '192.168.1.1:80' })
     expect(moved['url']).toBeUndefined()
-    expect(f.asked).toEqual(['192.168.1.1', '192.168.1.1'])
+    expect(f.asked).toEqual(['192.168.1.1:80', '192.168.1.1:80'])
     // Allowed: remembered, and the page is returned.
     const allowed = (await runBrowserTool(f.deps, 'browserSnapshot', 't1', {})) as Record<string, unknown>
     expect(allowed['text']).toBe('link "Buy"')
-    expect(f.granted.has('192.168.1.1')).toBe(true)
+    expect(f.granted.has('192.168.1.1:80')).toBe(true)
   })
 
   it('a person touching the tab is told once (not stopped)', async () => {
@@ -897,7 +900,7 @@ describe('DNS rebinding: a name whose address is inside the network needs its ow
     b.note(1, 'https://shop.example/api/data', '127.0.0.1', false)
     b.note(1, 'http://192.168.1.1/x.png', '192.168.1.1', false)
     b.note(1, 'https://cdn.example/a.js', '151.101.1.1', false)
-    expect(b.innerHosts(1)).toEqual({ keys: ['shop.example:443', '192.168.1.1'], unknown: false })
+    expect(b.innerHosts(1)).toEqual({ keys: ['shop.example:443', '192.168.1.1:80'], unknown: false })
     b.note(null, 'http://svc.example:9000/', '10.0.0.9', false)
     expect(b.innerHosts(2).keys).toEqual(['svc.example:9000'])
     for (let i = 0; i < 70; i += 1) b.note(5, `http://h${i}.example/`, '10.0.0.1', false)

@@ -28,13 +28,14 @@ export function StickyQuestion({
   items: readonly TimelineItem[]
 }): React.JSX.Element | null {
   const t = useT()
-  const { stickyId, jumpToQuestion } = handle
+  const { stickyId, jumpToQuestion, narrow } = handle
   const text = useMemo(() => {
     if (stickyId === null) return null
     const item = items.find((it) => it.id === stickyId)
     return item === undefined || item.kind !== 'user' ? null : stickyQuestionText(item.text)
   }, [stickyId, items])
-  if (stickyId === null || text === null || text === '') return null
+  // TODO 1448: a narrow pane has no pinned question (it would cover the head of a card).
+  if (narrow || stickyId === null || text === null || text === '') return null
   return (
     <div className="sticky-question-host">
       <button

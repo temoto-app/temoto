@@ -16,11 +16,20 @@
  */
 import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { approvalEventsSince, checkerPng, countOccurrences, ptoolResultsIn, samplePatch } from './full-lib.mjs'
+import { approvalEventsSince, checkerPng, countOccurrences, FILE_TIP_STATE, longDocx, longPatch, manyEntryZip, NAME_ORDER_FILES, ptoolResultsIn, samplePatch, treeRowCenterExpr, twoSheetXlsx } from './full-lib.mjs'
 
+
+/** A 3 s 320x240 H.264 mp4 made with ffmpeg (TODO 1449). The checks that play a video need it installed; they say so when it is not. */
+function makeTestClip(path) {
+  try {
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=3', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', path], { stdio: 'ignore' })
+  } catch (err) {
+    throw new Error(`ffmpeg could not make the test clip (is it installed?): ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
 
 /** Poll `fn` until it returns something other than `undefined`, or throw with what was last seen. */
 async function eventually(what, fn, timeoutMs = 15_000) {
@@ -57,6 +66,23 @@ const clickLinkTo = (href) => `(() => {
 const bodyText = `(() => document.body.innerText)()`
 
 /**
+ * TODO 1445: the WCAG contrast ratio between an element's text and the first opaque background behind it (in the page), or null when
+ * there is no such element. Two digits after the point.
+ */
+const CONTRAST_OF = (selector) => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)})
+  if (!el) return null
+  const parse = (c) => { const m = c.match(/rgba?\\(([^)]+)\\)/); if (!m) return null; const p = m[1].split(',').map(Number); return { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 } }
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b) }
+  const fg = parse(getComputedStyle(el).color)
+  let bg = null
+  for (let at = el; at && bg === null; at = at.parentElement) { const c = parse(getComputedStyle(at).backgroundColor); if (c && c.a > 0.9) bg = c }
+  if (!fg || !bg) return null
+  const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x)
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100
+})()`
+
+/**
  * Choose the first row of the approval card on screen (Allow for a Bash command; for a plan, the first choice). The fake backend
  * never runs the command, and Deny without a note would make the turn stop and wait, so it is Allow that lets the turn print its line.
  */
@@ -78,6 +104,51 @@ async function sendAndExpect(d, prompt, expected, timeoutMs = 20_000) {
 async function openThroughLink(d, path) {
   await d.typeAndSend(`link ${path}`)
   await eventually(`the link to ${path} is clicked`, async () => ((await d.evaluate(clickLinkTo(path))) ? true : undefined), 15_000)
+}
+
+/** Wave 130 bundle 1: show the Files sidebar (the Activity Bar item named Files, in either UI language). */
+async function showFilesSidebar(d) {
+  await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^(Files|ファイル)/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
+}
+
+/** Wave 130 bundle 1: back to the conversation list, so the later checks find their `.thread-row`. */
+async function showThreadsSidebar(d) {
+  await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^(Threads|スレッド)/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
+}
+
+/**
+ * Wave 130 bundle 1: list the run's work folder again (collapse and expand its row). A folder under /tmp has no watcher, so a
+ * folder an earlier check made after the tree read `work` would not appear otherwise.
+ */
+async function relistWorkFolder(d) {
+  const toggle = `(() => {
+    const row = [...document.querySelectorAll('[role=treeitem]')].find((e) => e.innerText.split(String.fromCharCode(10)).map((x) => x.trim()).includes('work'))
+    if (!row) return null
+    row.click()
+    return row.getAttribute('aria-expanded')
+  })()`
+  // The attribute is read before the click takes effect: 'true' means this click collapsed it, so one more click opens it again.
+  const before = await d.evaluate(toggle)
+  if (before !== 'true') return
+  await delay(300)
+  await d.evaluate(toggle)
+  await delay(300)
+}
+
+/**
+ * Wave 130 bundle 1: rest the CDP pointer on the Files row `name` (inside this page only) and wait until the bubble describes it and
+ * `ready(state)` holds; `settleMs` more is waited for a state that should not grow (a name-only bubble). Returns `FILE_TIP_STATE`.
+ */
+async function hoverFileRow(d, name, ready, settleMs = 0) {
+  await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 })
+  await d.until('no bubble is open', FILE_TIP_STATE, (t) => t === null, 3_000)
+  const at = await eventually(`the row ${name}`, async () => (await d.evaluate(treeRowCenterExpr(name))) ?? undefined)
+  await delay(350)
+  await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x - 20, y: at.y })
+  await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y })
+  await d.until(`the bubble of ${name}`, FILE_TIP_STATE, (t) => t !== null && t.lines[0] === name && ready(t), 8_000)
+  if (settleMs > 0) await delay(settleMs)
+  return d.evaluate(FILE_TIP_STATE)
 }
 
 const PRESS_CLOSE = async (d) => {
@@ -722,6 +793,78 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'viewer-history-clear-menu',
+    ref: 'TODO 1442 (1443 1): the right-click menu of the viewer arrows clears this conversation\'s viewer history only',
+    title: 'after A, B, C: Clear Viewer History leaves C on screen with both arrows off, greys the item, and another conversation keeps its arrows',
+    async run(d) {
+      const open = async (names) => {
+        const files = names.map((n) => join(d.work, n))
+        for (const f of files) writeFileSync(f, `content of ${f}\n`)
+        for (const f of files) {
+          await d.typeAndSend(`link ${f}`)
+          await eventually(`link ${f}`, async () => ((await d.evaluate(clickLinkTo(f))) ? true : undefined), 15_000)
+          await d.untilViewer(`the viewer shows ${f}`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${f}`))
+        }
+        return files
+      }
+      const arrows = `(() => ({ back: document.querySelector('.viewer-back')?.disabled === false, forward: document.querySelector('.viewer-forward')?.disabled === false }))()`
+      const openMenu = `(() => { const g = document.querySelector('.viewer-nav-group'); if (!g) return false; const b = g.getBoundingClientRect(); g.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 8, clientY: b.y + 8 })); return true })()`
+      const item = `(() => { const e = [...document.querySelectorAll('.context-menu .context-menu-item')].find((x) => /Clear Viewer History|ビューアの履歴をクリア/.test(x.textContent)); return e ? { disabled: e.disabled } : null })()`
+      const stored = (id) => d.evaluate(`(async () => (await window.aios.threads.viewerHistory(${JSON.stringify(id)}))?.entries.length ?? 0)()`)
+      const otherId = await d.newThread('full-clear-other')
+      await open(['full-clear-o1.txt', 'full-clear-o2.txt'])
+      const id = await d.newThread('full-clear')
+      const files = await open(['full-clear-a.txt', 'full-clear-b.txt', 'full-clear-c.txt'])
+      await d.until('Back can be pressed', arrows, (v) => v.back === true, 8_000)
+      // The menu is the app's own (a DOM menu, not the OS one), so the check opens it with a contextmenu event and presses its row.
+      if (!(await d.evaluate(openMenu))) throw new Error('no arrow group in the viewer heading')
+      await d.until('the menu offers the clear row', item, (v) => v?.disabled === false, 5_000)
+      await d.evaluate(`(() => { [...document.querySelectorAll('.context-menu .context-menu-item')].find((x) => /Clear Viewer History|ビューアの履歴をクリア/.test(x.textContent)).click(); return true })()`)
+      await d.until('both arrows are off', arrows, (v) => v.back === false && v.forward === false, 8_000)
+      await d.untilViewer('the file on screen stays', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${files[2]}`))
+      await eventually('the stored history is down to the file on screen', async () => ((await stored(id)) <= 1 ? true : undefined), 8_000)
+      await d.evaluate(openMenu)
+      await d.until('the clear row is grey with nothing to clear', item, (v) => v?.disabled === true, 5_000)
+      await d.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      if ((await stored(otherId)) !== 2) throw new Error(`the other conversation's history changed: ${await stored(otherId)} steps`)
+      await d.selectThread('full-clear-other')
+      await d.until('the other conversation can still go back', arrows, (v) => v.back === true, 10_000)
+    }
+  },
+  {
+    id: 'rewind-branch-copies-viewer-history',
+    ref: 'TODO 1337 (9) / 1442 (1443 3): a conversation branched by rewinding starts with the source conversation\'s viewer arrows',
+    title: 'after A, B, C and one more turn, "branch conversation only" from the last message gives a new conversation with the same A, B, C steps and Back on',
+    async run(d) {
+      const files = ['full-branch-a.txt', 'full-branch-b.txt', 'full-branch-c.txt'].map((n) => join(d.work, n))
+      for (const f of files) writeFileSync(f, `content of ${f}\n`)
+      const id = await d.newThread('full-branch')
+      for (const f of files) {
+        await d.typeAndSend(`link ${f}`)
+        await eventually(`link ${f}`, async () => ((await d.evaluate(clickLinkTo(f))) ? true : undefined), 15_000)
+        await d.untilViewer(`the viewer shows ${f}`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${f}`))
+      }
+      const probe = `branch-point ${Date.now().toString(36)}`
+      await sendAndExpect(d, probe, `Short reply to: ${probe}`)
+      const steps = (tid) => d.evaluate(`(async () => (await window.aios.threads.viewerHistory(${JSON.stringify(tid)}))?.entries.map((e) => e.uri) ?? [])()`)
+      const source = await eventually('the source history is stored', async () => { const s = await steps(id); return s.length === 3 ? s : undefined }, 8_000)
+      const before = await d.evaluate(`(async () => (await window.aios.threads.list()).map((s) => s.thread.id))()`)
+      // The rewind buttons appear once the turn has ended (the reply text arrives a moment before the turn's result).
+      await d.until('the rewind buttons are shown', `(() => document.querySelectorAll('.rewind-button:not(.unsupported)').length)()`, (n) => n > 0, 15_000)
+      await d.evaluate(`(() => { const b = [...document.querySelectorAll('.rewind-button:not(.unsupported)')]; b[b.length - 1].click(); return true })()`)
+      await d.until('the rewind choices are shown', `(() => document.querySelectorAll('.rewind-panel button').length)()`, (n) => n > 0, 5_000)
+      await d.evaluate(`(() => { document.querySelector('.rewind-panel button').click(); return true })()`)
+      const branch = await eventually('the branched conversation exists', async () => {
+        const ids = await d.evaluate(`(async () => (await window.aios.threads.list()).map((s) => s.thread.id))()`)
+        return ids.find((x) => !before.includes(x))
+      }, 20_000)
+      const copied = await eventually('the branch has the source steps', async () => { const s = await steps(branch); return s.length > 0 ? s : undefined }, 10_000)
+      if (JSON.stringify(copied) !== JSON.stringify(source)) throw new Error(`branch steps ${JSON.stringify(copied)} differ from the source ${JSON.stringify(source)}`)
+      await d.until('Back is on in the branch', `(() => document.querySelector('.viewer-back')?.disabled === false)()`, (v) => v === true, 10_000)
+    }
+  },
+  {
     id: 'global-nav-back-forward',
     ref: 'TODO 801: the window-wide Back / Forward (title bar arrows and Cmd+[ / Cmd+]) walk through the conversations visited',
     title: 'after visiting conversation X then Y, Back selects X and Forward selects Y, with the arrows and with the keys',
@@ -751,6 +894,69 @@ export const POINTS = Object.freeze([
       await d.until('Cmd+[ selects X', active, isOn('full-nav-x'), 8_000)
       await key('BracketRight', ']')
       await d.until('Cmd+] selects Y', active, isOn('full-nav-y'), 8_000)
+    }
+  },
+  {
+    id: 'viewer-position-restored-per-kind',
+    ref: 'TODO 1427 (10) (1441 1): back to an image, a workbook, a document, a zip and a patch returns to the zoom / sheet / scroll they were left at',
+    title: 'for each of .png / .xlsx / .docx / .zip / .diff: leave it moved, open another file, press Back, and the same view comes back',
+    timeoutMs: 120_000,
+    async run(d) {
+      const SCROLLER = `([document.scrollingElement, ...document.querySelectorAll('*')].find((e) => e && e.scrollHeight > e.clientHeight + 50 && (e === document.scrollingElement || /auto|scroll/.test(getComputedStyle(e).overflowY))))`
+      const scrollTo = (top) => `(() => { const el = ${SCROLLER}; if (!el) return null; el.scrollTop = ${top}; return Math.round(el.scrollTop) })()`
+      const scrollTop = `(() => ({ top: Math.round(${SCROLLER}?.scrollTop ?? -1) }))()`
+      const kinds = [
+        {
+          file: 'full-pos.png', bytes: () => checkerPng(1400, 1400), plugin: 'aios.image', ready: `(() => !!document.querySelector('.zoom-label') && !!document.querySelector('.image-viewer img')?.complete)()`,
+          move: `(async () => { const plus = [...document.querySelectorAll('.zoom-bar button')].pop(); plus.click(); await new Promise((r) => setTimeout(r, 150)); plus.click(); await new Promise((r) => setTimeout(r, 150)); const st = document.querySelector('.image-viewer'); st.scrollTop = 250; st.scrollLeft = 120; return true })()`,
+          move2: `(() => { const st = document.querySelector('.image-viewer'); st.scrollTop = 80; st.scrollLeft = 30; return true })()`,
+          view: `(() => { const st = document.querySelector('.image-viewer'); return st ? { zoom: document.querySelector('.zoom-label')?.textContent, top: Math.round(st.scrollTop), left: Math.round(st.scrollLeft) } : null })()`
+        },
+        {
+          file: 'full-pos.xlsx', bytes: () => twoSheetXlsx(300), plugin: 'aios.office', ready: `(() => document.querySelectorAll('.office-tabs [role=tab]').length >= 2 && !!document.querySelector('.office-sheet-scroll'))()`,
+          move: `(async () => { document.querySelectorAll('.office-tabs [role=tab]')[1].click(); await new Promise((r) => setTimeout(r, 400)); document.querySelector('.office-sheet-scroll').scrollTop = 400; return true })()`,
+          move2: `(() => { document.querySelector('.office-sheet-scroll').scrollTop = 150; return true })()`,
+          view: `(() => { const s = document.querySelector('.office-sheet-scroll'); return s ? { sheet: [...document.querySelectorAll('.office-tabs [role=tab]')].findIndex((t) => t.getAttribute('aria-selected') === 'true'), top: Math.round(s.scrollTop), first: document.querySelector('.office-sheet tbody tr td')?.textContent ?? null } : null })()`
+        },
+        { file: 'full-pos.docx', bytes: () => longDocx(300), plugin: 'aios.office', ready: `(() => !!document.querySelector('.office-doc'))()`, move: scrollTo(900), move2: scrollTo(300), view: scrollTop },
+        { file: 'full-pos.zip', bytes: () => manyEntryZip(200), plugin: 'aios.zip', ready: `(() => document.querySelectorAll('.zip-open').length > 50)()`, move: scrollTo(700), move2: scrollTo(250), view: scrollTop },
+        { file: 'full-pos.diff', bytes: () => longPatch(300), plugin: 'aios.diff', ready: `(() => document.body.innerText.includes('line 100'))()`, move: scrollTo(800), move2: scrollTo(200), view: scrollTop }
+      ]
+      const other = join(d.work, 'full-pos-other.txt')
+      writeFileSync(other, 'the other file\n')
+      const done = []
+      for (const k of kinds) {
+        const file = join(d.work, k.file)
+        writeFileSync(file, k.bytes())
+        await d.newThread(`full-pos-${k.file.split('.').pop()}`)
+        await openThroughLink(d, file)
+        await d.untilViewer(`${k.file} is drawn`, k.plugin, k.ready, (v) => v === true, 20_000)
+        const moved = await d.inViewer(k.plugin, k.move)
+        if (!moved.ok || moved.value === null) throw new Error(`could not move ${k.file}: ${JSON.stringify(moved)}`)
+        const left = (await d.inViewer(k.plugin, k.view)).value
+        // The viewer reports a move right away; give the host's throttled write a moment before leaving the file.
+        await new Promise((r) => globalThis.setTimeout(r, 1200))
+        await openThroughLink(d, other)
+        await d.untilViewer('the other file is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('the other file'))
+        await d.evaluate(clickSelector('.viewer-back'))
+        await d.untilViewer(`${k.file} is drawn again`, k.plugin, k.ready, (v) => v === true, 20_000)
+        await d.untilViewer(`${k.file} is back at ${JSON.stringify(left)}`, k.plugin, k.view, (v) => JSON.stringify(v) === JSON.stringify(left), 8_000)
+        // TODO 1447: read on after Back, then fold the viewer and open it again. The position read on to stays; the Back instruction is not resent.
+        const moved2 = await d.inViewer(k.plugin, k.move2)
+        if (!moved2.ok) throw new Error(`could not move ${k.file} again: ${JSON.stringify(moved2)}`)
+        const left2 = (await d.inViewer(k.plugin, k.view)).value
+        if (JSON.stringify(left2) === JSON.stringify(left)) throw new Error(`the second move of ${k.file} changed nothing: ${JSON.stringify(left2)}`)
+        await new Promise((r) => globalThis.setTimeout(r, 1200))
+        await d.evaluate(clickSelector('.layout-toggle-viewer'))
+        await d.until('the viewer is folded', `(() => !document.querySelector('.viewer-pane'))()`, (v) => v === true, 8_000)
+        await d.evaluate(clickSelector('.layout-toggle-viewer'))
+        await d.untilViewer(`${k.file} is drawn after unfolding`, k.plugin, k.ready, (v) => v === true, 20_000)
+        await new Promise((r) => globalThis.setTimeout(r, 800))
+        const after = (await d.inViewer(k.plugin, k.view)).value
+        if (JSON.stringify(after) !== JSON.stringify(left2)) throw new Error(`${k.file}: after fold + unfold it is ${JSON.stringify(after)}, expected ${JSON.stringify(left2)} (Back position was ${JSON.stringify(left)})`)
+        done.push(k.file.split('.').pop())
+      }
+      return done.join(' ')
     }
   },
   {
@@ -879,6 +1085,88 @@ export const POINTS = Object.freeze([
         await d.until('the message is answered without pressing Send again', bodyText, (t) => t.includes(`Back after login: ${prompt}`), 30_000)
       } finally {
         rmSync(marker, { force: true })
+      }
+    }
+  },
+  {
+    id: 'auth-expired-card-forms',
+    ref: 'TODO 1444 (1445 1-4): the expired-login bar is a guide card whose main button follows the state, readable in the dark theme',
+    title: 'logged in again: quiet card with Send again as the main button; expired: Log in is the main button; waiting: no main button; the main button keeps 4.5:1 in dark',
+    timeoutMs: 60_000,
+    async run(d) {
+      const marker = join(d.tmpDir, 'loggedout')
+      rmSync(join(d.tmpDir, 'authfail.done'), { force: true })
+      const form = `(() => {
+        const el = document.querySelector('.auth-expired')
+        if (!el) return null
+        return {
+          loggedIn: el.classList.contains('logged-in'),
+          waiting: el.classList.contains('waiting'),
+          icon: !!el.querySelector('svg.auth-icon'),
+          size: getComputedStyle(el.querySelector('.resume-note')).fontSize,
+          primary: [...el.querySelectorAll('.resume-button.primary')].map((b) => b.className.match(/auth-[a-z]+-button/)?.[0] ?? b.className)
+        }
+      })()`
+      const recheck = async (want) => {
+        // The adapter answers a re-check at most once per 2 s; the stop itself has just used one.
+        await new Promise((r) => globalThis.setTimeout(r, 2500))
+        await d.evaluate(`window.aios.agent.recheckLogin()`)
+        await d.until(`the login state reads ${want}`, `(async () => (await window.aios.agent.status())?.loggedIn ?? null)()`, (v) => v === want, 10_000)
+      }
+      try {
+        await d.newThread('full-auth-forms')
+        await d.typeAndSend(`authfail ${Date.now().toString(36)} forms`)
+        // The fake CLI still says "logged in": the quiet form, Send again is the main button, no Log in.
+        const quiet = await d.until('the logged-in form of the bar', form, (v) => v?.loggedIn === true, 20_000)
+        if (!quiet.icon || quiet.size !== '13px' || quiet.primary.join() !== 'auth-resend-button') throw new Error(`logged-in form: ${JSON.stringify(quiet)}`)
+        await d.evaluate(`window.aios.theme.set('dark')`)
+        await d.until('the page is dark', `(() => document.documentElement.getAttribute('data-theme'))()`, (v) => v === 'dark', 8_000)
+        const ratio = await d.evaluate(CONTRAST_OF('.auth-expired .resume-button.primary'))
+        if (!(ratio >= 4.5)) throw new Error(`the main button text has ${ratio}:1 on its background in the dark theme (4.5 needed)`)
+        writeFileSync(marker, '1')
+        await recheck(false)
+        const expired = await d.until('the expired form of the bar', form, (v) => v?.loggedIn === false && v.primary.length > 0, 10_000)
+        if (expired.primary.join() !== 'auth-login-button') throw new Error(`expired form: ${JSON.stringify(expired)}`)
+        await d.evaluate(clickSelector('.auth-expired .auth-login-button'))
+        const waiting = await d.until('the waiting form of the bar', form, (v) => v?.waiting === true, 10_000)
+        if (waiting.primary.length !== 0) throw new Error(`the waiting form has a main button: ${JSON.stringify(waiting)}`)
+        await d.evaluate(clickSelector('.auth-expired .auth-cancel-button'))
+        await d.until('the wait is over', form, (v) => v?.waiting === false, 10_000)
+      } finally {
+        await d.evaluate(`window.aios.theme.set('light')`)
+        rmSync(marker, { force: true })
+        // Later checks send messages: leave the app logged in.
+        await recheck(true)
+      }
+    }
+  },
+  {
+    id: 'auth-expired-unattended-guide',
+    ref: 'TODO 1282 / 1444 (1445 5): a scheduled run that stops on an expired login shows the unattended-auth guidance inside the bar',
+    title: 'run now on a job whose turn stops on the login, then the login gone: the bar of the job conversation carries the unattended guide',
+    timeoutMs: 60_000,
+    async run(d) {
+      const marker = join(d.tmpDir, 'loggedout')
+      rmSync(join(d.tmpDir, 'authfail.done'), { force: true })
+      const tag = Date.now().toString(36)
+      const jobName = `smoke-auth-job-${tag}`
+      try {
+        const jobs = await d.evaluate(`(async () => (await window.aios.schedule.create({ name: ${JSON.stringify(jobName)}, enabled: false, spec: { kind: 'interval', minutes: 60 }, action: { kind: 'prompt', prompt: ${JSON.stringify(`authfail unattended ${tag}`)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, modelId: null, thinking: null, approvalStrict: false, roleId: null } })).jobs.map((j) => ({ id: j.id, name: j.name })))()`)
+        const job = jobs.find((j) => j.name === jobName)
+        if (job === undefined) throw new Error('the job was not created')
+        await d.evaluate(`window.aios.schedule.runNow(${JSON.stringify(job.id)}).then(() => true)`)
+        await eventually('the job conversation row is pressed', async () => ((await d.clickByText('.thread-row', jobName)) ? true : undefined), 20_000)
+        await d.until('the bar on the job conversation', `(() => !!document.querySelector('.auth-expired'))()`, (v) => v === true, 25_000)
+        writeFileSync(marker, '1')
+        await new Promise((r) => globalThis.setTimeout(r, 2500))
+        await d.evaluate(`window.aios.agent.recheckLogin()`)
+        const guide = await d.until('the unattended guide in the bar', `(() => { const g = document.querySelector('.auth-expired .unattended-auth-guide'); return g ? { text: g.innerText, size: getComputedStyle(g).fontSize } : null })()`, (v) => v !== null, 15_000)
+        if (guide.size !== '12px' || !/setup-token/.test(guide.text)) throw new Error(`the guide: ${JSON.stringify(guide).slice(0, 300)}`)
+      } finally {
+        rmSync(marker, { force: true })
+        await new Promise((r) => globalThis.setTimeout(r, 2500))
+        await d.evaluate(`window.aios.agent.recheckLogin()`)
+        await d.until('the login is back', `(async () => (await window.aios.agent.status())?.loggedIn ?? null)()`, (v) => v === true, 10_000)
       }
     }
   },
@@ -1440,6 +1728,64 @@ export const POINTS = Object.freeze([
         const first = await eventually('the settings items are shown', async () => (await d.evaluate(`(() => document.querySelector('.settings-item-title')?.textContent ?? null)()`)) ?? undefined, 10_000)
         if (!/^(Update|更新)/.test(first)) throw new Error(`the first setting is "${first}", not an Update one`)
         return first
+      } finally {
+        await d.evaluate(clickSelector('.settings-editor-close'))
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'composer-bottom-row-one-line',
+    ref: 'TODO 1434 / 1440 (1441 3): the prompt box\'s bottom row is one line, and wraps to two only when the window is narrow',
+    title: 'at the normal width the attach / model / thinking / auto-pick items sit on one line; at 600 px wide they wrap to two or more (the segments wrap inside at a narrow width, item 309-1)',
+    async run(d) {
+      await d.newThread('full-composer-row')
+      const lines = `(() => { const items = [...document.querySelectorAll('.composer-actions > *, .composer-settings > *')].filter((e) => e.getBoundingClientRect().width > 0); const ys = items.map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2 }).sort((a, b) => a - b); let lines = 0; let prev = null; for (const y of ys) { if (prev === null || y - prev > 8) lines++; prev = y } return { items: items.length, lines } })()`
+      // TODO 1446: the segments (taller than the icon buttons) are back, so the lines are counted by the items' vertical centers, not their tops.
+      const wide = await d.until('the bottom row is drawn', lines, (v) => v.items >= 4, 8_000)
+      if (wide.lines !== 1) throw new Error(`the bottom row takes ${wide.lines} lines at the normal width`)
+      try {
+        await d.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 820, deviceScaleFactor: 0, mobile: false })
+        await d.until('the bottom row wraps at 600 px', lines, (v) => v.lines >= 2, 8_000)
+      } finally {
+        await d.send('Emulation.clearDeviceMetricsOverride', {})
+      }
+      await d.until('one line again', lines, (v) => v.lines === 1, 8_000)
+    }
+  },
+  {
+    id: 'jump-box-folds-in-narrow-pane',
+    ref: 'TODO 1448: in a narrow pane the question-jump box folds to up / down only and the pinned question is not drawn',
+    title: 'in a long conversation the jump box has its position label and four buttons; at 300 px wide it has two buttons and no pinned question',
+    timeoutMs: 90_000,
+    async run(d) {
+      await d.newThread('full-jump-narrow')
+      await sendAndExpect(d, 'bulk 400', 'bulk line 400', 40_000)
+      // Scroll into the middle of the answer so the question is above the view (the box shows and the pinned question would be drawn).
+      await d.evaluate(`(() => { const b = document.querySelector('.thread-body'); b.scrollTop = Math.max(200, (b.scrollHeight - b.clientHeight) / 2); return true })()`)
+      const shape = `(() => ({ box: !!document.querySelector('.jump-box'), compact: !!document.querySelector('.jump-box-compact'), buttons: document.querySelectorAll('.jump-box .jump-btn').length, pos: !!document.querySelector('.jump-box .jump-pos'), sticky: !!document.querySelector('.sticky-question') }))()`
+      const wide = await d.until('the full jump box and the pinned question are drawn', shape, (v) => v.box && !v.compact && v.buttons === 4 && v.pos && v.sticky, 8_000)
+      try {
+        await d.send('Emulation.setDeviceMetricsOverride', { width: 300, height: 820, deviceScaleFactor: 0, mobile: false })
+        await d.until('the box folds and the pinned question goes', shape, (v) => v.box && v.compact && v.buttons === 2 && !v.pos && !v.sticky, 8_000)
+      } finally {
+        await d.send('Emulation.clearDeviceMetricsOverride', {})
+      }
+      await d.until('the full box is back', shape, (v) => v.box && !v.compact && v.buttons === 4 && v.sticky, 8_000)
+      return `wide ${JSON.stringify(wide)}`
+    }
+  },
+  {
+    id: 'settings-update-official-repo-card',
+    ref: 'TODO 1422 (1441 2): the Update section ends with the card of the official repository',
+    title: 'the settings screen has the official repository card (a button naming temoto-app/temoto) after the Update items',
+    async run(d) {
+      const opened = await d.evaluate(`(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /^(Settings|設定)/.test(b.getAttribute('aria-label') || '')); if (!el) return false; el.click(); return true })()`)
+      if (!opened) throw new Error('no settings button in the activity bar')
+      try {
+        // Pressing the card opens github.com in the Web view, which this run must not reach, so only its place and words are checked.
+        const card = await d.until('the card is shown', `(() => { const c = document.querySelector('.official-repo-card'); if (!c) return null; const items = [...document.querySelectorAll('.settings-item')]; return { tag: c.tagName, text: c.innerText, afterFirstItem: items.length > 0 && (items[0].compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 } })()`, (v) => v !== null, 10_000)
+        if (card.tag !== 'BUTTON' || !card.text.includes('temoto-app/temoto') || !card.afterFirstItem) throw new Error(`the card: ${JSON.stringify(card)}`)
       } finally {
         await d.evaluate(clickSelector('.settings-editor-close'))
         await showThreadsMode(d)
@@ -2189,6 +2535,702 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 130 bundle 1 (TODO 1432 / 1439 / 1403): the Files tree's hover bubble and name order ----
+  {
+    id: 'files-hover-preview-sizes',
+    ref: 'TODO 1432 1 / 2 / 7 (1414): the hover bubble of an image row shows a preview within 240 px at twice the pixels, a small one at its own size, and only the name under a link to /Volumes',
+    title: 'resting on a 1200x900 PNG row shows a 240x180 frame with a 480 px picture; a 64x64 PNG is 64x64; a PNG under a folder link to /Volumes shows its name only',
+    async run(d) {
+      const cwd = join(d.work, 'full-files-hover')
+      const target = join(d.work, 'full-files-hover-target')
+      mkdirSync(cwd, { recursive: true })
+      mkdirSync(target, { recursive: true })
+      writeFileSync(join(cwd, 'full-hover-big.png'), checkerPng(1200, 900))
+      writeFileSync(join(cwd, 'full-hover-tiny.png'), checkerPng(64, 64))
+      writeFileSync(join(target, 'full-hover-vol.png'), checkerPng(320, 200))
+      // The same folder reached through the boot volume's name under /Volumes (a link the describe / preview gates refuse by its text).
+      const boot = '/Volumes/Macintosh HD'
+      if (!existsSync(boot)) throw new Error(`${boot} is missing, so the /Volumes link cannot be made`)
+      symlinkSync(`${boot}${realpathSync(target)}`, join(cwd, 'full-hover-vol-link'))
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-hover' })`)
+      await d.selectThread('full-files-hover')
+      try {
+        await showFilesSidebar(d)
+        await relistWorkFolder(d)
+        const big = await hoverFileRow(d, 'full-hover-big.png', (t) => t.img !== null && t.img.complete)
+        if (big.frame?.w !== 240 || big.frame?.h !== 180) throw new Error(`the 1200x900 frame is not 240x180: ${JSON.stringify(big)}`)
+        if (big.img.natural[0] < 480) throw new Error(`the picture is not at twice the shown width (blurred on Retina): ${JSON.stringify(big)}`)
+        const tiny = await hoverFileRow(d, 'full-hover-tiny.png', (t) => t.img !== null && t.img.complete)
+        if (tiny.frame?.w !== 64 || tiny.frame?.h !== 64) throw new Error(`the 64x64 picture was resized: ${JSON.stringify(tiny)}`)
+        const link = await eventually('the /Volumes link folder row', async () => (await d.evaluate(treeRowCenterExpr('full-hover-vol-link'))) ?? undefined)
+        if (link.expanded !== 'true') await d.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: link.x, y: link.y, button: 'left', clickCount: 1 })
+        if (link.expanded !== 'true') await d.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: link.x, y: link.y, button: 'left', clickCount: 1 })
+        const vol = await hoverFileRow(d, 'full-hover-vol.png', (t) => t.lines.length > 0, 1_500)
+        if (vol.frame !== null || vol.lines.length !== 1 || vol.lines[0] !== 'full-hover-vol.png') throw new Error(`a file under the /Volumes link showed more than its name: ${JSON.stringify(vol)}`)
+        return `240x180 (${big.img.natural.join('x')}), 64x64, name only under /Volumes`
+      } finally {
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }).catch(() => undefined)
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  // ---- Wave 131 bundle C (TODO 1449): the first window reads the app's own schemes ----
+  {
+    id: 'first-window-resource-schemes',
+    ref: 'TODO 1449: the first window (opened before the DB key, TODO 807) can load aios-res:// and aios-plugin:// subresources without a reload',
+    title: 'in the window the launch opened, an extension icon (aios-plugin://) loads as an image and the muted-playback URL of an mp4 (aios-res://) loads its metadata',
+    timeoutMs: 30_000,
+    async run(d) {
+      // The page's CSP allows these schemes only for images (img-src) and media (media-src), not for fetch, so the probes are an <img> and a <video>.
+      const nav = await d.evaluate(`(() => performance.getEntriesByType('navigation')[0]?.type ?? 'unknown')()`)
+      const icon = await d.evaluate(`new Promise((resolve) => {
+        const img = new Image()
+        const timer = setTimeout(() => resolve('timeout'), 8000)
+        img.onload = () => { clearTimeout(timer); resolve('loaded ' + img.naturalWidth + 'x' + img.naturalHeight) }
+        img.onerror = () => { clearTimeout(timer); resolve('error') }
+        img.src = 'aios-plugin://aios.image/icon.svg'
+      })`)
+      const cwd = join(d.work, 'full-first-window')
+      mkdirSync(cwd, { recursive: true })
+      const clip = join(cwd, 'full-first-window-clip.mp4')
+      makeTestClip(clip)
+      const videoUrl = await d.evaluate(`window.aios.fs.preview(${JSON.stringify(`file://${clip}`)}).then((p) => p?.videoUrl ?? null)`)
+      if (typeof videoUrl !== 'string' || !videoUrl.startsWith('aios-res://')) throw new Error(`the preview gave no aios-res:// playback URL: ${JSON.stringify(videoUrl)}`)
+      const media = await d.evaluate(`new Promise((resolve) => {
+        const v = document.createElement('video')
+        v.muted = true
+        v.preload = 'metadata'
+        const timer = setTimeout(() => resolve('timeout'), 8000)
+        const done = (r) => { clearTimeout(timer); v.removeAttribute('src'); v.load(); resolve(r) }
+        v.onloadedmetadata = () => done('metadata ' + v.videoWidth + 'x' + v.videoHeight)
+        v.onerror = () => done('error ' + (v.error?.message || v.error?.code))
+        v.src = ${JSON.stringify(videoUrl)}
+      })`)
+      if (!String(icon).startsWith('loaded') || !String(media).startsWith('metadata')) {
+        throw new Error(`a scheme is not served in this document (navigation: ${nav}): aios-plugin icon ${icon}, aios-res video ${media}`)
+      }
+      return `aios-plugin ${icon}, aios-res ${media} (navigation: ${nav})`
+    }
+  },
+  {
+    id: 'files-hover-video-plays',
+    ref: 'TODO 1449 / 1432 3 (1414): resting on an mp4 row in Files plays it muted and looping in the bubble, and leaving stops it',
+    title: 'a 3 s mp4 made with ffmpeg: the bubble has a <video> that is muted, looping, not paused and advancing; moving away removes it',
+    timeoutMs: 60_000,
+    async run(d) {
+      const cwd = join(d.work, 'full-files-video')
+      mkdirSync(cwd, { recursive: true })
+      const clip = join(cwd, 'full-video-clip.mp4')
+      makeTestClip(clip)
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-video' })`)
+      await d.selectThread('full-files-video')
+      const VIDEO = `(() => {
+        const v = document.querySelector('.file-detail-tip video')
+        return v === null ? null : { muted: v.muted, loop: v.loop, paused: v.paused, readyState: v.readyState, time: v.currentTime, error: v.error?.message ?? (v.error ? String(v.error.code) : null) }
+      })()`
+      try {
+        await showFilesSidebar(d)
+        await relistWorkFolder(d)
+        await hoverFileRow(d, 'full-video-clip.mp4', (t) => t.frame !== null)
+        const first = await d.until('the video starts playing', VIDEO, (v) => v !== null && (v.error !== null || (!v.paused && v.readyState >= 2 && v.time > 0)), 8_000)
+        if (first === null || first.error !== null) throw new Error(`the bubble does not play the video: ${JSON.stringify(first)}`)
+        if (!first.muted || !first.loop) throw new Error(`the video is not muted and looping: ${JSON.stringify(first)}`)
+        await delay(600)
+        const later = await d.evaluate(VIDEO)
+        if (later === null || later.time === first.time) throw new Error(`the video does not advance: ${JSON.stringify({ first, later })}`)
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 })
+        await d.until('leaving removes the video', VIDEO, (v) => v === null, 3_000)
+        return `playing (t ${first.time.toFixed(2)} -> ${later.time.toFixed(2)}), removed on leave`
+      } finally {
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }).catch(() => undefined)
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  {
+    id: 'files-hover-icon-is-not-preview',
+    ref: 'TODO 1450 / 1432 3-4 (1414): where QuickLook can only give an icon (avi, a PNG whose header reads but whose pixels do not, webm), the bubble shows no icon',
+    title: 'an avi and a cut PNG show their details with no preview frame; a webm plays with no poster (it was the default app\'s icon)',
+    timeoutMs: 60_000,
+    async run(d) {
+      const cwd = join(d.work, 'full-files-icon')
+      mkdirSync(cwd, { recursive: true })
+      const ff = (out, extra) => {
+        try {
+          execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=30:duration=2', ...extra, join(cwd, out)], { stdio: 'ignore' })
+        } catch (err) {
+          throw new Error(`ffmpeg could not make ${out} (is it installed?): ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      ff('full-icon-clip.avi', [])
+      ff('full-icon-clip.webm', ['-c:v', 'libvpx-vp9'])
+      // The header (and the IHDR size 1200x900) reads; the pixels are cut off.
+      writeFileSync(join(cwd, 'full-icon-broken.png'), checkerPng(1200, 900).subarray(0, 300))
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-icon' })`)
+      await d.selectThread('full-files-icon')
+      const VIDEO = `(() => {
+        const v = document.querySelector('.file-detail-tip video')
+        return v === null ? null : { poster: v.getAttribute('poster'), paused: v.paused, readyState: v.readyState }
+      })()`
+      try {
+        await showFilesSidebar(d)
+        await relistWorkFolder(d)
+        const seen = []
+        for (const name of ['full-icon-clip.avi', 'full-icon-broken.png']) {
+          // Details first (more than the name line), then wait for the preview request to settle: the reserved frame must go away.
+          const tip = await hoverFileRow(d, name, (t) => t.lines.length > 1, 2_500)
+          if (tip.frame !== null || tip.img !== null) throw new Error(`${name} shows a preview frame (QuickLook's icon): ${JSON.stringify(tip)}`)
+          seen.push(`${name}: ${tip.lines.length} lines, no frame`)
+        }
+        await hoverFileRow(d, 'full-icon-clip.webm', (t) => t.frame !== null)
+        const webm = await d.until('the webm video is in the bubble', VIDEO, (v) => v !== null, 8_000)
+        if (webm.poster !== null && webm.poster !== '') throw new Error(`the webm has a poster (QuickLook's icon): ${String(webm.poster).slice(0, 60)}`)
+        seen.push('webm: no poster')
+        return seen.join('; ')
+      } finally {
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 }).catch(() => undefined)
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  {
+    id: 'files-hover-keyboard-cursor',
+    ref: 'TODO 1403 4 (1393): the keyboard cursor resting on a Files row opens the same bubble, and moving it closes the bubble',
+    title: 'after a click on a row the pointer leaves; ArrowDown and a wait open the bubble on the next row (aria-describedby), the next ArrowDown closes it at once, two ArrowUp come back to the clicked row and its bubble',
+    async run(d) {
+      const cwd = join(d.work, 'full-files-keys')
+      mkdirSync(cwd, { recursive: true })
+      for (const n of ['full-keys-a.txt', 'full-keys-b.txt', 'full-keys-c.txt']) writeFileSync(join(cwd, n), `${n}\n`)
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-keys' })`)
+      await d.selectThread('full-files-keys')
+      const key = async (k, vk) => {
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: vk })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: vk })
+      }
+      try {
+        await showFilesSidebar(d)
+        await relistWorkFolder(d)
+        const row = await eventually('the middle row', async () => (await d.evaluate(treeRowCenterExpr('full-keys-b.txt'))) ?? undefined)
+        await d.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: row.x, y: row.y, button: 'left', clickCount: 1 })
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: row.x, y: row.y, button: 'left', clickCount: 1 })
+        // Off the tree, so only the keyboard can open a bubble.
+        await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 })
+        await delay(800)
+        if ((await d.evaluate(FILE_TIP_STATE)) !== null) throw new Error('a bubble is open before any key was pressed')
+        await key('ArrowDown', 40)
+        const first = await d.until('the bubble opens on the cursor row', FILE_TIP_STATE, (t) => t !== null && t.describedRow !== null, 5_000)
+        if (first.lines[0] !== first.describedRow) throw new Error(`the bubble does not name the row it describes: ${JSON.stringify(first)}`)
+        await key('ArrowDown', 40)
+        await delay(100)
+        const moved = await d.evaluate(FILE_TIP_STATE)
+        if (moved !== null) throw new Error(`the bubble stayed after the cursor moved: ${JSON.stringify(moved)}`)
+        const second = await d.until('the bubble opens on the next row', FILE_TIP_STATE, (t) => t !== null && t.describedRow !== null, 5_000)
+        if (second.describedRow === first.describedRow) throw new Error(`the bubble did not move with the cursor: ${JSON.stringify(second)}`)
+        // Back up to the clicked row: the same bubble opens there too.
+        await key('ArrowUp', 38)
+        await key('ArrowUp', 38)
+        const back = await d.until('the bubble opens on the clicked row', FILE_TIP_STATE, (t) => t !== null && t.describedRow === 'full-keys-b.txt', 5_000)
+        if (back.lines[0] !== 'full-keys-b.txt') throw new Error(`the bubble on the clicked row: ${JSON.stringify(back)}`)
+        await key('Escape', 27)
+        await d.until('Escape closes it', FILE_TIP_STATE, (t) => t === null, 3_000)
+        return `${first.describedRow} -> ${second.describedRow} -> ${back.describedRow}`
+      } finally {
+        await d.evaluate(`(() => { document.activeElement?.blur?.(); return true })()`).catch(() => undefined)
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  {
+    id: 'files-name-order-collation',
+    ref: 'TODO 1439 2 (1437): with the name sort the Files tree mixes upper and lower case, puts file2 before file10 and kana in reading order',
+    title: 'a conversation folder with ten names lists them in the collator order (Apple, apricot, Banana, file2, File3, file10, あめ, かき, がっこう, ぎんこう)',
+    async run(d) {
+      const cwd = join(d.work, 'full-files-order')
+      mkdirSync(cwd, { recursive: true })
+      // Written in reverse so the modified order is not the expected one by chance.
+      for (const n of [...NAME_ORDER_FILES].reverse()) writeFileSync(join(cwd, n), `${n}\n`)
+      await d.evaluate(`window.aios.fileSort.set('name')`)
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-files-order' })`)
+      await d.selectThread('full-files-order')
+      try {
+        await showFilesSidebar(d)
+        await relistWorkFolder(d)
+        await eventually('the folder rows are drawn', async () => (await d.evaluate(treeRowCenterExpr(NAME_ORDER_FILES[0]))) ?? undefined)
+        const listed = await d.until(
+          'all ten names are listed',
+          `(() => [...document.querySelectorAll('[role=treeitem]')].map((e) => e.innerText.trim()).filter((t) => t.startsWith('full-ord-')))()`,
+          (v) => Array.isArray(v) && v.length === NAME_ORDER_FILES.length,
+          10_000
+        )
+        if (JSON.stringify(listed) !== JSON.stringify(NAME_ORDER_FILES)) throw new Error(`the order is ${JSON.stringify(listed)}`)
+        return listed.join(' ')
+      } finally {
+        await d.evaluate(`window.aios.fileSort.set('modified')`)
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  // Wave 130 bundle 2 (viewer, Web tabs, settings): field checks confirmed by proxy (docs/notes/wave130.md, bundle 2).
+  {
+    id: 'rewind-branch-leaves-files-history',
+    ref: 'TODO 1337 (9) / 1442 (1443 1): a conversation branched by rewinding does not take the Files back / forward of the source',
+    title: 'after picking two rows in Files and one turn, "branch conversation only" gives a conversation whose Files back is off while the source keeps it',
+    async run(d) {
+      // A folder of its own: the work folder has more children than the tree shows (the rest fold into "… N more").
+      const dir = join(d.work, 'full-fh')
+      mkdirSync(dir, { recursive: true })
+      const files = ['full-fh-a.txt', 'full-fh-b.txt'].map((n) => join(dir, n))
+      for (const f of files) writeFileSync(f, `content of ${f}\n`)
+      // The first window keeps the listings it read (a folder under /tmp has no watcher), so the rows are opened from links, which reveal them.
+      await d.newThread('full-fh-source')
+      for (const f of files) {
+        await openThroughLink(d, f)
+        await d.untilViewer(`the viewer shows ${f}`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${f}`))
+      }
+      const toFiles = `(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^(Files|ファイル)/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click(); return !!item })()`
+      const nav = `(() => { const b = document.querySelector('.files-back'); return b ? { back: b.disabled === false } : null })()`
+      // The tree is virtualized: after the Files checks fill the work folder, a row may be off screen, so scroll it into view first.
+      const pickRow = async (name) =>
+        (await d.evaluate(treeRowCenterExpr(name))) !== null &&
+        d.evaluate(`(() => { const r = [...document.querySelectorAll('[role=treeitem]')].find((e) => e.innerText.trim() === ${JSON.stringify(name)}); if (!r) return false; r.click(); return true })()`)
+      try {
+        await d.evaluate(toFiles)
+        await relistWorkFolder(d)
+        await eventually('the two rows are picked in Files', async () => ((await pickRow('full-fh-a.txt')) && (await pickRow('full-fh-b.txt')) ? true : undefined), 10_000)
+        await d.until('the source has a Files back step', nav, (v) => v !== null && v.back, 5_000)
+        await showThreadsMode(d)
+        const probe = `fh-point ${Date.now().toString(36)}`
+        await sendAndExpect(d, probe, `Short reply to: ${probe}`)
+        const before = await d.evaluate(`(async () => (await window.aios.threads.list()).map((s) => s.thread.id))()`)
+        await d.until('the rewind buttons are shown', `(() => document.querySelectorAll('.rewind-button:not(.unsupported)').length)()`, (n) => n > 0, 15_000)
+        await d.evaluate(`(() => { const b = [...document.querySelectorAll('.rewind-button:not(.unsupported)')]; b[b.length - 1].click(); return true })()`)
+        await d.until('the rewind choices are shown', `(() => document.querySelectorAll('.rewind-panel button').length)()`, (n) => n > 0, 5_000)
+        await d.evaluate(`(() => { document.querySelector('.rewind-panel button').click(); return true })()`)
+        await eventually('the branched conversation exists', async () => {
+          const ids = await d.evaluate(`(async () => (await window.aios.threads.list()).map((s) => s.thread.id))()`)
+          return ids.find((x) => !before.includes(x))
+        }, 20_000)
+        await d.until('the branch is shown with the viewer history', `(() => document.querySelector('.viewer-back')?.disabled === false)()`, (v) => v === true, 10_000)
+        await d.evaluate(toFiles)
+        // Opening Files records the working folder as the first step, so a copied history would show Back on.
+        await d.until('the branch has no Files back step', nav, (v) => v !== null && !v.back, 8_000)
+        await showThreadsMode(d)
+        await d.evaluate(`(() => { const r = [...document.querySelectorAll('.thread-row')].find((e) => e.textContent.includes('full-fh-source') && !e.textContent.includes('⑂')); r?.click(); return !!r })()`)
+        await d.evaluate(toFiles)
+        await d.until('the source keeps its Files back step', nav, (v) => v !== null && v.back, 8_000)
+      } finally {
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'diff-prev-near-end-goes-to-last-change',
+    ref: 'TODO 1418 (1426 4): "previous change" pressed a little short of the end goes to the last change in view',
+    title: 'a .diff of 40 hunks scrolled to 40 px short of its end by the person: previous change shows 40 / 40',
+    async run(d) {
+      const file = join(d.work, 'full-many-hunks.diff')
+      writeFileSync(file, manyHunkPatch(40))
+      await d.newThread('full-diff-prev')
+      await openThroughLink(d, file)
+      await d.untilViewer('the 40 hunks are drawn', 'aios.diff', `(() => document.querySelectorAll('.patch-hunk').length)()`, (n) => n === 40, 20_000)
+      const got = await d.inViewer('aios.diff', `(async () => {
+        const wrap = document.querySelector('.patch-view')
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+        // A wheel input before the scroll makes it the person's own (nav.ts: the base is then the view, not the last jump).
+        wrap.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }))
+        wrap.scrollTop = wrap.scrollHeight - wrap.clientHeight - 40
+        wrap.dispatchEvent(new Event('scroll'))
+        await sleep(300)
+        document.querySelector('[data-nav=prev]').click()
+        await sleep(300)
+        return document.querySelector('.diff-nav-pos')?.textContent ?? null
+      })()`)
+      if (!got.ok || got.value !== '40 / 40') throw new Error(`previous change went to ${JSON.stringify(got)}`)
+    }
+  },
+  {
+    id: 'viewer-position-per-conversation',
+    ref: 'TODO 1419 (1426 5): switching conversations shows each one\'s file at that conversation\'s last position',
+    title: 'file A scrolled deep in conversation P and file B scrolled elsewhere in Q: back in P the first line is A\'s, and back in Q it is B\'s',
+    async run(d) {
+      const make = (name) => {
+        const f = join(d.work, name)
+        writeFileSync(f, Array.from({ length: 3000 }, (_, i) => `${name} row ${i}`).join('\n') + '\n')
+        return f
+      }
+      const a = make('full-pos-p.txt')
+      const b = make('full-pos-q.txt')
+      const firstRow = `(() => { const s = document.querySelector('.cm-scroller'); if (!s) return null; const r = s.getBoundingClientRect(); const l = [...document.querySelectorAll('.cm-line')].find((e) => e.getBoundingClientRect().bottom > r.top + 2); return l?.textContent ?? null })()`
+      const scroll = (y) => `(() => { const s = document.querySelector('.cm-scroller'); s.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 })); s.scrollTop = ${y}; s.dispatchEvent(new Event('scroll')); return true })()`
+      const leave = async (title, file, name, y) => {
+        await d.newThread(title)
+        await openThroughLink(d, file)
+        await d.untilViewer(`${name} is shown`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`${name} row 0`))
+        await delay(600)
+        await d.inViewer('aios.text', scroll(y))
+        // The position is written a moment after the scroll (the host throttles it).
+        await delay(1500)
+        const row = (await d.inViewer('aios.text', firstRow)).value
+        if (typeof row !== 'string' || row.endsWith(' row 0')) throw new Error(`${name} did not move: ${row}`)
+        return row
+      }
+      const rowP = await leave('full-pos-conv-p', a, 'full-pos-p.txt', 30_000)
+      const rowQ = await leave('full-pos-conv-q', b, 'full-pos-q.txt', 12_000)
+      await d.selectThread('full-pos-conv-p')
+      await d.untilViewer('P shows A at its own position', 'aios.text', firstRow, (t) => t === rowP, 10_000)
+      await d.selectThread('full-pos-conv-q')
+      await d.untilViewer('Q shows B at its own position', 'aios.text', firstRow, (t) => t === rowQ, 10_000)
+      return `${rowP} / ${rowQ}`
+    }
+  },
+  {
+    id: 'html-source-line-back',
+    ref: 'TODO 1424 (1426 8): an HTML file left in Source at a line comes back to that line with Back (from another HTML file)',
+    title: 'a long .html in Source scrolled down, then another .html, then Back: Source at the same first line',
+    async run(d) {
+      const file = join(d.work, 'full-long.html')
+      const other = join(d.work, 'full-other.html')
+      writeFileSync(file, '<!doctype html><html><body>\n' + Array.from({ length: 2000 }, (_, i) => `<p>html row ${i}</p>`).join('\n') + '\n</body></html>\n')
+      writeFileSync(other, '<p>the other html</p>\n')
+      const firstRow = `(() => { const s = document.querySelector('.cm-scroller'); if (!s) return null; const r = s.getBoundingClientRect(); const l = [...document.querySelectorAll('.cm-line')].find((e) => e.getBoundingClientRect().bottom > r.top + 2); return l?.textContent ?? null })()`
+      await d.newThread('full-html-source')
+      await openThroughLink(d, file)
+      const sourceButton = `(() => { const b = [...document.querySelectorAll('.viewer-pane button')].find((x) => /^(ソース|Source)$/.test(x.textContent.trim())); if (!b) return false; b.click(); return true })()`
+      await eventually('the Source switch is pressed', async () => ((await d.evaluate(sourceButton)) ? true : undefined), 15_000)
+      await d.untilViewer('Source is drawn', 'aios.html', `(() => !!document.querySelector('.cm-scroller'))()`, (v) => v === true, 10_000)
+      await delay(600)
+      await d.inViewer('aios.html', `(() => { const s = document.querySelector('.cm-scroller'); s.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 })); s.scrollTop = 20000; s.dispatchEvent(new Event('scroll')); return true })()`)
+      await delay(1500)
+      const left = (await d.inViewer('aios.html', firstRow)).value
+      if (typeof left !== 'string' || !left.includes('html row')) throw new Error(`Source did not move: ${left}`)
+      await openThroughLink(d, other)
+      await d.untilViewer('the other file is shown', 'aios.html', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('the other html'), 10_000)
+      await delay(600)
+      await d.evaluate(clickSelector('.viewer-back'))
+      await d.untilViewer(`Back shows "${left}" first`, 'aios.html', firstRow, (t) => t === left, 10_000)
+      return left
+    }
+  },
+  {
+    id: 'source-view-back-via-other-viewer',
+    ref: 'TODO 1451 (1451 / 1426 8): an HTML or Markdown file left in Source at a line comes back in Source at that line with Back, with a different kind of viewer in between',
+    title: 'a long .html and a long .md in Source scrolled down, then a .txt, then Back: Source at the same first line',
+    timeoutMs: 90_000,
+    async run(d) {
+      const dir = join(d.work, 'full-source-back')
+      mkdirSync(dir, { recursive: true })
+      const other = join(dir, 'other.txt')
+      writeFileSync(other, 'the other text file\n')
+      const firstRow = `(() => { const s = document.querySelector('.cm-scroller'); if (!s) return null; const r = s.getBoundingClientRect(); const l = [...document.querySelectorAll('.cm-line')].find((e) => e.getBoundingClientRect().bottom > r.top + 2); return l?.textContent ?? null })()`
+      const sourceButton = `(() => { const b = [...document.querySelectorAll('.viewer-pane button')].find((x) => /^(ソース|Source)$/.test(x.textContent.trim())); if (!b) return false; b.click(); return true })()`
+      const done = []
+      const kinds = [
+        { plugin: 'aios.html', file: 'long.html', body: '<!doctype html><html><body>\n' + Array.from({ length: 2000 }, (_, i) => `<p>html row ${i}</p>`).join('\n') + '\n</body></html>\n', needle: 'html row' },
+        { plugin: 'aios.markdown', file: 'long.md', body: Array.from({ length: 2000 }, (_, i) => `md row ${i}`).join('\n') + '\n', needle: 'md row' }
+      ]
+      for (const k of kinds) {
+        const file = join(dir, k.file)
+        writeFileSync(file, k.body)
+        await d.newThread(`full-source-back-${k.file}`)
+        await openThroughLink(d, file)
+        await eventually('the Source switch is pressed', async () => ((await d.evaluate(sourceButton)) ? true : undefined), 15_000)
+        await d.untilViewer('Source is drawn', k.plugin, `(() => !!document.querySelector('.cm-scroller'))()`, (v) => v === true, 10_000)
+        await delay(600)
+        await d.inViewer(k.plugin, `(() => { const s = document.querySelector('.cm-scroller'); s.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 })); s.scrollTop = 20000; s.dispatchEvent(new Event('scroll')); return true })()`)
+        await delay(1500)
+        const left = (await d.inViewer(k.plugin, firstRow)).value
+        if (typeof left !== 'string' || !left.includes(k.needle)) throw new Error(`${k.file}: Source did not move: ${left}`)
+        await openThroughLink(d, other)
+        await d.untilViewer('the text file is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('the other text file'), 10_000)
+        await delay(600)
+        await d.evaluate(clickSelector('.viewer-back'))
+        await d.untilViewer(`${k.file}: Back shows Source with "${left}" first`, k.plugin, firstRow, (t) => t === left, 10_000)
+        done.push(`${k.file}: ${left}`)
+      }
+      return done.join(' / ')
+    }
+  },
+  {
+    id: 'address-suggest-through-symlink-folder',
+    ref: 'TODO 1420 (1426 6): a conversation whose folder is reached through a symlink still gets file suggestions in the address bar',
+    title: 'the work folder is under /tmp (a symlink to /private/tmp): typing part of a file name in the address bar lists that file',
+    async run(d) {
+      const name = `full-symnote-${Date.now().toString(36)}.txt`
+      const file = join(d.work, name)
+      writeFileSync(file, 'suggest me\n')
+      await d.newThread('full-address-suggest')
+      await openThroughLink(d, file)
+      await d.until('the address bar is shown', `(() => !!document.querySelector('.viewer-header input.viewer-address'))()`, (v) => v === true, 15_000)
+      const query = name.slice(0, -6)
+      const rows = await eventually('the file is suggested', async () => {
+        await d.evaluate(`(() => { const i = document.querySelector('.viewer-header input.viewer-address'); i.focus(); i.select(); return true })()`)
+        await d.send('Input.insertText', { text: query })
+        await delay(800)
+        const list = await d.evaluate(`(() => [...document.querySelectorAll('.viewer-address-menu li.address-file')].map((e) => e.innerText))()`)
+        return list.some((t) => t.includes(name)) ? list : undefined
+      }, 20_000)
+      await d.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      return `${rows.length} file row(s)`
+    }
+  },
+  {
+    id: 'web-tabs-per-conversation',
+    ref: 'TODO 1329 (1403 5-7): the Web tab row is per conversation, the same page is one tab in each, and closing a tab goes back to that conversation\'s own',
+    title: 'A opens /a1 and /same, B opens /b1 and /same: each sidebar lists its own; closing /same in B shows /b1 and leaves A untouched',
+    timeoutMs: 60_000,
+    async run(d) {
+      const { createServer } = await import('node:http')
+      const server = createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(`<!doctype html><title>Page ${req.url}</title><h1>Page ${req.url}</h1>`)
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${server.address().port}`
+      const tabs = async () => {
+        const t = await d.evaluate(`window.aios.web.tabs()`)
+        return { urls: t.tabs.map((x) => x.url.slice(base.length)), active: (t.tabs.find((x) => x.id === t.activeId)?.url ?? '').slice(base.length) }
+      }
+      const open = async (path) => {
+        const url = `${base}${path}`
+        await d.typeAndSend(`link ${url}`)
+        await eventually(`the link to ${path} is clicked`, async () => ((await d.evaluate(clickLinkTo(url))) ? true : undefined), 15_000)
+        await eventually(`${path} is a tab`, async () => ((await tabs()).urls.includes(path) ? true : undefined), 10_000)
+      }
+      const webMode = `(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^Web$/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click(); return !!item })()`
+      const sideTabs = `(() => [...document.querySelectorAll('.sidebar .web-tab-close')].map((b) => (b.closest('li') ?? b.parentElement).textContent.trim()))()`
+      try {
+        await d.newThread('full-web-a')
+        await open('/a1')
+        await open('/same')
+        await d.newThread('full-web-b')
+        await open('/b1')
+        await open('/same')
+        const same = (list) => list.filter((p) => p === '/same').length
+        const b0 = await tabs()
+        if (JSON.stringify(b0.urls) !== JSON.stringify(['/b1', '/same'])) throw new Error(`B's row: ${JSON.stringify(b0)}`)
+        await d.selectThread('full-web-a')
+        const a0 = await eventually('A shows its own row', async () => { const t = await tabs(); return t.urls.includes('/a1') ? t : undefined }, 8_000)
+        if (JSON.stringify(a0.urls) !== JSON.stringify(['/a1', '/same']) || same(a0.urls) !== 1) throw new Error(`A's row: ${JSON.stringify(a0)}`)
+        await d.selectThread('full-web-b')
+        await eventually('B shows its own row again', async () => { const t = await tabs(); return t.urls.includes('/b1') ? t : undefined }, 8_000)
+        await d.evaluate(webMode)
+        // The rows are named by the page title once it has loaded (the host before), so they are told apart by their order, which is the row's.
+        await d.until('the sidebar lists B\'s two tabs', sideTabs, (v) => v.length === 2, 8_000)
+        const at = (await tabs()).urls.indexOf('/same')
+        // Close /same, the tab in front.
+        const closed = await d.evaluate(`(() => { const b = document.querySelectorAll('.sidebar .web-tab-close')[${at}]; if (!b) return false; b.click(); return true })()`)
+        if (!closed) throw new Error('no close button on the /same row')
+        const after = await eventually('B is back on /b1', async () => { const t = await tabs(); return t.urls.length === 1 && t.active === '/b1' ? t : undefined }, 8_000)
+        await showThreadsMode(d)
+        await d.selectThread('full-web-a')
+        const a1 = await eventually('A still has its row', async () => { const t = await tabs(); return t.urls.includes('/a1') ? t : undefined }, 8_000)
+        if (JSON.stringify(a1.urls) !== JSON.stringify(['/a1', '/same'])) throw new Error(`A's row after B closed a tab: ${JSON.stringify(a1)}`)
+        return `B ${JSON.stringify(after.urls)}, A ${JSON.stringify(a1.urls)}`
+      } finally {
+        await showThreadsMode(d)
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'settings-agent-hosts-levels-and-revoke',
+    ref: 'TODO 1388 / 1407 (1406 4, 1409 5): Settings lists the sites the AI may use with their level; "operate only" and "revoke" work, and the AI is asked again',
+    title: 'after read + operate consents the row says read and operate; "revoke operate only" leaves read; "revoke" empties it; the next openUrl asks again',
+    timeoutMs: 60_000,
+    async run(d) {
+      const server = await browserSendFixture()
+      const site = `127.0.0.1:${server.port}`
+      const settingsOpen = `(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /^(Settings|設定)/.test(b.getAttribute('aria-label') || '')); if (!el) return false; el.click(); return true })()`
+      const row = `(() => { const li = [...document.querySelectorAll('.agent-host-level')].map((e) => e.closest('li')).find((l) => l.textContent.includes(${JSON.stringify(site)})); return li ? { text: li.innerText, buttons: li.querySelectorAll('button').length } : null })()`
+      const press = (re) => d.evaluate(`(() => { const li = [...document.querySelectorAll('.agent-host-level')].map((e) => e.closest('li')).find((l) => l.textContent.includes(${JSON.stringify(site)})); const b = li && [...li.querySelectorAll('button')].find((x) => ${re}.test(x.textContent.trim())); if (!b) return false; b.click(); return true })()`)
+      try {
+        await d.newThread('full-agent-hosts')
+        const opened = gatewayJsonAfter(d, await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'allow', site))
+        const snapshot = gatewayJsonAfter(d, await browserToolAnswering(d, 'browserSnapshot', { tabId: opened.tabId }, null, site))
+        const field = /textbox "Message"[^\n]*\[(e\d+)\]/.exec(snapshot.text ?? '')?.[1]
+        if (field === undefined) throw new Error(`no field in the snapshot: ${String(snapshot.text).slice(0, 300)}`)
+        gatewayJsonAfter(d, await browserToolAnswering(d, 'browserType', { tabId: opened.tabId, ref: field, text: 'x' }, 'allow', site))
+        if (!(await d.evaluate(settingsOpen))) throw new Error('no settings button')
+        const both = await d.until('the row names read and operate with two buttons', row, (v) => v !== null && v.buttons === 2, 10_000)
+        if (!/読む・操作する|operate/i.test(both.text)) throw new Error(`the row does not say operate: ${both.text}`)
+        if (!(await press('/操作の許可だけ|operate/i'))) throw new Error('no "revoke operate only" button')
+        const read = await d.until('the row is down to read with one button', row, (v) => v !== null && v.buttons === 1, 8_000)
+        const hosts = await d.evaluate(`(async () => (await window.aios.web.agentHosts()).filter((e) => e.domain === ${JSON.stringify(site)}).map((e) => e.operate === true))()`)
+        if (JSON.stringify(hosts) !== '[false]') throw new Error(`after "operate only" the site is ${JSON.stringify(hosts)} (${read.text})`)
+        if (!(await press('/^(取り消す|Revoke)$/i'))) throw new Error('no "revoke" button')
+        await d.until('the row is gone', row, (v) => v === null, 8_000)
+        await d.evaluate(clickSelector('.settings-editor-close'))
+        await showThreadsMode(d)
+        await d.selectThread('full-agent-hosts')
+        const again = await browserToolAnswering(d, 'openUrl', { url: `http://${site}/`, newTab: true }, 'refuse', site)
+        if (!again.includes('needsConsent')) throw new Error(`the revoked site was not asked again: ${again.slice(0, 300)}`)
+      } finally {
+        await d.evaluate(clickSelector('.settings-editor-close')).catch(() => undefined)
+        await showThreadsMode(d)
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'stranded-draft-copy-to-clipboard',
+    ref: 'TODO 1387 (2) (1399 4): the band of a draft whose file is gone copies the draft text and stays',
+    title: 'closing a draft of a deleted file shows the band; its copy button hands the draft text to the clipboard, says so, and the band stays',
+    async run(d) {
+      const a = join(d.work, 'full-copy-a.txt')
+      const b = join(d.work, 'full-copy-b.txt')
+      for (const f of [a, b]) writeFileSync(f, `original of ${f}\n`)
+      await d.newThread('full-stranded-copy')
+      for (const f of [a, b]) await d.typeAndSend(`link ${f}`)
+      const openFile = (f) => eventually(`link ${f}`, async () => ((await d.evaluate(clickLinkTo(f))) ? true : undefined), 15_000)
+      await openFile(a)
+      await d.untilViewer('the text is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('original of'))
+      const typed = await d.inViewer('aios.text', typeInEditor('DRAFT-COPY '))
+      if (!typed.ok || typed.value !== true) throw new Error(`could not type into the editor: ${JSON.stringify(typed)}`)
+      await d.until('the draft is dirty (a Save control appears)', `(() => /Save|保存/.test(document.body.innerText))()`, (v) => v === true, 5_000)
+      await openFile(b)
+      rmSync(a)
+      await d.evaluate(clickSelector('.viewer-back'))
+      await PRESS_CLOSE(d)
+      await d.until('the stranded band is shown', `(() => !!document.querySelector('.viewer-stranded-copy'))()`, (v) => v === true, 8_000)
+      try {
+        // The OS clipboard of the machine is not touched: the page's writeText is replaced for this one press (an own property, removed after).
+        await d.evaluate(`(() => { window.__smokeCopied = null; navigator.clipboard.writeText = async (t) => { window.__smokeCopied = t }; return true })()`)
+        await d.evaluate(clickSelector('.viewer-stranded-copy'))
+        const copied = await d.until('the draft text is handed over', `(() => window.__smokeCopied)()`, (v) => typeof v === 'string', 5_000)
+        if (!copied.startsWith('DRAFT-COPY original of')) throw new Error(`copied ${JSON.stringify(copied)}`)
+        await d.until('the button says it copied and the band stays', `(() => { const b = document.querySelector('.viewer-stranded-copy'); return b ? b.textContent : null })()`, (v) => typeof v === 'string' && /Copied|コピーしました/.test(v), 5_000)
+      } finally {
+        await d.evaluate(`(() => { delete navigator.clipboard.writeText; document.querySelector('.viewer-stranded button.danger')?.click(); return true })()`)
+      }
+    }
+  },
+  {
+    id: 'schedule-daily-several-times',
+    ref: 'TODO 1395 (1399 5-6): a daily job takes several times; times under 5 minutes apart are refused on the spot',
+    title: 'Every day with 09:00 / 12:00 / 15:00 / 18:00 says "4 a day" and saves as one row; adding 09:03 shows the 5-minute reason and Save is off',
+    async run(d) {
+      const name = `full-times-${Date.now().toString(36)}`
+      const ed = `document.querySelector('.schedule-editor')`
+      const setValue = (selector, index, value) => d.evaluate(`(() => { const el = [...${ed}.querySelectorAll(${JSON.stringify(selector)})][${index}]; if (!el) return false; const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
+      const addTime = () => d.evaluate(`(() => { const b = [...${ed}.querySelectorAll('button')].find((x) => /時刻を追加|Add time/i.test(x.textContent)); if (!b) return false; b.click(); return true })()`)
+      const open = await d.evaluate(`(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /(Schedule|定期実行)/.test(b.getAttribute('aria-label') || '')); if (!el) return false; el.click(); return true })()`)
+      if (!open) throw new Error('no schedule button in the activity bar')
+      try {
+        await eventually('the add button is there', async () => ((await d.evaluate(clickSelector('.schedule-add'))) ? true : undefined), 10_000)
+        await eventually('the editor is drawn', async () => ((await d.evaluate(`!!${ed}?.querySelector('input[type=time]')`)) ? true : undefined), 10_000)
+        await setValue('input[type=text]', 0, name)
+        await setValue('textarea', 0, 'smoke several times')
+        const times = ['09:00', '12:00', '15:00', '18:00']
+        await setValue('input[type=time]', 0, times[0])
+        for (let i = 1; i < times.length; i++) {
+          if (!(await addTime())) throw new Error('no "add time" button')
+          await eventually(`time field ${i + 1}`, async () => ((await setValue('input[type=time]', i, times[i])) ? true : undefined), 5_000)
+        }
+        await d.until('the editor counts 4 a day', `(() => ${ed}.innerText)()`, (t) => /1 日 4 回|4 (times|runs) a day|4×/i.test(t), 5_000)
+        await addTime()
+        await eventually('time field 5', async () => ((await setValue('input[type=time]', 4, '09:03')) ? true : undefined), 5_000)
+        await d.until('the 5-minute reason is shown and Save is off', `(() => ({ reason: /5 ?分|5 min/i.test(${ed}.innerText), save: [...${ed}.querySelectorAll('button')].find((b) => /^(保存|Save)$/.test(b.textContent.trim()))?.disabled === true }))()`, (v) => v.reason && v.save, 5_000)
+        await d.evaluate(`(() => { const b = [...${ed}.querySelectorAll('button')].find((x) => /09:03/.test(x.getAttribute('aria-label') ?? '')); b?.click(); return !!b })()`)
+        await d.evaluate(`(() => { [...${ed}.querySelectorAll('button')].find((b) => /^(保存|Save)$/.test(b.textContent.trim())).click(); return true })()`)
+        const row = await d.until('the list row names the four times', `(() => [...document.querySelectorAll('.schedule-item')].find((e) => e.innerText.includes(${JSON.stringify(name)}))?.innerText ?? null)()`, (v) => v !== null, 8_000)
+        if (!row.includes('09:00, 12:00, 15:00, 18:00')) throw new Error(`the row: ${JSON.stringify(row)}`)
+        return row.replace(/\n/g, ' / ')
+      } finally {
+        const id = await d.evaluate(`(async () => { const r = await window.aios.schedule.list(); return (r.jobs ?? r).find((j) => j.name === ${JSON.stringify(name)})?.id ?? null })()`).catch(() => null)
+        if (id !== null) await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(id)}).then(() => true)`).catch(() => undefined)
+        await d.clickByText('button', ['Cancel', 'キャンセル']).catch(() => undefined)
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'xlsx-col-width-and-header-commit',
+    ref: 'TODO 1396 (1399 19-20): the file\'s column widths are drawn, and a cell being typed is committed when a column heading is pressed',
+    title: 'a workbook with column B declared wide draws B wider than A; typing into a cell and pressing the C heading keeps the typed value',
+    async run(d) {
+      const file = join(d.work, 'full-widths.xlsx')
+      writeFileSync(file, colWidthXlsx(20))
+      await d.newThread('full-xlsx-widths')
+      await openThroughLink(d, file)
+      await d.untilViewer('the sheet is drawn', 'aios.office', `(() => !!document.querySelector('.office-sheet-scroll') && document.body.innerText.includes('wide-1'))()`, (v) => v === true, 20_000)
+      const widths = (await d.inViewer('aios.office', `(() => Object.fromEntries([...document.querySelector('.office-sheet thead tr').children].map((c) => [c.textContent, Math.round(c.getBoundingClientRect().width)])))()`)).value
+      if (!(widths?.B > widths?.A * 3)) throw new Error(`column B is not drawn wide: ${JSON.stringify(widths)}`)
+      const r = await d.inViewer('aios.office', `(async () => {
+        const sleep = (ms) => new Promise((res) => setTimeout(res, ms))
+        const cell = [...document.querySelectorAll('.office-sheet tbody tr')][2].children[2]
+        cell.click()
+        cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        await sleep(300)
+        const input = document.querySelector('.office-cell-input')
+        if (!input) return 'no cell editor'
+        input.focus()
+        document.execCommand('selectAll')
+        document.execCommand('insertText', false, 'TYPED-SMOKE')
+        await sleep(200)
+        const head = [...document.querySelector('.office-sheet thead tr').children].find((c) => c.textContent === 'C')
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) head.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+        await sleep(500)
+        return [...document.querySelectorAll('.office-sheet tbody tr')][2].children[2].textContent
+      })()`)
+      if (!r.ok || r.value !== 'TYPED-SMOKE') throw new Error(`after pressing the heading the cell is ${JSON.stringify(r)}`)
+      return `A ${widths.A}px, B ${widths.B}px`
+    }
+  },
+  {
+    id: 'composer-model-menu-by-keys',
+    ref: 'TODO 1434 (1438 2): the prompt box\'s bottom row is reachable with Tab, and the model menu opens with Enter and moves with the arrows',
+    title: 'Tab from the prompt reaches the model button; Enter opens its menu with a row focused; ArrowDown moves the focus; Esc closes it unchanged',
+    async run(d) {
+      await d.newThread('full-composer-keys')
+      const active = `(() => document.activeElement?.className ?? '')()`
+      const tab = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 48 }
+      const press = async (k) => {
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k })
+      }
+      let reached = false
+      for (let i = 0; i < 8 && !reached; i++) {
+        await press(tab)
+        reached = /composer-(model-menu|more-models)/.test(await d.evaluate(active))
+      }
+      if (!reached) throw new Error('Tab never reached the model button')
+      const snap = `(() => [...document.querySelectorAll('.composer-settings [role=radiogroup]')].map((g) => g.querySelector('[aria-checked=true]')?.textContent).join('|') + '/' + (document.querySelector('.composer-model-menu')?.textContent ?? ''))()`
+      const label = await d.evaluate(snap)
+      const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 36 }
+      await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter })
+      await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...enter })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+      // The menu takes the focus itself and marks the row the keys are on with `.active` (ContextMenu.tsx).
+      const focused = `(() => { const m = document.querySelector('.context-menu'); return m && m.contains(document.activeElement) ? (m.querySelector('.context-menu-item.active')?.textContent ?? '') : null })()`
+      const first = await d.until('the menu opens and has the focus', focused, (v) => typeof v === 'string', 5_000)
+      await press({ key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 125 })
+      await d.until('ArrowDown moves the marked row', focused, (v) => typeof v === 'string' && v !== '' && v !== first, 5_000)
+      await press({ key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      await d.until('Esc closes the menu', `(() => !document.querySelector('.context-menu'))()`, (v) => v === true, 5_000)
+      const after = await d.evaluate(snap)
+      if (after !== label) throw new Error(`the model changed: ${label} -> ${after}`)
+    }
+  },
+  {
+    id: 'composer-model-thinking-segments',
+    ref: 'TODO 1446: Model and Thinking are side-by-side segment buttons (not menu buttons); clicking a segment selects it',
+    title: 'the Model and Thinking groups are radio segments, one is checked, and clicking another moves the check',
+    async run(d) {
+      await d.newThread('full-composer-segments')
+      for (const group of ['thinking']) {
+        const read = `(() => [...(document.querySelector('.composer-settings [role=radiogroup][aria-label=${group}]')?.querySelectorAll('[role=radio]') ?? [])].map((b) => b.getAttribute('aria-checked')))()`
+        const before = await d.evaluate(read)
+        if (before.length < 2) throw new Error(`${group}: fewer than 2 segments: ${JSON.stringify(before)}`)
+        const idx = before.indexOf('true') === 0 ? 1 : 0
+        await d.evaluate(`document.querySelectorAll('.composer-settings [role=radiogroup][aria-label=${group}] [role=radio]')[${idx}].click()`)
+        await d.until(`${group} segment ${idx} is checked`, read, (v) => v[idx] === 'true', 5_000)
+      }
+      const models = await d.evaluate(`document.querySelectorAll('.composer-settings [role=radiogroup] [role=radio]').length`)
+      if (models < 3) throw new Error(`the Model segments are missing (radios in the row: ${models})`)
+      if (await d.evaluate(`!!document.querySelector('.composer-thinking-menu')`)) throw new Error('the thinking menu button is back')
+    }
+  },
   {
     id: 'restart-keeps-state',
     ref: 'TODO 1349 / T19 (persistence): a conversation, its reply and the settings survive a quit and a start',
@@ -2258,3 +3300,6 @@ export const POINTS = Object.freeze([
     }
   }
 ])
+
+// Wave 130 bundle 2: the file builders of its checks (kept apart from the import line at the top, which other bundles extend).
+import { colWidthXlsx, manyHunkPatch } from './full-lib.mjs'

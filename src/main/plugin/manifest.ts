@@ -59,6 +59,9 @@ const TOOL = z
   .object({
     name: z.string().regex(PLUGIN_TOOL_NAME_RE, 'tool name must match [A-Za-z][A-Za-z0-9_-]{0,31}'),
     title: z.string().trim().min(1).max(64).optional(),
+    // TODO 1452 (2): the heading shown to a person (the trigger editor's choices) per display language. `title` stays a plain string because it is part of the
+    // tool fingerprint and goes to the model; this one is not in the fingerprint, so adding it keeps saved rule permissions valid.
+    displayTitle: localizedText(64).optional(),
     description: z.string().trim().min(1).max(1024),
     inputSchema: z.record(z.unknown()).superRefine((schema, ctx) => {
       const error = checkToolSchema(schema)

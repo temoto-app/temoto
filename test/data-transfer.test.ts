@@ -47,6 +47,15 @@ describe('checkEvent', () => {
     expect(checkEvent({ kind: 'skill_loaded', actor: 'main', ts: 1_700_000_000_000, payload: { uri: 'file:///a/SKILL.md' } }).ok).toBe(true)
     expect(checkEvent({ kind: 'skill_loaded', actor: 'main', ts: 1_700_000_000_000, payload: {} }).ok).toBe(false)
   })
+
+  it('subtask_started / subtask_finished pass with a null toolUseId (the payload type allows it; a backup used to drop them)', () => {
+    const ts = 1_700_000_000_000
+    const started = { taskId: 't1', toolUseId: null, description: 'd', subagentType: null }
+    const finished = { taskId: 't1', toolUseId: null, status: 'stopped', summary: null, usage: null, outputFile: null }
+    expect(checkEvent({ kind: 'subtask_started', actor: 'main', ts, payload: started }).ok).toBe(true)
+    expect(checkEvent({ kind: 'subtask_finished', actor: 'main', ts, payload: finished }).ok).toBe(true)
+    expect(checkEvent({ kind: 'subtask_finished', actor: 'main', ts, payload: { ...finished, toolUseId: 1 } }).ok).toBe(false)
+  })
 })
 
 describe('seal (crypto.ts)', () => {

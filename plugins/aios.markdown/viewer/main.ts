@@ -361,6 +361,11 @@ bridge.onReveal((event) => {
  */
 bridge.onRestorePosition((event) => {
   if (event.uri !== uri) return
+  // TODO 1451: a line position means the file was left in Source; the iframe starts in Preview after another kind of viewer was in between.
+  if (event.position.kind === 'line' && mode !== 'source' && root !== null) {
+    mode = 'source'
+    render()
+  }
   if (mode === 'source' && event.position.kind === 'line') editor?.restoreTopLine(event.position.value)
   else if (mode === 'preview' && event.position.kind === 'offset') {
     const body = root?.querySelector<HTMLElement>('.markdown-body') ?? null
@@ -381,6 +386,8 @@ bridge.onSetViewMode((next) => {
   if (root === null || !isViewerDisplayMode(next) || next === mode) return
   mode = next
   render()
+  // TODO 1451: the switch is what the host remembers for Back (a line means Source, an offset Preview); a Preview never scrolled reports nothing else.
+  if (uri !== '') bridge.reportScrollPosition(uri, next === 'source' ? { kind: 'line', value: 1 } : { kind: 'offset', value: 0 })
 })
 
 /**

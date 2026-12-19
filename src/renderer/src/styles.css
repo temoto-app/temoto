@@ -31,6 +31,8 @@
   /* emphasis */
   --accent: #1f6fce;
   --accent-bg: #e8f0fb;
+  /* TODO 1444: the ground of a primary button that carries 13px bold text in --accent-fg (4.5:1, STATE_PAIRS). */
+  --accent-strong: #1f6fce;
   /* Color of text / icons placed on the primary button's background (--accent) (item 154). Both themes use a
      near-white color, with a ratio to --accent of at least 3:1 (STATE_PAIRS in test/theme-tokens.test.ts). */
   --accent-fg: #ffffff;
@@ -166,6 +168,7 @@
   --fg-strong: #ffffff;
   --accent: #4c8eda;
   --accent-bg: #23303d;
+  --accent-strong: #2b6cb0;
   --accent-fg: #ffffff;
   --subagent-line: #6b5ea8;
   --highlight: #d8a657;
@@ -2146,7 +2149,7 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .segmented button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 /* Item 112: the Plan mode toggle. The same pill shape as the segment, and the accent surface only while ON.
    Since TODO 465 (wave 23 bundle E) it is a badge shown only when ON (`.plan-toggle.on`). There is no faint OFF button. */
-/* TODO 1434: the same shape as the model / thinking buttons (`.composer-model-menu`): 1px line, 6px radius, no fill, the control height. */
+/* TODO 1434: the same shape as the compact model button (`.composer-model-menu`): 1px line, 6px radius, no fill, the control height. */
 .auto-pick-toggle,
 .plan-toggle {
   font-family: var(--font-mono);
@@ -2444,6 +2447,8 @@ textarea::placeholder { color: var(--placeholder-fg); }
   transition: opacity 0.12s ease-out;
 }
 .jump-box:hover, .jump-box:focus-within { opacity: 1; }
+/* TODO 1448: in a narrow pane only the up / down buttons remain, as a small horizontal pill hugging the corner. */
+.jump-box-compact { flex-direction: row; right: 8px; bottom: 6px; padding: 2px 3px; border-radius: 12px; }
 /* Which question number we are at. Not a target to press, so the color is subdued. Tabular digits so the width does not change as the number moves. */
 .jump-pos {
   font-size: 11px;
@@ -2561,12 +2566,42 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .timeline-note.resume .resume-reserve-button,
 .timeline-note.resume .resume-cancel-button { padding: 1px 10px; font-size: 11px; }
 .timeline-note.resume .resume-reservation { display: flex; align-items: center; gap: 6px; }
-/* TODO 893: the badge for expired authentication. Once logged in again, the guidance color is dropped (the resend button stays). */
-.timeline-note.resume.auth-expired.logged-in { color: var(--fg-dim); }
-/* TODO 1282: while waiting for the login started in Terminal (the steps and "Cancel"), and the unattended-run guidance under it. */
+/* TODO 893: the badge for expired authentication. Once logged in again it drops to a quiet look (`.logged-in` below, TODO 1444).
+   TODO 1282: while waiting for the login started in Terminal (the steps and "Cancel"), and the unattended-run guidance under it. */
 .timeline-note.resume.auth-expired { flex-wrap: wrap; }
-.timeline-note.resume.auth-expired.waiting { color: var(--fg-dim); }
-.timeline-note.resume.auth-expired .unattended-auth-guide { flex-basis: 100%; color: var(--fg-dim); }
+.timeline-note.resume.auth-expired .unattended-auth-guide { flex-basis: 100%; }
+/* TODO 1444: the auth-expired bar is a sign-in guide, not an error: a card on --accent-bg with an accent bar on the left, readable text and larger buttons.
+   Only `.auth-expired` is overridden; the other `.timeline-note.resume` bars (ResumeBar) keep their look.
+   While waiting the card keeps full-contrast text (the user has to read what to do), so the old dim rule for `.waiting` is gone. */
+.timeline-note.resume.auth-expired {
+  margin: 6px 16px;
+  padding: 10px 14px;
+  gap: 10px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+}
+/* Logged in again: the card drops to a quiet "done" look; the next action is "Send again" (primary, set in the component). */
+.timeline-note.resume.auth-expired.logged-in {
+  color: var(--fg-dim);
+  background: var(--bg-raised);
+  border-left-color: var(--line);
+}
+.timeline-note.resume.auth-expired .auth-icon { flex: 0 0 auto; align-self: flex-start; margin-top: 1px; color: var(--accent); }
+.timeline-note.resume.auth-expired.logged-in .auth-icon { color: var(--fg-dim); }
+.timeline-note.resume.auth-expired .resume-note { flex: 1 1 260px; min-width: 0; }
+.timeline-note.resume.auth-expired .resume-button { padding: 5px 14px; font-size: 13px; }
+.timeline-note.resume.auth-expired .resume-button.primary {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.timeline-note.resume.auth-expired .resume-button.primary:hover:not(:disabled) { box-shadow: inset 0 0 0 2px var(--accent-fg); }
+.timeline-note.resume.auth-expired .unattended-auth-guide { font-size: 12px; color: var(--fg); }
 .unattended-auth-guide ol { margin: 4px 0; padding-left: 20px; }
 .unattended-auth-guide p { margin: 4px 0; }
 .unattended-auth-guide code { user-select: all; }
@@ -3960,6 +3995,15 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
        SegmentedControl draws both and one is hidden here (a wide pane is as before, only `.seg-full`).
    (2) At widths where it still does not fit, the inside of the group wraps. While it is one line the height does not change (aligned with `min-height`). */
 .seg-short { display: none; }
+/* TODO 1446: the Model / Thinking segments are back (TODO 1434 had made them menu buttons to keep the lower row on one line). To keep that row on one
+   line in a medium-width Composer, the short names (no version) and the tighter padding start already at 560px (the wrapping rules stay at 400px). */
+@container composer (max-width: 560px) {
+  .seg-full { display: none; }
+  .seg-short { display: inline; }
+  .composer-settings { gap: 4px; }
+  .segmented { gap: 1px; padding: 1px; }
+  .segmented button { padding: 3px 5px; }
+}
 @container composer (max-width: 400px) {
   .seg-full { display: none; }
   .seg-short { display: inline; }

@@ -77,7 +77,8 @@ import { AgentSettings } from './agent-settings.js'
 import { settingsSnapshot } from './settings-snapshot.js'
 import { IndexClient } from './index/client.js'
 import { registerIpcHandlers, createPusher } from './ipc/handlers.js'
-import { registerResourceScheme, handleResourceScheme, handlePluginScheme } from './protocol.js'
+import { registerResourceScheme, handleResourceScheme, handlePluginScheme, type PluginDirectorySource, type ResourceSource } from './protocol.js'
+import { LateSource } from './late-source.js'
 import { AuditLog } from './capability/audit.js'
 import { CredentialStore } from './capability/credentials.js'
 import { Keychain } from './keychain/keychain.js'
@@ -420,6 +421,17 @@ const FIRST_PAINT_TIMEOUT_MS = 3000
  * content by about 60 ms and 16 ms by about 35 ms; one turn costs nothing measurable.
  */
 const FIRST_FRAME_SETTLE_MS = 0
+/**
+ * TODO 1449: the sources of `aios-res://` / `aios-plugin://`. The handlers are registered at the top of `bootstrap`, before the first
+ * window commits its document (a document only gets loaders for the schemes handled at that moment); the Broker and the plugin host
+ * are set here once the DB is open, and both are closed when the shutdown begins (no request reaches them afterwards).
+ */
+const resourceSource = new LateSource<ResourceSource>()
+const pluginDirectorySource = new LateSource<PluginDirectorySource>()
+function closeSchemeSources(): void {
+  resourceSource.close()
+  pluginDirectorySource.close()
+}
 /** Whether the launch is being abandoned (a quit came while starting). `bootstrap` checks it after every `await`. */
 function launchAbandoned(): boolean {
   return quitGate.quitting || closingDown
@@ -1383,6 +1395,9 @@ async function bootstrap(): Promise<void> {
       emit: (event, fields) => (event === LOOP_SUSPENDED_EVENT ? log.info(event, fields) : log.warn(event, fields))
     })
   const bootStarted = Date.now()
+  // TODO 1449: before any window (see `resourceSource`). Requests wait for the sources, set after the DB is open.
+  handleResourceScheme(resourceSource)
+  handlePluginScheme(pluginDirectorySource)
   // When launched from Finder / Dock / BetterTouchTool, PATH is only launchd's default,
   // and none of the commands the user installed can be found. Fix it before looking for the CLI.
   // TODO 807: it runs while the first window loads (nothing below needs PATH before it is awaited).
@@ -1749,6 +1764,8 @@ async function bootstrap(): Promise<void> {
       // Discard the rows and reports of a disabled plugin (when re-enabled, the plugin pushes them again).
       for (const entry of list) if (!entry.enabled) pluginSurfaces.clear(entry.id)
       pluginSurfaces.refresh()
+      // TODO 1452 (1): the trigger list shows enabled extensions only, so an enable / disable changes it.
+      triggerService?.notifyChanged()
     },
     associations: () => viewerAssociations.all(),
     pluginUpdate: (plugin) => pluginRelease.updateOf(plugin),
@@ -2115,8 +2132,8 @@ async function bootstrap(): Promise<void> {
     runtime
   }
 
-  handleResourceScheme(broker)
-  handlePluginScheme(pluginHost)
+  resourceSource.set(broker)
+  pluginDirectorySource.set(pluginHost)
   // Wave 23 bundle C: ASCII input in the search box (TODO 463, 4.5.11). The helper is an artifact of `npm run build:input-source`, and
   // does nothing on non-macOS or if it is missing (launch is not stopped). Created before IPC because it goes into the settings editor's table of default values.
   const asciiInput = registerAsciiInput(
@@ -3104,6 +3121,7 @@ if (isPrimaryInstance) {
     log.error('app.bootstrap.failed', errorFields(err))
     // TODO 807: the first window's renderer is still waiting; it loads nothing (the app quits).
     bootGate.abort()
+    closeSchemeSources()
     app.quit()
   })
 }
@@ -3272,6 +3290,8 @@ app.on('before-quit', (event) => quitGate.onBeforeQuit(event))
 shutdownSteps.add('persistSession', 'db', () => persistSession())
 shutdownSteps.add('closingDown', 'db', () => {
   closingDown = true
+  // TODO 1449: no scheme request reaches the Broker or the plugin host from here on (waiting ones get 503).
+  closeSchemeSources()
   openFileBatcher.dispose()
   appUrlInbox.dispose()
   if (hotkeyRetryTimer !== null) clearInterval(hotkeyRetryTimer)

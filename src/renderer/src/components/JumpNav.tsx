@@ -34,6 +34,12 @@ import { JumpNextIcon } from '../icons/JumpNextIcon.js'
 import { JumpLastIcon } from '../icons/JumpLastIcon.js'
 import { useT } from '../i18n/index.js'
 
+/**
+ * TODO 1448: below this pane width (px) the box folds to just up / down and the pinned question is not shown, so neither covers the body
+ * (or a card in it). Measured on the pane (`.thread-body`), not the window.
+ */
+export const JUMP_NARROW_PX = 420
+
 /** How long it stays lit (ms). The same as qlm's `flashNode`. */
 const FLASH_MS = 1600
 
@@ -43,6 +49,8 @@ export interface JumpNavHandle {
   readonly flashId: string | null
   /** The id of the question shown pinned to the top (TODO 355). null if none is shown. */
   readonly stickyId: string | null
+  /** TODO 1448: the pane is narrower than `JUMP_NARROW_PX` (the box folds, the pinned question hides). */
+  readonly narrow: boolean
   /** Re-measures. Called from ThreadPane's `onScroll`. */
   readonly sync: () => void
   readonly jumpFirst: () => void
@@ -91,6 +99,7 @@ export function useJumpNav(
   const [nav, setNav] = useState<JumpNavState>(HIDDEN_JUMP_NAV)
   const [flashId, setFlashId] = useState<string | null>(null)
   const [stickyId, setStickyId] = useState<string | null>(null)
+  const [narrow, setNarrow] = useState(false)
   const questionIds = useMemo(
     () => items.filter((item) => item.kind === 'user').map((item) => item.id),
     [items]
@@ -107,6 +116,8 @@ export function useJumpNav(
     // Pinning (TODO 355). If the value is the same, React does not redraw (a string / null comparison).
     const sticky = box === null ? -1 : stickyQuestionIndex(qs, box)
     setStickyId(sticky < 0 ? null : qs[sticky]!.id)
+    // A zero width (not laid out yet, tests) is not "narrow".
+    setNarrow(box !== null && box.clientWidth > 0 && box.clientWidth < JUMP_NARROW_PX)
   }, [scrollRef])
 
   // Re-measure when the timeline changes (confirmation, delta, collapsing).
@@ -168,7 +179,7 @@ export function useJumpNav(
 
   const jumpToQuestion = useCallback((id: string) => jumpTo((qs) => qs.find((q) => q.id === id)), [jumpTo])
 
-  return { nav, flashId, stickyId, sync, jumpFirst, jumpPrev, jumpNext, jumpLast, jumpToQuestion }
+  return { nav, flashId, stickyId, narrow, sync, jumpFirst, jumpPrev, jumpNext, jumpLast, jumpToQuestion }
 }
 
 export function JumpNav({ handle }: { handle: JumpNavHandle }): React.JSX.Element | null {
@@ -177,21 +188,25 @@ export function JumpNav({ handle }: { handle: JumpNavHandle }): React.JSX.Elemen
   if (!nav.visible) return null
   return (
     <div className="jump-nav">
-      <div className="jump-box">
-        {/* Which question this is (e.g. `3 / 12`). The denominator is the number of questions. */}
-        <span className="jump-pos">
-          {nav.index} / {nav.count}
-        </span>
-        <button
-          type="button"
-          className="jump-btn"
-          aria-label={t('jumpNav.first')}
-          title={t('jumpNav.first')}
-          disabled={!nav.canFirst}
-          onClick={handle.jumpFirst}
-        >
-          <JumpFirstIcon />
-        </button>
+      <div className={handle.narrow ? 'jump-box jump-box-compact' : 'jump-box'}>
+        {/* Which question this is (e.g. `3 / 12`). The denominator is the number of questions. Folded away in a narrow pane (TODO 1448). */}
+        {handle.narrow ? null : (
+          <span className="jump-pos">
+            {nav.index} / {nav.count}
+          </span>
+        )}
+        {handle.narrow ? null : (
+          <button
+            type="button"
+            className="jump-btn"
+            aria-label={t('jumpNav.first')}
+            title={t('jumpNav.first')}
+            disabled={!nav.canFirst}
+            onClick={handle.jumpFirst}
+          >
+            <JumpFirstIcon />
+          </button>
+        )}
         <button
           type="button"
           className="jump-btn"
@@ -212,16 +227,18 @@ export function JumpNav({ handle }: { handle: JumpNavHandle }): React.JSX.Elemen
         >
           <JumpNextIcon />
         </button>
-        <button
-          type="button"
-          className="jump-btn"
-          aria-label={t('jumpNav.last')}
-          title={t('jumpNav.last')}
-          disabled={!nav.canLast}
-          onClick={handle.jumpLast}
-        >
-          <JumpLastIcon />
-        </button>
+        {handle.narrow ? null : (
+          <button
+            type="button"
+            className="jump-btn"
+            aria-label={t('jumpNav.last')}
+            title={t('jumpNav.last')}
+            disabled={!nav.canLast}
+            onClick={handle.jumpLast}
+          >
+            <JumpLastIcon />
+          </button>
+        )}
       </div>
     </div>
   )

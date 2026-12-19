@@ -51,6 +51,9 @@ export function approvalReasonMessage(
       return { key: 'approval.reason.noCommand' }
     case 'side-effect':
       return { key: 'approval.reason.sideEffect' }
+    case 'site-consent':
+      // TODO 1452 (3): first-time consent for a site in the AI's browser: asked until answered, then remembered (not "always asks").
+      return { key: reason.inside ? 'approval.reason.siteConsentInside' : 'approval.reason.siteConsent' }
     case 'unattended':
       // TODO 1289: an unattended turn wants a gateway tool (only `openUrl` asks this way today).
       return reason.action === 'open-url'
@@ -63,4 +66,27 @@ export function approvalReasonMessage(
     case 'unknown':
       return null
   }
+}
+
+/**
+ * TODO 1452 (3): the sentence of the AI browser's site card in the display language (main's `agentHostConsentSummary` is a fixed English sentence for the
+ * model and the log). null when this is not such a card, so the caller shows `item.summary` as before. The pieces mirror the English one.
+ */
+export function siteConsentSummary(item: ApprovalItem, t: (key: MessageKey, params?: MessageParams) => string): string | null {
+  const reason = item.reason ?? null
+  if (reason === null || reason.kind !== 'site-consent') return null
+  const input = item.input
+  const site = typeof input === 'object' && input !== null && !Array.isArray(input) && typeof input['site'] === 'string' ? input['site'] : null
+  if (site === null) return null
+  const what = reason.level === 'read' ? 'approval.siteConsent.read' : reason.hasRead ? 'approval.siteConsent.operateHasRead' : 'approval.siteConsent.operate'
+  return [
+    t(what, { site }),
+    t('approval.siteConsent.remembered'),
+    reason.level === 'operate' ? t('approval.siteConsent.send') : '',
+    t('approval.siteConsent.signedIn'),
+    reason.plainHttp ? t('approval.siteConsent.http') : '',
+    reason.inside ? t('approval.siteConsent.inside') : ''
+  ]
+    .filter((part) => part !== '')
+    .join(' ')
 }

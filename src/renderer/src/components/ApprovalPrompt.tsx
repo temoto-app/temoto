@@ -62,7 +62,7 @@ import { useThreads } from '../threadStore.js'
 import { formatHeld } from '../thread/timeline.js'
 import { moveCursor, questionKeyAction } from '../question-keys.js'
 import { useT, type Translate } from '../i18n/index.js'
-import { approvalReasonMessage } from '../approval-reason.js'
+import { approvalReasonMessage, siteConsentSummary } from '../approval-reason.js'
 import { useSchedule } from '../scheduleStore.js'
 import { Composer } from './Composer.js'
 import { ProposalPrompt } from './ProposalPrompt.js'
@@ -494,6 +494,8 @@ export function roleSubjectLabel(subject: RoleGrantOffer['subjects'][number], t:
 function PermissionBody({ item, details }: { item: ApprovalItem; details: boolean }): React.JSX.Element {
   const t = useT()
   const outbound = item.outbound ?? null
+  // TODO 1452 (3): the AI browser's site card is written in the display language here (main's sentence is English).
+  const shownSummary = siteConsentSummary(item, t) ?? item.summary
   // Confirmation of a path outside the working folder (TODO 1020): instead of the summary, "path outside the working folder: ...".
   const outside = item.toolName === EXTERNAL_DIRECTORY_TOOL ? externalDirectoryPath(item.input) : null
   if (outside !== null) {
@@ -511,8 +513,8 @@ function PermissionBody({ item, details }: { item: ApprovalItem; details: boolea
       {outbound === null ? null : <OutboundBody outbound={outbound} />}
       {/* Main sends the approval request without redaction (only the saving entry point applies it). It also goes through it for display (item 286). */}
       {item.summary === '' || outbound?.channel === 'shell' ? null : (
-        <p className="approval-command" title={redactText(item.summary).text}>
-          {redactText(item.summary).text}
+        <p className="approval-command" title={redactText(shownSummary).text}>
+          {redactText(shownSummary).text}
         </p>
       )}
       {/* A readable form rather than raw JSON (item 286, the same formatting as the timeline's tool blocks). */}

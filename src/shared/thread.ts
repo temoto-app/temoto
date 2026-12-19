@@ -755,6 +755,22 @@ export function canAllowHost(item: ApprovalItem): boolean {
 }
 
 /**
+ * TODO 1452 (3): the first-time consent card of the AI's browser for one site. Asked every time **until answered**, then remembered for the app
+ * (Settings > Web), so the card must not say "this always asks". The renderer builds its sentence from these fields and `input.site`.
+ */
+export interface ApprovalSiteConsentReason {
+  readonly kind: 'site-consent'
+  /** `operate` adds pressing and typing to reading. */
+  readonly level: 'read' | 'operate'
+  /** The site already has the read consent (an `operate` card then asks only for the rest). */
+  readonly hasRead: boolean
+  /** The address is inside the network (asked even in full delegation). */
+  readonly inside: boolean
+  /** The connection is plain http. */
+  readonly plainHttp: boolean
+}
+
+/**
  * The reason an approval was queued (TODO 994). The same kinds as the Broker's judgment order (4.2.1). The log's reason code
  * (`reason` of `approval.queued`) is made by `approvalQueueReasonCode` (`strict` / `outbound:<match>` /
  * `deny-pattern:<pattern>` ..., the same strings as before wave 52).
@@ -765,6 +781,7 @@ export function canAllowHost(item: ApprovalItem): boolean {
  * - `persistence` a write that plants a persistent foothold or bypasses a choke point (TODO 1042. `match` is the kind of write destination, `target` is a path or a key)
  * - `secret-read` a route out of a conversation that read a secret (TODO 1043. `source` is the kind of secret read, `egress` is the name of the route out)
  * - `unattended` a gateway tool that an unattended turn (scheduled job, trigger, bundle started from one) wants to use (TODO 1289. `action` is its name, `open-url`)
+ * - `site-consent` the first-time consent for a site in the AI's browser (TODO 1452 (3), `ApprovalSiteConsentReason`)
  */
 export type ApprovalQueueReason =
   | { readonly kind: 'question' }
@@ -774,6 +791,7 @@ export type ApprovalQueueReason =
   | { readonly kind: 'persistence'; readonly match: string; readonly target: string | null }
   | { readonly kind: 'secret-read'; readonly source: string; readonly egress: string }
   | { readonly kind: 'unattended'; readonly action: string }
+  | ApprovalSiteConsentReason
   | { readonly kind: 'strict' }
   | { readonly kind: 'not-default' }
   | { readonly kind: 'no-command' }

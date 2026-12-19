@@ -31,8 +31,9 @@ describe('item 284: the lower row of a narrow Composer', () => {
 
   it('tightens the margin of options when the composer container is narrow', () => {
     const blocks = narrowBlocks().filter((b) => /\.segmented button \{ padding:/.test(b.body))
-    expect(blocks.length).toBe(1)
-    expect(blocks[0]?.width).toBeLessThan(640)
+    // TODO 1446: a second, wider step (560px) tightens the padding too, so the Model / Thinking segments keep the lower row on one line.
+    expect(blocks.length).toBeGreaterThanOrEqual(1)
+    for (const b of blocks) expect(b.width).toBeLessThan(640)
   })
 })
 
@@ -43,15 +44,18 @@ describe('item 309-1: in a narrow Composer drops the version, and if it still do
     expect(outside).toMatch(/\n\.seg-short \{ display: none; \}/)
     expect(outside).not.toMatch(/\.seg-full \{[^}]*display: none/)
     // Inside a narrow container (≤ 400px): hide the normal name and show the short name.
-    const block = narrowBlocks().find((b) => b.body.includes('.seg-short'))
+    const block = narrowBlocks().find((b) => b.body.includes('.seg-short') && b.width <= 400)
     expect(block).toBeDefined()
     expect(block?.width).toBeLessThanOrEqual(400)
     expect(block?.body).toMatch(/\.seg-full \{ display: none; \}/)
     expect(block?.body).toMatch(/\.seg-short \{ display: inline; \}/)
+    // TODO 1446: the short names start earlier (560px) so that the segments fit on one line.
+    const earlier = narrowBlocks().find((b) => b.body.includes('.seg-short') && b.width > 400)
+    expect(earlier?.width).toBeLessThanOrEqual(640)
   })
 
   it('in a narrow container .segmented can wrap and does not grow wider than its frame', () => {
-    const block = narrowBlocks().find((b) => b.body.includes('.seg-short'))
+    const block = narrowBlocks().find((b) => b.body.includes('.seg-short') && b.width <= 400)
     const segmented = /\.segmented \{([^}]*)\}/.exec(block?.body ?? '')?.[1] ?? ''
     expect(segmented).toContain('flex-wrap: wrap')
     expect(segmented).toContain('max-width: 100%')

@@ -138,6 +138,11 @@ const STATE_PAIRS: readonly [string, string, number][] = [
   ['--warn-fg', '--activity-bg', 3],
   // The primary button of the prompt field (item 154). For icons, the guide is 3:1, looser than 4.5:1.
   ['--accent-fg', '--accent', 3],
+  // TODO 1444: the auth-expired bar's primary button (13px bold white on --accent-strong), its text on the card, and the "done" look.
+  ['--accent-fg', '--accent-strong', 4.5],
+  ['--fg', '--accent-bg', 7],
+  ['--fg-dim', '--bg-raised', 4.5],
+  ['--accent', '--accent-bg', 3],
   // Wave 13 bundle C2 (item 161): the white ■ of the stop button is on red fill, and the fill is 3:1 or higher on the surface.
   ['--danger-on', '--danger', 3],
   ['--danger', '--bg', 3],

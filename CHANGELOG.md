@@ -3,6 +3,48 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.131.1] - 2026-12-20
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.131.0 as a build; there are no other user-visible changes.
+
+## [0.131.0] - 2026-12-20
+
+### Changed
+
+- The model and thinking level are chosen with side-by-side buttons again, as before 0.124. In a narrow prompt area the names get shorter instead of wrapping.
+
+### Fixed
+
+- In a narrow conversation pane, the question-jump buttons shrink to just up / down and the pinned question is hidden, so they no longer cover the text.
+- Turning an extension on or off now updates the Triggers section of the scheduled tasks view right away, without a restart.
+- In Japanese, the actions a trigger rule can let the AI propose (such as creating a Gmail reply draft) are shown in Japanese.
+- The AI browser's first-time site card now says the answer is remembered (it said it always asks), and is written in the display language.
+- In the AI browser, a consent for an IP address or a local name now covers only the scheme it was given for (http or https). Consents saved by earlier versions for such addresses are asked again once.
+- In the first window after launch, video previews in Files play and local images in answers appear (before, they needed a reload).
+- Files whose preview cannot be made (such as some AVI, MKV or WebM videos and damaged images) no longer show a generic app icon as their preview.
+- Hiding and showing the viewer no longer jumps back to an older reading position after you went Back and kept reading.
+- An HTML or Markdown file you were reading in Source opens in Source at the same line again when you go Back past a different kind of file.
+
+## [0.130.0] - 2026-12-19
+
+### Changed
+
+- No visible changes in this version. More automatic checks were added for file previews in Files, file name order, per-conversation Web tabs, the viewer's reading position, scheduled tasks with several times a day, and the model menu's keyboard use.
+
+## [0.129.0] - 2026-12-19
+
+### Changed
+
+- No visible changes in this version. More automatic checks were added for the sign-in notice, the viewer history, and how the viewer keeps your reading position.
+
+## [0.128.0] - 2026-12-19
+
+### Changed
+
+- The notice shown when your sign-in has expired now looks like a regular sign-in prompt instead of an error: a padlock icon, larger text, and a larger "Log in" button. Once you are signed in again, the notice turns quiet and "Send again" becomes the main button.
+
 ## [0.127.1] - 2026-12-19
 
 ### Changed

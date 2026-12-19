@@ -12,13 +12,15 @@ import type { ModelChoice } from '@shared/agent.js'
 import type { BackendChoice } from '@shared/thread.js'
 import { useT } from '../i18n/index.js'
 import {
+  compactModelPicker,
   groupedModelLabel,
   listedModelChoices,
   modelChoiceLabel,
   modelMenuEntries,
-  segmentLabels,
+  splitModelChoices,
   type ModelMenuEntry
 } from '../composer-choice.js'
+import { SegmentedControl } from './SegmentedControl.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import { Tooltip } from './Tooltip.js'
 
@@ -44,10 +46,16 @@ export function ModelPicker({
 }): React.JSX.Element {
   const t = useT()
   const menu = useContextMenuState()
+  const { segment, more, notListed } = splitModelChoices(models, value)
+
+  const compact = compactModelPicker(models)
+
   const entriesFor = (own: readonly ModelChoice[]): ModelMenuEntry[] =>
     backendId === null || onSwitchBackend === undefined
       ? modelMenuEntries({ backends: [], currentBackendId: '', own, value, crossKind })
       : modelMenuEntries({ backends, currentBackendId: backendId, own, value, crossKind })
+  // Whether to show "Other" (the down triangle) in the button-row shape. If there are rows of other backends, show it even with no version-pinned models.
+  const moreEntries = entriesFor(more)
   // TODO 1204: a version-pinned choice pointing at the same model as the top row (`sameAs`) is listed only when it is selected.
   const listed = listedModelChoices(models, value)
   const ownLabel = entriesFor(listed)[0]?.backendLabel ?? null
@@ -88,34 +96,67 @@ export function ModelPicker({
     )
   }
 
-  // TODO 1434: always a single "current model + down arrow" button (the same shape as the thinking button), and the menu lists everything.
-  const current = models.find((m) => m.id === value)
-  const label = current === undefined ? (value ?? t('common.model')) : modelChoiceLabel(current, t)
-  const full = groupedModelLabel(ownLabel, label)
-  const { full: fullText, short: shortText } = segmentLabels(label, current?.shortLabel)
+  if (compact) {
+    // TODO 1017: a backend with many aliases uses a single "current model" button. The menu lists everything in list order.
+    const current = models.find((m) => m.id === value)
+    const label = current === undefined ? (value ?? t('common.model')) : modelChoiceLabel(current, t)
+    const full = groupedModelLabel(ownLabel, label)
+    return (
+      <>
+        <Tooltip placement="top" content={`${t('common.model')}: ${full}`}>
+          <button
+            type="button"
+            className="composer-model-menu"
+            aria-haspopup="menu"
+            aria-label={`${t('common.model')}: ${full}`}
+            onClick={(event) => openMenu(event, entriesFor(listed))}
+          >
+            <span className="composer-model-menu-label">{current?.shortLabel ?? label}</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+        </Tooltip>
+        <ContextMenu point={menu.point} items={menu.items} onClose={menu.closeMenu} />
+      </>
+    )
+  }
+
+  const moreLabel = moreEntries.some((entry) => entry.kind !== 'same')
+    ? t('composer.moreModelsOtherAgents')
+    : t('composer.moreModels')
   return (
     <>
-      <Tooltip placement="top" content={`${t('common.model')}: ${full}`}>
-        <button
-          type="button"
-          className="composer-model-menu"
-          aria-haspopup="menu"
-          aria-label={`${t('common.model')}: ${full}`}
-          onClick={(event) => openMenu(event, entriesFor(listed))}
-        >
-          <span className="composer-model-menu-label">
-            {shortText === null ? (
-              fullText
-            ) : (
-              <>
-                <span className="seg-full">{fullText}</span>
-                <span className="seg-short">{shortText}</span>
-              </>
-            )}
-          </span>
-          <span aria-hidden="true">▾</span>
-        </button>
-      </Tooltip>
+      <SegmentedControl
+        label={t('common.model')}
+        value={value}
+        onChange={onChange}
+        options={[
+          ...segment.map((m) => ({
+            value: m.id,
+            // TODO 1204: a version-pinned choice pointing at the same model as the top row gets a "pinned" marker (to tell it from the top row's button).
+            label: modelChoiceLabel(m, t),
+            // In a narrow Composer, drop the version (item 309-1).
+            ...(m.shortLabel === undefined ? {} : { shortLabel: m.shortLabel }),
+            title: `${t('common.model')}: ${groupedModelLabel(ownLabel, modelChoiceLabel(m, t))}`
+          })),
+          // A thread whose id is not in the list (after the table changed) also gets one added, so the selection does not vanish.
+          ...(notListed && value !== null
+            ? [{ value, label: value, title: t('common.modelNotListed', { id: value }) }]
+            : [])
+        ]}
+      />
+      {moreEntries.length === 0 ? null : (
+        <Tooltip placement="top" content={moreLabel}>
+          <button
+            type="button"
+            className="composer-more-models"
+            aria-haspopup="menu"
+            aria-label={moreLabel}
+            onClick={(event) => openMenu(event, moreEntries)}
+          >
+            ▾
+          </button>
+        </Tooltip>
+      )}
       <ContextMenu point={menu.point} items={menu.items} onClose={menu.closeMenu} />
     </>
   )

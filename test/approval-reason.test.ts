@@ -19,7 +19,7 @@ import {
   type ApprovalItem,
   type ApprovalQueueReason
 } from '../src/shared/thread.js'
-import { approvalReasonMessage } from '../src/renderer/src/approval-reason.js'
+import { approvalReasonMessage, siteConsentSummary } from '../src/renderer/src/approval-reason.js'
 import { translate } from '../src/renderer/src/i18n/index.js'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -45,6 +45,7 @@ const ALL_REASONS: readonly ApprovalQueueReason[] = [
   { kind: 'question' },
   { kind: 'plan' },
   { kind: 'side-effect' },
+  { kind: 'site-consent', level: 'read', hasRead: false, inside: false, plainHttp: false },
   { kind: 'outbound', match: 'mail' },
   { kind: 'strict' },
   { kind: 'not-default' },
@@ -59,6 +60,7 @@ describe('reason codes (shared)', () => {
       'question',
       'plan',
       'side-effect',
+      'site-consent',
       'outbound:mail',
       'strict',
       'not-default',
@@ -91,6 +93,25 @@ describe('reason codes (shared)', () => {
   })
 })
 
+describe('TODO 1452 (3): the AI browser site card', () => {
+  const card = (reason: ApprovalQueueReason): ApprovalItem =>
+    item({ toolName: 'mcp__aios__browserNavigate', summary: 'English', input: { site: 'example.com', level: 'read' }, reason })
+  it('says the answer is remembered (not "always asks") in both languages, and the summary is in the display language', () => {
+    const reason: ApprovalQueueReason = { kind: 'site-consent', level: 'read', hasRead: false, inside: false, plainHttp: true }
+    for (const locale of ['ja', 'en'] as const) {
+      const t = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]): string => translate(locale, key, params)
+      const message = approvalReasonMessage(card(reason))!
+      expect(translate(locale, message.key)).not.toMatch(/毎回聞きます|always asks/i)
+      const text = siteConsentSummary(card(reason), t)!
+      expect(text).toContain('example.com')
+      expect(text).toContain(locale === 'ja' ? 'このアプリで覚えます' : 'Remembered for this app')
+      expect(text).toContain(locale === 'ja' ? 'http' : '(http)')
+    }
+    expect(siteConsentSummary(item(), (key) => key)).toBeNull()
+    expect(approvalReasonMessage(card({ kind: 'site-consent', level: 'operate', hasRead: true, inside: true, plainHttp: false }))?.key).toBe('approval.reason.siteConsentInside')
+  })
+})
+
 describe('approvalReasonMessage (renderer)', () => {
   it('a key and interpolation per reason; unknown and no reason are not shown', () => {
     const keys = ALL_REASONS.map((reason) => approvalReasonMessage(item({ reason }))?.key ?? null)
@@ -98,6 +119,7 @@ describe('approvalReasonMessage (renderer)', () => {
       'approval.reason.question',
       'approval.reason.plan',
       'approval.reason.sideEffect',
+      'approval.reason.siteConsent',
       'approval.reason.outbound',
       'approval.reason.strict',
       'approval.reason.notDefault',

@@ -73,16 +73,34 @@ export function agentRequestPartsOf(url: unknown): AgentHostParts | null {
   return { hostname, port: parsed.port, secure }
 }
 
-/** The exact key of a host (`exactAgentHostKeyOf`) from its parts. */
-export function exactAgentHostKeyOfParts(parts: AgentHostParts): string | null {
-  return keptKey(parts.port === '' ? parts.hostname : `${parts.hostname}:${parts.port}`)
+/**
+ * The port of a host **always written**: `URL` leaves out the scheme's default port, so `http://10.0.0.5/` and `https://10.0.0.5/` would
+ * otherwise share one key. TODO 1413 (7) (R5): the default port of the scheme is written (`:80` / `:443`), so a consent to plain `http:`
+ * never covers `https:` of the same host and the other way round - the same as a name's inner key has always been.
+ */
+function writtenPortOf(parts: AgentHostParts): string {
+  return parts.port !== '' ? parts.port : parts.secure ? '443' : '80'
 }
 
-/** The inner key of a host (`innerAgentHostKeyOf`) from its parts: an address-like host its exact key, a name with its port always written. */
+/** The exact key of a host (`exactAgentHostKeyOf`) from its parts: the host with its port always written. */
+export function exactAgentHostKeyOfParts(parts: AgentHostParts): string | null {
+  return keptKey(`${parts.hostname}:${writtenPortOf(parts)}`)
+}
+
+/** The inner key of a host (`innerAgentHostKeyOf`) from its parts: the host with its port always written (address-like or a name). */
 export function innerAgentHostKeyOfParts(parts: AgentHostParts): string | null {
-  if (isExactAgentHost(parts.hostname)) return exactAgentHostKeyOfParts(parts)
-  const port = parts.port !== '' ? parts.port : parts.secure ? '443' : '80'
-  return keptKey(`${parts.hostname}:${port}`)
+  return exactAgentHostKeyOfParts(parts)
+}
+
+/**
+ * TODO 1413 (7): whether a stored key is an exact host (an address, `localhost`, a single label) **without a port** - the shape stored
+ * before the default port was written. Such a key stood for both `http:` and `https:` of the host and cannot be told which the person
+ * meant, so it is no longer in force (asked again; the next write drops it).
+ */
+export function isPortlessExactAgentHostKey(key: string): boolean {
+  const bracketed = key.startsWith('[')
+  const hasPort = bracketed ? key.includes(']:') : key.includes(':')
+  return !hasPort && isExactAgentHost(key)
 }
 
 /**
@@ -203,7 +221,12 @@ export class AgentHostConsents {
     } catch {
       return []
     }
-    const list = stored.filter((entry) => entry.asked === true || entry.operate === true || !isInnerAgentHostKey(entry.domain))
+    const list = stored.filter(
+      (entry) =>
+        // TODO 1413 (7): an exact key stored without its port (both schemes at once) is not in force.
+        !isPortlessExactAgentHostKey(entry.domain) &&
+        (entry.asked === true || entry.operate === true || !isInnerAgentHostKey(entry.domain))
+    )
     if (this.deps.cache === true) this.cached = list
     return list
   }

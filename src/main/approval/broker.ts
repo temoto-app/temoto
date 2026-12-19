@@ -69,6 +69,7 @@ import {
   type ApprovalRule,
   type ApprovalSubtask,
   type ApprovalQueueReason,
+  type ApprovalSiteConsentReason,
   type OutboundDetail,
   type PersistenceDetail,
   approvalQueueReasonCode,
@@ -225,6 +226,8 @@ export interface ApprovalRequestInput {
    * delegation (every other line judges it as an `alwaysAsk` request). `false` when omitted.
    */
   readonly delegationAsks?: boolean
+  /** TODO 1452 (3): this `alwaysAsk` request is the site consent card of the AI's browser (the reason becomes `site-consent`, not `side-effect`). */
+  readonly siteConsent?: Omit<ApprovalSiteConsentReason, 'kind'>
   /**
    * TODO 1289: a gateway tool that an **unattended turn** wants to use (the action name, `open-url` for `openUrl`). Always queued, without
    * looking at defaults, rules, the role table, strict mode **or full delegation** (nobody chose to let an unwatched turn do this), and the
@@ -730,6 +733,7 @@ export class ApprovalBroker {
     if (isRequestedPlan(input)) return { kind: 'plan' }
     const unattended = nonEmpty(input.unattended)
     if (unattended !== null) return { kind: 'unattended', action: unattended }
+    if (input.alwaysAsk === true && input.siteConsent !== undefined) return { kind: 'site-consent', ...input.siteConsent }
     if (input.alwaysAsk === true) return { kind: 'side-effect' }
     if (input.outbound !== undefined && input.outbound !== null) return { kind: 'outbound', match: input.outbound.match }
     if (input.persistence !== undefined && input.persistence !== null) {
@@ -1661,6 +1665,9 @@ function drillRefusalOf(reason: ApprovalQueueReason): DrillGrantRefusal {
     case 'no-command':
     case 'deny-pattern':
       return reason.kind
+    // TODO 1452 (3): the AI browser's site card was `side-effect` before; the drill's refusal is unchanged.
+    case 'site-consent':
+      return 'side-effect'
     default:
       return 'no-subject'
   }
