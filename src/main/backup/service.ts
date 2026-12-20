@@ -38,7 +38,14 @@ import {
   type DbHealthState,
   type DbQuickCheckResult
 } from '@shared/backup.js'
-import type { DataExportResult, DataImportResult, DataTransferFailure, ExportSkipCounts } from '@shared/data-transfer.js'
+import {
+  BACKUP_UNCOUNTED_SKIP_REASONS,
+  type DataExportResult,
+  type DataImportResult,
+  type DataTransferFailure,
+  type ExportSkipCounts,
+  type ExportSkipReason
+} from '@shared/data-transfer.js'
 import { errorFields, log } from '../../common/logger.js'
 import { checkPassphrase } from '../data-transfer/service.js'
 import { SecretUnavailableError } from '../keychain/keychain.js'
@@ -369,10 +376,8 @@ export class BackupService {
     } catch (err) {
       log.warn('backup.record.failed', errorFields(err))
     }
-    if (record === null || record.file !== newest.fileName || record.events + record.threads === 0) return null
-    return record.reasons === undefined || Object.keys(record.reasons).length === 0
-      ? { events: record.events, threads: record.threads }
-      : { events: record.events, threads: record.threads, reasons: record.reasons }
+    if (record === null || record.file !== newest.fileName) return null
+    return countedSkips(record)
   }
 
   status(): BackupStatus {
@@ -1003,4 +1008,29 @@ export class BackupService {
       await active.catch(() => undefined)
     }
   }
+}
+
+/**
+ * What the "Backup incomplete" notice counts from a generation's skip record (TODO 1417 stage 2, owner decision 2026-12-20): rows that are
+ * broken in the DB and cannot be repaired (`BACKUP_UNCOUNTED_SKIP_REASONS`, all event-level) are left out - the log still has each of them.
+ * Applied when the status is read, so a record written before this rule also stops raising the notice. A record without reasons (an older
+ * version) is counted as it is. null when nothing is left to count.
+ */
+export function countedSkips(record: {
+  readonly events: number
+  readonly threads: number
+  readonly reasons?: ExportSkipCounts
+}): BackupStatus['skipped'] {
+  let events = record.events
+  const reasons: Partial<Record<ExportSkipReason, number>> = {}
+  for (const [code, count] of Object.entries(record.reasons ?? {}) as [ExportSkipReason, number | undefined][]) {
+    if (count === undefined || count <= 0) continue
+    if (BACKUP_UNCOUNTED_SKIP_REASONS.includes(code)) events -= count
+    else reasons[code] = count
+  }
+  events = Math.max(0, events)
+  if (events + record.threads === 0) return null
+  return Object.keys(reasons).length === 0
+    ? { events, threads: record.threads }
+    : { events, threads: record.threads, reasons }
 }

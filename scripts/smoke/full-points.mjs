@@ -3231,6 +3231,55 @@ export const POINTS = Object.freeze([
       if (await d.evaluate(`!!document.querySelector('.composer-thinking-menu')`)) throw new Error('the thinking menu button is back')
     }
   },
+  // ---- Wave 133 bundle B (TODO 1340 4-5, 1339): jumping between the changes of a diff the AI opened ----
+  {
+    id: 'open-diff-jump-keys-and-layout',
+    ref: 'TODO 1340 (4, 5) / 1339: the buttons, F7 / Shift+F7 / Alt+F5, the wrap at both ends, the centering and a layout switch of an openDiff diff',
+    title: 'an openDiff of 300 lines with 5 changes: next wraps 5 -> 1, previous wraps 1 -> 5, the keys move, change 2 is centred on both sides, and 1 column keeps it',
+    async run(d) {
+      // The changes stay within 16 K characters of each other: past that the library's diff (below 32 K characters) merges them (wave 133 notes).
+      const dir = join(d.work, 'full-diff-jump')
+      mkdirSync(dir, { recursive: true })
+      const words = ['alpha', 'beta', 'gamma', 'delta', 'eps', 'zeta', 'eta', 'theta', 'iota', 'kappa']
+      const line = (i) => `  ${words[i % 10]}${(i * 7919) % 1000}.compute(${i}, '${words[(i * 3) % 10]}') // ${i}`
+      const before = Array.from({ length: 300 }, (_, i) => line(i))
+      const after = before.map((s, i) => ([40, 100, 160, 220, 280].includes(i) ? s.replace('compute(', 'computeNew(') : s))
+      const fa = join(dir, 'jump-base.ts')
+      const fb = join(dir, 'jump-after.ts')
+      writeFileSync(fa, before.join('\n') + '\n')
+      writeFileSync(fb, after.join('\n') + '\n')
+      await d.newThread('full-diff-jump')
+      await d.typeAndSend(`ptool =openDiff ${JSON.stringify({ path: fb, base: fa })}`)
+      const POS = `(() => (document.querySelector('.diff-names')?.textContent ?? '').includes('jump-after.ts') ? document.querySelector('.diff-nav-pos')?.textContent ?? '' : '')()`
+      await d.untilViewer('the diff of 5 changes is drawn', 'aios.diff', POS, (t) => t === '1 / 5', 20_000)
+      const step = (expr) => d.inViewer('aios.diff', `(async () => { ${expr}; await new Promise((r) => setTimeout(r, 300)); return ${POS} })()`).then((r) => r.value)
+      const click = (which) => step(`document.querySelector('[data-nav=${which}]').click()`)
+      // Synthetic keys on the frame's document (where nav.ts listens); that a real key reaches the frame was checked by hand in wave 133.
+      const key = (k, mods = {}) => step(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true, cancelable: true, ...${JSON.stringify(mods)} }))`)
+      const seen = []
+      for (let i = 0; i < 4; i++) seen.push(await click('next'))
+      seen.push(await click('next'))
+      seen.push(await click('prev'))
+      seen.push(await key('F7'))
+      seen.push(await key('F7', { shiftKey: true }))
+      seen.push(await key('F5', { altKey: true }))
+      seen.push(await key('F5'))
+      seen.push(await key('F5', { altKey: true }))
+      const want = ['2 / 5', '3 / 5', '4 / 5', '5 / 5', '1 / 5', '5 / 5', '1 / 5', '5 / 5', '1 / 5', '1 / 5', '2 / 5']
+      if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Error(`the positions went ${JSON.stringify(seen)}, expected ${JSON.stringify(want)}`)
+      const centred = `(() => {
+        const view = document.querySelector('.diff-view'); const r = view.getBoundingClientRect(); const mid = r.top + r.height / 2
+        const at = (sel) => { const e = [...document.querySelectorAll(sel)].find((x) => x.textContent.includes('(100,')); if (!e) return null; const b = e.getBoundingClientRect(); return Math.round(b.top + b.height / 2 - mid) }
+        return { mode: view.className, h: Math.round(r.height), a: at('.cm-merge-a .cm-changedLine'), b: at('.cm-merge-b .cm-changedLine'), unified: at('.diff-unified .cm-changedLine') }
+      })()`
+      const split = await d.untilViewer('change 2 is centred on both sides', 'aios.diff', centred, (v) => v.a !== null && v.b !== null && Math.abs(v.a) < v.h / 6 && Math.abs(v.b) < v.h / 6, 5_000)
+      const unified = await step(`document.querySelector('[data-layout=unified]').click()`)
+      if (unified !== '2 / 5') throw new Error(`1 column moved to ${unified}`)
+      // In 1 column the removed line is drawn above the added one (the centre is the added side), and long lines wrap, so a wider band.
+      const one = await d.untilViewer('change 2 is near the middle in 1 column', 'aios.diff', centred, (v) => /diff-unified/.test(v.mode) && v.unified !== null && Math.abs(v.unified) < v.h / 4, 5_000)
+      return `split a ${split.a} / b ${split.b} px from the middle, 1 column ${one.unified} px (view ${one.h} px)`
+    }
+  },
   {
     id: 'restart-keeps-state',
     ref: 'TODO 1349 / T19 (persistence): a conversation, its reply and the settings survive a quit and a start',

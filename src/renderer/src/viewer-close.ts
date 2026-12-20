@@ -95,7 +95,10 @@ export function planViewerClose(
   // so it goes with the close like the closed view's own steps (TODO 1326 review Y2: the blank step of a tab that was typed into
   // and then closed stayed, and "forward" reached a Web pane with no current tab).
   const blankOpen = tabs.tabs.some((tab) => tab.url === WEB_BLANK_URL)
-  const dropped = (uri: string): boolean => uri === closedUri || (uri === WEB_BLANK_URL && !blankOpen)
+  // TODO 1329 (4): a Web page still open in another tab of the row keeps its steps (closing one of two tabs on one URL).
+  const closedStillOpen = isWebPaneUri(closedUri) && closedUri !== WEB_BLANK_URL && openTabFor(tabs, closedUri) !== null
+  const dropped = (uri: string): boolean =>
+    (uri === closedUri && !closedStillOpen) || (uri === WEB_BLANK_URL && !blankOpen)
   const kept = source.entries.filter((entry) => !dropped(entry.uri))
   const positions = prunePositions(
     source.positions,
@@ -135,4 +138,41 @@ export function planViewerClose(
   const restHistory: ViewerHistory =
     positions === undefined ? { entries: rest, index } : { entries: rest, index, positions }
   return { history: restHistory, target: { kind: 'empty' } }
+}
+
+/**
+ * TODO 1329 (3): a tab that was not in front was closed (the Sidebar's open tabs). Its page's steps leave the history unless another
+ * tab of the row still shows the page, and the blank steps go when no blank tab is left. What is shown does not change: the index keeps
+ * pointing at the same step (or, when that step itself goes, at the nearest earlier one that stays). Returns the same object when
+ * nothing goes.
+ */
+export function dropClosedTabSteps(
+  history: ViewerHistory | undefined,
+  closedUrl: string,
+  tabs: WebTabsState
+): ViewerHistory {
+  const source = history ?? EMPTY_HISTORY
+  const blankOpen = tabs.tabs.some((tab) => tab.url === WEB_BLANK_URL)
+  const closedKey = closedUrl.split('#', 1)[0]
+  const closedGone = closedUrl !== WEB_BLANK_URL && openTabFor(tabs, closedUrl) === null
+  const dropped = (uri: string): boolean =>
+    (closedGone && uri.split('#', 1)[0] === closedKey && isWebPaneUri(uri)) ||
+    (uri === WEB_BLANK_URL && !blankOpen)
+  if (!source.entries.some((entry) => dropped(entry.uri))) return source
+  const current = source.entries[source.index]
+  const kept = source.entries.filter((entry) => !dropped(entry.uri))
+  let prefer: HistoryEntry | null = null
+  for (let i = Math.min(source.index, source.entries.length - 1); i >= 0 && prefer === null; i -= 1) {
+    const entry = source.entries[i]
+    if (entry !== undefined && !dropped(entry.uri)) prefer = entry
+  }
+  if (prefer === null) prefer = kept[0] ?? null
+  const merged = mergeAdjacent(kept, current !== undefined && !dropped(current.uri) ? current : prefer)
+  const target = current !== undefined && !dropped(current.uri) ? current : prefer
+  const index = target === null ? -1 : (merged.slot.get(target) ?? merged.entries.length - 1)
+  const positions = prunePositions(
+    source.positions,
+    merged.entries.map((entry) => entry.uri)
+  )
+  return positions === undefined ? { entries: merged.entries, index } : { entries: merged.entries, index, positions }
 }

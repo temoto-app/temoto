@@ -326,6 +326,14 @@ export interface ExportEventRow {
   readonly payloadJson: string
 }
 
+/** A row the export could not read: its payload column is not JSON (TODO 1417 stage 2). Ids, sizes and the kind only. */
+export interface ExportUnreadableRow {
+  readonly seq: number
+  readonly kind: string
+  /** The payload column's length (characters). */
+  readonly size: number
+}
+
 /** The fields of one imported thread (TODO 1088). Its shape was already validated by `src/main/data-transfer/format.ts`. */
 export interface ImportThreadMeta {
   readonly title: string
@@ -3258,14 +3266,20 @@ export class ThreadStore {
   /**
    * One page of the timeline to export (TODO 1088). **As it is in the DB** (= after `toPersistable`), returned
    * oldest first with the keyset `seq > afterSeq`. A range read of `thread_events_thread (thread_id, seq)`.
-   * Rows with an unreadable payload are skipped (the same as `readTimelinePage`). `scanned` is the number of rows read (including skipped ones), and
+   * Rows with an unreadable payload are skipped (the same as `readTimelinePage`) and returned in `unreadable` (seq, kind, size only) so the
+   * export can log and count them (TODO 1417 stage 2). `scanned` is the number of rows read (including skipped ones), and
    * if fewer than `limit`, it is the last page (the caller stops there and does not read one more empty page).
    */
   exportEventsPage(
     threadId: string,
     afterSeq: number,
     limit: number
-  ): { readonly events: readonly ExportEventRow[]; readonly lastSeq: number | null; readonly scanned: number } {
+  ): {
+    readonly events: readonly ExportEventRow[]
+    readonly lastSeq: number | null
+    readonly scanned: number
+    readonly unreadable: readonly ExportUnreadableRow[]
+  } {
     this.selectExportEventsStatement ??= this.db.prepare(
       `SELECT seq, ts, kind, actor, parent_tool_use_id, payload FROM thread_events
        WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`
@@ -3279,11 +3293,13 @@ export class ThreadStore {
       payload: string
     }[]
     const events: ExportEventRow[] = []
+    const unreadable: ExportUnreadableRow[] = []
     for (const row of rows) {
       let payload: JsonValue
       try {
         payload = JSON.parse(row.payload) as JsonValue
       } catch {
+        unreadable.push({ seq: row.seq, kind: row.kind, size: typeof row.payload === 'string' ? row.payload.length : 0 })
         continue
       }
       events.push({
@@ -3296,7 +3312,7 @@ export class ThreadStore {
         payloadJson: row.payload
       })
     }
-    return { events, lastSeq: rows.length === 0 ? null : rows[rows.length - 1]!.seq, scanned: rows.length }
+    return { events, lastSeq: rows.length === 0 ? null : rows[rows.length - 1]!.seq, scanned: rows.length, unreadable }
   }
 
   /**

@@ -50,7 +50,7 @@ import {
   type ExportSkipReason
 } from '@shared/data-transfer.js'
 import { errorFields, log, type LogFields } from '../../common/logger.js'
-import type { ExportEventRow, ExportThreadRow, ImportThreadChunk } from '../session/store.js'
+import type { ExportEventRow, ExportThreadRow, ExportUnreadableRow, ImportThreadChunk } from '../session/store.js'
 import { DEFAULT_KDF, SealError, createSealer, unseal, type KdfParams, type Sealer } from './crypto.js'
 import { isDiskFull, nodeTransferFiles, type ExportWriter, type ImportReader, type TransferFiles } from './files.js'
 import { LineSplitter, LineTooLong } from './lines.js'
@@ -84,7 +84,13 @@ export interface DataTransferStore {
     threadId: string,
     afterSeq: number,
     limit: number
-  ): { readonly events: readonly ExportEventRow[]; readonly lastSeq: number | null; readonly scanned: number }
+  ): {
+    readonly events: readonly ExportEventRow[]
+    readonly lastSeq: number | null
+    readonly scanned: number
+    /** Rows whose payload column is not JSON (TODO 1417 stage 2): logged and counted as `unreadable`. Absent = none. */
+    readonly unreadable?: readonly ExportUnreadableRow[]
+  }
   importThreadChunk(chunk: ImportThreadChunk): { readonly written: number; readonly skipped: number; readonly nextSeq: number }
   publishImportedThreads(importRun: string): number
   pendingImportThreads(): readonly { readonly id: string; readonly importRun: string }[]
@@ -402,19 +408,33 @@ export class DataTransfer {
         for (;;) {
           const page = this.deps.store.exportEventsPage(row.id, after, EXPORT_PAGE)
           const parts: string[] = []
+          for (const bad of page.unreadable ?? []) {
+            skippedEvents += 1
+            noteSkip('unreadable', {
+              threadId: row.id,
+              seq: bad.seq,
+              size: bad.size,
+              kind: /^[a-z_]{1,32}$/.test(bad.kind) ? bad.kind : null
+            })
+          }
           for (const event of page.events) {
             // The same validation as import. Rows that fail, payloads that are too long, and the part over the count limit are counted rather than written.
             let reason: ExportSkipReason | null = null
+            /** The check an `invalid` row failed (a field name, never a value). */
+            let field: string | null = null
             if (full) reason = 'line-full'
             else if (inThread >= LIMITS.eventsPerThread) reason = 'events-per-thread'
             else if (event.payloadJson.length > LIMITS.payloadChars) reason = 'payload-too-long'
             else {
               const checked = checkEvent(event)
-              if (!checked.ok) reason = checked.skip ? 'unknown-kind' : 'invalid'
+              if (!checked.ok) {
+                reason = checked.skip ? 'unknown-kind' : 'invalid'
+                if (!checked.skip) field = checked.field
+              }
             }
             if (reason !== null) {
               skippedEvents += 1
-              noteSkip(reason, skipFields(row.id, event))
+              noteSkip(reason, field === null ? skipFields(row.id, event) : { ...skipFields(row.id, event), field })
               continue
             }
             const json = eventJson(event)

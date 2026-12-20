@@ -274,7 +274,7 @@ describe('WebMode and webStore (TODO 522)', () => {
     }
   })
 
-  it('TODO 1326: closing a tab that is not in front (another row of the Sidebar) leaves the screen and the history as they are', async () => {
+  it('TODO 1326: closing a tab that is not in front (another row of the Sidebar) leaves the screen as it is and drops its step from the history (TODO 1329 3)', async () => {
     const threads = await import('../src/renderer/src/threadStore.js')
     const at = Date.now()
     const history = {
@@ -293,7 +293,9 @@ describe('WebMode and webStore (TODO 522)', () => {
       await act(async () => web.closeWebTab('t2'))
       expect(calls).toEqual(['close:t2'])
       expect(store.useStore.getState().selectedUri).toBe('https://a.example/')
-      expect(store.useStore.getState().viewerHistories.th1).toBe(history)
+      const after = store.useStore.getState().viewerHistories.th1
+      expect(after?.entries.map((e) => e.uri)).toEqual(['https://a.example/'])
+      expect(after?.index).toBe(0)
     } finally {
       threads.useThreads.setState({ activeThreadId: null })
       store.useStore.setState({ viewerHistories: {} })

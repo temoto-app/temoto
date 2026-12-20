@@ -1202,6 +1202,40 @@ describe('BackupService: no backup for 3 days and dropped counts (TODO 1331 item
     // The record holds a name and counts only.
     expect(JSON.stringify(h.records.skipped)).not.toContain('Backup test')
   })
+
+  it('does not raise the notice for rows broken in the DB (invalid / unreadable) but keeps them in the record (TODO 1417 stage 2)', async () => {
+    const h = harness('uncounted')
+    h.passphrase.value = PASS
+    seed(h)
+    const broken = transferWith(h, {
+      runExport: async (path, passphrase, options) => {
+        const result = await h.transfer.runExport(path, passphrase, options)
+        return result.kind === 'done' ? { ...result, skippedEvents: 2, skipReasons: { invalid: 1, unreadable: 1 } } : result
+      }
+    })
+    const service = h.service({ transfer: broken })
+    expect(await service.runNow()).toEqual({ kind: 'done' })
+    expect(h.records.skipped).toMatchObject({ events: 2, threads: 0, reasons: { invalid: 1, unreadable: 1 } })
+    expect(service.status().skipped).toBeNull()
+  })
+
+  it('counts only the reasons the notice keeps (TODO 1417 stage 2)', async () => {
+    const { countedSkips } = await import('../src/main/backup/service.js')
+    expect(countedSkips({ events: 1, threads: 0, reasons: { invalid: 1 } })).toBeNull()
+    expect(countedSkips({ events: 3, threads: 0, reasons: { invalid: 1, unreadable: 1, 'payload-too-long': 1 } })).toEqual({
+      events: 1,
+      threads: 0,
+      reasons: { 'payload-too-long': 1 }
+    })
+    expect(countedSkips({ events: 1, threads: 1, reasons: { invalid: 1, 'thread-invalid': 1 } })).toEqual({
+      events: 0,
+      threads: 1,
+      reasons: { 'thread-invalid': 1 }
+    })
+    // A record from before reasons existed is counted as it is.
+    expect(countedSkips({ events: 1, threads: 0 })).toEqual({ events: 1, threads: 0 })
+    expect(countedSkips({ events: 0, threads: 0 })).toBeNull()
+  })
 })
 
 describe('the conversation row for the folder provider (TODO 1331 item 4)', () => {

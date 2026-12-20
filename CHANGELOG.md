@@ -3,6 +3,29 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.133.1] - 2026-12-21
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.133.0 as a build; there are no other user-visible changes.
+
+## [0.133.0] - 2026-12-21
+
+### Changed
+
+- Maintenance release. This version adds checks only; there are no user-visible changes.
+
+## [0.132.0] - 2026-12-20
+
+### Changed
+
+- The consent text for an extension's Web view sign-in now says that, within the hosts the extension declares, the AI may decide which pages are read.
+
+### Fixed
+
+- Backups no longer leave out a stopped sub-agent's finish record, so the "Backup incomplete" notice it caused goes away. Rows that are broken in the database itself are now written to the log instead of raising the notice.
+- Closing a Web tab that was not in front no longer leaves an empty step in Back / Forward, and closing one of two tabs showing the same page keeps that page in the history.
+
 ## [0.131.1] - 2026-12-20
 
 ### Changed

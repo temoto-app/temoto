@@ -41,7 +41,7 @@ import type { Translate } from './i18n/index.js'
 import { useStore } from './store.js'
 import { useThreads } from './threadStore.js'
 import { EMPTY_HISTORY } from './viewer-history.js'
-import { planViewerClose } from './viewer-close.js'
+import { dropClosedTabSteps, planViewerClose } from './viewer-close.js'
 import { withNavigating } from './navigating.js'
 
 export interface WebState {
@@ -256,6 +256,7 @@ export async function copyWebTabsTo(fromId: string, toId: string): Promise<void>
 export async function closeWebTab(id: string): Promise<void> {
   const before = useWeb.getState().tabs
   const wasActive = before.activeId === id
+  const closedUrl = before.tabs.find((tab) => tab.id === id)?.url ?? null
   // What was shown before closing (it can change during the await, so note it first).
   const shownBefore = useStore.getState().selectedUri
   const closingShown = wasActive && shownBefore !== null && isWebPaneUri(shownBefore)
@@ -267,7 +268,17 @@ export async function closeWebTab(id: string): Promise<void> {
     if (closingShown) closingShownWebTabs -= 1
   }
   acceptWebTabs(next)
-  if (!closingShown) return
+  if (!closingShown) {
+    // TODO 1329 (3): a tab that was not in front leaves no blank step behind (what is shown does not change).
+    const owner = useThreads.getState().activeThreadId
+    if (owner !== null && closedUrl !== null) {
+      const histories = useStore.getState().viewerHistories
+      const source = histories[owner]
+      const dropped = dropClosedTabSteps(source, closedUrl, next)
+      if (dropped !== (source ?? EMPTY_HISTORY)) useStore.getState().setViewerHistory(owner, dropped)
+    }
+    return
+  }
   // Something else was opened while main closed the tab (a file, a History row): that wins. The closing tab's own late
   // navigation cannot get here (`isClosingShownWebTab`).
   if (useStore.getState().selectedUri !== shownBefore) return

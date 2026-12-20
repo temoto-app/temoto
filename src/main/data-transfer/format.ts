@@ -122,7 +122,7 @@ export type HeadCheck =
  * re-running it does not throw, and the renderer's drawing does not break. A kind not listed here is dropped as an "unknown kind".
  */
 type FieldType = 'string' | 'number' | 'boolean' | 'string|null' | 'number|null' | 'array' | 'object' | 'any'
-const EVENT_FIELDS: Readonly<Record<string, Readonly<Record<string, FieldType>>>> = {
+export const EVENT_FIELDS: Readonly<Record<string, Readonly<Record<string, FieldType>>>> = {
   user_text: { text: 'string' },
   assistant_text: { text: 'string' },
   tool_use: { toolUseId: 'string', name: 'string', summary: 'string', truncated: 'boolean', input: 'any' },
@@ -150,7 +150,7 @@ const EVENT_FIELDS: Readonly<Record<string, Readonly<Record<string, FieldType>>>
   hook_run: { hookName: 'string' },
   outside_write: { toolUseId: 'string', path: 'string' },
   commands_changed: { commands: 'array' },
-  unknown: { hint: 'string', raw: 'string' }
+  unknown: { hint: 'string|null', raw: 'string' }
 }
 
 /** Whether it is a persisted kind (an unknown kind is dropped). */
@@ -195,27 +195,37 @@ function isAbsolutePath(value: unknown): value is string {
   return isBoundedString(value, LIMITS.path) && value !== '' && isAbsolute(value) && !value.includes('\0')
 }
 
-export type EventCheck = { readonly ok: true; readonly event: ExportedEvent } | { readonly ok: false; readonly skip: boolean }
+/**
+ * Which check an event failed (TODO 1417 stage 2). A field *name* only - never a value - so the export's skip log can say why a row
+ * was dropped without opening the encrypted DB. `payload.<name>` uses the names of `EVENT_FIELDS` (constants of this file).
+ */
+export type EventCheckField = 'event' | 'kind' | 'actor' | 'ts' | 'parentToolUseId' | 'payload' | `payload.${string}`
+
+export type EventCheck =
+  | { readonly ok: true; readonly event: ExportedEvent }
+  | { readonly ok: false; readonly skip: true }
+  | { readonly ok: false; readonly skip: false; readonly field: EventCheckField }
 
 /**
  * Validates one event (shared by export and import). `skip` is an unknown kind (not a shape violation).
  * The payload length is not measured here (import measures it after the persistence choke point, export from the DB row's string).
  */
 export function checkEvent(raw: unknown): EventCheck {
-  if (!isPlainObject(raw)) return { ok: false, skip: false }
+  const invalid = (field: EventCheckField): EventCheck => ({ ok: false, skip: false, field })
+  if (!isPlainObject(raw)) return invalid('event')
   const { kind, actor, ts, parentToolUseId, payload } = raw
-  if (typeof kind !== 'string' || kind.length > 64) return { ok: false, skip: false }
-  if (actor !== 'main' && actor !== 'subagent') return { ok: false, skip: false }
-  if (!isTimestamp(ts)) return { ok: false, skip: false }
+  if (typeof kind !== 'string' || kind.length > 64) return invalid('kind')
+  if (actor !== 'main' && actor !== 'subagent') return invalid('actor')
+  if (!isTimestamp(ts)) return invalid('ts')
   if (parentToolUseId !== undefined && !(isBoundedString(parentToolUseId, LIMITS.id) && parentToolUseId !== '')) {
-    return { ok: false, skip: false }
+    return invalid('parentToolUseId')
   }
-  if (!isPlainObject(payload)) return { ok: false, skip: false }
+  if (!isPlainObject(payload)) return invalid('payload')
   // An unknown kind (added by a newer version) is dropped. It is not a shape violation.
   if (!Object.prototype.hasOwnProperty.call(EVENT_FIELDS, kind)) return { ok: false, skip: true }
   const fields = EVENT_FIELDS[kind]!
   for (const [name, type] of Object.entries(fields)) {
-    if (!fieldOk(payload[name], type)) return { ok: false, skip: false }
+    if (!fieldOk(payload[name], type)) return invalid(`payload.${name}`)
   }
   return {
     ok: true,

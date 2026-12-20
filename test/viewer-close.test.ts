@@ -4,7 +4,7 @@
  * Pure functions (and the store wiring); neither the model nor main is used.
  */
 import { describe, expect, it } from 'vitest'
-import { planViewerClose } from '../src/renderer/src/viewer-close.js'
+import { dropClosedTabSteps, planViewerClose } from '../src/renderer/src/viewer-close.js'
 import type { HistoryEntry, ViewerHistory } from '../src/renderer/src/viewer-history.js'
 import { EMPTY_WEB_TABS, WEB_BLANK_URL, type WebTabsState } from '../src/shared/web-tabs.js'
 
@@ -177,5 +177,46 @@ describe('closeShownView (wiring)', () => {
     closeShownView()
     expect(useStore.getState().selectedUri).toBeNull()
     expect(useStore.getState().viewerHistories.t1?.entries).toEqual([])
+  })
+})
+
+describe('TODO 1329 (3): a tab that was not in front is closed', () => {
+  const OTHER = 'https://other.example/'
+
+  it('takes the closed page out of the history and keeps what is shown', () => {
+    const h = history([A, OTHER, B, A].slice(0, 3), 2)
+    const next = dropClosedTabSteps(h, OTHER, tabs(WEB))
+    expect(next.entries.map((e) => e.uri)).toEqual([A, B])
+    expect(next.index).toBe(1)
+  })
+
+  it('merges the neighbors a dropped step leaves side by side', () => {
+    const next = dropClosedTabSteps(history([A, OTHER, A], 2), OTHER, tabs(WEB))
+    expect(next.entries.map((e) => e.uri)).toEqual([A])
+    expect(next.index).toBe(0)
+  })
+
+  it('leaves the history alone while another tab still shows the page', () => {
+    const h = history([A, WEB, B], 2)
+    expect(dropClosedTabSteps(h, WEB, tabs(WEB))).toBe(h)
+  })
+
+  it('drops the blank steps when no blank tab is left', () => {
+    const next = dropClosedTabSteps(history([A, WEB_BLANK_URL, B], 2), WEB_BLANK_URL, tabs(WEB))
+    expect(next.entries.map((e) => e.uri)).toEqual([A, B])
+    expect(next.index).toBe(1)
+  })
+})
+
+describe('TODO 1329 (4): two tabs on one URL', () => {
+  it('keeps the page step when the other tab is still open', () => {
+    const plan = planViewerClose(history([A, WEB], 1), WEB, tabs(WEB))
+    expect(plan.history.entries.map((e) => e.uri)).toContain(WEB)
+  })
+
+  it('drops the page step when the last tab on it is closed', () => {
+    const plan = planViewerClose(history([A, WEB], 1), WEB, tabs())
+    expect(plan.history.entries.map((e) => e.uri)).toEqual([A])
+    expect(plan.target).toMatchObject({ kind: 'file', uri: A })
   })
 })

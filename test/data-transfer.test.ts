@@ -37,6 +37,8 @@ import { AGENT_SETTING_NAMES, AgentSettings, type AgentSettingAppliers } from '.
 import { settingDefaults } from '../src/main/settings-snapshot.js'
 import type { SettingValues, SettingsSnapshot } from '../src/shared/settings.js'
 import type { Translate } from '../src/renderer/src/i18n/index.js'
+import { parseEvent } from '../src/main/session/adapter/parse.js'
+import { stoppedSubtaskEvents } from '../src/main/session/stop-subtasks.js'
 
 /** Only the tests run scrypt at a weak setting (2^14). The production entry point uses the default strength. */
 const FAST_KDF: KdfParams = { N: 2 ** 14, r: 8, p: 1 }
@@ -55,6 +57,19 @@ describe('checkEvent', () => {
     expect(checkEvent({ kind: 'subtask_started', actor: 'main', ts, payload: started }).ok).toBe(true)
     expect(checkEvent({ kind: 'subtask_finished', actor: 'main', ts, payload: finished }).ok).toBe(true)
     expect(checkEvent({ kind: 'subtask_finished', actor: 'main', ts, payload: { ...finished, toolUseId: 1 } }).ok).toBe(false)
+  })
+
+  it('names the check a row failed (a field name, never a value) (TODO 1417 stage 2)', () => {
+    const ts = 1_700_000_000_000
+    const ok = { kind: 'skill_loaded', actor: 'main', ts, payload: { uri: 'file:///a' } }
+    expect(checkEvent(null)).toEqual({ ok: false, skip: false, field: 'event' })
+    expect(checkEvent({ ...ok, actor: 'x' })).toEqual({ ok: false, skip: false, field: 'actor' })
+    expect(checkEvent({ ...ok, ts: 1.5 })).toEqual({ ok: false, skip: false, field: 'ts' })
+    expect(checkEvent({ ...ok, parentToolUseId: '' })).toEqual({ ok: false, skip: false, field: 'parentToolUseId' })
+    expect(checkEvent({ ...ok, payload: [] })).toEqual({ ok: false, skip: false, field: 'payload' })
+    expect(checkEvent({ ...ok, payload: { uri: 'SECRET' + 1 } }).ok).toBe(true)
+    expect(checkEvent({ ...ok, payload: { uri: 7 } })).toEqual({ ok: false, skip: false, field: 'payload.uri' })
+    expect(checkEvent({ ...ok, kind: 'from_the_future' })).toEqual({ ok: false, skip: true })
   })
 })
 
@@ -660,6 +675,73 @@ describe('export validation', () => {
       expect(lines.join('')).not.toContain('SECRET-BODY')
       const saved = parsed.find((l) => l['event'] === 'data.export.saved')!
       expect(saved).toMatchObject({ skipUnlogged: 0, 'payload-too-long': 1, invalid: 1, 'thread-invalid': 1 })
+    } finally {
+      spy.mockRestore()
+      spyErr.mockRestore()
+    }
+  })
+
+  it('keeps every shape the writers give subtask_finished: a notice without tool_use_id and a stop (TODO 1417 stage 2)', async () => {
+    // The row a backup dropped on every run (seq 3780, 307 characters): a subtask_finished whose toolUseId is null. Both writers can make
+    // one - the adapter, for a task notice without tool_use_id, and the stop of running children (stop-subtasks.ts).
+    const thread = a.store.createThread({
+      id: 'subtasks',
+      title: 'Subtasks',
+      cwd: '/Users/alice/git/project',
+      allowedDirs: [],
+      retention: 'forever',
+      backend: 'agent-cli',
+      modelId: null,
+      thinking: null
+    })
+    const ctx = { sessionId: 's-1', threadId: 'subtasks', now: () => 1_700_000_000_000, newId: () => randomUUID() }
+    const notice = parseEvent(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'b12345678',
+        status: 'completed',
+        output_file: '/private/tmp/agent-501/-Users-alice-git-project/00000000-0000-4000-8000-000000000001/tasks/b12345678.output',
+        summary: 'Background command completed'
+      }),
+      ctx as never
+    )
+    expect(notice).toHaveLength(1)
+    expect(notice[0]).toMatchObject({ kind: 'subtask_finished', payload: { toolUseId: null } })
+    const running = new Map([
+      [
+        't-2',
+        { taskId: 't-2', toolUseId: null, description: 'd', subagentType: null, status: 'running', startedAt: 1, usage: null, usageAt: null, lastToolName: null, activity: null, model: null }
+      ]
+    ])
+    const stopped = stoppedSubtaskEvents(running as never, { threadId: 'subtasks', sessionId: 's-1', ts: 1_700_000_000_001 })
+    a.store.appendEvents(thread, 's-1', [...notice, ...stopped])
+    const result = await a.transfer.exportTo('/tmp/subtasks.aiosdata', PASS)
+    expect(result).toMatchObject({ kind: 'done', events: 2, skippedEvents: 0 })
+    expect(await b.transfer.importFrom('/tmp/subtasks.aiosdata', PASS)).toMatchObject({ kind: 'done', threads: 1, events: 2 })
+  })
+
+  it('logs and counts rows whose payload is not JSON instead of dropping them silently, and names the failed check (TODO 1417 stage 2)', async () => {
+    const lines: string[] = []
+    const capture = (chunk: unknown): boolean => {
+      lines.push(String(chunk))
+      return true
+    }
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(capture)
+    const spyErr = vi.spyOn(process.stderr, 'write').mockImplementation(capture)
+    try {
+      seedThread(a, 'good')
+      a.db.prepare(`UPDATE thread_events SET payload = '{"text":"SECRET-BROKEN' WHERE thread_id = 'good' AND kind = 'user_text'`).run()
+      a.db.prepare(`UPDATE thread_events SET payload = '{"text":42}' WHERE thread_id = 'good' AND kind = 'assistant_text'`).run()
+      const result = await a.transfer.exportTo('/tmp/unreadable.aiosdata', PASS)
+      expect(result).toMatchObject({ kind: 'done', events: 2, skippedEvents: 2, skipReasons: { unreadable: 1, invalid: 1 } })
+      const parsed = lines.flatMap((l) => l.split('\n')).filter((l) => l.includes('data.export.')).map((l) => JSON.parse(l) as Record<string, unknown>)
+      const skipped = parsed.filter((l) => l['event'] === 'data.export.skipped')
+      expect(skipped.find((l) => l['reason'] === 'unreadable')).toMatchObject({ threadId: 'good', kind: 'user_text', size: '{"text":"SECRET-BROKEN'.length })
+      expect(skipped.find((l) => l['reason'] === 'invalid')).toMatchObject({ threadId: 'good', kind: 'assistant_text', field: 'payload.text' })
+      expect(lines.join('')).not.toContain('SECRET-BROKEN')
+      // The file still reads back.
+      expect(await b.transfer.importFrom('/tmp/unreadable.aiosdata', PASS)).toMatchObject({ kind: 'done', events: 2 })
     } finally {
       spy.mockRestore()
       spyErr.mockRestore()

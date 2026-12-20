@@ -99,11 +99,20 @@ export const EXPORT_SKIP_REASONS = [
   'line-full',
   'events-per-thread',
   'invalid',
+  'unreadable',
   'unknown-kind',
   'thread-invalid',
   'thread-too-large'
 ] as const
 export type ExportSkipReason = (typeof EXPORT_SKIP_REASONS)[number]
+
+/**
+ * Event rows that are broken in the DB itself and cannot be repaired (TODO 1417 stage 2, owner decision 2026-12-20): `invalid` (fails the
+ * shared format check) and `unreadable` (the payload column is not JSON). They are still logged (`data.export.skipped`) and counted in the
+ * export result, but the backup's "incomplete" notice does not count them - the user cannot do anything about them, and a notice that never
+ * clears is noise. Limits (`payload-too-long` etc.), unknown kinds and whole conversations keep raising the notice.
+ */
+export const BACKUP_UNCOUNTED_SKIP_REASONS: readonly ExportSkipReason[] = ['invalid', 'unreadable']
 /** Only reasons that occurred are present. */
 export type ExportSkipCounts = Readonly<Partial<Record<ExportSkipReason, number>>>
 
