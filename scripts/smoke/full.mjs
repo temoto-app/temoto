@@ -32,9 +32,9 @@ import {
   summarize,
   withLimit
 } from './full-lib.mjs'
-import { POINTS } from './full-points.mjs'
+import { POINTS, stopBusyConversations } from './full-points.mjs'
 import { ROOT, launch, preflight } from './harness.mjs'
-import { runDirName, screenshotName, sideEffectsIn } from './lib.mjs'
+import { quitProblem, runDirName, screenshotName, sideEffectsIn } from './lib.mjs'
 
 const OUT_ROOT = join(ROOT, 'out', 'smoke')
 /** How many `smoke:full` run directories to keep under `out/smoke/`. */
@@ -143,9 +143,9 @@ async function main() {
           console.log(`  STOP ${abortedResult(point.id, notRun).error}`)
           break
         }
+        await stopBusyConversations(d).catch((stopErr) => notes.push(`after ${point.id}: ${stopErr instanceof Error ? stopErr.message : String(stopErr)}`))
       }
     }
-    notes.push(...d.notes)
   } catch (err) {
     failed = true
     const message = err instanceof Error ? err.message : String(err)
@@ -154,7 +154,17 @@ async function main() {
   } finally {
     globalThis.clearTimeout(hardStop)
     quit = await stop()
+    // After the cleanup, which adds its own notes.
+    if (app !== null) notes.push(...app.driver.notes)
   }
+
+  // A quit that had to be killed is a failure: it would hide a real one that never ends (TODO 1482).
+  const quitTrouble = app === null ? null : quitProblem(quit)
+  if (quitTrouble !== null) {
+    failed = true
+    results.push({ id: 'quit', title: 'the app quits by itself on SIGTERM and leaves no process behind', ref: 'TODO 1482', ok: false, ms: quit?.ms ?? 0, error: quitTrouble })
+    console.log(`  FAIL quit     ${quitTrouble}`)
+  } else if (quit !== null) console.log(`  ok   quit     the app quit by itself (${quit.ms} ms)`)
 
   // The run must not have reached outside its profile (the app's own log says what it did).
   const appLogs = join(runDir, 'app-logs')

@@ -4,6 +4,7 @@
  * log check for side effects outside the disposable profile.
  */
 import { describe, expect, it } from 'vitest'
+import { SHUTDOWN_TIMEOUT_MS } from '../src/main/shutdown.js'
 import { showsInactive, SHOW_INACTIVE_ENV } from '../src/main/windows.js'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
 import * as lib from '../scripts/smoke/lib.mjs'
@@ -21,10 +22,13 @@ const {
   ownedProcesses,
   pageTargetOf,
   parsePs,
+  quitProblem,
+  quitQuestionIn,
   replyProbe,
   runDirName,
   runsToPrune,
   screenshotName,
+  selfForcedQuitIn,
   sideEffectsIn,
   smokeEnv,
   socketPathFits,
@@ -236,5 +240,43 @@ describe('smoke - small helpers', () => {
     expect(runDirName(new Date('2026-11-22T08:40:20.380Z'))).toBe('2026-11-22T08-40-20-380Z')
     expect(runsToPrune(['b', 'a', 'c'], 2)).toEqual(['a'])
     expect(runsToPrune(['a'], 10)).toEqual([])
+  })
+})
+
+describe('smoke - how the app quit (TODO 1482)', () => {
+  const clean = { ms: 400, forced: false, waitingFor: null, code: 0, signal: null, selfForced: false, left: [] as string[] }
+
+  it('names the question a quit is waiting on, and forgets it once answered', () => {
+    const asked = { event: 'app.quit.confirm.asked', kind: 'quit', blocker: 'session' }
+    const held = { event: 'app.quit.held', reason: 'viewer-drafts' }
+    expect(quitQuestionIn([])).toBeNull()
+    expect(quitQuestionIn([asked])).toContain('session')
+    expect(quitQuestionIn([asked, { event: 'app.quit.confirm.answered', ok: true }])).toBeNull()
+    expect(quitQuestionIn([asked, { event: 'app.quit.confirm.answered', ok: true }, held])).toContain('viewer-drafts')
+    expect(quitQuestionIn([held, { event: 'app.quit.drafts', verdict: 'proceed' }])).toBeNull()
+  })
+
+  it('a quit that ended by itself with nothing left behind is the only clean one', () => {
+    expect(quitProblem(clean)).toBeNull()
+    expect(quitProblem(null)).toContain('gone before')
+    expect(quitProblem({ ...clean, ms: 15_000, forced: true, waitingFor: 'a question' })).toContain('waiting on a question')
+    expect(quitProblem({ ...clean, ms: 40_000, forced: true })).toContain('within 40 s')
+    // `app.exit(1)` of the app's own 30-second limit.
+    expect(quitProblem({ ...clean, code: 1 })).toContain('code=1')
+    expect(quitProblem({ ...clean, code: null, signal: 'SIGKILL' })).toContain('SIGKILL')
+    expect(quitProblem({ ...clean, selfForced: true })).toContain('forced-exit')
+    expect(quitProblem({ ...clean, left: ['42 helper'] })).toContain('42 helper')
+  })
+
+  it('sees the app ending itself by force only from the given time on', () => {
+    const line = '{"ts":"2026-12-23T00:00:10.000Z","level":"warn","proc":"main","event":"app.quit.forced-exit","waitedMs":5000}\n'
+    expect(selfForcedQuitIn(line, Date.parse('2026-12-23T00:00:05.000Z'))).toBe(true)
+    expect(selfForcedQuitIn(line, Date.parse('2026-12-23T00:00:11.000Z'))).toBe(false)
+    expect(selfForcedQuitIn('[no json] app.quit\n', 0)).toBe(false)
+  })
+
+  it('waits longer than the 30 seconds after which the app ends a stuck shutdown by itself', () => {
+    expect(lib.QUIT_GRACE_MS).toBeGreaterThan(SHUTDOWN_TIMEOUT_MS + 5_000)
+    expect(lib.QUIT_QUESTION_MS).toBeLessThan(lib.QUIT_GRACE_MS)
   })
 })

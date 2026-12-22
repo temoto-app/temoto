@@ -80,7 +80,7 @@ export function PluginViewMode(): React.JSX.Element {
               aria-expanded={item.hasChildren ? item.expanded : undefined}
               data-index={index}
               tabIndex={index === Math.min(active, items.length - 1) ? 0 : -1}
-              className={`plugin-view-row${item.row.uri === undefined ? ' group' : ''}`}
+              className={`plugin-view-row${item.row.uri === undefined ? ' group' : ''}${item.row.struck === true ? ' struck' : ''}`}
               style={{ paddingLeft: 8 + item.depth * 14 }}
               onClick={() => activate(index)}
               onKeyDown={(event) => {

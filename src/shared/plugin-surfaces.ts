@@ -22,6 +22,8 @@ export interface PluginSidebarRow {
   readonly description?: string
   /** The unread count and the like. 0 is not shown. */
   readonly badge?: number
+  /** TODO 1460: an entry that no longer applies to the user (a declined invitation): drawn faint and struck through. */
+  readonly struck?: boolean
   /** The URI opened on selection. Main discards it unless it is **one of the `schemes` of that plugin's viewer**. */
   readonly uri?: string
   readonly children?: readonly PluginSidebarRow[]

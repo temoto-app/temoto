@@ -420,6 +420,9 @@ describe('TODO 561: /tmp is not indexed but can be opened', () => {
     expect(fs.defaultReferenceDirs()).not.toContain('/tmp')
     const shortcut = fs.roots().find((root) => root.shortcut === 'tmp')
     expect(shortcut).toMatchObject({ uri: 'file:///tmp', name: 'tmp', isDirectory: true })
+    // TODO 1470: `/tmp` is a symlink, so the root carries the real spelling. Roots that are not symlinks have none.
+    expect(shortcut?.realUri).toBe(process.platform === 'darwin' ? 'file:///private/tmp' : undefined)
+    expect(fs.roots().filter((root) => root.shortcut !== 'tmp' && root.realUri !== undefined)).toEqual([])
   })
 
   it('index process: /tmp can be read in place and listed, and even when told that something was created it does not enter the index', async () => {

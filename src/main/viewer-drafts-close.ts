@@ -20,7 +20,8 @@
  */
 import { log } from '../common/logger.js'
 import type { AutoSaveMode } from '@shared/auto-save.js'
-import type { NativeKey } from './i18n-native.js'
+import { nativeFormat, type NativeKey } from './i18n-native.js'
+import type { Locale } from '@shared/locale.js'
 import {
   sanitizeViewerDraftsAck,
   sanitizeViewerDraftsReply,
@@ -392,6 +393,15 @@ export async function reloadWithDrafts(kind: ReloadKind, deps: ReloadGateDeps): 
 
 /** Upper bound on file names listed in the dialog (as in VS Code, if there are more, "and N more"). */
 export const MAX_LISTED_NAMES = 10
+
+/** TODO 1465: the line the dialog adds when a listed file may be damaged (the draft may be the only good copy). null when none is. */
+export function damagedNote(locale: Locale, entries: readonly ViewerDraftEntry[], basename: (uri: string) => string): string | null {
+  const damaged = entries.filter((entry) => entry.damaged === true)
+  if (damaged.length === 0) return null
+  const { names, more } = listedNames(damaged, basename)
+  const list = more > 0 ? [...names, nativeFormat(locale, 'dialog.more', { count: more })] : names
+  return nativeFormat(locale, 'dialog.drafts.damaged', { names: list.join(', ') })
+}
 
 /** The names to list in the dialog body (only the last segment of each name). If there are more, `more` holds the remaining count. */
 export function listedNames(entries: readonly ViewerDraftEntry[], basename: (uri: string) => string): {

@@ -563,11 +563,15 @@ export const ja = {
   'viewer.save.locked': '編集できないセルが含まれているため保存できません',
   'viewer.save.unsupported': 'このファイルには保存できません (形式に対応していません)',
   'viewer.save.io': '保存に失敗しました',
+  'viewer.save.damaged':
+    '保存が途中で失敗し、元の中身に戻せませんでした。ファイルが壊れているおそれがあります。編集した内容は残っています。読み込み直す・閉じる前に控えを取ってください。',
   // Item 97 second half: draft conflict notice. Does not affect approval — a notice only.
   // A small observation from TODO 313 (wave 17 bundle J): saving is not done by Cmd+S / the save button (only from the band's actions), so
   // the "saving will overwrite" warning was dropped and the wording now matches the two operations that can actually be chosen.
   'viewer.draftConflict.message': 'このファイルはディスク上でモデルが書き換えました',
   'viewer.draftConflict.reload': 'ディスクの内容を読み直す',
+  'viewer.draftConflict.damaged':
+    'このファイルは保存が途中で失敗し、壊れている可能性があります。ディスクの内容を読み直すと、未保存の変更 (唯一の正しい内容かもしれません) は失われます',
   'viewer.draftConflict.overwrite': '上書きして保存',
   // TODO 312 (wave 18 bundle B): the file changed on disk while another file was being viewed with the draft still remembered.
   'viewer.draftConflict.changedWhileAway': '離れている間にディスク上で変更されました。未保存の変更は残っています',
@@ -2129,6 +2133,7 @@ export const ja = {
   // Wave 27 bundle B: certificate exceptions for internal https (TODO 547)
   'web.cert.failed': '{host} の証明書を確認できませんでした (エラー {code})。社内のサーバなど、信用できるホストなら例外にできます。',
   'web.cert.changed': '{host} の証明書が、前に信用したものから変わっています (エラー {code})。心当たりが無ければ信用しないでください。',
+  'web.cert.replaced': '信用しませんでした。{host} がその後に別の証明書を出しています (エラー {code})。心当たりがある場合だけ信用してください。',
   'web.cert.trust': 'このホストの証明書を信用する',
   // Wave 114 bundle B: microphone / camera per site (TODO 1370)
   'web.media.ask.microphone': '{host} がマイクの使用を求めています',
@@ -2276,6 +2281,8 @@ export const ja = {
   'reason.internal-error': 'うまくいきませんでした。詳細はログにあります',
   // Wave 28 bundle E: the timeline's error row (TODO 519). Formerly the adapter's fixed sentence
   'reason.agent-exited-without-result': '完了イベントを受け取らずに終了しました',
+  'reason.backend-session-not-created': '会話を作成できませんでした ({detail})',
+  'reason.backend-session-not-resumed': '前の会話を読み込めなかったので、続きを始めませんでした。もう一度送ると再試行します。続かないときは新しい会話で始めてください ({detail})',
   'reason.agent-probe-failed': 'probe で起動を確かめられませんでした ({detail})。仮の機能表のまま起動します',
   'reason.gateway-relay-missing':
     'MCP の中継 (gateway) を起動できません ({problem}: {path})。会話で承認・検索・ビューアの道具が使えません。作り直す (npm run build:gateway) か、アプリを入れ直してください',
@@ -2462,6 +2469,9 @@ export const ja = {
   // ---- Wave 44 bundle B (TODO 808 / 816): the band for a link that could not be opened ----
   'reason.link-excluded': 'この場所のファイルは {app} では開きません (索引にも viewer にも入れない場所): {name}',
   'reason.link-ambiguous': '{name} に当たるファイルが {count} 件あります。開くものを選んでください',
+  'reason.link-not-in-tree': '「ファイル」のツリーでは表示できません: {name}',
+  'reason.viewer-save-damaged':
+    '「{name}」の保存が途中で失敗し、元の内容にも戻せませんでした。ファイルは壊れている可能性があります。未保存の変更は残っています。読み直したり閉じたりする前に控えを取ってください',
   'linkNotice.tried': '試したパス',
   'linkNotice.searchByName': '名前で検索',
   'linkNotice.openInEditor': '外部エディタで開く',

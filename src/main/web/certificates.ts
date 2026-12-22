@@ -9,7 +9,8 @@
  *   leave it (-3 = use Chromium's result). For an error that may become an exception (`TRUSTABLE_CERT_ERRORS`), if it matches the remembered
  *   host + fingerprint, return 0 (accept). If it does not match, refuse and **remember that certificate as a "candidate to ask about"**
  *   (the renderer's error band shows "trust this host's certificate").
- * - `trust`: pressed in the renderer. Only the fingerprint of the certificate main itself saw is trusted (the renderer passes only a URL).
+ * - `trust`: pressed in the renderer. Only the fingerprint of the certificate main itself saw is trusted. The renderer passes the URL and the
+ *   fingerprint its band was made from (`status`); if another certificate was refused for the host since, nothing is trusted (TODO 1469).
  * - If the fingerprint changes it no longer matches, so it asks again (`status().changed`).
  *
  * The log has only host names and numbers (not even fingerprints).
@@ -18,6 +19,7 @@ import { createHash } from 'node:crypto'
 import {
   MAX_TRUSTED_CERTIFICATES,
   UNTRUSTABLE_CERTIFICATE,
+  certificateFingerprintOf,
   certificateHostOf,
   isTrustableCertError,
   sanitizeTrustedCertificates,
@@ -116,14 +118,21 @@ export class WebCertificateTrust {
   status(url: unknown): WebCertificateStatus {
     const host = hostOfUrl(url)
     const seen = host === null ? undefined : this.pending.get(host)
-    return seen === undefined ? UNTRUSTABLE_CERTIFICATE : { trustable: true, changed: seen.changed }
+    return seen === undefined ? UNTRUSTABLE_CERTIFICATE : { trustable: true, changed: seen.changed, fingerprint: seen.fingerprint }
   }
 
-  /** Trust the certificate most recently refused for the host of `url`. False if none is remembered. */
-  trust(url: unknown): boolean {
+  /**
+   * Trust the certificate most recently refused for the host of `url`, if it is the one the user was shown (`fingerprint`). False if none is
+   * remembered or it is another one; the candidate then stays, and the renderer makes its band again from `status`.
+   */
+  trust(url: unknown, fingerprint: unknown): boolean {
     const host = hostOfUrl(url)
     const seen = host === null ? undefined : this.pending.get(host)
     if (host === null || seen === undefined) return false
+    if (certificateFingerprintOf(fingerprint) !== seen.fingerprint) {
+      log.warn('web.cert.trust.mismatch', { host })
+      return false
+    }
     const entry: TrustedCertificate = { host, fingerprint: seen.fingerprint, addedAt: this.now() }
     const next = [...this.trusted().filter((item) => item.host !== host), entry].slice(-MAX_TRUSTED_CERTIFICATES)
     this.pending.delete(host)

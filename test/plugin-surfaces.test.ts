@@ -72,6 +72,27 @@ describe('manifest: sidebarView / ui.status', () => {
 })
 
 describe('validating Broker requests', () => {
+  it('TODO 1478: a row field this build does not know is dropped (child rows too) instead of refusing the whole list', () => {
+    const request = parseBrokerRequest({
+      capability: 'ui',
+      op: 'setSidebarRows',
+      rows: [{ id: 'a', label: 'A', later: 'x', children: [{ id: 'b', label: 'B', badge: 1, color: { name: 'red' } }] }]
+    })
+    expect(request).toEqual({
+      capability: 'ui',
+      op: 'setSidebarRows',
+      rows: [{ id: 'a', label: 'A', children: [{ id: 'b', label: 'B', badge: 1 }] }]
+    })
+  })
+
+  it('TODO 1478: a known field of the wrong type still refuses the list, and so does an unknown key of the request itself', () => {
+    const rows = (row: Record<string, unknown>): unknown => ({ capability: 'ui', op: 'setSidebarRows', rows: [row] })
+    expect(parseBrokerRequest(rows({ id: 'a', label: 'A', struck: 'yes' }))).toBeNull()
+    expect(parseBrokerRequest(rows({ id: 'a', label: 'A', children: [{ id: 'b', label: 1 }] }))).toBeNull()
+    expect(parseBrokerRequest(rows({ id: 'a', later: 'no label' }))).toBeNull()
+    expect(parseBrokerRequest({ capability: 'ui', op: 'setSidebarRows', rows: [], later: 1 })).toBeNull()
+  })
+
   const rows = (list: unknown): unknown => ({ capability: 'ui', op: 'setSidebarRows', rows: list })
 
   it('passes the row tree and the report', () => {
@@ -80,13 +101,12 @@ describe('validating Broker requests', () => {
     expect(parseBrokerRequest({ capability: 'ui', op: 'reportStatus', done: 1, total: null, state: 'offline' })).not.toBeNull()
   })
 
-  it('refuses duplicate ids, too deep a tree, too many rows, and unknown keys', () => {
+  it('refuses duplicate ids, too deep a tree and too many rows', () => {
     expect(parseBrokerRequest(rows([{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }]))).toBeNull()
     const deep = { id: '1', label: '1', children: [{ id: '2', label: '2', children: [{ id: '3', label: '3', children: [{ id: '4', label: '4' }] }] }] }
     expect(parseBrokerRequest(rows([deep]))).toBeNull()
     const many = Array.from({ length: MAX_SIDEBAR_ROWS + 1 }, (_, i) => ({ id: `r${i}`, label: 'x' }))
     expect(parseBrokerRequest(rows(many))).toBeNull()
-    expect(parseBrokerRequest(rows([{ id: 'a', label: 'A', html: '<b>' }]))).toBeNull()
   })
 
   it('refuses a report whose values are broken', () => {

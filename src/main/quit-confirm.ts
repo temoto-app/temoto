@@ -8,6 +8,8 @@
  * It does not ask during an OS logout / restart / shutdown (`systemShutdown`; it does not stop the OS from quitting).
  * Independent of electron (the confirmation and quitting are injected so it can be tested).
  */
+import { log } from '../common/logger.js'
+
 export interface QuitConfirmDeps {
   /** `SessionManager.activityBlocker()`. If null, nothing is running. */
   readonly blocker: () => string | null
@@ -57,13 +59,17 @@ export class QuitConfirm {
       return 'abandon'
     }
     if (this.asking) return 'hold'
-    if (this.deps.blocker() === null) return 'pass'
+    const blocker = this.deps.blocker()
+    if (blocker === null) return 'pass'
     this.asking = true
+    // TODO 1482: while the confirmation waits for an answer the quit goes no further, and nothing else in the log would say why.
+    log.info('app.quit.confirm.asked', { kind: 'quit', blocker })
     void this.deps
       .ask('quit')
       .catch(() => false)
       .then((ok) => {
         this.asking = false
+        log.info('app.quit.confirm.answered', { kind: 'quit', ok })
         if (!ok) {
           this.deps.declined?.()
           return
@@ -82,10 +88,13 @@ export class QuitConfirm {
   async confirmForRestart(): Promise<boolean> {
     if (this.confirmed) return true
     if (this.asking) return false
-    if (this.deps.blocker() === null) return true
+    const blocker = this.deps.blocker()
+    if (blocker === null) return true
     this.asking = true
+    log.info('app.quit.confirm.asked', { kind: 'relaunch', blocker })
     const ok = await this.deps.ask('relaunch').catch(() => false)
     this.asking = false
+    log.info('app.quit.confirm.answered', { kind: 'relaunch', ok })
     if (ok) this.confirmed = true
     return ok
   }

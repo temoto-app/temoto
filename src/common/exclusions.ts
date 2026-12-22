@@ -552,6 +552,12 @@ export const HANDOFF_DENIED_REASONS: ReadonlySet<string> = new Set([
 /** OS areas not let through even for `'handoff'` (autofs: touching them triggers a mount; part of `SYSTEM_EXCLUDE`). Case-folded form. */
 const HANDOFF_NO_IO_DIRS = ['/net', '/home', '/network']
 
+/** Whether the path is an autofs root or under one, where a touch triggers a mount. By string only. */
+export function isAutofsPath(absolutePath: string): boolean {
+  const folded = foldPath(absolutePath)
+  return HANDOFF_NO_IO_DIRS.some((dir) => underPrefix(folded, dir))
+}
+
 /** One segment of a pattern and one segment of a path. `*` matches any string that does not start with `.` (empty is not allowed). */
 function matchSegment(pattern: string, segment: string): boolean {
   if (!pattern.includes('*')) return pattern === segment
@@ -600,10 +606,7 @@ export function classifyAccess(
   // Only handing off to an outside app (TODO 808). Only the credentials exclusion remains.
   if (access === 'handoff') {
     if (verdict.excluded && verdict.reason !== null && HANDOFF_DENIED_REASONS.has(verdict.reason)) return verdict
-    if (verdict.excluded && verdict.reason === 'system') {
-      const folded = foldPath(absolutePath)
-      if (HANDOFF_NO_IO_DIRS.some((dir) => underPrefix(folded, dir))) return verdict
-    }
+    if (verdict.excluded && verdict.reason === 'system' && isAutofsPath(absolutePath)) return verdict
     return { excluded: false, reason: null }
   }
   if (

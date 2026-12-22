@@ -38,6 +38,8 @@ function harness(initial: DraftTable, over: Partial<DraftsCloseDeps> = {}) {
       delete next[uri]
       table = next
     },
+    damaged: () => false,
+    markDamaged: () => undefined,
     pane: () => null,
     open: async (uri) => {
       opened.push(uri)
@@ -213,5 +215,29 @@ describe('installViewerDraftsClose (TODO 606)', () => {
     await vi.waitFor(() => expect(order.filter((o) => o.startsWith('reply'))).toHaveLength(2))
     expect(acks).toEqual([[2, { unsaved: [{ uri: A, conflict: false }] }]])
     expect(order.indexOf('ack 2')).toBeLessThan(order.indexOf('reply 2'))
+  })
+})
+
+describe('TODO 1465: a damaged save at close', () => {
+  it('keeps the draft, and both the list and the result say the file may be damaged (also on a second try)', async () => {
+    const damaged = new Set<string>()
+    let calls = 0
+    const h = harness(
+      { [A]: { text: 'a', baseMtimeMs: 1 } },
+      {
+        write: async () => {
+          calls += 1
+          return refused(calls === 1 ? 'damaged' : 'conflict')
+        },
+        damaged: (uri) => damaged.has(uri),
+        markDamaged: (uri) => {
+          damaged.add(uri)
+        }
+      }
+    )
+    expect(await flushDrafts(h.deps)).toEqual({ unsaved: [{ uri: A, conflict: false, damaged: true }] })
+    expect(listDrafts(h.deps)).toEqual({ unsaved: [{ uri: A, conflict: false, damaged: true }] })
+    expect(await flushDrafts(h.deps)).toEqual({ unsaved: [{ uri: A, conflict: true, damaged: true }] })
+    expect(h.table[A]?.text).toBe('a')
   })
 })

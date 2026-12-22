@@ -10,6 +10,7 @@ import { useThreads, type SidebarMode } from './threadStore.js'
 import { workingCwdUri } from '@shared/thread.js'
 import { isConversationLocked, useSearch } from './searchStore.js'
 import { useStore } from './store.js'
+import { revealOrSay } from './show-in-files.js'
 import {
   isSearchTarget,
   isViewerNavId,
@@ -286,13 +287,15 @@ export function returnToThreadsAfterNameOpen(): void {
  * `revealedUri` is the row's highlight, `revealTarget.always` scrolls it into view, and it also clears Files' filter).
  * **The viewer is not changed** (`select` is not called: passing a directory makes the viewer refuse with `directory`).
  * It does not return to Threads (371 / 410 are for file rows only). Focus is sent to the tree's container so ↑↓ can follow.
+ * When the tree has no way to the folder (TODO 1470, owner decision 2026-12-22: the root is not moved there), the band says so and offers
+ * "Show in Finder" (`editor.reveal`, which main checks again).
  */
 export function revealFolderInFiles(uri: string): void {
   if (useThreads.getState().mode !== 'files') useThreads.getState().setMode('files')
   // `setMode` opens the sidebar if it is collapsed (`pressMode`), so look at the collapse **after** the switch. Looking at the earlier copy
   // collapsed the just-opened sidebar again (wave-33 proxy verification 620-3: pressing a folder link from a collapsed Threads).
   if (useThreads.getState().sidebarCollapsed) useThreads.getState().toggleSidebar()
-  void useStore.getState().reveal(uri)
+  revealOrSay(uri, true)
   afterRender(() => {
     document.querySelector<HTMLElement>('.sidebar-panel .file-tree')?.focus()
   })

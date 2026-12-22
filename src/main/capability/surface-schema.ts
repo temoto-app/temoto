@@ -1,6 +1,8 @@
 /**
  * Validation of requests for the "surfaces" a plugin shows (the sidebar list, sync progress) (TODO 1039 / 1038, ARCHITECTURE.md 7.5).
  * The policy is the same as `request-schema.ts`: unknown keys are rejected, wrong types are rejected, nothing is filled in by guessing.
+ * One exception (TODO 1478): an unknown field **of a sidebar row** is dropped, so that an extension newer than this build does not lose its
+ * whole list. Its value goes no further than this check.
  * Whether a row URI's scheme belongs to the plugin's viewer is checked by the side that holds state (`PluginSurfaces`).
  */
 import { z } from 'zod'
@@ -15,17 +17,17 @@ import {
 const ROW_ID = z.string().min(1).max(256)
 const LABEL = z.string().max(512)
 
+// Not `.strict()`: `z.object` returns only the fields listed here (TODO 1478).
 const ROW: z.ZodType<PluginSidebarRow> = z.lazy(() =>
-  z
-    .object({
-      id: ROW_ID,
-      label: LABEL,
-      description: z.string().max(512).optional(),
-      badge: z.number().int().min(0).max(1_000_000_000).optional(),
-      uri: z.string().min(1).max(2048).optional(),
-      children: z.array(ROW).max(MAX_SIDEBAR_ROWS).optional()
-    })
-    .strict()
+  z.object({
+    id: ROW_ID,
+    label: LABEL,
+    description: z.string().max(512).optional(),
+    badge: z.number().int().min(0).max(1_000_000_000).optional(),
+    struck: z.boolean().optional(),
+    uri: z.string().min(1).max(2048).optional(),
+    children: z.array(ROW).max(MAX_SIDEBAR_ROWS).optional()
+  })
 )
 
 /** Checks the number of rows (all levels), the depth, and duplicate ids. true if they pass. */

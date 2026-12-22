@@ -4,7 +4,7 @@
  *
  * - `WebCertificateTrust` (main, no electron): a certificate that Chromium refused is remembered as a candidate to ask about. The renderer's 'trust this host's certificate'
  *   saves its fingerprint, and from then on that fingerprint is accepted. If the fingerprint changes, it asks again. Revocation and the like are not made exceptions.
- *   The renderer passes only the URL (main sees the fingerprint itself).
+ *   The renderer passes the URL and the fingerprint its band was made from; main trusts only when that is the certificate it saw last (TODO 1469).
  * - the key `web.trustedCertificates` in `app_settings` (owner main) and the check of the saved value
  * - only the session for Web display takes effect: the single `certificate-error` place in `web/extras.ts` decides only for the webContents of the page's session.
  *   `setCertificateVerifyProc` is not used (598-2: it caches the proc's results; a check of the source)
@@ -28,10 +28,12 @@ import {
 } from '../src/main/web/certificates.js'
 import {
   MAX_TRUSTED_CERTIFICATES,
+  UNTRUSTABLE_CERTIFICATE,
   isCertificateError,
   sanitizeTrustedCertificates,
   shortFingerprint,
-  type TrustedCertificate
+  type TrustedCertificate,
+  type WebCertificateStatus
 } from '../src/shared/web-certs.js'
 import { runMigrations } from '../src/common/migrations.js'
 import { AppSettingsStore } from '../src/common/settings.js'
@@ -44,6 +46,8 @@ const pem = (bytes: number[]): string =>
 const PEM_A = pem([1, 2, 3, 4])
 const PEM_B = pem([5, 6, 7, 8])
 const sha = (bytes: number[]): string => createHash('sha256').update(Buffer.from(bytes)).digest('hex')
+const A = sha([1, 2, 3, 4])
+const B = sha([5, 6, 7, 8])
 
 describe('WebCertificateTrust (TODO 547)', () => {
   let saved: (readonly TrustedCertificate[])[]
@@ -74,34 +78,58 @@ describe('WebCertificateTrust (TODO 547)', () => {
   it('refuses -202, remembers it as a candidate, and after trusting accepts that fingerprint', () => {
     const trust = make()
     const check = { hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_A }
-    expect(trust.status('https://vm-soft04/redmine/')).toEqual({ trustable: false, changed: false })
+    expect(trust.status('https://vm-soft04/redmine/')).toEqual(UNTRUSTABLE_CERTIFICATE)
     expect(trust.verify(check)).toBe(CERT_USE_CHROMIUM)
-    expect(trust.status('https://vm-soft04/redmine/issues/1')).toEqual({ trustable: true, changed: false })
-    expect(trust.trust('https://vm-soft04/redmine/issues/1')).toBe(true)
+    expect(trust.status('https://vm-soft04/redmine/issues/1')).toEqual({ trustable: true, changed: false, fingerprint: A })
+    expect(trust.trust('https://vm-soft04/redmine/issues/1', A)).toBe(true)
     expect(saved.at(-1)).toEqual([{ host: 'vm-soft04', fingerprint: sha([1, 2, 3, 4]), addedAt: 1_700_000_000_000 }])
     expect(changed).toBe(1)
     expect(trust.verify(check)).toBe(CERT_ACCEPT)
     // The candidates are used up (pressing again adds nothing)
-    expect(trust.trust('https://vm-soft04/')).toBe(false)
+    expect(trust.trust('https://vm-soft04/', A)).toBe(false)
   })
 
   it('when the fingerprint changes, does not accept and asks again (changed)', () => {
     const trust = make([{ host: 'vm-soft04', fingerprint: sha([1, 2, 3, 4]), addedAt: 1 }])
     expect(trust.verify({ hostname: 'VM-SOFT04', errorCode: -202, certificatePem: PEM_A })).toBe(CERT_ACCEPT)
     expect(trust.verify({ hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_B })).toBe(CERT_USE_CHROMIUM)
-    expect(trust.status('https://vm-soft04/')).toEqual({ trustable: true, changed: true })
-    expect(trust.trust('https://vm-soft04/')).toBe(true)
+    expect(trust.status('https://vm-soft04/')).toEqual({ trustable: true, changed: true, fingerprint: B })
+    expect(trust.trust('https://vm-soft04/', B)).toBe(true)
     expect(saved.at(-1)?.map((entry) => entry.fingerprint)).toEqual([sha([5, 6, 7, 8])])
+  })
+
+  it('TODO 1469: another certificate refused after the band was made is not trusted by the press; its own band asks again', () => {
+    const trust = make()
+    trust.verify({ hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_A })
+    const shown = trust.status('https://vm-soft04/')
+    trust.verify({ hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_B })
+    expect(trust.trust('https://vm-soft04/', shown.fingerprint)).toBe(false)
+    expect(saved).toEqual([])
+    expect(changed).toBe(0)
+    // The candidate stays: what the next band shows can be trusted.
+    expect(trust.status('https://vm-soft04/')).toEqual({ trustable: true, changed: false, fingerprint: B })
+    expect(trust.trust('https://vm-soft04/', B)).toBe(true)
+    expect(saved.at(-1)?.map((entry) => entry.fingerprint)).toEqual([B])
+  })
+
+  it('TODO 1469: a missing or malformed fingerprint from the renderer trusts nothing', () => {
+    const trust = make()
+    trust.verify({ hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_A })
+    for (const value of [undefined, null, '', 42, A.slice(1), `${A}0`, A.toUpperCase(), [A], { toString: () => A }]) {
+      expect(trust.trust('https://vm-soft04/', value), String(value)).toBe(false)
+    }
+    expect(saved).toEqual([])
+    expect(trust.trust('https://vm-soft04/', A)).toBe(true)
   })
 
   it('revocation (-206) and the like are not made exceptions; cannot be trusted for http or a URL of another host', () => {
     const trust = make()
     expect(trust.verify({ hostname: 'revoked.example', errorCode: -206, certificatePem: PEM_A })).toBe(CERT_USE_CHROMIUM)
-    expect(trust.status('https://revoked.example/')).toEqual({ trustable: false, changed: false })
+    expect(trust.status('https://revoked.example/')).toEqual(UNTRUSTABLE_CERTIFICATE)
     trust.verify({ hostname: 'vm-soft04', errorCode: -202, certificatePem: PEM_A })
-    expect(trust.trust('http://vm-soft04/')).toBe(false)
-    expect(trust.trust('https://other/')).toBe(false)
-    expect(trust.trust('javascript:alert(1)')).toBe(false)
+    expect(trust.trust('http://vm-soft04/', A)).toBe(false)
+    expect(trust.trust('https://other/', A)).toBe(false)
+    expect(trust.trust('javascript:alert(1)', A)).toBe(false)
     expect(saved).toEqual([])
   })
 
@@ -184,7 +212,9 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
   let root: Root
   let emit: ((event: WebViewEvent) => void) | null = null
   const calls: string[] = []
-  let status = { trustable: true, changed: false }
+  let status: WebCertificateStatus = { trustable: true, changed: false, fingerprint: A }
+  /** What main answers to a trust request. */
+  let trusted = true
   let WebViewerPane: typeof import('../src/renderer/src/components/WebViewerPane.js').WebViewerPane
   let store: typeof import('../src/renderer/src/store.js')
   let web: typeof import('../src/renderer/src/webStore.js')
@@ -216,9 +246,9 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
           calls.push(`status:${url}`)
           return status
         }),
-        trustCertificate: vi.fn(async (url: string) => {
-          calls.push(`trust:${url}`)
-          return true
+        trustCertificate: vi.fn(async (url: string, fingerprint: string) => {
+          calls.push(`trust:${url}:${fingerprint.slice(0, 8)}`)
+          return trusted
         })
       },
       app: {
@@ -240,7 +270,8 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
   beforeEach(async () => {
     stub()
     calls.length = 0
-    status = { trustable: true, changed: false }
+    status = { trustable: true, changed: false, fingerprint: A }
+    trusted = true
     store.useStore.setState({ selectedUri: 'https://vm-soft04/redmine/', viewerDeferred: false, transient: null })
     web.useWeb.setState({ tabs: EMPTY_WEB_TABS, favorites: [] })
     container = document.createElement('div')
@@ -278,10 +309,45 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
       await Promise.resolve()
     })
     expect(calls.slice(-2)).toEqual([
-      'trust:https://vm-soft04/redmine/issues/1',
+      `trust:https://vm-soft04/redmine/issues/1:${A.slice(0, 8)}`,
       'load:https://vm-soft04/redmine/issues/1'
     ])
     expect(container.querySelector('.web-viewer-failed')).toBeNull()
+  })
+
+  it('TODO 1469: when main refuses (another certificate by now), the page is not loaded and the band is made again from the new one', async () => {
+    await fail(-202)
+    trusted = false
+    status = { trustable: true, changed: false, fingerprint: B }
+    calls.length = 0
+    const press = async (): Promise<void> => {
+      await act(async () => {
+        ;(container.querySelector('.web-cert-trust') as HTMLButtonElement).click()
+        for (let i = 0; i < 5; i += 1) await Promise.resolve()
+      })
+    }
+    await press()
+    const url = 'https://vm-soft04/redmine/issues/1'
+    expect(calls).toEqual([`trust:${url}:${A.slice(0, 8)}`, `status:${url}`])
+    // The band says so (not the text the user already answered), and the next press names the new certificate.
+    const banner = container.querySelector('.web-viewer-failed') as HTMLElement
+    expect(banner.textContent).toContain('has since presented a different certificate')
+    trusted = true
+    await press()
+    expect(calls.slice(2)).toEqual([`trust:${url}:${B.slice(0, 8)}`, `load:${url}`])
+    expect(container.querySelector('.web-viewer-failed')).toBeNull()
+  })
+
+  it('TODO 1469: when main no longer remembers any certificate, the button goes away', async () => {
+    await fail(-202)
+    trusted = false
+    status = UNTRUSTABLE_CERTIFICATE
+    await act(async () => {
+      ;(container.querySelector('.web-cert-trust') as HTMLButtonElement).click()
+      for (let i = 0; i < 5; i += 1) await Promise.resolve()
+    })
+    expect(container.querySelector('.web-viewer-failed')).not.toBeNull()
+    expect(container.querySelector('.web-cert-trust')).toBeNull()
   })
 
   it('does not ask for non-certificate errors and shows no trust button', async () => {
@@ -292,7 +358,7 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
   })
 
   it('does not show the button when main does not remember a candidate (revocation etc.)', async () => {
-    status = { trustable: false, changed: false }
+    status = UNTRUSTABLE_CERTIFICATE
     await fail(-206)
     expect(container.querySelector('.web-cert-trust')).toBeNull()
   })

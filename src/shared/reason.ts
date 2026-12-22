@@ -172,6 +172,11 @@ export const REASON_CODES = [
   'link-excluded',
   // Likewise TODO 816: several candidates for a partial path (file-name search results). params: { name, count }. Pick from the band's list
   'link-ambiguous',
+  // TODO 1470: the link is a folder, but the Files tree has no way to it (an excluded folder on the way). params: { name }. Only the renderer
+  // makes it; the band adds "show in Finder"
+  'link-not-in-tree',
+  // TODO 1465: a save stopped partway and could not be undone, for a file the viewer is no longer showing. params: { name }
+  'viewer-save-damaged',
   // Wave 71 bundle D (TODO 1155): a `thread://` link. The conversation was deleted (the band offers "restore and open") / there is no conversation /
   // the conversation exists but has no messages (deleted by the retention period, or not saved by setting)
   'thread-link-deleted',
@@ -307,6 +312,10 @@ export const REASON_CODES = [
   // Wave 28 bundle E: the timeline's `error` row (TODO 519, `ErrorPayload.message`). It used to be a fixed Japanese sentence in the adapter
   // The backend process ended without sending a completion event (`result`). When there is a stderr tail, show it instead (diagnostic text is not made into a code)
   'agent-exited-without-result',
+  // TODO 1464: the second backend did not create the conversation. params: { detail } is the server's or `fetch`'s diagnostic text (not translated)
+  'backend-session-not-created',
+  // TODO 1473: the second backend could not read the conversation to resume (not a 404), so it did not start a new one. params: { detail }
+  'backend-session-not-resumed',
   // The launch could not be confirmed by the probe (item 81) (`AgentDegradation.code`). params: { detail } is the CLI's diagnostic text (not translated)
   'agent-probe-failed',
   // TODO 1378 (review): the MCP gateway relay `aios-mcp-gateway` cannot be started (`AgentDegradation.code`). params: { path, problem } where

@@ -21,9 +21,14 @@
  * - **Folders** (TODO 586): if a candidate is a folder rather than a file, the gate is applied again as a folder (`asDirectory`),
  *   and it is returned with `directory: true` (no line). The renderer opens that folder in the Files tree, not the viewer.
  *   Previously only `isFile` was checked and the result was "file not found".
+ * - **Japanese text stuck to the end** (TODO 1479): a path followed by Japanese with no space makes a link that includes that text, since
+ *   the link side decides by shape only. When an absolute link is not found, `shortenedLink` lists the parent folder once and opens the entry
+ *   with the longest name that the last name of the link starts with (the folder itself if none does). The rest must start with a non-ASCII
+ *   character and hold no extension, so a mistyped ASCII name stays "not found". Only the IPC body (`resolveLinkWithSearch`) does it.
  * - It touches neither electron nor the DB, so `test/link-resolve.test.ts` tests it as is.
  */
 import { statSync } from 'node:fs'
+import { opendir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   LINE_FRAGMENT,
@@ -64,6 +69,11 @@ export interface LinkContext {
 
 /** Cap on the name attached to a reason code (chapter 7: only counts and short names). */
 const MAX_NAME = 80
+
+/** TODO 1479: a folder with more entries than this is not searched for a shorter name. */
+const MAX_LINK_SCAN = 10_000
+/** TODO 1479: a removed tail holding this is a file name, not a sentence. */
+const HAS_EXTENSION = /\.[A-Za-z0-9]{1,10}(?![A-Za-z0-9])/
 
 /** One candidate path and the line when it is chosen (item 273). */
 export interface LinkTarget {
@@ -417,6 +427,91 @@ export interface LinkSearchDeps extends LinkRequestDeps {
    * (in rank order). Empty if there is no index, it is down, or it was cut off. It may throw (treated as empty).
    */
   readonly searchByName?: (query: string) => Promise<readonly string[]>
+  /** Cap of the entries read by `shortenedLink` (`MAX_LINK_SCAN` if omitted; tests lower it). */
+  readonly maxEntries?: number
+}
+
+/** The names in `dir`. null if it cannot be listed or holds more than `max` entries. */
+async function namesIn(dir: string, max: number): Promise<readonly string[] | null> {
+  const names: string[] = []
+  try {
+    for await (const entry of await opendir(dir)) {
+      if (names.length >= max) return null
+      names.push(entry.name)
+    }
+  } catch {
+    return null
+  }
+  return names
+}
+
+/** Whether `rest`, what is left of the link's last name after an entry's name, can be text of the sentence. */
+function isSentenceText(rest: string): boolean {
+  return rest !== '' && rest.charCodeAt(0) >= 0x80 && !/^\p{M}/u.test(rest) && !HAS_EXTENSION.test(rest)
+}
+
+/** The line written after the name (`name:42` before the text, or `:42` at its end). null if `rest` is not sentence text, with or without a line. */
+function lineInRest(rest: string): { readonly position: LinePosition | null } | null {
+  const lead = /^:(\d+)(?::(\d+))?/.exec(rest)
+  if (lead !== null) {
+    const after = rest.slice(lead[0].length)
+    return after === '' || isSentenceText(after) ? { position: linePositionOf(lead) } : null
+  }
+  return isSentenceText(rest) ? { position: linePositionOf(LINE_SUFFIX.exec(rest)) } : null
+}
+
+/**
+ * TODO 1479: an absolute link that was not found, read as "a real name followed by text of the sentence". null if nothing fits.
+ * The parent passes the gate before it is listed, and each entry before it is stat-ed; a refused one is skipped without a word.
+ * Names are compared folded (NFC, lower case), as the file system finds them.
+ */
+async function shortenedLink(
+  parsed: { readonly paths: readonly LinkTarget[] },
+  deps: LinkSearchDeps
+): Promise<LinkResolution | null> {
+  const written = parsed.paths[0]!
+  const slash = written.path.lastIndexOf('/')
+  const name = foldPath(written.path.slice(slash + 1))
+  if (name === '') return null
+  const parent = resolve(written.path.slice(0, slash + 1))
+  try {
+    deps.gate.assertAllowed(pathToUri(parent), true, 'read')
+  } catch {
+    return null
+  }
+  const names = await namesIn(parent, deps.maxEntries ?? MAX_LINK_SCAN)
+  if (names === null) return null
+
+  const matches = names
+    .flatMap((entry) => {
+      const folded = foldPath(entry)
+      if (!name.startsWith(folded)) return []
+      const line = lineInRest(name.slice(folded.length))
+      return line === null ? [] : [{ path: join(parent, entry), length: folded.length, position: line.position }]
+    })
+    .sort((a, b) => b.length - a.length)
+  // Nothing of the name is real: the whole of it is text after `folder/`.
+  if (parent !== '/' && isSentenceText(name)) matches.push({ path: parent, length: 0, position: null })
+
+  const exists = deps.exists ?? isFile
+  const isDirectory = deps.isDirectory ?? isDirectoryPath
+  for (const match of matches) {
+    const uri = pathToUri(match.path)
+    try {
+      deps.gate.assertAllowed(uri, false, 'read')
+      if (exists(match.path)) {
+        const position = match.position ?? written.position
+        if (position === null) return { ok: true, uri }
+        return { ok: true, uri, line: position.line, ...(position.column === null ? {} : { column: position.column }) }
+      }
+      if (!isDirectory(match.path)) continue
+      deps.gate.assertAllowed(uri, true, 'read')
+    } catch {
+      continue
+    }
+    return { ok: true, uri, directory: true }
+  }
+  return null
 }
 
 /** The segments of a path split by `/` (empty segments are dropped). */
@@ -472,12 +567,14 @@ export function searchSegmentsOf(path: string): readonly string[] | null {
  */
 export async function resolveLinkWithSearch(input: unknown, deps: LinkSearchDeps): Promise<LinkResolution> {
   const first = resolveLinkRequest(input, deps)
-  if (first.ok || deps.searchByName === undefined) return first
+  if (first.ok) return first
   if (parseReason(first.reason)?.code !== 'link-not-found') return first
   const record = input as Record<string, unknown>
   const parsed = parseHref(record['href'], deps.home)
   const target = parsed?.paths.at(-1)
-  if (parsed === null || target === undefined || isAbsolute(parsed.paths[0]?.path ?? '/')) return first
+  if (parsed === null || target === undefined) return first
+  if (!isRelative(parsed)) return (await shortenedLink(parsed, deps)) ?? first
+  if (deps.searchByName === undefined) return first
   const segments = searchSegmentsOf(target.path)
   if (segments === null) return first
   const name = segments.at(-1) ?? ''

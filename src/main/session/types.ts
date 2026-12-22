@@ -522,6 +522,12 @@ export interface LocalModelAdvisor {
   activity(): readonly LocalModelActivityRow[]
 }
 
+/** Options of `AgentAdapter.listModels`. */
+export interface ListModelsOptions {
+  /** The call only draws a screen that asks again and again: a recent failure may be answered with the previous list (TODO 1474). */
+  readonly display?: boolean
+}
+
 export interface AgentAdapter {
   /** The key of the registry (4.6.1). Saved in `threads.backend`. */
   readonly id: string
@@ -561,7 +567,7 @@ export interface AgentAdapter {
    * The selectable models (T5). Empty if there is no `model-select`. The id is opaque, and
    * only the Adapter and `compat/` know the real string (constraint 6).
    */
-  listModels(): Promise<readonly ModelChoice[]>
+  listModels(options?: ListModelsOptions): Promise<readonly ModelChoice[]>
   /**
    * Reads a saved model id (the thread row, the settings default) as an id in the current list
    * (item 91: an id from an earlier table becomes an alias. No migration). Even an id not in the list is

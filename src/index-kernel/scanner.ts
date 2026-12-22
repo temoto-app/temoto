@@ -79,7 +79,16 @@ export interface WalkOptions {
    * Not called for a directory that could not be opened (denied, etc.).
    */
   readonly onDirectoryDone?: (path: string) => void
+  /**
+   * Something exists but could not be looked at (TODO 1458), so "not seen" does not mean "gone". `path` is what was not seen (with everything below it):
+   * a directory `opendir` failed on, an entry `lstat` failed on, or the root itself. `reopen` is the directory a later scan must open to see it.
+   * Not called when it simply vanished in the meantime (ENOENT / ENOTDIR), except for the root: a missing root says nothing about its contents.
+   */
+  readonly onUnseen?: (path: string, reopen: string) => void
 }
+
+/** The entry vanished between being listed and being looked at. */
+const GONE_CODES = new Set(['ENOENT', 'ENOTDIR'])
 
 /** The identity of a directory is judged by (dev, ino), to reject revisits via symlinks. */
 function identity(dev: number, ino: number): string {
@@ -106,6 +115,7 @@ export async function* walk(
     const rootStat = await lstat(root)
     visited.add(identity(rootStat.dev, rootStat.ino))
   } catch {
+    options.onUnseen?.(root, root)
     return
   }
 
@@ -128,6 +138,7 @@ export async function* walk(
         counters.denied += 1
         options.onDenied?.({ path: dir, code })
       }
+      if (dir === root || !GONE_CODES.has(code)) options.onUnseen?.(dir, dir)
       continue
     }
 
@@ -163,6 +174,8 @@ export async function* walk(
           counters.denied += 1
           options.onDenied?.({ path: full, code })
         }
+        // An excluded entry has no row to keep, and reopening its parent on every scan would gain nothing.
+        if (!GONE_CODES.has(code) && !classify(full, name, false, rules).excluded) options.onUnseen?.(full, dir)
         continue
       }
 

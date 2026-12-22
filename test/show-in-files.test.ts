@@ -10,6 +10,8 @@ import { createElement } from 'react'
 import { canShowInFiles, showInFiles } from '../src/renderer/src/show-in-files.js'
 import { useStore } from '../src/renderer/src/store.js'
 import { useThreads } from '../src/renderer/src/threadStore.js'
+import { useLinkNotice } from '../src/renderer/src/linkNoticeStore.js'
+import { parseReason } from '../src/shared/reason.js'
 import { ShowInFilesIcon } from '../src/renderer/src/icons/ShowInFilesIcon.js'
 import { en, ja } from './helpers/i18n.js'
 
@@ -52,6 +54,28 @@ describe('TODO 1007: showInFiles', () => {
     showInFiles('file:///Users/x/a.md')
     expect(useThreads.getState().mode).toBe('files')
     expect(useThreads.getState().sidebarCollapsed).toBe(false)
+  })
+})
+
+describe('TODO 1470: showInFiles on a file the tree has no way to', () => {
+  it('says so in the same band as a folder link, instead of doing nothing', async () => {
+    useStore.setState({ reveal: async () => 'unreachable' } as never)
+    useThreads.setState({ mode: 'files', sidebarCollapsed: false })
+    useLinkNotice.setState({ notice: null })
+    showInFiles('file:///usr/local/bin/tool')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const notice = useLinkNotice.getState().notice
+    expect(parseReason(notice?.reason ?? '')).toEqual({ code: 'link-not-in-tree', params: { name: 'tool' } })
+    expect(notice?.handoffUri).toBe('file:///usr/local/bin/tool')
+    expect(notice?.handoffDirectory).toBeUndefined()
+  })
+
+  it('shows nothing when a newer reveal superseded it', async () => {
+    useStore.setState({ reveal: async () => 'superseded' } as never)
+    useLinkNotice.setState({ notice: null })
+    showInFiles('file:///Users/x/a.md')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(useLinkNotice.getState().notice).toBeNull()
   })
 })
 

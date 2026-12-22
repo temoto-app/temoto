@@ -13,6 +13,8 @@
  * Neither the model nor main is used.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseReason } from '../src/shared/reason.js'
+import { useThreads } from '../src/renderer/src/threadStore.js'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ViewerResource } from '../src/shared/types.js'
@@ -192,6 +194,8 @@ let received: ViewerHostMessage[]
 /** Entry point to hold writes (for a test that types during the save round trip). null means do not hold. */
 let writeGate: Promise<void> | null
 const write = vi.fn()
+/** TODO 1465: the next writes leave the file half written and answer `damaged`. */
+let writeDamaged = false
 
 function text(body: string, mtimeMs: number): ViewerResource {
   return { kind: 'text', text: body, truncated: false, size: body.length, mtimeMs, ...(readOnly ? { readOnly: true } : {}) }
@@ -210,6 +214,10 @@ function fakeAios(): unknown {
       write(uri, body, expected)
       if (writeGate !== null) await writeGate
       const file = disk[uri]
+      if (writeDamaged && file !== undefined) {
+        disk[uri] = { text: body.slice(0, 1), mtimeMs: file.mtimeMs + 5 }
+        return { ok: false, mtimeMs: 0, size: 0, reason: 'damaged' }
+      }
       if (file === undefined) return { ok: false, mtimeMs: 0, size: 0, reason: 'not-found' }
       if (expected !== null && expected !== file.mtimeMs) return { ok: false, mtimeMs: 0, size: 0, reason: 'conflict' }
       disk[uri] = { text: body, mtimeMs: file.mtimeMs + 1 }
@@ -575,5 +583,101 @@ describe('ViewerPane: auto-save (TODO 555)', () => {
     await act(async () => input.focus())
     await until(() => disk[A]?.text === 'const a = 9\n', 'saved on blur')
     input.remove()
+  })
+})
+
+describe('ViewerPane: a save that leaves the file damaged is never silent (TODO 1465)', () => {
+  const band = (): string => container.querySelector('.draft-conflict')?.textContent ?? ''
+  const topReason = (): unknown => parseReason(useThreads.getState().error ?? '')
+  const expectTopBand = (): void => expect(topReason()).toEqual({ code: 'viewer-save-damaged', params: { name: 'a.ts' } })
+  const go = async (uri: string): Promise<void> => {
+    await act(async () => {
+      useStore.getState().select(uri)
+    })
+    await until(() => lastResource()?.uri === uri, uri)
+    await flush()
+  }
+
+  beforeEach(() => {
+    disk = { [A]: { text: 'const a = 1\n', mtimeMs: 100 }, [B]: { text: 'const b = 2\n', mtimeMs: 200 } }
+    readOnly = false
+    guestPort = null
+    received = []
+    writeGate = null
+    writeDamaged = true
+    write.mockClear()
+    ;(window as unknown as { aios: unknown }).aios = fakeAios()
+    useLocale.setState({ resolved: 'en' })
+    useThreads.setState({ error: null })
+    useStore.setState({ selectedUri: null, viewerDirty: false, draftConflict: null, viewerDrafts: {}, damagedDrafts: new Set(), transient: null, roots: [] })
+  })
+
+  afterEach(async () => {
+    writeDamaged = false
+    useThreads.setState({ error: null })
+    await act(async () => root.unmount())
+    container.remove()
+    guestPort?.close()
+    useAutoSave.setState(DEFAULT_AUTO_SAVE)
+  })
+
+  it('the save of a file being left names the file in the band at the top, and on return says reloading loses the draft', async () => {
+    await mount('onFocusChange')
+    await typeDraft('const a = 2\n')
+    await go(B)
+    await until(() => useThreads.getState().error !== null, 'top band')
+    expectTopBand()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 2\n')
+    await go(A)
+    await until(() => band() !== '', 'conflict band')
+    expect(band()).toContain(en['viewer.draftConflict.damaged'])
+  })
+
+  it('a save that was still running when the file was left does the same', async () => {
+    let release = (): void => undefined
+    writeGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await mount('afterDelay', 20)
+    await typeDraft('const a = 2\n')
+    await until(() => write.mock.calls.length === 1, 'autosave started')
+    useAutoSave.setState({ mode: 'off' })
+    await flush()
+    await go(B)
+    await act(async () => release())
+    await until(() => useThreads.getState().error !== null, 'top band')
+    expectTopBand()
+    expect(useStore.getState().viewerDrafts[A]?.text).toBe('const a = 2\n')
+  })
+
+  it('on the file being shown the pane says it (no band at the top); a later successful overwrite ends the warning', async () => {
+    await mount('afterDelay', 20)
+    await typeDraft('const a = 2\n')
+    await until(() => container.textContent?.includes(en['viewer.save.damaged']) === true, 'pane error')
+    expect(useThreads.getState().error).toBeNull()
+    useAutoSave.setState({ mode: 'off' })
+    await go(B)
+    await go(A)
+    await until(() => band() !== '', 'conflict band')
+    expect(band()).toContain(en['viewer.draftConflict.damaged'])
+    writeDamaged = false
+    await act(async () => {
+      container.querySelectorAll<HTMLButtonElement>('.draft-conflict button')[1]!.click()
+    })
+    await until(() => useStore.getState().viewerDrafts[A] === undefined, 'saved')
+    await go(B)
+    await go(A)
+    expect(band()).toBe('')
+    expect(container.textContent).not.toContain(en['viewer.save.damaged'])
+  })
+
+  it('when the damaged file comes back read-only (the draft cannot be shown), the pane still says it', async () => {
+    await mount('onFocusChange')
+    await typeDraft('const a = 2\n')
+    await go(B)
+    await until(() => useThreads.getState().error !== null, 'top band')
+    readOnly = true
+    await go(A)
+    await until(() => container.querySelector('.viewer-damaged') !== null, 'damaged banner')
   })
 })

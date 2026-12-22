@@ -37,7 +37,7 @@ import {
 } from '../src/main/capability/google-credentials.js'
 import type { FetchFn, OAuthClient } from '../src/main/capability/google-oauth.js'
 import type { NetTransport } from '../src/main/capability/network.js'
-import { sidebarRowsWithinLimits } from '../src/main/capability/surface-schema.js'
+import { sidebarRowsWithinLimits, UI_SIDEBAR_ROWS } from '../src/main/capability/surface-schema.js'
 import { DEFAULT_DISABLED_PLUGIN_IDS } from '../src/main/plugin/host.js'
 import { parseManifest } from '../src/main/plugin/manifest.js'
 import type { CapabilityName } from '../src/shared/plugin.js'
@@ -751,7 +751,7 @@ describe('tools (the entry read by the AI)', () => {
 
     f.calls.length = 0
     await listEvents({}, f.api, { now: () => NOW, timeZone: TZ })
-    const defaults = f.calls.filter((call) => call.url.includes('/events')).map((call) => new URL(call.url))
+    const defaults = f.calls.filter((call) => call.url.includes('/events') && !call.url.includes('pageToken')).map((call) => new URL(call.url))
     expect(defaults.map((u) => u.searchParams.get('timeMin'))).toEqual([new Date(NOW).toISOString(), new Date(NOW).toISOString()])
     expect(defaults[0]?.searchParams.get('timeMax')).toBe(new Date(NOW + 7 * 24 * 3_600_000).toISOString())
   })
@@ -764,6 +764,124 @@ describe('tools (the entry read by the AI)', () => {
     await expect(listEvents({ calendarId: '..' }, f.api)).rejects.toThrow(/calendar id/)
     await expect(getEvent({ calendarId: PRIMARY, eventId: '../../gmail' }, f.api)).rejects.toThrow(/event id/)
     expect(f.calls).toEqual([])
+  })
+
+  // TODO 1460: what the model was not shown must be said, and "oldest first" means by time.
+  const timed = (id: string, start: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id,
+    summary: id,
+    start: { dateTime: start },
+    end: { dateTime: start },
+    ...extra
+  })
+  const onlyPrimary = (pages: (page: number) => Record<string, unknown>): Route => (url) => {
+    if (url.pathname.endsWith('/calendarList')) return { status: 200, body: { items: [{ id: PRIMARY, primary: true }] } }
+    return { status: 200, body: pages(Number(url.searchParams.get('pageToken') ?? '1')) }
+  }
+  const range = { from: '2026-11-20', to: '2026-11-28' }
+  const shownIds = (text: string): string[] => [...text.matchAll(/eventId: (\S+)/g)].map((match) => match[1]!)
+
+  it('TODO 1460: listEvents follows the next page while it has fewer events than asked for', async () => {
+    const f = fake(
+      onlyPrimary((page) =>
+        page === 1
+          ? { items: [timed('a', '2026-11-20T10:00:00+09:00')], nextPageToken: '2' }
+          : { items: [timed('b', '2026-11-21T10:00:00+09:00')] }
+      )
+    )
+    const text = await listEvents(range, f.api, opts())
+    expect(shownIds(text)).toEqual(['a', 'b'])
+    expect(text).not.toContain('more events exist')
+  })
+
+  it('TODO 1460: once it has enough, listEvents stops and says that more events exist', async () => {
+    const f = fake(
+      onlyPrimary((page) => ({
+        items: [timed(`p${page}a`, `2026-11-2${page}T10:00:00+09:00`), timed(`p${page}b`, `2026-11-2${page}T11:00:00+09:00`)],
+        nextPageToken: String(page + 1)
+      }))
+    )
+    const text = await listEvents({ ...range, maxResults: 3 }, f.api, opts())
+    expect(shownIds(text)).toEqual(['p1a', 'p1b', 'p2a'])
+    expect(text).toContain('(first 3 of at least 4; more events exist)')
+    expect(f.calls.filter((call) => call.url.includes('/events'))).toHaveLength(2)
+  })
+
+  it('TODO 1460: when the request budget or a rate limit stops the reading, listEvents says from when events may be missing', async () => {
+    const endless = fake(
+      onlyPrimary((page) => ({ items: [timed(`e${page}`, `2026-11-20T${String(page).padStart(2, '0')}:00:00+09:00`)], nextPageToken: String(page + 1) }))
+    )
+    const text = await listEvents(range, endless.api, opts())
+    const read = shownIds(text).length
+    expect(endless.calls.length).toBeLessThanOrEqual(14)
+    expect(text).toContain(`${read} event(s) from`)
+    expect(text).toContain(`(at least ${read}; more events exist)`)
+    expect(text).toContain(`events starting after 2026-11-20 ${String(read).padStart(2, '0')}:00 +09:00 may be missing`)
+
+    const limited = fake((url) => {
+      if (url.pathname.endsWith('/calendarList')) return { status: 200, body: { items: [{ id: PRIMARY, primary: true }] } }
+      if (url.searchParams.get('pageToken') !== null) return { status: 429, body: {} }
+      return { status: 200, body: { items: [timed('a', '2026-11-20T10:00:00+09:00')], nextPageToken: '2' } }
+    })
+    const partial = await listEvents(range, limited.api, opts())
+    expect(shownIds(partial)).toEqual(['a'])
+    expect(partial).toContain('(at least 1; more events exist)')
+  })
+
+  it('TODO 1460: an ordinary failure on a later page keeps what was read; on the first page it fails the call', async () => {
+    const broken = (from: string | null) => (url: URL): { status: number; body: unknown } => {
+      if (url.pathname.endsWith('/calendarList')) return { status: 200, body: { items: [{ id: PRIMARY, primary: true }] } }
+      if (url.searchParams.get('pageToken') === from) throw new Error('socket hang up')
+      return { status: 200, body: { items: [timed('a', '2026-11-20T10:00:00+09:00')], nextPageToken: '2' } }
+    }
+    const partial = await listEvents(range, fake(broken('2')).api, opts())
+    expect(shownIds(partial)).toEqual(['a'])
+    expect(partial).toContain('(at least 1; more events exist)')
+    await expect(listEvents(range, fake(broken(null)).api, opts())).rejects.toThrow(/socket hang up/)
+  })
+
+  it('TODO 1460: listEvents orders by time, not all-day events first, also west of UTC', async () => {
+    const items = [
+      { id: 'later-all-day', summary: 'x', start: { date: '2026-11-23' }, end: { date: '2026-11-24' } },
+      timed('early', '2026-11-21T09:00:00+09:00'),
+      { id: 'mid-all-day', summary: 'x', start: { date: '2026-11-22' }, end: { date: '2026-11-23' } },
+      timed('between', '2026-11-22T00:30:00+09:00')
+    ]
+    const f = fake(onlyPrimary(() => ({ items })))
+    expect(shownIds(await listEvents(range, f.api, opts()))).toEqual(['early', 'mid-all-day', 'between', 'later-all-day'])
+    expect(shownIds(await listEvents({ ...range, maxResults: 1 }, f.api, opts()))).toEqual(['early'])
+
+    const west = fake(
+      onlyPrimary(() => ({
+        items: [
+          { id: 'all-day', summary: 'x', start: { date: '2026-11-22' }, end: { date: '2026-11-23' } },
+          timed('evening-before', '2026-11-21T20:00:00-08:00')
+        ]
+      }))
+    )
+    const text = await listEvents(range, west.api, { now: () => NOW, timeZone: 'America/Los_Angeles' })
+    expect(shownIds(text)).toEqual(['evening-before', 'all-day'])
+  })
+
+  it('TODO 1460: a declined invitation is marked in listEvents and struck through in the list', async () => {
+    const invited = (id: string, response: string, self: boolean): Record<string, unknown> =>
+      timed(id, '2026-11-20T15:00:00+09:00', { attendees: [{ email: PRIMARY, self, responseStatus: response }] })
+    const items = [invited('no', 'declined', true), invited('yes', 'accepted', true), invited('someone-else', 'declined', false)]
+    const f = fake(onlyPrimary(() => ({ items })))
+    const text = await listEvents(range, f.api, opts())
+    expect(text.split('\n').filter((line) => line.includes('(declined)')).map((line) => shownIds(line)[0])).toEqual(['no'])
+
+    const events = items.map((raw) => {
+      const change = toChange(PRIMARY, raw)
+      if (change?.kind !== 'upsert') throw new Error('not an event')
+      return change.event
+    })
+    const rows = buildRows({ events, calendars: [], connection: 'ok', now: NOW, locale: 'en', timeZone: TZ })
+    const today = rows.find((row) => row.id === 'today')?.children ?? []
+    expect(today.filter((row) => row.struck === true).map((row) => row.label)).toEqual([expect.stringContaining('no')])
+    expect(today).toHaveLength(3)
+    expect(sidebarRowsWithinLimits(rows)).toBe(true)
+    expect(UI_SIDEBAR_ROWS.safeParse({ capability: 'ui', op: 'setSidebarRows', rows }).success).toBe(true)
   })
 
   it('getEvent: the whole (the description as text only, guest responses, video, links); says so for cancelled ones', async () => {

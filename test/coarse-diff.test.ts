@@ -236,6 +236,21 @@ describe('refinedCharChanges', () => {
     same(a, a.replace('value_5 =', 'x_5 =').replace('padding 1499', 'padding end'))
   })
 
+  it('matches it for small edits in a 4 K to 16 K character file too, where the line diff took over in TODO 1457', () => {
+    for (const n of [90, 200, 260]) {
+      const a = source(n)
+      expect(a.length).toBeGreaterThan(4_000)
+      expect(a.length).toBeLessThan(16_000)
+      same(a, a.replace('value_10 =', 'renamed_10 ='))
+      same(a, a.replace("'item 20'", "'item twenty'").replace(`compute(${n - 5}`, 'compute(1'))
+      same(a, a.replace('const value_50 ', 'let extra = 1\nconst value_50 '))
+      // A removed line is exactly that line (the library alone may answer an equal-length range that starts in the middle of the line before).
+      const from = a.indexOf('const value_40 ')
+      const to = a.indexOf('\n', from) + 1
+      expect(refinedCharChanges(a, a.slice(0, from) + a.slice(to))).toEqual([{ fromA: from, toA: to, fromB: from, toB: from }])
+    }
+  })
+
   it('keeps a changed identifier as a character range instead of a whole line', () => {
     const a = source(1500)
     const changes = refinedCharChanges(a, a.replace('value_100 =', 'renamed_100 ='))!

@@ -67,6 +67,8 @@ export const SYSTEM_EXCLUDE = [
   '/.TemporaryItems',
   '/.Trashes'
 ]
+/** The second name of the volumes, `/Users` and the autofs mounts (`/System/Volumes/Data/Volumes/...`; `/home` is a link into it). TODO 1475. */
+export const SYSTEM_VOLUMES_DIR = '/System/Volumes'
 export const SYSTEM_INCLUDE = ['/Applications', '/opt', '/usr/local']
 
 /** 4.4.2 macOS: `~/Library` is excluded and only iCloud Drive is included. */

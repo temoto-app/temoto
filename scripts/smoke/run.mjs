@@ -31,6 +31,7 @@ import {
   TOTAL_TIMEOUT_MS,
   WaitTimeout,
   linkPrompt,
+  quitProblem,
   replyProbe,
   runDirName,
   runsToPrune,
@@ -239,6 +240,14 @@ async function main() {
     quit = await stop()
   }
   const notes = d === null ? [] : d.notes
+
+  // A quit that had to be killed is a failure: it would hide a real one that never ends (TODO 1482).
+  const quitTrouble = app === null ? null : quitProblem(quit)
+  if (quitTrouble !== null) {
+    failed = true
+    results.push({ id: 'quit', title: 'the app quits by itself on SIGTERM and leaves no process behind', ok: false, ms: quit?.ms ?? 0, error: quitTrouble })
+    console.log(`  FAIL quit     ${quitTrouble}`)
+  } else if (quit !== null) console.log(`  ok   quit     the app quit by itself (${quit.ms} ms)`)
 
   // The run must not have reached outside its profile (the app's own log says what it did).
   const appLogs = join(runDir, 'app-logs')

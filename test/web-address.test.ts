@@ -54,7 +54,7 @@ function stubApi(): void {
         emit = null
       }
     },
-    certificateStatus: vi.fn(async () => ({ trustable: false, changed: false })),
+    certificateStatus: vi.fn(async () => ({ trustable: false, changed: false, fingerprint: null })),
     trustCertificate: vi.fn(async () => false)
   }
   ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true) }, fs: { resolveLink } }

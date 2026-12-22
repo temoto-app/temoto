@@ -1700,7 +1700,7 @@ export class SessionManager {
         // If there is a code, use it (the renderer turns it into the display language with `describeReason`, TODO 519).
         // If not (a diagnostic line from stderr), keep the adapter's text as it is.
         message: status.messageCode ?? status.message,
-        models: modelSelect ? await adapter.listModels() : [],
+        models: modelSelect ? await adapter.listModels({ display: true }) : [],
         modelSelect,
         thinkingLevel: status.features['thinking-level'],
         rewind: status.features['rewind'],

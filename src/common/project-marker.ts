@@ -10,6 +10,9 @@
  * parent and compares names: it never opens a marker, never follows a symlink and never touches a FIFO. A parent that cannot be
  * read (gone, denied) counts as "no marker", which errs on the visible side.
  *
+ * **The string rules come first** (TODO 1466): the parent is read only for a path they let through, so a path on a volume that is not allowed or
+ * in a TCC place is refused without any I/O. A marker can only turn "let through" into "excluded", never the other way.
+ *
  * No electron import (`src/common/` may be loaded by the index process).
  */
 import { readdirSync } from 'node:fs'
@@ -47,6 +50,19 @@ function parentMarkerFor(
   return dirHasProjectMarker(parent, rules)
 }
 
+/** `judge` without a marker first; the parent is read only when that lets the path through (and the name can depend on it). */
+function judgeOnDisk(
+  absolutePath: string,
+  name: string,
+  isDirectory: boolean,
+  rules: ExclusionRules,
+  judge: (parentHasMarker: boolean) => ExclusionVerdict
+): ExclusionVerdict {
+  const byString = judge(false)
+  if (byString.excluded) return byString
+  return parentMarkerFor(absolutePath, name, isDirectory, rules) ? judge(true) : byString
+}
+
 /** `classify` with the parent looked up on disk when needed. */
 export function classifyOnDisk(
   absolutePath: string,
@@ -54,7 +70,7 @@ export function classifyOnDisk(
   isDirectory: boolean,
   rules: ExclusionRules
 ): ExclusionVerdict {
-  return classify(absolutePath, name, isDirectory, rules, parentMarkerFor(absolutePath, name, isDirectory, rules))
+  return judgeOnDisk(absolutePath, name, isDirectory, rules, (marker) => classify(absolutePath, name, isDirectory, rules, marker))
 }
 
 /** `classifyAccess` with the parent looked up on disk when needed. */
@@ -65,13 +81,8 @@ export function classifyAccessOnDisk(
   rules: ExclusionRules,
   access: PathAccess
 ): ExclusionVerdict {
-  return classifyAccess(
-    absolutePath,
-    name,
-    isDirectory,
-    rules,
-    access,
-    parentMarkerFor(absolutePath, name, isDirectory, rules)
+  return judgeOnDisk(absolutePath, name, isDirectory, rules, (marker) =>
+    classifyAccess(absolutePath, name, isDirectory, rules, access, marker)
   )
 }
 
@@ -82,5 +93,7 @@ export function classifyReferenceOnDisk(
   isDirectory: boolean,
   rules: ExclusionRules
 ): ExclusionVerdict {
-  return classifyReference(absolutePath, name, isDirectory, rules, parentMarkerFor(absolutePath, name, isDirectory, rules))
+  return judgeOnDisk(absolutePath, name, isDirectory, rules, (marker) =>
+    classifyReference(absolutePath, name, isDirectory, rules, marker)
+  )
 }

@@ -109,6 +109,31 @@ describe('PluginTaskInvoker and state (migration 33)', () => {
     expect(states.get('aios.mail', 'sync')).toBeNull()
   })
 
+  it('TODO 1459: a run that was going when reset() was called (signed out mid-sync) writes nothing and asks for no continuation', async () => {
+    const states = new PluginTaskStateStore(db)
+    states.set('aios.mail', 'sync', { account: 'old@example.test' })
+    const replies: Array<(value: unknown) => void> = []
+    const invoker = new PluginTaskInvoker(
+      {
+        hasTask: () => true,
+        invoke: () => new Promise((resolve) => replies.push(resolve))
+      },
+      states
+    )
+    const stale = invoker.run('aios.mail', 'sync', 'idle')
+    invoker.reset('aios.mail')
+    replies[0]!({ state: { account: 'old@example.test', historyId: '9' }, more: true, retryAfterMs: 60_000 })
+    expect(await stale).toEqual({ more: false, retryAfterMs: null })
+    expect(states.get('aios.mail', 'sync')).toBeNull()
+
+    // A run started after the reset writes as usual; a reset of another plugin does not affect it.
+    const next = invoker.run('aios.mail', 'sync', 'idle')
+    invoker.reset('aios.other')
+    replies[1]!({ state: { account: 'new@example.test' } })
+    await next
+    expect(states.get('aios.mail', 'sync')).toEqual({ account: 'new@example.test' })
+  })
+
   it('readTaskResult: does not write an oversized state, cuts the wait time at the limit, and does not make an array a state', () => {
     const big = { blob: 'x'.repeat(MAX_PLUGIN_TASK_STATE_BYTES) }
     expect(readTaskResult({ state: big, more: true }).state).toBeUndefined()

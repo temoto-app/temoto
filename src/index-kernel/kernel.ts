@@ -458,7 +458,9 @@ export class IndexKernel {
       onStatus: (status) => this.bridge.notify('indexStatus', status),
       // Re-applying exclusion at read time (TODO 849). The rules are the same as the scan's (rebuilt when allowed volumes change).
       // `indexer` is created below: this is called only when reading a body, and by then it exists.
-      fsRules: () => indexer.exclusionRules
+      fsRules: () => indexer.exclusionRules,
+      fsAbsent: (path) => indexer.isAbsentVolumePath(path),
+      fsAbsentRoots: () => indexer.absentVolumeRoots()
     })
 
     const indexer = new FsIndexer(

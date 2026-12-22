@@ -78,6 +78,7 @@ export interface LinkFailure {
   /**
    * It exists but is in an excluded place (`link-excluded`, TODO 808). A URI that is allowed if only handed to an external editor / Finder
    * (main's `editor.open` / `editor.reveal` re-check it at the `'handoff'` choke point). `handoffDirectory` is for folders.
+   * The renderer also sets it for a folder the Files tree has no way to (`link-not-in-tree`, TODO 1470).
    */
   readonly handoffUri?: string
   readonly handoffDirectory?: true

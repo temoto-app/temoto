@@ -46,6 +46,7 @@ export class OpenCodeServer {
   private link: ServerLink | null = null
   private starting: Promise<ServerLink> | null = null
   private stopped = false
+  private over = false
   private stderrTail = ''
   private readonly exitListeners = new Set<(code: number | null) => void>()
 
@@ -60,6 +61,14 @@ export class OpenCodeServer {
 
   get alive(): boolean {
     return !this.stopped && (this.link !== null || this.child !== null)
+  }
+
+  /**
+   * TODO 1464: the serve did not start or has ended. `ensure` never starts a second process on this object (a session's serve must not
+   * come back behind its back), so an owner that outlives the process - the catalog - replaces the whole object.
+   */
+  get failed(): boolean {
+    return this.over
   }
 
   /** Called when the child process ends (also when we stopped it ourselves). */
@@ -97,6 +106,7 @@ export class OpenCodeServer {
         if (settled) return
         settled = true
         log.warn('backend.server.timeout', { ms: Date.now() - startedAt })
+        this.over = true
         child.kill('SIGTERM')
         reject(new Error('backend server did not start'))
       }, t.startTimeoutMs)
@@ -122,9 +132,11 @@ export class OpenCodeServer {
         settled = true
         clearTimeout(timer)
         this.child = null
+        this.over = true
         reject(err)
       })
       child.on('close', (code) => {
+        this.over = true
         this.child = null
         this.link = null
         if (!settled) {

@@ -103,7 +103,7 @@ const GATEWAY_VIEWER_KINDS: ReadonlySet<string> = new Set([
 
 /**
  * The per-side limit (bytes) of `openDiff` (TODO 826). Anything over it is refused without being read. Even above
- * `MAX_DIFF_BYTES` (256 KB), up to this size is passed to the window, and the viewer does not compute the diff but shows the two side by side (item 104).
+ * `MAX_DIFF_BYTES` (1 MB, `shared/plugin.ts`), up to this size is passed to the window, and the viewer does not compute the diff but shows the two side by side (item 104).
  */
 export const MAX_OPEN_DIFF_BYTES = 2 * 1024 * 1024
 

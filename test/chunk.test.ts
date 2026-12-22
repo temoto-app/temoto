@@ -62,4 +62,22 @@ describe('chunkText', () => {
       expect(chunk.byteStart).toBeLessThan(chunk.byteEnd)
     }
   })
+
+  it('a chunk of a wrapped long line never starts or ends inside a surrogate pair (TODO 1468)', () => {
+    // The second piece starts at character 900 (1000 - 100 of overlap), which is the low half of the emoji here.
+    const text = `${'a'.repeat(899)}😀${'b'.repeat(2500)}`
+    const buffer = Buffer.from(text, 'utf8')
+    const chunks = chunkText(text)
+    expect(chunks.length).toBeGreaterThan(2)
+    for (const chunk of chunks) {
+      expect(buffer.subarray(chunk.byteStart, chunk.byteEnd).toString('utf8')).toBe(chunk.text)
+    }
+    expect(chunks[1]?.text.startsWith('😀b')).toBe(true)
+  })
+
+  it('no character is lost between wrapped pieces without overlap (TODO 1468)', () => {
+    const text = '😀'.repeat(50)
+    const chunks = chunkText(text, { maxChars: 7, overlapChars: 0 })
+    expect(chunks.map((chunk) => chunk.text).join('')).toBe(text)
+  })
 })

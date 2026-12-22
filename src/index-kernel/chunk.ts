@@ -35,10 +35,10 @@ const DEFAULT_OVERLAP_CHARS = 100
 const DEFAULT_MAX_CHUNKS = 260
 
 /**
- * Adjusts the end so we never cut in the middle of a surrogate pair.
+ * Adjusts a cut position (the end or the start of a piece) so we never cut in the middle of a surrogate pair.
  * Splitting there leaves a lone surrogate, which **makes kuromoji throw** (measured in Phase 3).
  */
-function safeEnd(text: string, end: number): number {
+function safeCut(text: string, end: number): number {
   if (end <= 0) return 0
   if (end >= text.length) return text.length
   const code = text.charCodeAt(end - 1)
@@ -104,8 +104,10 @@ export function chunkText(text: string, options: ChunkOptions = {}): readonly Ch
       flush(line.byteStart)
       let offset = 0
       while (offset < line.text.length && chunks.length < maxChunks) {
-        const piece = line.text.slice(offset, safeEnd(line.text, offset + maxChars))
-        const pieceByteStart = line.byteStart + Buffer.byteLength(line.text.slice(0, offset), 'utf8')
+        // The start needs the same care as the end (TODO 1468): starting on a low surrogate shifts the byte range into the character.
+        const start = safeCut(line.text, offset)
+        const piece = line.text.slice(start, safeCut(line.text, offset + maxChars))
+        const pieceByteStart = line.byteStart + Buffer.byteLength(line.text.slice(0, start), 'utf8')
         if (piece.trim() !== '') {
           chunks.push({
             seq: chunks.length,
@@ -133,7 +135,7 @@ export function chunkText(text: string, options: ChunkOptions = {}): readonly Ch
       const previous = chunks[chunks.length - 1]
       if (previous !== undefined && overlap > 0) {
         const tail = previous.text.slice(
-          safeEnd(previous.text, Math.max(0, previous.text.length - overlap))
+          safeCut(previous.text, Math.max(0, previous.text.length - overlap))
         )
         buffer = tail === '' ? line.text : `${tail}\n${line.text}`
         byteStart = Math.max(

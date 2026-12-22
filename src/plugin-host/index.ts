@@ -33,17 +33,19 @@ interface HostFrame {
   readonly id: number
   readonly kind: 'broker' | 'invoke' | 'result' | 'error' | 'ready' | 'permission'
   readonly payload?: unknown
+  /** `broker` only: the id of the `invoke` whose handler made the request. */
+  readonly invoke?: number
 }
 
 const port = process.parentPort
 let nextId = 1
 const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>()
 
-function callBroker(request: BrokerRequest): Promise<unknown> {
+function callBroker(request: BrokerRequest, invoke?: number): Promise<unknown> {
   const id = nextId++
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject })
-    port.postMessage({ id, kind: 'broker', payload: request } satisfies HostFrame)
+    port.postMessage({ id, kind: 'broker', payload: request, ...(invoke === undefined ? {} : { invoke }) } satisfies HostFrame)
   })
 }
 
@@ -76,7 +78,8 @@ port.on('message', (event) => {
         if (payload === null) throw new Error('invalid invoke')
         const handler = plugin === null ? null : findHandler(plugin, payload.kind, payload.name)
         if (handler === null) throw new Error(`unknown ${payload.kind}: ${payload.name}`)
-        const result = await handler(payload.arg, api)
+        // TODO 1477: each handler call gets its own `api`, so that main knows which run a request came from.
+        const result = await handler(payload.arg, createPluginApi((request) => callBroker(request, frame.id)))
         port.postMessage({ id: frame.id, kind: 'result', payload: result } satisfies HostFrame)
       } catch (err) {
         port.postMessage({

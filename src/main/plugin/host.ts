@@ -92,12 +92,19 @@ interface HostFrame {
   readonly id: number
   readonly kind: 'broker' | 'invoke' | 'result' | 'error' | 'ready' | 'permission'
   readonly payload?: unknown
+  /** `broker` only: the id of the `invoke` whose handler made the request (absent for the `api` given to `activate`). */
+  readonly invoke?: number
 }
 
 interface Running {
   readonly process: UtilityProcess
   readonly pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>
   nextId: number
+  /**
+   * TODO 1477: invoke id -> whether that run now belongs to a signed-out account. Kept until plugin-host answers the invoke (not only
+   * until the caller gives up: a handler that timed out here may still be running).
+   */
+  readonly staleRuns: Map<number, () => boolean>
   /**
    * Waiting for the `ready` frame. Rejects if startup fails.
    * **`ensureRunning` always waits for this.** Registration happens before `ready`, so
@@ -246,6 +253,11 @@ type UpdatedResolver = (id: string, bundledVersion: string) => { readonly dir: s
 export class PluginHost {
   private readonly plugins = new Map<string, LoadedPlugin>()
   private readonly running = new Map<string, Running>()
+  /**
+   * TODO 1462: plugins between "the old process is being stopped" and "the new version is loaded" (`reloadAfterUpdate`).
+   * `ensureRunning` waits for this, so a call made in that window does not start the old version again.
+   */
+  private readonly reloading = new Map<string, Promise<void>>()
   private readonly crashes = new Map<string, number>()
   private readonly enabledStatement: Statement
   private readonly consentStatement: Statement
@@ -497,11 +509,21 @@ export class PluginHost {
   async reloadAfterUpdate(pluginId: string): Promise<void> {
     // If shutdown has begun, do not reload (`load` writes to the DB. 12.9 - the location's version is read at the next launch).
     if (this.shutdown) return
-    await this.stopPlugin(pluginId)
-    if (this.shutdown) return
-    this.crashes.delete(pluginId)
-    this.load()
-    this.deps.onChanged(this.summaries())
+    const previous = this.reloading.get(pluginId)
+    const run = (async (): Promise<void> => {
+      // A second reload of the same plugin goes after the first. Without one, the old process is killed synchronously here.
+      if (previous !== undefined) await previous.catch(() => undefined)
+      await this.stopPlugin(pluginId)
+      if (this.shutdown) return
+      this.crashes.delete(pluginId)
+      this.load()
+      this.deps.onChanged(this.summaries())
+    })()
+    const tracked = run.finally(() => {
+      if (this.reloading.get(pluginId) === tracked) this.reloading.delete(pluginId)
+    })
+    this.reloading.set(pluginId, tracked)
+    return tracked
   }
 
   private restoreState(): void {
@@ -1382,6 +1404,10 @@ export class PluginHost {
   // ---- plugin-host process (7.8) ----
 
   private async ensureRunning(pluginId: string): Promise<Running> {
+    // TODO 1462: wait for a reload in progress (bounded by `STOP_WAIT_MS`); its failure is reported to its own caller.
+    for (let reload = this.reloading.get(pluginId); reload !== undefined; reload = this.reloading.get(pluginId)) {
+      await reload.catch(() => undefined)
+    }
     if (this.shutdown) throw new Error('plugin host is shutting down')
     const existing = this.running.get(pluginId)
     if (existing !== undefined) {
@@ -1463,6 +1489,7 @@ export class PluginHost {
       process: child,
       pending: new Map(),
       nextId: 1,
+      staleRuns: new Map(),
       ready,
       readyResolve,
       readyReject,
@@ -1575,6 +1602,7 @@ export class PluginHost {
       return
     }
     if (frame.kind === 'result' || frame.kind === 'error') {
+      running.staleRuns.delete(frame.id)
       const waiter = running.pending.get(frame.id)
       if (waiter === undefined) return
       running.pending.delete(frame.id)
@@ -1585,6 +1613,13 @@ export class PluginHost {
     if (frame.kind === 'broker') {
       // **This is the trust boundary.** Requests from plugin-host must always go through the Broker.
       // Shape validation (zod) is also done at the Broker's entrance, and rejected ones are left in the audit as `invalid-request` (A-3).
+      // TODO 1477: a run that started before a sign-out must not put the old account's rows / badge back (sign-out has cleared them).
+      // Decided here, before the first await, so it cannot fall between the sign-out's two steps.
+      if (typeof frame.invoke === 'number' && isSurfaceRequest(frame.payload) && running.staleRuns.get(frame.invoke)?.() === true) {
+        log.info('plugin.surface.stale', { pluginId })
+        running.process.postMessage({ id: frame.id, kind: 'result', payload: { ok: true } })
+        return
+      }
       try {
         const result = await this.deps.broker().handleUntrusted(pluginId, frame.payload)
         running.process.postMessage({ id: frame.id, kind: 'result', payload: result })
@@ -1609,7 +1644,9 @@ export class PluginHost {
     arg: unknown,
     kind: HostExportKind = 'command',
     timeoutMs: number = INVOKE_TIMEOUT_MS,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** TODO 1477: true once the account this run started with is gone; its sidebar rows and status reports are then dropped. */
+    stale?: () => boolean
   ): Promise<unknown> {
     const manifest = this.plugins.get(pluginId)?.manifest
     if (manifest === undefined || !this.enabled.has(pluginId)) throw new Error('plugin not available')
@@ -1655,6 +1692,7 @@ export class PluginHost {
           reject(err)
         }
       })
+      if (stale !== undefined) running.staleRuns.set(id, stale)
       running.process.postMessage({ id, kind: 'invoke', payload: { kind, command, arg } })
     })
   }
@@ -1696,6 +1734,13 @@ function isHostFrame(value: unknown): value is HostFrame {
     typeof frame['kind'] === 'string' &&
     FRAME_KINDS.includes(frame['kind'])
   )
+}
+
+/** A request that draws on the host: the sidebar list or the progress badge. */
+function isSurfaceRequest(payload: unknown): boolean {
+  if (typeof payload !== 'object' || payload === null) return false
+  const request = payload as Record<string, unknown>
+  return request['capability'] === 'ui' && (request['op'] === 'setSidebarRows' || request['op'] === 'reportStatus')
 }
 
 /** The list of exports carried by `ready` (C-4). null if the shape is wrong (an old plugin-host carries nothing). */

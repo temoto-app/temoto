@@ -11,7 +11,7 @@ import { EditorView } from '@codemirror/view'
 import { pickChunk, pickNav, scrollerView } from '../plugins/aios.diff/viewer/nav.js'
 import { mountDiffView, type DiffLayout, type DiffView } from '../plugins/aios.diff/viewer/diff-view.js'
 import { setViewerLocale } from '../plugins/_shared/i18n.js'
-import { diffJobFor } from '../plugins/aios.diff/viewer/diff-work.js'
+import { LINE_DIFF_THRESHOLD, diffJobFor } from '../plugins/aios.diff/viewer/diff-work.js'
 import type { DiffSide } from '../src/shared/plugin.js'
 
 const side = (text: string): DiffSide => ({ name: 'f.txt', text, language: null })
@@ -345,6 +345,27 @@ describe('diff change navigation', () => {
       expect(view.mode).toBe(layout)
       expect(view.chunkCount).toBe(2)
     }
+  })
+
+  it('keeps far-apart changes separate in files of 5 K to 32 K characters too, where the library alone would merge them (TODO 1457)', () => {
+    // Code-like lines (about 38 characters), 600 of them = about 23 K characters: the shape the owner's check hit.
+    const code = Array.from({ length: 600 }, (_, i) => `  const v${i} = compute(${(i * 7919) % 1000}) // ${i}`)
+    const prose = Array.from({ length: 500 }, (_, i) => `- ${i} 行目の説明。値は ${(i * 7919) % 1000} で、前の行とは別の内容を書く。`)
+    for (const [name, rows] of [['code', code], ['prose', prose]] as const) {
+      const at = [0.02, 0.25, 0.5, 0.75, 0.97].map((q) => Math.floor(rows.length * q))
+      const base = rows.join('\n') + '\n'
+      const edited = rows.map((row, i) => (at.includes(i) ? `${row} changed` : row)).join('\n') + '\n'
+      expect(base.length, name).toBeGreaterThan(4_000)
+      expect(base.length, name).toBeLessThan(32 * 1024)
+      for (const layout of ['unified', 'split'] as const) expect(mount(layout, base, edited).chunkCount, `${name} ${layout}`).toBe(5)
+      expect(diffJobFor(base, edited)?.kind, name).toBe('chars')
+    }
+  })
+
+  it('the threshold is the length up to which the library never falls back to its crude match (TODO 1457)', () => {
+    expect(LINE_DIFF_THRESHOLD).toBeLessThanOrEqual(4_000)
+    expect(diffJobFor('a'.repeat(LINE_DIFF_THRESHOLD), 'b')).toBeNull()
+    expect(diffJobFor('b', 'a'.repeat(LINE_DIFF_THRESHOLD + 1))?.kind).toBe('chars')
   })
 
   it('uses the worker result for CRLF and lone CR files too (wave 109 fix X1: the job is made from the text the editor holds)', () => {

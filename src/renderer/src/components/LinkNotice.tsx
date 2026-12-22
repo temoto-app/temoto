@@ -7,6 +7,7 @@
  * - Not found (`link-not-found`): the paths tried (a collapsed `<details>`) and "search by name" (puts the name in the Cmd+P field).
  * - An excluded place (`link-excluded`): "Open in external editor" and "Show in Finder". aios does not read it and only hands it to an outside app
  *   (main's `'handoff'` choke point checks again).
+ * - A folder the Files tree has no way to (`link-not-in-tree`, TODO 1470): "Show in Finder".
  * - A deleted conversation (`thread-link-deleted`, TODO 1155): "Restore and open". It restores through the same entry point as "Restore" in the deleted list,
  *   then jumps to that message.
  *

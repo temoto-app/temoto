@@ -19,7 +19,7 @@
  * credentials and the backup passphrases moved to the asynchronous side (`../keychain/keychain.ts`, same refusal rules as here).
  */
 import { randomBytes } from 'node:crypto'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, statSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { safeStorage } from 'electron'
 import type { StorageReason } from '@shared/types.js'
@@ -70,6 +70,41 @@ function hasDatabaseData(dbFile: string): boolean {
 }
 
 /**
+ * Puts a new `db.key` in place as a whole (TODO 1467): temporary file (0600) -> fsync -> rename. A crash or a full disk on the way leaves no
+ * `db.key`, so the next launch simply makes one; a half-written file under the real name would read as `db-key-undecryptable` for good.
+ * Throws when it cannot (as the direct write did); the DB is opened only after this returned.
+ */
+function writeKeyFile(keyPath: string, sealed: Buffer): void {
+  const tmp = `${keyPath}.tmp`
+  // What a killed launch left. It was never the key of any DB: the DB is made only after the rename.
+  rmSync(tmp, { force: true })
+  try {
+    const fd = openSync(tmp, 'wx', 0o600)
+    try {
+      writeFileSync(fd, sealed)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(tmp, keyPath)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+  // The new name itself reaches the disk before the DB sealed with this key is made. Best effort: not every OS can fsync a folder.
+  try {
+    const dir = openSync(dirname(keyPath), 'r')
+    try {
+      fsyncSync(dir)
+    } finally {
+      closeSync(dir)
+    }
+  } catch (err) {
+    log.warn('db.key.dir-sync.failed', errorFields(err))
+  }
+}
+
+/**
  * Retrieves the key synchronously. If absent, generates one, seals it with safeStorage, and saves it.
  *
  * In an environment where safeStorage is unusable (Linux with no keyring, etc.), no key is created.
@@ -111,8 +146,7 @@ export function getOrCreateDatabaseKey(userDataDir: string, dbFile: string, seal
 
   const key = randomBytes(KEY_BYTES).toString('hex')
   mkdirSync(dirname(keyPath), { recursive: true })
-  writeFileSync(keyPath, syncSeal(sealer, key), { mode: 0o600 })
-  chmodSync(keyPath, 0o600)
+  writeKeyFile(keyPath, syncSeal(sealer, key))
   log.info('db.key.created', {})
   return { key, mode: 'encrypted', reason: null }
 }

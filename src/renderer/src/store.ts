@@ -22,7 +22,7 @@ import {
   type ViewerRevealRequest,
   type ViewerRecenterRequest
 } from './viewer-line.js'
-import { revealChain } from './reveal.js'
+import { revealChain, treeUriOf } from './reveal.js'
 import { isAppBundle } from '@shared/app-bundle.js'
 import {
   createdChain,
@@ -150,6 +150,8 @@ interface AppState {
    * `viewer-drafts.ts`.
    */
   viewerDrafts: DraftTable
+  /** Files a failed save may have left damaged (TODO 1465, `viewer-save-damaged.ts`). Cleared by a successful write or a discarded draft. */
+  damagedDrafts: ReadonlySet<string>
   /**
    * The viewer's back / forward (TODO 369, wave 20 bundle D). Keyed by thread id. The renderer's memory is the
    * source of truth; since 772, `ViewerHistoryWriter` also persists it to main (`thread_viewer_history`) and
@@ -234,6 +236,8 @@ interface AppState {
   /** Remember / forget a draft (TODO 312). Only ViewerPane calls it. */
   rememberDraft(uri: string, draft: StoredDraft): void
   forgetDraft(uri: string): void
+  noteDamaged(uri: string): void
+  clearDamaged(uri: string): void
   /** Replaces a thread's viewer history (TODO 369). Only `viewerHistory.ts` calls it. */
   setViewerHistory(threadId: string, history: ViewerHistory): void
 
@@ -249,8 +253,11 @@ interface AppState {
    * `row` (TODO 1257, Files back / forward and the per-conversation Files selection): opens the ancestors only (a folder
    * row itself stays as it is), leaves `revealedUri` alone (the highlight is the Files selection, `filerHistory.ts`),
    * scrolls only when the row is out of view and clears the Files filter so the tree is shown.
+   *
+   * An explicit reveal (no option) is 'shown' only when the tree really has a row for it (TODO 1470). When it does not (an excluded
+   * folder on the way, no root above it), the tree is opened as far as it goes and nothing is highlighted: the caller says so.
    */
-  reveal(uri: string, options?: RevealOptions): Promise<void>
+  reveal(uri: string, options?: RevealOptions): Promise<RevealOutcome>
   clearReveal(): void
   /** "... N more" was pressed (TODO 904): lifts the omission for that folder. Remembered until it is closed. */
   showAllChildren(uri: string): void
@@ -344,6 +351,14 @@ export interface RevealOptions {
   readonly quiet?: boolean
 }
 
+/** How a `reveal` ended (TODO 1470). `superseded`: a newer one took over, so there is nothing to say about this one. */
+export type RevealOutcome = 'shown' | 'unreachable' | 'superseded'
+
+/** Whether a kept listing exists and does not have `child`. */
+function lacksChild(listing: readonly FileEntry[] | undefined, child: string): boolean {
+  return listing !== undefined && !listing.some((entry) => entry.uri === child)
+}
+
 /** Generation of the `reveal` in progress. When a newer call comes, the older chain exits at its next await. */
 let revealSeq = 0
 /**
@@ -383,6 +398,7 @@ export const useStore = create<AppState>((set, get) => ({
   draftConflict: null,
   externalReload: null,
   viewerDrafts: {},
+  damagedDrafts: new Set<string>(),
   viewerHistories: {},
   selectByKeys: false,
   selectReplace: false,
@@ -500,42 +516,55 @@ export const useStore = create<AppState>((set, get) => ({
     })
   },
 
-  async reveal(uri: string, options?: RevealOptions): Promise<void> {
+  async reveal(uri: string, options?: RevealOptions): Promise<RevealOutcome> {
     const row = options?.row === true
     // A `row` reveal opens only the ancestors, like `auto`.
     const quiet = options?.quiet === true
     const auto = options?.auto === true || row || quiet
+    const roots = get().roots
     const chain = revealChain(
-      get().roots.map((root) => root.uri),
-      uri
+      roots.map((root) => root.uri),
+      treeUriOf(roots, uri)
     )
-    if (chain === null) return
+    if (chain === null) return 'unreachable'
     const seq = quiet ? revealSeq : ++revealSeq
+    const last = chain[chain.length - 1] ?? null
     // Set before the listings below are asked for, so a hidden dot-file on the way is kept in them.
-    if (row) set({ rowRevealUri: chain[chain.length - 1] ?? null })
+    if (row) set({ rowRevealUri: last })
+    let opened = true
     try {
       for (const ancestor of expandChain(chain, auto)) {
         // If it is open and has a listing, no round trip (when a row was pressed to open, almost everything is this).
-        if (get().expanded.has(ancestor) && get().children[ancestor] !== undefined) continue
+        if (get().expanded.has(ancestor) && get().children[ancestor] !== undefined) {
+          // TODO 1470: except the folder itself, asked again behind what is shown. Under `/tmp` nothing else brings it up to date.
+          if (!auto && ancestor === last) void get().refresh(ancestor)
+          continue
+        }
         await get().expand(ancestor)
-        if (!quiet && seq !== revealSeq) return
-        // It could not be opened (the index is busy, item 87). Do not follow further.
-        if (!get().expanded.has(ancestor)) return
+        if (!quiet && seq !== revealSeq) return 'superseded'
+        // It could not be opened (excluded, or the index is busy, item 87). Do not follow further.
+        if (!get().expanded.has(ancestor)) {
+          opened = false
+          break
+        }
       }
     } catch {
       // An intermediate directory was gone / unreadable. Stop at where it could be opened.
-      return
+      opened = false
     }
-    if (quiet) return
-    // A row that is missing from its parent's cached listing (a dot-file while hidden files are hidden, listed
-    // before the pin above existed): ask for the parent again so the row shows up.
-    if (row) {
-      const target = chain[chain.length - 1]
-      const parent = target === undefined ? null : parentUri(target)
-      const listed = parent === null ? undefined : get().children[parent]
-      if (parent !== null && listed !== undefined && !listed.some((child) => child.uri === target)) {
-        await get().refresh(parent)
-        if (seq !== revealSeq) return
+    if (quiet) return opened ? 'shown' : 'unreachable'
+    if (!opened && auto) return 'unreachable'
+    // A row that is missing from its parent's kept listing: a dot-file while hidden files are hidden, listed before the pin above
+    // existed, or (TODO 1470) something made after the parent was listed where no watcher reports it (`/tmp`). Ask for that parent again.
+    // Not for the viewer-following `auto`, which runs on every selection.
+    if (opened && (row || !auto)) {
+      for (let i = 0; i + 1 < chain.length; i += 1) {
+        const parent = chain[i]!
+        // Twice at most: a refresh that a newer request for the same folder overtook leaves the old listing in place.
+        for (let attempt = 0; attempt < 2 && lacksChild(get().children[parent], chain[i + 1]!); attempt += 1) {
+          await get().refresh(parent)
+          if (seq !== revealSeq) return 'superseded'
+        }
       }
     }
     // When aligning to a row beyond the 10 omitted entries, lift the omission of its parent (TODO 904).
@@ -543,13 +572,24 @@ export const useStore = create<AppState>((set, get) => ({
     if (hiddenParents.length > 0) {
       set((state) => ({ showAll: new Set([...state.showAll, ...hiddenParents]) }))
     }
-    const last = chain[chain.length - 1] ?? null
+    if (!auto) {
+      const shown = new Set(selectRows(get()).map((entry) => entry.entry.uri))
+      if (!opened || last === null || !shown.has(last)) {
+        // TODO 1470: the tree has no row for it. Bring the last row on the way into view, without picking it (it is not what was asked for).
+        const reached = chain.filter((ancestor) => shown.has(ancestor)).at(-1)
+        if (reached !== undefined) {
+          set((state) => ({ revealTarget: { uri: reached, always: false, clearFilter: true }, revealTick: state.revealTick + 1 }))
+        }
+        return 'unreachable'
+      }
+    }
     set((state) => ({
       // With auto, the highlight is left to `selectedUri` (not held twice).
       revealedUri: auto ? state.revealedUri : last,
       revealTarget: last === null ? null : row ? { uri: last, always: false, clearFilter: true } : { uri: last, always: !auto },
       revealTick: state.revealTick + 1
     }))
+    return 'shown'
   },
 
   clearReveal(): void {
@@ -609,6 +649,7 @@ export const useStore = create<AppState>((set, get) => ({
     if (Object.keys(drafts).some(inside)) {
       set({ viewerDrafts: Object.fromEntries(Object.entries(drafts).map(([uri, draft]) => [move(uri), draft])) })
     }
+    if ([...get().damagedDrafts].some(inside)) set({ damagedDrafts: new Set([...get().damagedDrafts].map(move)) })
     // Also re-key the old URI in the viewer's left/right history (369). Do not leave steps that fall into `fs.stat` (TODO 1149).
     // Recent files (999) are re-fetched by main on every open, so there is nothing to carry over.
     const histories = get().viewerHistories
@@ -728,6 +769,15 @@ export const useStore = create<AppState>((set, get) => ({
   forgetDraft(uri: string): void {
     const next = withoutDraft(get().viewerDrafts, uri)
     if (next !== get().viewerDrafts) set({ viewerDrafts: next })
+    get().clearDamaged(uri)
+  },
+
+  noteDamaged(uri: string): void {
+    if (!get().damagedDrafts.has(uri)) set({ damagedDrafts: new Set([...get().damagedDrafts, uri]) })
+  },
+
+  clearDamaged(uri: string): void {
+    if (get().damagedDrafts.has(uri)) set({ damagedDrafts: new Set([...get().damagedDrafts].filter((item) => item !== uri)) })
   },
 
   setViewerHistory(threadId: string, history: ViewerHistory): void {

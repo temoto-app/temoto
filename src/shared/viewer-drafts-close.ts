@@ -29,6 +29,8 @@ export interface ViewerDraftEntry {
   readonly uri: string
   /** Not written because the disk side changed (it differs from the draft's base mtime). */
   readonly conflict: boolean
+  /** A save stopped partway and could not be undone, so the file may be damaged and the draft may be the only good copy (TODO 1465). */
+  readonly damaged?: boolean
 }
 
 export interface ViewerDraftsReply {
@@ -57,7 +59,11 @@ export function sanitizeViewerDraftsReply(value: unknown): ViewerDraftsReply | n
     if (typeof item !== 'object' || item === null) continue
     const uri = (item as { uri?: unknown }).uri
     if (typeof uri !== 'string' || uri === '') continue
-    entries.push({ uri, conflict: (item as { conflict?: unknown }).conflict === true })
+    entries.push({
+      uri,
+      conflict: (item as { conflict?: unknown }).conflict === true,
+      ...((item as { damaged?: unknown }).damaged === true ? { damaged: true } : {})
+    })
   }
   return { unsaved: entries }
 }

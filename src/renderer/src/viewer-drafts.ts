@@ -112,7 +112,8 @@ export function restoreDraft(stored: StoredDraft | undefined, resource: ViewerRe
   const base = draftBaseOf(resource)
   if (base === null || resource.kind === 'error') return { ...none, forget: false }
   if (stored.text === base) return { ...none, forget: true }
-  if (stored.baseMtimeMs === resource.mtimeMs) {
+  // Rounded like main's own check: restoring a failed save puts the times back with `futimes`, which drops sub-millisecond parts (TODO 1465).
+  if (Math.round(stored.baseMtimeMs) === Math.round(resource.mtimeMs)) {
     return { resource, draft: stored.text, conflict: false, forget: false }
   }
   return {

@@ -24,6 +24,11 @@ export interface FileEntry {
    */
   readonly shortcut?: FolderShortcut
   /**
+   * The real location of a root that is itself a symlink (`/tmp` -> `/private/tmp`, TODO 1470). A folder spelled with the real path is
+   * shown under this root, because the tree cannot walk to it any other way (`/private` is an excluded OS area).
+   */
+  readonly realUri?: string
+  /**
    * A symlink row (TODO 558). The Files tree adds an arrow mark after the name. `isDirectory` / `size` / `mtimeMs` are
    * those of the link target. Only the listing (`fs.listDirectory`) sets it; index rows and search results never have it.
    */
@@ -244,8 +249,9 @@ export interface TextWriteResult {
   /**
    * Reason when ok=false. `locked` / `unsupported` apply only to saving cell values (TODO 1212 stage 1): the draft includes cells that cannot be edited
    * (formulas, inside a merge, signed...) / the format is not supported (encrypted, a broken zip, a malformed draft).
+   * `io` = the save failed and the file is as before; `damaged` = it failed partway and the previous contents could not be written back (TODO 1465).
    */
-  readonly reason: 'conflict' | 'denied' | 'not-found' | 'too-large' | 'io' | 'locked' | 'unsupported' | null
+  readonly reason: 'conflict' | 'denied' | 'not-found' | 'too-large' | 'io' | 'damaged' | 'locked' | 'unsupported' | null
 }
 
 /** Supported OSes. Enumerated in shared so as not to depend on `node:os`. */

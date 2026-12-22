@@ -137,6 +137,10 @@ export function WebViewerPane({
   const [pageDialog, setPageDialog] = useState<WebPageDialog | null>(null)
   /** TODO 547: if the failure is a certificate error, whether that host's certificate can be made an exception (whether main remembers the certificate it refused). */
   const [certificate, setCertificate] = useState<WebCertificateStatus>(UNTRUSTABLE_CERTIFICATE)
+  /** TODO 1469: the band was made again because main had seen another certificate than the one the user pressed "trust" for. */
+  const [certificateReplaced, setCertificateReplaced] = useState(false)
+  const latestFailure = useRef(failure)
+  latestFailure.current = failure
   const [snapshot, setSnapshot] = useState<string | null>(null)
   const [find, setFind] = useState<FindState>(CLOSED_FIND)
   /** TODO 1370: the microphone / camera state of the page the window shows (main's `media` notice). */
@@ -468,6 +472,7 @@ export function WebViewerPane({
   // TODO 547: if it failed with a certificate error, ask main whether it can be made an exception (to decide whether to show the band's button).
   useEffect(() => {
     setCertificate(UNTRUSTABLE_CERTIFICATE)
+    setCertificateReplaced(false)
     if (failure?.kind !== 'failed' || !isCertificateError(failure.code)) return
     let live = true
     void window.aios.web.certificateStatus(failure.url).then(
@@ -481,20 +486,28 @@ export function WebViewerPane({
     }
   }, [failure])
 
-  /** "Trust this host's certificate": main remembers the certificate it just refused, and reloads. */
+  /**
+   * "Trust this host's certificate": main remembers the certificate this band is about, and the page reloads. If main has refused another one
+   * since, it trusts nothing and the band is made again from the new one (TODO 1469).
+   */
   const trustCertificate = useCallback(() => {
     if (failure?.kind !== 'failed') return
+    if (certificate.fingerprint === null) return
     const url = failure.url
-    void window.aios.web.trustCertificate(url).then((trusted) => {
+    void window.aios.web.trustCertificate(url, certificate.fingerprint).then(async (trusted) => {
       if (!trusted) {
-        setCertificate(UNTRUSTABLE_CERTIFICATE)
+        const next = await window.aios.web.certificateStatus(url).catch(() => UNTRUSTABLE_CERTIFICATE)
+        // Another failure (or none) is shown by now: its own effect decides.
+        if (latestFailure.current !== failure) return
+        setCertificate(next)
+        setCertificateReplaced(next.trustable)
         return
       }
       setFailure(null)
       viewUrl.current = url
       void window.aios.web.load(url)
     })
-  }, [failure])
+  }, [failure, certificate])
 
   const host = blank || local ? '' : (webHostOf(uri) ?? uri)
   const shownAddress = blank ? '' : local ? (localFile === null ? localHtmlFileName(uri) : displayPath(localFile, homeUri)) : uri
@@ -655,7 +668,7 @@ export function WebViewerPane({
             {failure.kind === 'gone'
               ? t('web.gone')
               : certificate.trustable
-                ? t(certificate.changed ? 'web.cert.changed' : 'web.cert.failed', {
+                ? t(certificateReplaced ? 'web.cert.replaced' : certificate.changed ? 'web.cert.changed' : 'web.cert.failed', {
                     host: webHostOf(failure.url) ?? failure.url,
                     code: failure.code
                   })

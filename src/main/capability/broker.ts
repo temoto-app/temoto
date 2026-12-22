@@ -30,7 +30,7 @@
  */
 import { isUtf8 } from 'node:buffer'
 import { randomBytes } from 'node:crypto'
-import { basename, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { closeSync, constants, readSync, fstatSync, realpathSync } from 'node:fs'
 import {
   indexSourceOwnedBy,
@@ -49,6 +49,7 @@ import type { PluginTriggerEvent, TriggerEmitResult } from '@shared/trigger.js'
 import type { PluginSettingValues } from '@shared/plugin-settings.js'
 import { tokenResourceUrl } from '@shared/uri.js'
 import { log } from '../../common/logger.js'
+import { TCC_REASON, classify, classifyAccess, type PathAccess } from '../../common/exclusions.js'
 import { pathToUri } from '../../common/uri.js'
 import { safeRealPathSync } from '../fs/safe-real-path.js'
 import type { AuditLog } from './audit.js'
@@ -76,7 +77,7 @@ import {
   type PathScope
 } from '../../common/fs-policy.js'
 import { decodeLegacyJapanese } from './legacy-text.js'
-import { fileUriOfGitRepository, isGitRepositoryUri, type BrokerGitRequest } from '@shared/plugin-git.js'
+import { GIT_WORKTREE, fileUriOfGitRepository, isGitRepositoryUri, type BrokerGitRequest } from '@shared/plugin-git.js'
 import { GitDenied, runGitRead, type GitRunner } from './git.js'
 
 export { MAX_PLUGIN_READ_BYTES, MAX_PLUGIN_READ_CHUNK_BYTES }
@@ -142,9 +143,9 @@ export interface BrokerDeps {
   /** The exclusion list. The rules of 4.4 **always** apply (7.7). */
   readonly scope: Omit<PathScope, 'roots'>
   /**
-   * TODO 1433 1: the places that are never touched (external volumes, cloud provider folders), judged from a path string. When given, the app's own
-   * resources (`hostImageUrlFor` / `hostVideoUrlFor` and their serve in `openResource`) refuse a path whose parent folders lead into one through a
-   * symlink (`safeRealPathSync`, just before the file is opened). Omitted = no such check (tests).
+   * TODO 1433 1: the places that are never touched (external volumes, cloud provider folders), judged from a path string. When given, every entry
+   * point here that follows links (the app's own resources, plugin tokens and grants, TODO 1466: `fs.read`, the Source Control folder and `git`)
+   * refuses a path that leads into one through a symlink before touching it (`assertHostWalk`). Omitted = no such check (tests).
    */
   readonly forbiddenPlace?: (path: string) => boolean
   readonly audit: AuditLog
@@ -268,7 +269,7 @@ export class CapabilityBroker {
     // The grant is a read grant, so the read exceptions (auto memory `.md`, item 254) pass.
     // The real path (canonical) is subject to the same check: a symlink pointing at an exclusion fails here with `symlink-escape`.
     // TODO 1436 1: a link into a place that is not allowed is refused by string before `realpath` can hang on it.
-    this.assertHostWalk(path, true)
+    this.assertHostWalk(path, { missingOk: true })
     const resolved = resolvePath(path, { rules: this.deps.scope.rules }, false, 'read')
     const list = this.openGrants.get(pluginId) ?? []
     const existing = list.find((entry) => entry.path === path)
@@ -327,7 +328,10 @@ export class CapabilityBroker {
     // An extension that merely claims the `aios-git` scheme gets no folder: the user's consent to `git` comes first (the same order as the calls).
     if (!policy.consented.has('git')) throw new CapabilityDenied('not-consented', 'git')
     const path = pathFromUri(repositoryFileUri(uri))
+    // TODO 1466: as in `grantOpen`, a link into a place that is not allowed is refused by string before `realpath` can hang on it.
+    this.assertHostWalk(path, { asDirectory: true, missingOk: true })
     const resolved = resolvePath(path, { rules: this.deps.scope.rules }, true, 'read')
+    this.assertHostCanonical(resolved.canonical)
     if (!resolved.exists) throw new PathDenied('not-found')
     if (!resolved.isDirectory) throw new CapabilityDenied('not-a-directory', 'git')
     const list = this.repositoryGrants.get(pluginId) ?? []
@@ -587,7 +591,11 @@ export class CapabilityBroker {
       : // Do not apply "not indexed but openable" (TODO 561, `/tmp`) to the declared scope. This is
         // an exception so the viewer can read what the user opened; a plugin cannot read `/tmp` by declaration alone (plugin permissions are unchanged).
         { rules: { ...this.deps.scope.rules, openableDirs: [] }, roots }
+    // TODO 1466: judged by string before `resolvePath` follows any link. A path outside the scope is not walked (`resolvePath` refuses it by
+    // string as `outside-grant`), so a plugin learns nothing about links it may not read.
+    if (insideRoots(path, scope.roots)) this.assertHostWalk(path, { missingOk: true })
     const resolved = resolvePath(path, scope, false, 'read')
+    this.assertHostCanonical(resolved.canonical)
     if (!resolved.exists) throw new PathDenied('not-found')
     if (resolved.isDirectory) throw new CapabilityDenied('directory', 'fs')
 
@@ -706,9 +714,15 @@ export class CapabilityBroker {
     const grant = (this.repositoryGrants.get(pluginId) ?? []).find((entry) => entry.path === path)
     if (grant === undefined) throw new CapabilityDenied('no-grant', 'git')
     const roots = grant.canonical === grant.path ? [grant.path] : [grant.path, grant.canonical]
+    // TODO 1466: the link may have been re-pointed since the grant; judged by string before `realpath` (and git) can hang on it.
+    this.assertHostWalk(path, { asDirectory: true, missingOk: true })
     const resolved = resolvePath(path, { rules: this.deps.scope.rules, roots }, true, 'read')
+    this.assertHostCanonical(resolved.canonical)
     if (!resolved.exists) throw new PathDenied('not-found')
     if (!resolved.isDirectory) throw new CapabilityDenied('not-a-directory', 'git')
+    // The one operation that reads the working tree itself: a folder link inside the repository is judged too. Only the folders are walked -
+    // the entry itself may be a link, whose target text is the answer (`readWorktree`).
+    if (request.op === 'show' && request.rev === GIT_WORKTREE) this.walkByString(dirname(join(path, request.path)), true)
     await this.acquireGit(pluginId)
     try {
       return await runGitRead(request, { logical: path, canonical: resolved.canonical }, {
@@ -764,7 +778,7 @@ export class CapabilityBroker {
     const path = pathFromUri(uri)
     if (!this.isOpen(pluginId, path)) throw new CapabilityDenied('no-grant', 'fs')
     // TODO 1436 1: judged by string before `resolvePath` follows any link.
-    this.assertHostWalk(path, true)
+    this.assertHostWalk(path, { missingOk: true })
     const resolved = resolvePath(
       path,
       { rules: this.deps.scope.rules, roots: this.openGrantRoots(pluginId, path) },
@@ -915,16 +929,54 @@ export class CapabilityBroker {
   }
 
   /**
-   * TODO 1433 1 / review R3 (TODO 1436 1: plugin tokens too): walks the whole path (every folder and the file itself) link by link, judging each prefix and link target by string
-   * before it is touched (`safeRealPathSync`), so a link into a volume that is not allowed or the cloud provider folder is refused **before** any
-   * `realpath` can hang on it. A missing component is `not-found` (passes when `missingOk`: making a grant). Allowed volumes pass (the rules decide). Synchronous: `openResource` must be.
+   * TODO 1466: the same two gates for `ViewerBroker`, which resolves an opened file itself before saving or watching it (the link may have
+   * been re-pointed since the grant). `access` is what the caller passes to `resolvePath`; a gone file passes (the caller reports it).
    */
-  private assertHostWalk(path: string, missingOk = false): void {
-    const forbidden = this.deps.forbiddenPlace
-    if (forbidden === undefined) return
+  resolveOpenedPath(
+    pluginId: string,
+    path: string,
+    access: PathAccess,
+    rules: PathScope['rules']
+  ): ReturnType<typeof resolvePath> {
+    this.assertGranted(pluginId, path)
+    this.assertHostWalk(path, { access, missingOk: true })
+    // The scope is the opened URI and the real path at the time of opening (a symlinked file, TODO 558).
+    const resolved = resolvePath(path, { rules, roots: this.openGrantRoots(pluginId, path) }, false, access)
+    this.assertHostCanonical(resolved.canonical)
+    return resolved
+  }
+
+  /**
+   * The gate before every `resolvePath` here that may follow a link (TODO 1433 1 / 1436 1 / 1466). Two steps, both by string:
+   *
+   * 1. A path the exclusion rules refuse as it is written is refused at once, before the walk below looks at any of its folders (another user's
+   *    home, the autofs `/net`...). The same verdict `resolvePath` gives first, so nothing that passed before is refused here.
+   * 2. `walkByString`: link by link.
+   *
+   * `asDirectory` and `access` must be what the caller passes to `resolvePath` (`access` defaults to `'read'`).
+   */
+  private assertHostWalk(
+    path: string,
+    options: { readonly asDirectory?: boolean; readonly missingOk?: boolean; readonly access?: PathAccess } = {}
+  ): void {
+    if (this.deps.forbiddenPlace === undefined) return
+    const access = options.access ?? 'read'
+    if (path !== '/' && classifyAccess(path, basename(path), options.asDirectory ?? false, this.deps.scope.rules, access).excluded) {
+      throw new PathDenied('excluded')
+    }
+    this.walkByString(path, options.missingOk ?? false)
+  }
+
+  /**
+   * TODO 1433 1 / review R3 (TODO 1436 1: plugin tokens too): walks the whole path (every folder and the file itself) link by link, judging each prefix and link target by string
+   * before it is touched (`safeRealPathSync`), so a link into a volume that is not allowed, the cloud provider folder or a TCC place is refused **before** any
+   * `realpath` can hang on it or raise a dialog. A missing component is `not-found` (passes when `missingOk`: making a grant). Allowed volumes pass (the rules decide). Synchronous: `openResource` must be.
+   */
+  private walkByString(path: string, missingOk: boolean): void {
+    if (this.deps.forbiddenPlace === undefined) return
     let real: string | null
     try {
-      real = safeRealPathSync(path, forbidden)
+      real = safeRealPathSync(path, (step) => this.neverTouched(step))
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -941,9 +993,18 @@ export class CapabilityBroker {
     }
   }
 
+  /**
+   * A place no call here may touch: `deps.forbiddenPlace` (volumes that are not allowed, the cloud provider folder), and the TCC places (TODO 1466), where
+   * an `lstat` can raise a privacy dialog. The TCC rows are always excluded and hold no `include`, so this refuses nothing `resolvePath` would pass.
+   */
+  private neverTouched(path: string): boolean {
+    if (this.deps.forbiddenPlace?.(path) === true) return true
+    return classify(path, basename(path), true, this.deps.scope.rules).reason === TCC_REASON
+  }
+
   /** The file that will be opened (`resolved.canonical`) is judged again, by string, just before `openChecked`. */
   private assertHostCanonical(canonical: string): void {
-    if (this.deps.forbiddenPlace?.(canonical) === true) {
+    if (this.deps.forbiddenPlace !== undefined && this.neverTouched(canonical)) {
       log.info('broker.resource.forbidden-place', { path: canonical })
       throw new PathDenied('excluded')
     }

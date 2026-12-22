@@ -4466,6 +4466,7 @@ label.schedule-field { align-items: stretch; }
 .plugin-view-row:hover { background: var(--hover); }
 .plugin-view-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .plugin-view-row.group { font-weight: 600; }
+.plugin-view-row.struck .plugin-view-label { color: var(--fg-dim); text-decoration: line-through; }
 .plugin-view-twisty { flex: none; width: 12px; color: var(--fg-dim); }
 .plugin-view-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-view-description { flex: 1 1 0; min-width: 0; font-size: 11px; color: var(--fg-dim); overflow: hidden;

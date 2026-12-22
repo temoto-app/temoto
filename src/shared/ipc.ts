@@ -1984,8 +1984,11 @@ export interface AiosApi {
     // ---- Wave 27 bundle B (TODO 547) ----
     /** Whether the certificate of a `url` that failed to load can be made an exception (if main remembers the certificate it had just refused). */
     certificateStatus(url: string): Promise<WebCertificateStatus>
-    /** Trusts the certificate main had just refused for the host of `url` (only in the Web view's session). False if it is not remembered. */
-    trustCertificate(url: string): Promise<boolean>
+    /**
+     * Trusts the certificate main had just refused for the host of `url` (only in the Web view's session). `fingerprint` is the one
+     * `certificateStatus` returned for the band. False if none is remembered or another certificate was refused since (TODO 1469).
+     */
+    trustCertificate(url: string, fingerprint: string): Promise<boolean>
     /** The list of remembered exceptions (the settings screen). */
     trustedCertificates(): Promise<readonly TrustedCertificate[]>
     /** Revokes an exception. Returns the remaining list. */

@@ -66,6 +66,11 @@ const STOP_TIMEOUT_MS = 10_000
 /** Restart limit and intervals (1 s -> 2 s -> 4 s ...). */
 const MAX_RESTARTS = 5
 const RESTART_BASE_DELAY_MS = 1000
+/**
+ * How long a child must live after `ready` before the restart count goes back to 0 (TODO 1461, the same idea as `CRASH_RESET_MS` of `PluginHost`).
+ * Resetting it at `ready` itself meant that a child that crashes every time right after `open` (a broken DB) never reached `MAX_RESTARTS`.
+ */
+const RESTART_RESET_MS = 60_000
 
 /**
  * Upper bound for waiting on a response (item 87). Applied **only to requests the screen is waiting on**.
@@ -262,6 +267,8 @@ export class IndexClient {
   /** Waiting for the response to `open`. **Until this resolves, all other requests wait here** (3.3). */
   private ready: Promise<void> = Promise.reject(new Error('index process not started'))
   private restarts = 0
+  /** Resets `restarts` once the current child has lived `RESTART_RESET_MS` after `ready` (TODO 1461). */
+  private stableTimer: ReturnType<typeof setTimeout> | null = null
   /** A marker that we stopped it ourselves. `exit` is not counted as a crash and there is no restart. */
   private stopping = false
   /** Whether the current child has finished `open` (TODO 854). `whenReady` looks at it. */
@@ -430,7 +437,7 @@ export class IndexClient {
         peer.request('open', this.deps.open).then(
           () => {
             if (this.child !== child) return
-            this.restarts = 0
+            this.armStableTimer()
             this.readyNow = true
             this.everReady = true
             resolve()
@@ -467,6 +474,22 @@ export class IndexClient {
       .catch((startErr: unknown) => log.warn('index.client.restart.failed', errorFields(startErr)))
   }
 
+  private armStableTimer(): void {
+    this.clearStableTimer()
+    if (this.restarts === 0) return
+    this.stableTimer = setTimeout(() => {
+      this.stableTimer = null
+      this.restarts = 0
+      log.info('index.client.restarts.reset', {})
+    }, RESTART_RESET_MS)
+    this.stableTimer.unref?.()
+  }
+
+  private clearStableTimer(): void {
+    if (this.stableTimer !== null) clearTimeout(this.stableTimer)
+    this.stableTimer = null
+  }
+
   private onNotify(event: string, payload: unknown): void {
     if (event === 'scanStatus') {
       this.scanStatus = payload as ScanStatus
@@ -499,6 +522,7 @@ export class IndexClient {
     if (this.child !== child) return
     this.child = null
     this.readyNow = false
+    this.clearStableTimer()
     if (this.scanStartedFor === child) this.scanStartedFor = null
     const peer = this.peer
     this.peer = null
@@ -1117,6 +1141,7 @@ export class IndexClient {
     this.stopping = true
     if (this.restartTimer !== null) clearTimeout(this.restartTimer)
     this.restartTimer = null
+    this.clearStableTimer()
     this.settleWaiters(new Error('index process is stopping'))
     const child = this.child
     if (child === null) return

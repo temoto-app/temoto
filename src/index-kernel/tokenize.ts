@@ -144,7 +144,8 @@ export function splitCamel(token: string): string {
 
 /**
  * Version of how the shadow text is made (TODO 1152). When raised, the idle cleanup (`upkeep.ts`'s 965 rebuild entry point) re-indexes documents that have
- * chunks indexed before it.
+ * chunks indexed before it. **Raising it is the only thing that gets old terms out**: a file touched without a change of its text keeps its FTS rows
+ * (TODO 1463). A change of the chunk ranges (`chunk.ts`) needs no version: the ranges are compared when the file is touched.
  */
 export const SHADOW_EPOCH = 1
 

@@ -80,7 +80,16 @@ function isStateObject(value: unknown): value is PluginTaskState {
 export interface PluginTaskHost {
   hasTask(pluginId: string, taskId: string): boolean
   /** When `signal` is aborted, stop waiting and reject (review 56-6, shutdown). */
-  invoke(pluginId: string, name: string, arg: unknown, kind: 'task', timeoutMs: number, signal?: AbortSignal): Promise<unknown>
+  invoke(
+    pluginId: string,
+    name: string,
+    arg: unknown,
+    kind: 'task',
+    timeoutMs: number,
+    signal?: AbortSignal,
+    /** TODO 1477: tells the host that this run has become an old account's (`reset` since it started). */
+    stale?: () => boolean
+  ): Promise<unknown>
 }
 
 /** The reason for a call cut off at shutdown (`JobScheduler` does not record it as a failure). */
@@ -121,6 +130,9 @@ export class PluginTaskInvoker {
    */
   private readonly aborter = new AbortController()
 
+  /** TODO 1459: how many times each plugin was `reset`. A run that sees a different number than at its start belongs to the old account. */
+  private readonly generations = new Map<string, number>()
+
   constructor(
     private readonly host: PluginTaskHost,
     private readonly states: PluginTaskStateStore,
@@ -143,6 +155,8 @@ export class PluginTaskInvoker {
     const signal = this.aborter.signal
     if (signal.aborted) throw new Error(PLUGIN_TASK_SHUTDOWN)
     const locale = this.locale?.()
+    const generation = this.generations.get(pluginId) ?? 0
+    const stale = (): boolean => (this.generations.get(pluginId) ?? 0) !== generation
     const arg: PluginTaskArg = { state: this.states.get(pluginId, taskId), reason, ...(locale === undefined ? {} : { locale }) }
     // Even if the host does not watch the signal, do not wait here once aborted.
     let onAbort: (() => void) | null = null
@@ -152,11 +166,16 @@ export class PluginTaskInvoker {
     })
     let raw: unknown
     try {
-      raw = await Promise.race([this.host.invoke(pluginId, taskId, arg, 'task', PLUGIN_TASK_TIMEOUT_MS, signal), aborted])
+      raw = await Promise.race([this.host.invoke(pluginId, taskId, arg, 'task', PLUGIN_TASK_TIMEOUT_MS, signal, stale), aborted])
     } finally {
       if (onAbort !== null) signal.removeEventListener('abort', onAbort)
     }
     if (signal.aborted) throw new Error(PLUGIN_TASK_SHUTDOWN)
+    // TODO 1459: signed out (or swapped accounts) while this ran. Its state, continuation and wait time all come from the old account.
+    if (stale()) {
+      log.info('plugin.task.state.stale', { pluginId, taskId })
+      return { more: false, retryAfterMs: null }
+    }
     const result = readTaskResult(raw)
     if (result.state !== undefined) this.states.set(pluginId, taskId, result.state, this.now())
     else if (typeof raw === 'object' && raw !== null && 'state' in raw) {
@@ -168,6 +187,7 @@ export class PluginTaskInvoker {
   /** On logout or an account swap, discard that plugin's continuation position. */
   reset(pluginId: string): void {
     if (this.aborter.signal.aborted) return
+    this.generations.set(pluginId, (this.generations.get(pluginId) ?? 0) + 1)
     this.states.clear(pluginId)
   }
 }

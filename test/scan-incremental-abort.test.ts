@@ -214,4 +214,39 @@ describe('cleanup after an interrupted incremental scan (item 250)', () => {
     expect(store.findByPath(join(dirA(), 'newest.md'))).not.toBeNull()
     expect(store.findByPath(join(dirA(), 'newer.md'))).toBeNull()
   }, 60_000)
+
+  it('a changed folder below an unchanged one, reached by a deep scan that was stopped, is opened by the next incremental scan (TODO 1471)', async () => {
+    const parent = join(home(), 'parent')
+    const nested = join(parent, 'mid', 'nested')
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(join(nested, 'before.md'), '# before\n')
+    // Enough entries next to it to fill a batch: the scan stops right after the row of `nested` was written, before opening it.
+    for (let i = 0; i < BULK; i += 1) writeFileSync(join(parent, 'mid', `bulk-${i}.txt`), 'x')
+    await service.scan({ deep: true })
+    const [parentBefore, quietBefore] = [mtimeOf(parent), mtimeOf(dirQ())]
+
+    rmSync(join(nested, 'before.md'))
+    writeFileSync(join(nested, 'after.md'), '# after\n')
+    utimesSync(nested, new Date('2024-01-01T00:00:00Z'), new Date('2024-01-01T00:00:00Z'))
+    const total = readdirSync(home(), { recursive: true }).length
+    stopBy = 'quit'
+    // Everything but the contents of `nested` has been written.
+    stopWhen = (status) => status.indexed >= total - BULK
+    try {
+      await service.rescan()
+    } finally {
+      stopBy = 'auto'
+    }
+    expect(stopWhen).toBeNull()
+    expect(store.findByPath(join(nested, 'after.md'))).toBeNull()
+
+    service = makeService()
+    await incremental()
+    expect(lastRunState()).toBe('done')
+    expect(store.findByPath(join(nested, 'after.md'))).not.toBeNull()
+    expect(store.findByPath(join(nested, 'before.md'))).toBeNull()
+    // The ancestors that were set back have their mtime again; a folder with nothing to make up for was never touched.
+    expect(mtimeOf(parent)).toBe(parentBefore)
+    expect(mtimeOf(dirQ())).toBe(quietBefore)
+  }, 60_000)
 })

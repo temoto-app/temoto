@@ -5,7 +5,7 @@
  * Event text is written by organizers and guests, so every answer starts with a note that it is untrusted. There is no tool that writes.
  */
 import type { PluginApi } from '@shared/plugin.js'
-import { compareEvents, dayKeyOf, isDateKey, overlapsRange, type CalendarEvent, type CalendarInfo, type EventTime } from './event.js'
+import { compareByStart, dayKeyOf, isDateKey, isDeclined, overlapsRange, type CalendarEvent, type CalendarInfo, type EventTime } from './event.js'
 import {
   Budget,
   chooseCalendars,
@@ -17,7 +17,8 @@ import {
   NotSignedIn,
   RateLimited,
   Refused,
-  API_REFUSED_MESSAGE
+  API_REFUSED_MESSAGE,
+  type EventsQuery
 } from './google.js'
 import { MAX_CALENDARS } from './sync.js'
 
@@ -149,44 +150,95 @@ export async function listEvents(arg: unknown, api: PluginApi, options: { now?: 
       calendarId === undefined
         ? calendars
         : [calendars.find((calendar) => calendar.id === calendarId) ?? { id: calendarId, name: calendarId, primary: false, timeZone: null }]
-    const events: CalendarEvent[] = []
+    const midnights = new Map<string, number>()
+    const startMs = (event: CalendarEvent): number => {
+      if (event.start.kind === 'instant') return event.start.ms
+      let ms = midnights.get(event.start.date)
+      if (ms === undefined) midnights.set(event.start.date, (ms = localMidnight(event.start.date, timeZone)))
+      return ms
+    }
+    const rangeQuery: EventsQuery = {
+      timeMin: from,
+      timeMax: to,
+      orderByStart: true,
+      ...(typeof query === 'string' && query !== '' ? { query } : {})
+    }
+    // TODO 1460: what was read of each calendar. Google returns pages in start order, so `lastStart` is how far the reading got.
+    interface Reading {
+      readonly calendarId: string
+      readonly events: CalendarEvent[]
+      pageToken: string | null
+      lastStart: number
+      gaveUp: boolean
+    }
+    const readPage = async (reading: Reading): Promise<void> => {
+      const page = await fetchEventsPage(api, budget, reading.calendarId, { ...rangeQuery, pageToken: reading.pageToken })
+      for (const change of page.changes) {
+        if (change.kind !== 'upsert') continue
+        reading.lastStart = Math.max(reading.lastStart, startMs(change.event))
+        if (overlapsRange(change.event, from, to, timeZone)) reading.events.push(change.event)
+      }
+      reading.pageToken = page.nextPageToken
+    }
+    const readings: Reading[] = []
     // TODO 1264 review: a calendar Google refuses is skipped (and counted in the answer) instead of failing the whole call.
     const skipped: number[] = []
+    // One page of every calendar first, so that a long calendar cannot use up the requests of the others.
     for (const calendar of targets) {
-      let page
+      const reading: Reading = { calendarId: calendar.id, events: [], pageToken: null, lastStart: from, gaveUp: false }
       try {
-        page = await fetchEventsPage(api, budget, calendar.id, {
-          timeMin: from,
-          timeMax: to,
-          orderByStart: true,
-          maxResults,
-          ...(typeof query === 'string' && query !== '' ? { query } : {})
-        })
+        await readPage(reading)
       } catch (err) {
         // The one calendar the model asked for: say why, there is nothing else to return.
         if (!(err instanceof Refused) || calendarId !== undefined) throw err
         skipped.push(err.status)
         continue
       }
-      for (const change of page.changes) {
-        if (change.kind === 'upsert' && overlapsRange(change.event, from, to, timeZone)) events.push(change.event)
-      }
+      readings.push(reading)
     }
     if (targets.length > 0 && skipped.length === targets.length && skipped.every((status) => status === 403)) throw new Refused(403)
-    events.sort(compareEvents)
+    // Then follow the pages of a calendar only while it has fewer events than asked for: past that, its later ones cannot be shown.
+    const short = (reading: Reading): boolean => reading.pageToken !== null && reading.events.length < maxResults
+    for (;;) {
+      const wanting = readings.filter((reading) => !reading.gaveUp && short(reading))
+      if (wanting.length === 0 || budget.left === 0) break
+      for (const reading of wanting) {
+        if (budget.left === 0) break
+        try {
+          await readPage(reading)
+        } catch (err) {
+          // What was read so far is still an answer; the header says that it is not all of it. That goes for a dropped connection or an
+          // oversized answer too; only a sign-in that is gone fails the call.
+          if (err instanceof NotSignedIn) throw err
+          reading.gaveUp = true
+        }
+      }
+    }
+    const events = readings.flatMap((reading) => reading.events)
+    events.sort((a, b) => compareByStart(a, b, startMs))
     const shown = events.slice(0, maxResults)
     const names = new Map(calendars.map((calendar) => [calendar.id, calendar.name]))
+    const more = readings.some((reading) => reading.pageToken !== null)
+    const total = `${more ? 'at least ' : ''}${events.length}`
+    const count = events.length > shown.length ? `first ${shown.length} of ${total}` : more ? total : ''
+    const note = [count, more ? 'more events exist' : ''].filter((part) => part !== '').join('; ')
     const lines = [
       UNTRUSTED_NOTE,
-      `${shown.length} event(s) from ${instantText(from, timeZone)} to ${instantText(to, timeZone)}${events.length > shown.length ? ` (first ${shown.length} of ${events.length})` : ''}:`
+      `${shown.length} event(s) from ${instantText(from, timeZone)} to ${instantText(to, timeZone)}${note === '' ? '' : ` (${note})`}:`
     ]
+    const cuts = readings.filter(short).map((reading) => reading.lastStart)
+    if (cuts.length > 0) {
+      lines.push(
+        `(Reading stopped early: events starting after ${instantText(Math.min(...cuts), timeZone)} may be missing. Narrow the range or pass calendarId.)`
+      )
+    }
     if (skipped.length > 0) {
       lines.push(`(${skipped.length} calendar(s) could not be read and were skipped: HTTP ${[...new Set(skipped)].sort().join(', ')})`)
     }
     for (const event of shown) {
       const title = event.title === '' ? '(no title)' : oneLine(event.title)
       lines.push(
-        `- ${spanText(event, timeZone)} | ${title}${event.status === 'tentative' ? ' (tentative)' : ''}` +
+        `- ${spanText(event, timeZone)} | ${title}${event.status === 'tentative' ? ' (tentative)' : ''}${isDeclined(event) ? ' (declined)' : ''}` +
           `${event.location === '' ? '' : ` | at ${oneLine(event.location)}`}` +
           ` | calendar: ${oneLine(names.get(event.calendarId) ?? event.calendarId)} | calendarId: ${event.calendarId} | eventId: ${event.eventId}`
       )

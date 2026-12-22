@@ -3,6 +3,48 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.135.1] - 2026-12-23
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.135.0 as a build; there are no other user-visible changes.
+
+## [0.135.0] - 2026-12-23
+
+### Fixed
+
+- With a backend other than the default one, resuming a conversation whose earlier messages cannot be loaded now stops with the reason instead of silently starting a new conversation without its context. Sending again retries.
+- When that backend's server cannot start, the model list in settings and dialogs no longer waits up to 15 seconds on every refresh.
+- A path in a reply that is followed by Japanese text without a space (as in "結果は/tmp/x/にあります") now opens the folder or file that exists, instead of "not found".
+- A link inside your home folder that points to a volume you have not allowed, another user's home, a network mount or a protected folder is now refused before it is touched, so a stalled network drive no longer freezes the app and no permission prompt appears. A link under a volume that is currently unplugged now says its target is outside the allowed range instead of "not found".
+- After signing out of the calendar, events of the old account no longer come back in the sidebar.
+- If the stored sign-in file could not be read for a moment at launch, Gmail and Calendar no longer keep asking you to set up the client again.
+- Search no longer loses a drive's files when you remove its permission and allow it again while a rescan is running, and files deleted while a scan was interrupted are cleaned up by the next scan. A database error at the start of a scan no longer crashes the indexer; the scan is retried later.
+
+## [0.134.0] - 2026-12-22
+
+### Changed
+
+- Invitations you declined are now marked in the calendar: struck through in the sidebar, and labelled as declined when the AI lists events.
+
+### Fixed
+
+- With a backend other than the default one, a conversation that fails to start now shows the actual reason instead of "exited without sending a completion event". The model list also recovers without restarting the app after the backend's server fails to start or stops, and a failed refresh no longer empties it.
+- Ejecting an allowed external drive, swapping it for another disk with the same name, or temporarily losing access to a folder no longer removes its files from the index or indexes the wrong disk.
+- Scanning and search stay responsive when a network volume stops answering.
+- If the search index process keeps crashing right after it starts, Temoto now stops restarting it and shows the reason instead of retrying forever.
+- Files whose indexed text has not changed, such as large logs that keep growing, are no longer re-indexed every time they are touched.
+- Search excerpts from files with very long lines no longer start with a broken character when the cut falls on an emoji.
+- Opening a folder or file that links to a disconnected network drive or a macOS-protected location through Source Control or an extension is now refused right away instead of freezing the app or raising a privacy prompt.
+- A damaged or temporarily unreadable credentials file no longer causes other extensions' saved sign-ins to be erased, and an interrupted first launch no longer leaves the app unable to save conversations.
+- "Trust This Host's Certificate" now trusts only the certificate the message was about, and asks again if the site has since presented a different one.
+- If saving a file fails partway, the previous contents are restored, and you are warned if they could not be.
+- Signing out while mail is syncing no longer leaves the previous account's address and sync position behind.
+- After an extension updates, calls made during the update now run the new version instead of leaving the old one running.
+- Calendar event lookups now list events in time order and say when there are more than were returned.
+- Clicking a folder path in a reply now opens it in Files even when the folder was just created or is written as `/private/tmp/…`, and a folder that Files cannot show now says so and offers "Show in Finder".
+- Changes that are far apart in a medium-sized file now show as separate changes in the diff view instead of one large block.
+
 ## [0.133.1] - 2026-12-21
 
 ### Changed

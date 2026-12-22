@@ -157,6 +157,13 @@ describe("store's auto reveal (item 264)", () => {
   })
 
   it('opening the working folder in the tree (item 49) also opens itself as before and always scrolls', async () => {
+    // The folder has to be in its parent's listing: without a row there is nothing to highlight (TODO 1470).
+    listDirectory.mockImplementation(async (uri: string) => ({
+      uri,
+      entries: uri === HOME ? [entry(`${HOME}/git`, true, HOME)] : [],
+      live: false,
+      reason: null
+    }))
     await useStore.getState().reveal(`${HOME}/git`)
     const state = useStore.getState()
     expect(state.expanded.has(`${HOME}/git`)).toBe(true)

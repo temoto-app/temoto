@@ -19,11 +19,14 @@ import type { DraftConflictNotice } from '../draft-conflict.js'
 
 export function DraftConflictBanner({
   conflict,
+  damaged,
   onReload,
   onOverwrite,
   onDismiss
 }: {
   readonly conflict: DraftConflictNotice
+  /** A save of this file stopped partway and could not be undone: reloading would drop the only good copy (TODO 1465). */
+  readonly damaged: boolean
   readonly onReload: () => void
   readonly onOverwrite: () => void
   readonly onDismiss: () => void
@@ -31,7 +34,9 @@ export function DraftConflictBanner({
   const t = useT()
   return (
     <div className="viewer-banner draft-conflict" role="alert">
-      {conflict.autoSave === true ? (
+      {damaged ? (
+        <span>{t('viewer.draftConflict.damaged')}</span>
+      ) : conflict.autoSave === true ? (
         // TODO 555: when about to auto-save, the contents on disk had changed (we do not overwrite silently).
         <span>{t('viewer.draftConflict.autoSaveSkipped')}</span>
       ) : conflict.toolName === null ? (

@@ -563,11 +563,15 @@ export const en: Messages = {
   'viewer.save.locked': 'Cannot save: some edited cells cannot be edited',
   'viewer.save.unsupported': 'Cannot save to this file (unsupported format)',
   'viewer.save.io': 'Failed to save',
+  'viewer.save.damaged':
+    'Saving failed partway and the previous contents could not be restored, so the file may be damaged. Your edits are still here: keep a copy of them before reloading or closing.',
   // item 97 (second half): draft conflict notice. Does not affect approval — a notice only.
   // A small observation from TODO 313 (wave 17 bundle J): saving is not done by Cmd+S / the save button (only from the band's actions), so
   // the "saving will overwrite" warning was dropped and the wording now matches the two operations that can actually be chosen.
   'viewer.draftConflict.message': 'The model changed this file on disk',
   'viewer.draftConflict.reload': 'Reload from disk',
+  'viewer.draftConflict.damaged':
+    'Saving this file failed partway, so it may be damaged. Reloading from disk discards your unsaved changes, which may be the only good copy',
   'viewer.draftConflict.overwrite': 'Overwrite and save',
   // TODO 312 (wave 18, bundle B): the draft was kept while another file was shown, and the file changed on disk meanwhile.
   'viewer.draftConflict.changedWhileAway': 'This file changed on disk while you were away. Your unsaved changes are kept',
@@ -2130,6 +2134,7 @@ export const en: Messages = {
   // Wave 27 bundle B: certificate exceptions for internal https (TODO 547)
   'web.cert.failed': 'The certificate of {host} could not be verified (error {code}). If this is a host you trust, such as an internal server, you can make an exception.',
   'web.cert.changed': 'The certificate of {host} has changed since you trusted it (error {code}). Do not trust it unless you expected this.',
+  'web.cert.replaced': 'Not trusted: {host} has since presented a different certificate (error {code}). Trust it only if you expected this.',
   'web.cert.trust': 'Trust This Host\'s Certificate',
   // Wave 114 bundle B: microphone / camera per site (TODO 1370)
   'web.media.ask.microphone': '{host} wants to use your microphone',
@@ -2277,6 +2282,8 @@ export const en: Messages = {
   'reason.internal-error': 'Something went wrong. Details are in the log',
   // wave 28, bundle E: the timeline's error row (TODO 519). Was a fixed Japanese sentence in the adapter
   'reason.agent-exited-without-result': 'The CLI exited without sending a completion event',
+  'reason.backend-session-not-created': 'The conversation could not be created ({detail})',
+  'reason.backend-session-not-resumed': 'The previous conversation could not be loaded, so it was not continued. Send again to retry; if it keeps failing, start a new conversation ({detail})',
   'reason.agent-probe-failed': "Couldn't confirm that the CLI starts ({detail}). Starting with the provisional feature table",
   'reason.gateway-relay-missing':
     'The MCP gateway relay cannot be started ({problem}: {path}). Approvals, search and the viewer tools will not work in conversations. Rebuild it (npm run build:gateway) or reinstall the app',
@@ -2465,6 +2472,9 @@ export const en: Messages = {
   // ---- wave 44 bundle B (TODO 808 / 816): the bar for a link that could not be opened ----
   'reason.link-excluded': '{app} does not open files in this location (kept out of the index and the viewer): {name}',
   'reason.link-ambiguous': '{count} files match {name}. Choose the one to open',
+  'reason.link-not-in-tree': 'The Files tree cannot show this: {name}',
+  'reason.viewer-save-damaged':
+    'Saving "{name}" failed partway and the previous contents could not be restored, so the file may be damaged. Your unsaved changes are kept: keep a copy of them before reloading or closing.',
   'linkNotice.tried': 'Tried',
   'linkNotice.searchByName': 'Search by name',
   'linkNotice.openInEditor': 'Open in External Editor',

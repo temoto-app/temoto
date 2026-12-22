@@ -76,6 +76,7 @@ import { TransientViewerPane } from './TransientViewerPane.js'
 import { acceptOpenDiff, acceptOpenEntry, archiveLabelOf } from '../transient-file.js'
 import { WebViewerPane } from './WebViewerPane.js'
 import { DraftConflictBanner } from './DraftConflictBanner.js'
+import { reportDamagedSave } from '../viewer-save-damaged.js'
 import { registerViewerCloser, runViewerShortcut, searchSelection, viewerEditorKeys, viewerShortcuts } from '../shortcut-actions.js'
 import { SAVE_SHORTCUT_ID, isSaveShortcut } from '../shortcuts.js'
 import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.js'
@@ -106,7 +107,8 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
   'too-large': 'viewer.save.tooLarge',
   locked: 'viewer.save.locked',
   unsupported: 'viewer.save.unsupported',
-  io: 'viewer.save.io'
+  io: 'viewer.save.io',
+  damaged: 'viewer.save.damaged'
 }
 
 /** Why main refused "Open in Web view" (TODO 1367) -> dictionary key. */
@@ -235,6 +237,7 @@ function FileViewerPane(): React.JSX.Element {
   // TODO 312 (wave 18 bundle B): the per-file draft table. Even when the URI changes the draft is not discarded, and it is restored on return.
   const rememberDraft = useStore((state) => state.rememberDraft)
   const forgetDraft = useStore((state) => state.forgetDraft)
+  const damaged = useStore((state) => uri !== null && state.damagedDrafts.has(uri))
   // TODO 369: enabled / disabled state of the heading's back / forward (the displayed thread's history).
   const nav = useViewerNavState()
   const [viewer, setViewer] = useState<ResolvedViewer | null>(null)
@@ -277,6 +280,14 @@ function FileViewerPane(): React.JSX.Element {
   /** The latest value read from effect cleanup (moving to another file, closing) (TODO 555). */
   const uriNow = useRef(uri)
   uriNow.current = uri
+  /** False once the pane is gone: what a save answers after that cannot be shown in it (TODO 1465). */
+  const paneAlive = useRef(true)
+  useEffect(() => {
+    paneAlive.current = true
+    return () => {
+      paneAlive.current = false
+    }
+  }, [])
   const autoSaveModeNow = useRef(autoSaveMode)
   autoSaveModeNow.current = autoSaveMode
   /** A draft whose autosave was refused for a reason other than a conflict (TODO 555). The same one is not tried again repeatedly. */
@@ -431,6 +442,8 @@ function FileViewerPane(): React.JSX.Element {
             // Once written, remove it from the table (on return, it is the saved body). If the user went back and typed again in the meantime, keep it.
             // If refused (conflict, etc.), keep it in the table - on return it is restored as before, and for a conflict the band appears.
             const state = useStore.getState()
+            if (result.ok) state.clearDamaged(background.uri)
+            else if (result.reason === 'damaged') reportDamagedSave(background.uri, false)
             if (result.ok && state.viewerDrafts[background.uri]?.text === background.text) {
               state.forgetDraft(background.uri)
             }
@@ -1096,6 +1109,9 @@ function FileViewerPane(): React.JSX.Element {
       setSave({ kind: 'saving' })
       const expectedMtimeMs = options?.force === true ? null : resource.mtimeMs
       const result = await trackSave(window.aios.viewer.write(viewer.pluginId, uri, saved, expectedMtimeMs))
+      // TODO 1465: before anything else, so that a file that was left while saving is not left damaged without a word.
+      if (result.ok) useStore.getState().clearDamaged(uri)
+      else if (result.reason === 'damaged') reportDamagedSave(uri, paneAlive.current && uriNow.current === uri)
       if (uriNow.current !== uri) {
         // Code-review (TODO 555): we moved to another file during the round trip (onFocusChange runs the moment another file is pressed).
         // What is displayed (content, draft, conflict band, save marker) belongs to the file we moved to, so it is not touched. Only the draft table
@@ -1598,6 +1614,12 @@ function FileViewerPane(): React.JSX.Element {
         </div>
       ) : null}
       {save.kind === 'error' ? <div className="viewer-banner error">{t(save.message)}</div> : null}
+      {/* TODO 1465: after coming back to it (the draft may not even be shown, e.g. read-only now). The conflict band words it itself. */}
+      {damaged && draftConflict === null && save.kind !== 'error' ? (
+        <div className="viewer-banner error viewer-damaged" role="alert">
+          {t('viewer.save.damaged')}
+        </div>
+      ) : null}
       {webOpenError !== null && webOpenError.uri === uri ? (
         <div className="viewer-banner error viewer-open-web-failed" role="alert">
           <span>{t(WEB_OPEN_REFUSAL_KEYS[webOpenError.reason])}</span>
@@ -1625,6 +1647,7 @@ function FileViewerPane(): React.JSX.Element {
       {draftConflict !== null ? (
         <DraftConflictBanner
           conflict={draftConflict}
+          damaged={damaged}
           onReload={() => void reloadFromDisk()}
           onOverwrite={overwriteAndSave}
           onDismiss={() => setDraftConflict(null)}

@@ -22,8 +22,17 @@ export const SMOKE_STEPS = Object.freeze([
 /** The hard limit for one whole run (launch, the four steps and the cleanup). Past it the runner stops everything it started. */
 export const TOTAL_TIMEOUT_MS = 240_000
 
-/** How long a SIGTERM to the app gets before the process group is killed (a normal quit takes about 5 seconds). */
-export const QUIT_GRACE_MS = 15_000
+/**
+ * How long a SIGTERM to the app gets before the process group is killed. A quit usually takes under a second; the app ends itself 30 seconds
+ * into a stuck shutdown (`src/main/shutdown.ts`), so past this it is not a slow machine, the quit is stuck.
+ */
+export const QUIT_GRACE_MS = 40_000
+
+/** The same while the app's log says the quit stopped to ask something (`quitQuestionIn`): nobody answers here, so waiting longer is pointless. */
+export const QUIT_QUESTION_MS = 15_000
+
+/** How long the app's helper processes get to disappear by themselves after the app has exited. */
+export const QUIT_LEFTOVER_MS = 5_000
 
 /** macOS's limit on a Unix socket path (`sun_path`, 104 bytes including the NUL). The gateway socket is `<userData>/run/gw.sock`. */
 export const SOCKET_PATH_LIMIT = 104
@@ -237,6 +246,44 @@ export function sideEffectsIn(logText) {
     if (rule !== undefined && !(rule.unless?.(row) ?? false)) found.push({ event: row.event, why: rule.why, ts: row.ts ?? null })
   }
   return found
+}
+
+/**
+ * What a quit is waiting for, read from the app's log rows written since it was asked to quit (TODO 1482): the reason of the last question that has no
+ * answer yet, or null. `app.quit.confirm.*` is the "a conversation is running" confirmation, `app.quit.held` / `app.quit.drafts` the unsaved drafts.
+ */
+export function quitQuestionIn(rows) {
+  let waiting = null
+  for (const row of rows) {
+    if (row.event === 'app.quit.confirm.asked') waiting = `the "a conversation is running" confirmation (${row.blocker})`
+    else if (row.event === 'app.quit.held') waiting = `unsaved drafts or a window being settled (${row.reason})`
+    else if (row.event === 'app.quit.confirm.answered' || row.event === 'app.quit.drafts' || row.event === 'app.quit.drafts.failed' || row.event === 'app.quit') waiting = null
+  }
+  return waiting
+}
+
+/** Whether the app wrote `app.quit.forced-exit` (`armForcedExit` in `src/main/shutdown.ts`) at or after `sinceMs` in this text of its standard streams. */
+export function selfForcedQuitIn(text, sinceMs) {
+  return String(text)
+    .split('\n')
+    .some((line) => {
+      if (!line.includes('"app.quit.forced-exit"')) return false
+      const ts = /"ts":"([^"]+)"/.exec(line)
+      return ts !== null && Date.parse(ts[1]) >= sinceMs
+    })
+}
+
+/** Why a quit was not a clean one (a line for the report), or null. `quit` is what the harness measured; null means the app was already gone. */
+export function quitProblem(quit) {
+  if (quit === null) return 'the app was gone before it was asked to quit'
+  if (quit.forced) {
+    const why = quit.waitingFor === null ? 'the log names no question it was waiting on' : `it was waiting on ${quit.waitingFor}; a check left that state behind`
+    return `the app did not exit within ${Math.round(quit.ms / 1000)} s of SIGTERM and was killed: ${why}`
+  }
+  if (quit.code !== 0) return `the app exited abnormally on SIGTERM (code=${quit.code}, signal=${quit.signal})`
+  if (quit.selfForced) return 'the app had to end itself by force: something kept its last app.quit() from ending it (app.quit.forced-exit, TODO 1428)'
+  if (quit.left.length > 0) return `the app exited, but left processes running: ${quit.left.join(' | ')}`
+  return null
 }
 
 /** The text sent in the `reply` step and the line the fake backend answers with (`Short reply to: <text>`). */

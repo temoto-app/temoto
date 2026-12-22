@@ -74,6 +74,9 @@ const LOSSY_METADATA = '{"lossy":true}'
 export const CHUNK_ID_SEED_MARGIN = 2 ** 32
 
 export type DocumentKind = 'directory' | 'file' | 'message'
+/** Prefix put on `content_hash` by `requeueIndexed`: "rebuild this one even if the text is the same" (TODO 1463). */
+const REBUILD_MARK = 'rebuild:'
+
 export type IndexRowState = 'pending' | 'indexed' | 'skipped' | 'failed'
 
 export interface FsEntryInput {
@@ -261,6 +264,7 @@ export class IndexStore {
   private updateRequeueSkipped: Statement | null = null
   private selectMaxDocumentId: Statement | null = null
   private selectContentHash: Statement | null = null
+  private selectChunkRanges: Statement | null = null
   private updateLossyIfUnchanged: Statement | null = null
   /** High-water mark of chunk ids (TODO 965, migration 30). Not created until used. */
   private selectChunkBase: Statement | null = null
@@ -925,6 +929,51 @@ export class IndexStore {
   }
 
   /**
+   * Whether the chunks a document already has are exactly what a rebuild would write, so a pending row can go back to `indexed` without touching
+   * `chunks` / FTS (TODO 1463: a file whose version changed but whose indexed text did not). **When in doubt, false** (= rebuild):
+   * - the stored hash must match as is: a deliberate requeue (`requeueIndexed`) marks it, and skipped / failed rows have none;
+   * - the stored ranges must equal the ones cut now, so a changed chunk rule or chunks dropped in bulk (`markSkippedBulk`) are rebuilt;
+   * - every chunk must be newer than `rebuild_below`: the rebuild round (965 / 1152) only requeues `indexed` rows, so one that was pending for
+   *   its version when the round passed carries no mark, and only its chunk ids tell that its terms are of the old kind.
+   */
+  canKeepChunks(
+    documentId: number,
+    contentHash: string,
+    chunks: readonly { readonly byteStart: number; readonly byteEnd: number; readonly chars: number }[]
+  ): boolean {
+    if (chunks.length === 0 || this.rawContentHash(documentId) !== contentHash) return false
+    this.selectChunkRanges ??= this.db.prepare(
+      `SELECT id, byte_start, byte_end, chars FROM chunks WHERE document_id = ? ORDER BY seq`
+    )
+    const stored = this.selectChunkRanges.all(documentId) as {
+      id: number
+      byte_start: number
+      byte_end: number
+      chars: number
+    }[]
+    if (stored.length !== chunks.length) return false
+    const below = this.ftsRebuildBelow()
+    return stored.every((row, i) => {
+      const chunk = chunks[i]
+      return (
+        chunk !== undefined &&
+        row.id > below &&
+        row.byte_start === chunk.byteStart &&
+        row.byte_end === chunk.byteEnd &&
+        row.chars === chunk.chars
+      )
+    })
+  }
+
+  /** Marks a document `indexed` with the chunks it already has (TODO 1463). The caller has checked `canKeepChunks` in the same transaction. */
+  keepChunks(documentId: number, contentHash: string, lang: string | null): void {
+    this.atomically(() => {
+      this.setState.run('indexed', Date.now(), contentHash, lang, documentId)
+      this.clearFailure.run(documentId)
+    })
+  }
+
+  /**
    * The value just before the next chunk id to assign (TODO 965). The largest of the high-water mark (`chunk_id_seq.last_id`), the max of `chunks`, and the max of
    * `chunk_fts` (`chunk_fts_docsize`). The latter two only read the end of the primary key, so they are cheap, and they are insurance so that
    * even if something got in above the high-water mark (an old version, a row a test inserted directly), that rowid is not handed out.
@@ -1015,7 +1064,8 @@ export class IndexStore {
    * Returns up to `limit` images from the head of the OCR queue, newest first (`indexed`, and images that stay `skipped` with empty terms waiting for a mark).
    * **Read-only** (the only write is `dequeueOcr`, inside the sole writer's column — `IndexService.enqueue`). Rows that should be removed
    * (gone, `failed`) are returned in `stale`, and the caller removes them inside the column (leaving them would block the head). `pending` rows are kept
-   * (once re-indexing finishes, `setFsLossy` adds them again). `exclude` is rows not to take now (those waiting for a retry after a timeout).
+   * (once re-indexing finishes, `setFsLossy` adds them again). `exclude` is rows not to take now (waiting for a retry after a timeout, or not
+   * reachable). There can be thousands of the latter (TODO 1458), so they are left out inside the query, before `documents` is read.
    */
   ocrCandidates(
     limit: number,
@@ -1028,9 +1078,10 @@ export class IndexStore {
     this.selectOcrQueue ??= this.db.prepare(`
       SELECT q.document_id AS id, d.id AS doc, d.index_state AS state, d.version, d.metadata, d.content_hash
       FROM image_ocr_queue q LEFT JOIN documents d ON d.id = q.document_id
+      WHERE q.document_id NOT IN (SELECT value FROM json_each(?))
       ORDER BY q.mtime_ms DESC, q.document_id DESC LIMIT ?
     `)
-    const rows = this.selectOcrQueue.all(Math.max(limit * 8, 16) + exclude.size) as {
+    const rows = this.selectOcrQueue.all(JSON.stringify([...exclude]), Math.max(limit * 8, 16)) as {
       id: number
       doc: number | null
       state: string | null
@@ -1047,7 +1098,6 @@ export class IndexStore {
       }
       // `skipped` is an image with empty terms (a screenshot of only text) or one that became out of scope. The latter leaves after one OCR.
       if (row.state !== 'indexed' && row.state !== 'skipped') continue
-      if (exclude.has(row.id)) continue
       if (out.length < limit) out.push({ id: row.id, version: row.version, metadata: row.metadata, content_hash: row.content_hash })
     }
     return { rows: out, stale }
@@ -1139,10 +1189,14 @@ export class IndexStore {
    * (a contentless_delete DELETE places a tombstone only on the last inserted version), but no chunk holds that rowid any more and it is never handed out again,
    * so search (the JOIN with `chunks`) no longer matches it.
    * The chunks remain until the build rewrites them, so they can still be matched by search in the meantime.
+   *
+   * The stored hash gets a mark (`REBUILD_MARK`) so that the build does not keep the chunks because the text is the same (TODO 1463,
+   * `canKeepChunks`). It is in the row itself, so it survives a restart and a version change before the build gets there.
    */
   requeueIndexed(documentId: number): boolean {
     this.requeueDocument ??= this.db.prepare(
-      `UPDATE documents SET index_state = 'pending' WHERE id = ? AND index_state = 'indexed'`
+      `UPDATE documents SET index_state = 'pending', content_hash = '${REBUILD_MARK}' || content_hash
+       WHERE id = ? AND index_state = 'indexed'`
     )
     return this.requeueDocument.run(documentId).changes > 0
   }
@@ -1335,6 +1389,13 @@ export class IndexStore {
 
   /** sha256 of the text as indexed (`content_hash`). null if absent (not indexed, or no row) (TODO 1009). */
   contentHashOf(documentId: number): string | null {
+    const stored = this.rawContentHash(documentId)
+    // The mark only concerns the build. The chunks are still those of this hash until they are rewritten.
+    return stored?.startsWith(REBUILD_MARK) === true ? stored.slice(REBUILD_MARK.length) : stored
+  }
+
+  /** The `content_hash` column as is, with the mark of a deliberate requeue if there is one (TODO 1463). */
+  private rawContentHash(documentId: number): string | null {
     this.selectContentHash ??= this.db.prepare(`SELECT content_hash FROM documents WHERE id = ?`).pluck()
     return (this.selectContentHash.get(documentId) as string | null | undefined) ?? null
   }
@@ -1739,27 +1800,30 @@ export class IndexStore {
      * Narrows conversation documents by thread (TODO 1096, the "this working folder" section of conversation search). A JSON array of thread ids;
      * only documents whose `source_id` (`<threadId>:<eventId>`) part before the `:` is in it are queried. Non-conversation documents do not match.
      */
-    withinThreads?: string
+    withinThreads?: string,
+    /** JSON array of directory ids whose direct children are left out (TODO 1458, the trees of the volumes that are away). */
+    withoutDirs?: string
   ): readonly SearchRow[] {
     const list = sources.include ?? sources.exclude ?? []
     const operator = sources.include !== undefined ? 'IN' : 'NOT IN'
     const within = withinDirs !== undefined
     const threads = withinThreads !== undefined
+    const without = withoutDirs !== undefined
     const exts = fileFilter?.exts ?? []
     const likes = fileFilter?.likes ?? []
     // The statement is built only once per `(operator, number of sources, number of exposures, cwd filter)` (item 89).
     // There are really only a few combinations (conversation / File search × UI / AI × with or without cwd).
-    const key = `${match === null ? 'filter' : 'fts'}:${operator}:${list.length}:${exposures.length}:${within ? 'cwd' : ''}:${threads ? 'threads' : ''}:${exts.length}:${likes.length}`
+    const key = `${match === null ? 'filter' : 'fts'}:${operator}:${list.length}:${exposures.length}:${within ? 'cwd' : ''}:${threads ? 'threads' : ''}:${without ? 'without' : ''}:${exts.length}:${likes.length}`
     let statement = this.searchStatements.get(key)
     if (statement === undefined) {
       statement = this.db.prepare(
-        searchSql(operator, list.length, exposures.length, within, exts.length, likes.length, match === null, threads)
+        searchSql(operator, list.length, exposures.length, within, exts.length, likes.length, match === null, threads, without)
       )
       this.searchStatements.set(key, statement)
     }
     // `match` null = filter only (no body terms, TODO 813 code-review). FTS is not queried and documents are listed newest first.
     const head = match === null ? [] : [match]
-    const scopes = [...(within ? [withinDirs] : []), ...(threads ? [withinThreads] : [])]
+    const scopes = [...(within ? [withinDirs] : []), ...(threads ? [withinThreads] : []), ...(without ? [withoutDirs] : [])]
     return statement.all(...head, ...list, ...exposures, ...scopes, ...exts, ...likes, limit) as SearchRow[]
   }
 
@@ -1899,6 +1963,13 @@ export class IndexStore {
       )
   }
 
+  /** One root of a run that goes on could not be walked (TODO 1458): it is not done, so the schedule takes it up again. */
+  abortScanRoot(root: string, startedAt: number, at: number): void {
+    this.db
+      .prepare(`UPDATE scan_runs SET state = 'aborted', finished_at = ? WHERE root = ? AND started_at = ? AND state = 'running'`)
+      .run(at, root, startedAt)
+  }
+
   /**
    * Aborts a full scan. **Marks all rows of the same run `aborted`** — including roots that had finished,
    * because the cleanup (`removeStale`) did not run, so that run did not complete.
@@ -2028,13 +2099,17 @@ function searchSql(
   extCount = 0,
   nameCount = 0,
   filterOnly = false,
-  withinThreads = false
+  withinThreads = false,
+  withoutDirs = false
 ): string {
   // Narrowing by conversation thread (TODO 1096). `source_id` is `<threadId>:<eventId>` (`indexConversationEvents`).
   // MATCH drives, and the thread set is looked up through `json_each`'s temporary index (the same shape as the cwd subtree, 6.6.7).
   const threadClause = withinThreads
     ? `AND d.source = 'conversation'
       AND substr(d.source_id, 1, instr(d.source_id, ':') - 1) IN (SELECT value FROM json_each(?))`
+    : ''
+  const withoutClause = withoutDirs
+    ? 'AND (d.parent_id IS NULL OR d.parent_id NOT IN (SELECT value FROM json_each(?)))'
     : ''
   const extClause =
     extCount === 0 ? '' : `AND d.ext IN (${Array.from({ length: extCount }, () => '?').join(',')})`
@@ -2054,6 +2129,7 @@ function searchSql(
       AND d.kind <> 'directory'
       ${within ? 'AND d.parent_id IN (SELECT value FROM json_each(?))' : ''}
       ${threadClause}
+      ${withoutClause}
       ${extClause}
       ${nameClause}
     ORDER BY d.updated_at DESC, d.id LIMIT ?
@@ -2071,6 +2147,7 @@ function searchSql(
       AND d.exposure IN (${exposurePlaceholders})
       ${within ? 'AND d.parent_id IN (SELECT value FROM json_each(?))' : ''}
       ${threadClause}
+      ${withoutClause}
       ${extClause}
       ${nameClause}
     ORDER BY score LIMIT ?

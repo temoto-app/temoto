@@ -445,7 +445,7 @@ describe("the Web page's frame follows the maximize (WebViewerPane)", () => {
       stopFind: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
       onEvent: (): (() => void) => () => undefined,
-      certificateStatus: vi.fn(async () => ({ trustable: false, changed: false })),
+      certificateStatus: vi.fn(async () => ({ trustable: false, changed: false, fingerprint: null })),
       trustCertificate: vi.fn(async () => false)
     }
     ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true) }, fs: {} }

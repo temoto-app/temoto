@@ -15,6 +15,7 @@ import {
   compareEvents,
   coversDay,
   dayKeyOf,
+  isDeclined,
   noonUtc,
   oneLine,
   type CalendarEvent,
@@ -159,6 +160,7 @@ export function buildRows(input: RowsInput): PluginSidebarRow[] {
         children.push({
           id,
           label: oneLine(`${prefix} ${title}`, LABEL_MAX),
+          ...(isDeclined(event) ? { struck: true } : {}),
           ...(event.location === '' ? {} : { description: oneLine(event.location, 80) }),
           children: details(event, id, input, text)
         })

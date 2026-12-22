@@ -5,7 +5,7 @@
  * ```
  * Indexer (fs / conversation / transcript / future plugins)
  *   ▼ Normalize     source-specific raw data → common Document (6.3)
- *   ▼ Deduplicate   skip unchanged ones by version and content_hash
+ *   ▼ Deduplicate   skip unchanged ones by version, then (fs) by content_hash
  *   ▼ Metadata      language detection / date / exposure
  *   ▼ Chunk         split into search units (keeping only byte positions inside the canonical copy)
  *   ▼ Index         write to chunks + contentless FTS5
@@ -16,7 +16,7 @@
  * grouped in a transaction, and control returns to the event loop between them.
  */
 import { createHash } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { Database } from 'better-sqlite3-multiple-ciphers'
 import type {
@@ -111,6 +111,10 @@ const MERGE_BUDGET_MS = 50
 const OCR_FULL_BUDGET_MS = 1_500
 /** How long to wait before retrying an image that timed out (a transient failure). */
 const OCR_RETRY_DELAY_MS = 60_000
+/** How long an image that cannot be reached for now (its volume is ejected, or the permission is gone) is left alone (TODO 1458). */
+const OCR_UNREACHABLE_DELAY_MS = 10 * 60_000
+/** How many images are looked at together once one of them could not be reached: the rest of its folder or volume is likely the same. */
+const OCR_LOOKAHEAD = 200
 /** A deferral record this far past its due time was never revisited (the row is gone or the step stopped): forget it, including its failure count. */
 const DEFERRED_STALE_MS = 10 * OCR_RETRY_DELAY_MS
 /** After this many consecutive timeouts the image is marked `failed` (the first one is retried later). */
@@ -127,6 +131,9 @@ const STATUS_INTERVAL_MS = 1000
  */
 const COUNT_INTERVAL_MS = 15_000
 const PROGRESS_LOG_MS = 10_000
+/** Wait before an automatic retry of a build that failed as a whole (TODO 1461): doubles from the base up to the cap while it keeps failing. */
+const BUILD_RETRY_BASE_MS = 2_000
+const BUILD_RETRY_MAX_MS = 600_000
 /** Default result count for UI search. */
 const DEFAULT_LIMIT = 50
 /**
@@ -145,6 +152,8 @@ const CASE_MAX_READS = 600
  * Beyond it we stop and return `truncated`.
  */
 const GONE_MAX_READS = 50
+/** The most chunks fetched when rows that cannot be shown right now use up the usual number (TODO 1458). */
+const WIDEN_MAX = 4_000
 /**
  * Cap on bodies built **without waiting for idle** after the subtree scan on thread creation (item 249).
  * Whatever exceeds either limit is left to the normal build (P4 idle wait).
@@ -300,6 +309,10 @@ export interface IndexServiceDeps {
    * If omitted, nothing is applied (tests).
    */
   readonly fsRules?: (() => ExclusionRules) | null
+  /** Whether the path lies in an allowed volume that is not there now (TODO 1458, `FsIndexer.isAbsentVolumePath`). If omitted, never. */
+  readonly fsAbsent?: ((path: string) => Promise<boolean>) | null
+  /** The allowed volumes that are not there now (`FsIndexer.absentVolumeRoots`): search leaves their trees out of the query. */
+  readonly fsAbsentRoots?: (() => Promise<readonly string[]>) | null
   readonly onStatus: (status: IndexStatus) => void
 }
 
@@ -326,6 +339,13 @@ interface PreparedDocument {
     | {
         readonly kind: 'index'
         readonly chunks: readonly ChunkInput[]
+        readonly contentHash: string
+        readonly lang: string | null
+      }
+    | {
+        /** The text is the one already indexed (TODO 1463): only the state is written. `chunks` are the ranges to check again when writing. */
+        readonly kind: 'keep'
+        readonly chunks: readonly Chunk[]
         readonly contentHash: string
         readonly lang: string | null
       }
@@ -389,10 +409,15 @@ export class IndexService {
   private readonly transcripts: TranscriptSource | null
   private readonly plugins: PluginSource | null
   private readonly fsRules: (() => ExclusionRules) | null
+  private readonly fsAbsent: ((path: string) => Promise<boolean>) | null
+  private readonly fsAbsentRoots: (() => Promise<readonly string[]>) | null
   private readonly onStatus: (status: IndexStatus) => void
 
   private status: IndexStatus
   private running = false
+  /** Builds that failed in a row, and the time before which only a manual "resume" starts another one (TODO 1461). */
+  private failedBuilds = 0
+  private buildRetryAt = 0
   private paused = false
   private stopped = false
   /**
@@ -455,6 +480,7 @@ export class IndexService {
   /**
    * Images postponed after a timeout (a transient failure): document id → count, and the time at which a retry is allowed. The first is retried later,
    * and two timeouts in a row mark it `failed` (remembered only for the lifetime of the index process; counting restarts after a restart).
+   * Images that cannot be reached for now are here too, without counting as a failure (TODO 1458).
    */
   private readonly ocrDeferred = new Map<number, { readonly fails: number; readonly until: number }>()
   /**
@@ -474,6 +500,8 @@ export class IndexService {
     this.transcripts = deps.transcripts
     this.plugins = deps.plugins ?? null
     this.fsRules = deps.fsRules ?? null
+    this.fsAbsent = deps.fsAbsent ?? null
+    this.fsAbsentRoots = deps.fsAbsentRoots ?? null
     this.onStatus = deps.onStatus
     this.idlePolicy = deps.idle ?? null
     this.idleThresholdSeconds = this.idlePolicy?.idleThresholdSeconds ?? DEFAULT_IDLE_SECONDS
@@ -488,7 +516,7 @@ export class IndexService {
         this.shutdown || this.running || this.userPaused || this.currentPace() !== 'full',
       // Same choke point as the index build (TODO 849): apply the current exclusion rules and the parent's realpath before reading.
       readGate: () => {
-        const dirs: RealDirCache = new Map()
+        const dirs = newDirCache()
         return async (path) => (await this.fsVerdict(path, dirs)) === 'ok'
       },
       // TODO 965: rebuild only the sources whose canonical copy the build (`readCanonical`) can read.
@@ -597,6 +625,12 @@ export class IndexService {
     if (manual) this.userPaused = false
     // What the user stopped is not resumed automatically (TODO 434).
     else if (this.userPaused) return
+    // The last build failed as a whole (a DB error): wait before trying again, or the 1 s tick would fail and log every second (TODO 1461).
+    // Without an injected check there is no timer to come back on, so such configurations retry at once as before.
+    if (!manual && this.idlePolicy !== null && Date.now() < this.buildRetryAt) {
+      this.armTimer()
+      return
+    }
     // **The first launch (empty index) and the "resume" the user pressed use the same check** (TODO 434 → TODO 448).
     // While the user is active we start slow, and wait without starting only on thermal state / Low Power Mode — this drops
     // P4's default where "resume" skipped the check and ran at full speed all the way (the first build would run at full speed for hours even while the user was active).
@@ -612,6 +646,35 @@ export class IndexService {
     } finally {
       // If the subtree build (item 249) has started the next run near the end, do not clear that one.
       if (this.buildTask === task) this.buildTask = null
+    }
+  }
+
+  /**
+   * Starts a build without waiting for it. **Never leaves an unhandled rejection** (TODO 1461): the entry point of the index process exits on one, and
+   * with a broken DB that repeated on every restart. A failure ends up in the `error` state instead.
+   */
+  private startBuild(options: { manual?: boolean } = {}): void {
+    this.build(options).catch((err: unknown) => {
+      this.buildFailed(err)
+      if (this.idlePolicy !== null) this.armTimer()
+    })
+  }
+
+  /** Records a build that failed as a whole: log, `error` state with the reason, and the wait before the next automatic try (TODO 1461). */
+  private buildFailed(err: unknown): void {
+    log.error('index.build.failed', errorFields(err))
+    this.buildRetryAt = Date.now() + Math.min(BUILD_RETRY_BASE_MS * 2 ** this.failedBuilds, BUILD_RETRY_MAX_MS)
+    this.failedBuilds += 1
+    this.setStatusSafely({ state: 'error', message: err instanceof Error ? err.message : 'index failed' })
+  }
+
+  /** `setStatus` counts rows (SQL), which fails again when the DB itself is the problem (TODO 1461). Then the state is reported without the counts. */
+  private setStatusSafely(patch: Partial<IndexStatus>): void {
+    try {
+      this.setStatus(patch)
+    } catch {
+      this.status = { ...this.status, ...patch }
+      if (!this.shutdown) this.onStatus(this.status)
     }
   }
 
@@ -695,9 +758,11 @@ export class IndexService {
     this.clearTimer()
     const task = this.runBuild(true)
     this.buildTask = task
-    void task.finally(() => {
-      if (this.buildTask === task) this.buildTask = null
-    })
+    task
+      .catch((err: unknown) => this.buildFailed(err))
+      .finally(() => {
+        if (this.buildTask === task) this.buildTask = null
+      })
   }
 
   /** The first subtree request. A request that is finished or timed out returns its result here and is removed. */
@@ -713,9 +778,13 @@ export class IndexService {
 
   private settleScope(scope: BuildScope): void {
     // During shutdown, do not read the DB (estimate without counting).
-    const left = this.shutdown
-      ? Math.max(0, scope.ids.length - scope.built)
-      : this.store.pendingAmong(scope.ids).length
+    let left = Math.max(0, scope.ids.length - scope.built)
+    try {
+      if (!this.shutdown) left = this.store.pendingAmong(scope.ids).length
+    } catch (err) {
+      // The caller must get its answer even when the DB cannot be read (TODO 1461). The estimate stands.
+      log.warn('index.build.subtree.count-failed', errorFields(err))
+    }
     const result: SubtreeBuildResult = {
       built: scope.built,
       left,
@@ -773,16 +842,17 @@ export class IndexService {
 
   /**
    * One tick while the build is stopped. If not waiting (thermal / Low Power Mode), resumes the build, and
-   * if nothing remains, ticks **only the merge** within the time budget (P3(b)). In the slow stage the merge is also
+   * so it does after a build that failed as a whole (`build` keeps the growing wait; the counts may be missing then, so `pending` says nothing,
+   * and until it works again nothing else touches the DB: TODO 1461). If nothing remains, ticks **only the merge** within the time budget (P3(b)). In the slow stage the merge is also
    * put in the N% budget (after a tick, do not tick again for (100/N − 1) times the CPU time spent, TODO 434).
    */
   private onTick(): void {
     if (this.shutdown || this.running || this.userPaused) return
     const pace = this.currentPace()
     if (pace === 'hold') return
-    if (this.status.pending > 0 || this.status.state === 'waiting') {
+    if (this.status.pending > 0 || this.status.state === 'waiting' || this.status.state === 'error') {
       this.clearTimer()
-      void this.build()
+      this.startBuild()
       return
     }
     // When nothing remains, advance only the merge (in effect doing optimize in small steps).
@@ -806,6 +876,8 @@ export class IndexService {
    * One step of image OCR (TODO 998 stage 2, owner decision 2026-11-13: classify all images first, then OCR sparsely afterwards, newest first,
    * with a 5 s cap per image). The full-speed stage runs up to `OCR_FULL_BUDGET_MS` per step; the slow stage does one image and rests for
    * the helper's CPU time (`cpuUs`, `addHelperCpuMicros`) that it counted (N% of one core). Does nothing if the previous step is still running.
+   * Images that cannot be reached do not count as the step's image: they are only postponed, so that an ejected volume with thousands of newer
+   * images does not hold up the others (TODO 1458).
    */
   private runOcr(pace: Pace): void {
     if (pace === 'hold' || this.shutdown || this.ocrTask !== null || !imageOcrAvailable()) return
@@ -822,6 +894,7 @@ export class IndexService {
     const clock = pace === 'slow' ? this.pacer.clock() : null
     const until = Date.now() + (pace === 'slow' ? 0 : OCR_FULL_BUDGET_MS)
     let done = 0
+    let reached = true
     do {
       if (this.shutdown || this.running || this.userPaused || this.status.pending > 0) break
       const now = Date.now()
@@ -831,17 +904,21 @@ export class IndexService {
         else if (now - entry.until > DEFERRED_STALE_MS) this.ocrDeferred.delete(id)
       }
       // Fetching candidates only reads. Rows to drop are removed inside the writer's column (through `enqueue`).
-      const { rows, stale } = this.store.ocrCandidates(1, waiting)
+      const { rows, stale } = this.store.ocrCandidates(reached ? 1 : OCR_LOOKAHEAD, waiting)
       if (stale.length > 0) {
         await this.enqueue(() => {
           for (const id of stale) this.store.dequeueOcr(id)
         })
       }
-      const row = rows[0]
-      if (row === undefined) break
-      await this.ocrOne(row)
-      done += 1
-    } while (Date.now() < until && !this.shutdown)
+      if (rows.length === 0) break
+      const dirs = newDirCache()
+      for (const row of rows) {
+        reached = await this.ocrOne(row, dirs)
+        if (reached || this.shutdown) break
+      }
+      if (reached) done += 1
+      else await new Promise((resolve) => setImmediate(resolve))
+    } while ((!reached || Date.now() < until) && !this.shutdown)
     if (done > 0) {
       this.pacer.note('build', pace, done)
       if (clock !== null) this.ocrRestUntil = Date.now() + clock.restMs()
@@ -851,22 +928,27 @@ export class IndexService {
   /**
    * OCR of one image. Read → extract text (`extractFile` with `ocr: 'run'`) → rebuild the sentence. **The text is not saved** (constraint 9): only the
    * result mark (`image.ocr`), the chunks built from the sentence (byte ranges) and the FTS terms are saved. If the sentence does not change (no text, or a failure), the chunks are
-   * not rebuilt and only the mark is written. Whatever the result, it leaves the queue (`setFsLossy` / `dequeueOcr`).
+   * not rebuilt and only the mark is written. Whatever the result, it leaves the queue (`setFsLossy` / `dequeueOcr`). The one exception is an image that
+   * cannot be reached for now (TODO 1458): it stays, is not tried for `OCR_UNREACHABLE_DELAY_MS`, and the return value is false. Nothing else
+   * would put it back, because the file itself does not change.
    *
    * **This is the only place that writes the OCR state (done / none / failed).** A timeout or a helper crash (`transient`) is not assumed to be the image's fault:
    * the first time no mark is written and it is retried later (excluded from candidates during `OCR_RETRY_DELAY_MS`), and two in a row give `failed`.
    */
-  private async ocrOne(row: {
-    readonly id: number
-    readonly version: string
-    readonly metadata: string | null
-    readonly content_hash: string | null
-  }): Promise<void> {
+  private async ocrOne(
+    row: {
+      readonly id: number
+      readonly version: string
+      readonly metadata: string | null
+      readonly content_hash: string | null
+    },
+    dirs: DirCache
+  ): Promise<boolean> {
     const path = this.store.pathOf(row.id)
     const stored = storedImageLabelsOf(parseMetadata(row.metadata))
     if (path === null || stored === null) {
       await this.enqueue(() => this.store.dequeueOcr(row.id))
-      return
+      return true
     }
     // TODO 1331 item 5: the version check the classification side makes (the version only: the row's version marker is built from the
     // versions and has no backend, so a row dropped for its backend alone would never be re-indexed; production has one backend). Labels from another analyzer version are not this stage's to
@@ -875,21 +957,29 @@ export class IndexService {
     const analyzer = imageAnalyzer()
     if (analyzer === null || stored.v !== analyzer.version) {
       await this.enqueue(() => this.store.dequeueOcr(row.id))
-      return
+      return true
     }
-    if ((await this.fsVerdict(path)) !== 'ok') {
+    const postpone = (): false => {
+      this.ocrDeferred.set(row.id, { fails: this.ocrDeferred.get(row.id)?.fails ?? 0, until: Date.now() + OCR_UNREACHABLE_DELAY_MS })
+      return false
+    }
+    const verdict = await this.fsVerdict(path, dirs)
+    if (verdict === 'absent' || verdict === 'unreadable') return postpone()
+    if (verdict !== 'ok') {
       await this.enqueue(() => this.store.dequeueOcr(row.id))
-      return
+      return true
     }
     const result = await extractFile(path, { image: stored, ocr: 'run' })
-    if (this.shutdown) return
+    if (this.shutdown) return true
+    // The folder can be reached but the file cannot be opened, or the volume left while it was being read.
+    if (!result.ok && result.reason === 'unreadable' && ((await this.isAway(path)) || !(await isGone(path)))) return postpone()
     let failedImage: StoredImageLabels | null = null
     if (!result.ok && result.reason === 'transient') {
       const fails = (this.ocrDeferred.get(row.id)?.fails ?? 0) + 1
       if (fails < OCR_MAX_TRANSIENT) {
         this.ocrDeferred.set(row.id, { fails, until: Date.now() + OCR_RETRY_DELAY_MS })
         log.info('index.ocr.deferred', { id: row.id, fails })
-        return
+        return true
       }
     }
     if (!result.ok && (result.reason === 'transient' || result.reason === 'ocr-failed')) {
@@ -922,6 +1012,7 @@ export class IndexService {
       const prepared = this.prepareText(row.id, 'fs', result.text, tokenizer, image)
       this.writeBatch([], [{ ...prepared, version: row.version, lossy: false, image }])
     })
+    return true
   }
 
   /** Starts one step of cleanup (does nothing if the previous step is running). */
@@ -974,15 +1065,6 @@ export class IndexService {
     let retryBuild = false
     /** The stage shown on the status bar (TODO 434). If `slow`, `message: 'slow'`. */
     let shownPace: Pace = scopeOnly ? 'full' : this.currentPace()
-    this.setStatus({
-      state: 'building',
-      startedAt: this.status.startedAt ?? Date.now(),
-      finishedAt: null,
-      message: shownPace === 'slow' ? 'slow' : null
-    })
-
-    // Load the dictionary only the first time (about 0.2 s).
-    const tokenizer = await ensureTokenizer()
     let processed = 0
     let reported = 0
     let reportedAt = Date.now()
@@ -990,6 +1072,15 @@ export class IndexService {
     let yielded = false
 
     try {
+      // Inside the `try` (TODO 1461): `setStatus` counts rows, so with a broken DB it is the first statement that throws.
+      this.setStatus({
+        state: 'building',
+        startedAt: this.status.startedAt ?? Date.now(),
+        finishedAt: null,
+        message: shownPace === 'slow' ? 'slow' : null
+      })
+      // Load the dictionary only the first time (about 0.2 s).
+      const tokenizer = await ensureTokenizer()
       for (;;) {
         if (this.stopped || this.paused) break
         // Subtree requests (item 249), if any, go first. While they run we do not yield on "user is active again".
@@ -1063,7 +1154,7 @@ export class IndexService {
         // `await` is not possible (the iterator pitfall, 6.6.4).
         const prepared: PreparedDocument[] = []
         // Reuse the parent directory's realpath only within one write batch (`fsVerdict`).
-        const dirs: RealDirCache = new Map()
+        const dirs = newDirCache()
         let syncMs = 0
         /** Rows deferred in this batch (a classification timeout). They stay `pending` and are taken again once due. */
         let deferredNow = 0
@@ -1158,13 +1249,11 @@ export class IndexService {
         })
         log.info('index.build.done', { ...this.store.counters() })
       }
+      this.failedBuilds = 0
+      this.buildRetryAt = 0
     } catch (err) {
       failed = true
-      log.error('index.build.failed', errorFields(err))
-      this.setStatus({
-        state: 'error',
-        message: err instanceof Error ? err.message : 'index failed'
-      })
+      this.buildFailed(err)
     } finally {
       this.running = false
       this.pacer.idle('build')
@@ -1172,7 +1261,7 @@ export class IndexService {
       // return the result there. Otherwise (a request that arrived after leaving the loop) continue with a subtree-only run.
       if (retryBuild && !this.shutdown && !this.stopped && !this.paused && !failed) {
         // `build` itself declines while the user stopped or the stage is `hold`; the idle tick covers those.
-        void this.build().catch((err: unknown) => log.warn('index.build.retry-failed', errorFields(err)))
+        this.startBuild()
       }
       if (this.scopes.length > 0) {
         if (this.shutdown || this.stopped || this.paused || failed) {
@@ -1191,12 +1280,13 @@ export class IndexService {
 
   /** Stops the index build in progress (the state stays in the DB, so the next time it continues from where it left off). */
   pause(): void {
-    // Stopping while waiting (P4) is also accepted — it is the same "stop" from the user's point of view.
-    if (!this.running && this.status.state !== 'waiting') return
+    // Stopping while waiting (P4) is also accepted — it is the same "stop" from the user's point of view. So is the wait before a failed build is
+    // tried again (`error`, TODO 1461).
+    if (!this.running && this.status.state !== 'waiting' && this.status.state !== 'error') return
     this.paused = true
     this.userPaused = true
     this.clearTimer()
-    this.setStatus({ state: 'paused' })
+    this.setStatusSafely({ state: 'paused' })
   }
 
   /**
@@ -1207,7 +1297,7 @@ export class IndexService {
    */
   resume(options: { manual?: boolean } = {}): void {
     if (this.running || this.shutdown) return
-    void this.build(options)
+    this.startBuild(options)
   }
 
   /** Waits until all queued writes finish. Does not shut down (for places where ordering is needed). */
@@ -1246,7 +1336,9 @@ export class IndexService {
   ): PreparedDocument {
     const text = canonical === null || 'failed' in canonical ? canonical : canonical.text
     const image = canonical === null || 'failed' in canonical ? undefined : canonical.image
-    const prepared = this.prepareText(row.id, row.source, text, tokenizer, image)
+    // TODO 1463: a file whose version changed but whose text did not keeps its chunks. Not images: the repeated high-confidence terms are in the
+    // shadow text only, so the hash of the sentence does not cover them.
+    const prepared = this.prepareText(row.id, row.source, text, tokenizer, image, row.source === 'fs' && image === undefined)
     if (row.source !== 'fs' || canonical === null || 'failed' in canonical) return prepared
     return {
       ...prepared,
@@ -1267,13 +1359,25 @@ export class IndexService {
     text: string | null | { readonly failed: string },
     tokenizer: Awaited<ReturnType<typeof ensureTokenizer>>,
     /** Image (TODO 998): make the term row a standalone chunk and repeat the high-confidence terms in the shadow text. */
-    image?: StoredImageLabels
+    image?: StoredImageLabels,
+    /** Whether the chunks already in the index may be kept when the text is the same (TODO 1463). */
+    mayKeep = false
   ): PreparedDocument {
     if (text !== null && typeof text !== 'string') {
       return { id, outcome: { kind: 'fail', reason: text.failed } }
     }
     if (text === null) return { id, outcome: { kind: 'skip' } }
     try {
+      if (mayKeep) {
+        // Decided before word segmentation, which is what costs the most. A file cut at the extraction limit (a growing log) lands here.
+        const contentHash = hashText(text)
+        if (this.store.contentHashOf(id) === contentHash) {
+          const chunks = chunkText(text)
+          if (this.store.canKeepChunks(id, contentHash, chunks)) {
+            return { id, outcome: { kind: 'keep', chunks, contentHash, lang: detectLanguage(text) } }
+          }
+        }
+      }
       const analyzed = this.analyze(text, tokenizer, image)
       return {
         id,
@@ -1318,6 +1422,14 @@ export class IndexService {
             lang: item.outcome.lang
           })
           if (item.lossy !== undefined) this.store.setFsLossy(item.id, item.lossy, item.pdfPages, item.image)
+        } else if (item.outcome.kind === 'keep') {
+          // Checked again inside the transaction. If the chunks changed since `prepare`, the row stays `pending` and is taken again.
+          if (!this.store.canKeepChunks(item.id, item.outcome.contentHash, item.outcome.chunks)) {
+            stale += 1
+            continue
+          }
+          this.store.keepChunks(item.id, item.outcome.contentHash, item.outcome.lang)
+          if (item.lossy !== undefined) this.store.setFsLossy(item.id, item.lossy, item.pdfPages, item.image)
         } else if (item.outcome.kind === 'skip') {
           this.store.markSkipped(item.id)
         } else {
@@ -1360,8 +1472,8 @@ export class IndexService {
     image?: StoredImageLabels
   ): { chunks: readonly ChunkInput[]; contentHash: string; lang: string | null } {
     const lang = detectLanguage(text)
-    // Deduplicate stage: if the contents are the same, do not rebuild the index.
-    const contentHash = createHash('sha256').update(text).digest('hex')
+    // Kept with the chunks: the Deduplicate stage (`prepareText`'s `mayKeep`, TODO 1463) compares it the next time the version changes.
+    const contentHash = hashText(text)
     // Chunk stage. Chunks hold only byte positions inside the canonical copy (6.5).
     // For images (TODO 998 stage 2) the term row (seq 0) becomes a standalone chunk and the high-confidence terms are repeated in its shadow text
     // (so they count in bm25 order; they are not put in the canonical sentence).
@@ -1394,7 +1506,7 @@ export class IndexService {
    */
   private async readCanonical(
     row: DocumentRow,
-    dirs: RealDirCache | null = null
+    dirs: DirCache = newDirCache()
   ): Promise<Canonical | null | { readonly failed: string } | typeof DEFERRED> {
     if (row.source === 'fs') {
       const path = this.store.pathOf(row.id)
@@ -1404,7 +1516,7 @@ export class IndexService {
       // pending → failed at every deep scan / watcher rewrite. The next full scan's `removeStale` drops the row).
       // Not being able to resolve the parent's realpath may be temporary, so failed (TODO 921).
       if (verdict === 'skip' || verdict === 'drop') return null
-      if (verdict === 'unresolved') return { failed: 'unavailable' }
+      if (verdict !== 'ok') return { failed: 'unavailable' }
       // Image (TODO 998): if the saved labels match the current file, do not run Vision again (bump the version of the mapping table).
       const result = await extractFile(path, { image: storedImageLabelsOf(parseMetadata(row.metadata)) })
       if (!result.ok && result.reason === 'transient') {
@@ -1955,13 +2067,21 @@ export class IndexService {
       caseFilter === null
         ? Math.max(limit * 5, 200)
         : Math.min(Math.max(limit * 20, CASE_FETCH_MIN), CASE_FETCH_MAX)
+    // The trees of the volumes that are away (TODO 1458) are left out in SQL: their rows stay in the index, so a big disk would fill every
+    // fetched candidate for as long as it is unplugged.
+    const away = scope === 'files' ? await this.awayDirs() : undefined
+    if (this.isStale(seqKey, options.seq)) {
+      return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started, stale: true }
+    }
     // Scope (TODO 437): run only the one query narrowed to the subtree. Not applied to conversation search or the gateway.
     if (scope === 'files' && options.scope !== undefined && options.forAgent !== true) {
       const scoped = directoryTreeOf(this.store).subtree(options.scope)
       if (scoped === null) return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started }
+      const queryScoped = (count: number): readonly SearchRow[] =>
+        this.store.search(match, sources, exposures, count, scoped.json, fileFilter, undefined, away)
       let scopedRows: readonly SearchRow[]
       try {
-        scopedRows = this.store.search(match, sources, exposures, fetch, scoped.json, fileFilter)
+        scopedRows = queryScoped(fetch)
       } catch (err) {
         log.warn('index.search.rejected', errorFields(err))
         return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started }
@@ -1971,7 +2091,9 @@ export class IndexService {
         limit,
         query,
         caseFilter,
-        scopedRows.length >= fetch
+        scopedRows.length >= fetch,
+        false,
+        widenWith(fetch, queryScoped)
       )
       return {
         hits: inside.hits,
@@ -1998,24 +2120,29 @@ export class IndexService {
     // The JSON array passed to the narrowed query (after dropping duplicates with a Set). If there are 0 matches, null (no SQL is run).
     const cwdThreadsJson = cwdThreads !== null && cwdThreads.size > 0 ? JSON.stringify([...cwdThreads]) : null
 
+    const outsideOf = (found: readonly SearchRow[]): readonly SearchRow[] =>
+      subtree !== null
+        ? found.filter((row) => row.parent_id === null || !subtree.ids.has(row.parent_id))
+        : cwdThreads !== null
+          ? found.filter((row) => {
+              const threadId = conversationThreadOf(row)
+              return threadId === null || !cwdThreads.has(threadId)
+            })
+          : found
+    const queryCwd = (count: number): readonly SearchRow[] =>
+      this.store.search(match, sources, exposures, count, subtree?.json, fileFilter, cwdThreadsJson ?? undefined, away)
+    const queryAll = (count: number): readonly SearchRow[] =>
+      this.store.search(match, sources, exposures, count, undefined, fileFilter, undefined, away)
+
     let cwdRows: readonly SearchRow[] | null = null
     let rows: readonly SearchRow[]
     try {
-      const narrowed =
-        subtree !== null
-          ? { scope: subtree.json }
-          : cwdThreadsJson !== null
-            ? { threads: cwdThreadsJson }
-            : null
-      if (narrowed !== null) {
+      if (subtree !== null || cwdThreadsJson !== null) {
         // **Run the cwd-narrowed query first, separately from the global one** (6.6.7). Combining them into one
         // (taking the top per section with a window function) would sort every MATCH row,
         // and one synchronous call would take longer than the single global query. Split, each is at most the single global query,
         // and we can return to the event loop in between (so list and search RPCs arriving meanwhile are not kept waiting).
-        cwdRows =
-          'scope' in narrowed
-            ? this.store.search(match, sources, exposures, fetch, narrowed.scope, fileFilter)
-            : this.store.search(match, sources, exposures, fetch, undefined, fileFilter, narrowed.threads)
+        cwdRows = queryCwd(fetch)
         await yieldToEventLoop()
         if (this.isStale(seqKey, options.seq)) {
           return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started, stale: true }
@@ -2025,35 +2152,28 @@ export class IndexService {
         cwdRows = []
       }
       // The global query later excludes the ones inside cwd, so fetch that many extra.
-      rows = this.store.search(match, sources, exposures, fetch + (cwdRows?.length ?? 0), undefined, fileFilter)
+      rows = queryAll(fetch + (cwdRows?.length ?? 0))
     } catch (err) {
       // A FTS5 syntax error (such as a symbol typed midway) is treated as an empty result.
       log.warn('index.search.rejected', errorFields(err))
       return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started }
     }
 
-    const outside =
-      subtree !== null
-        ? rows.filter((row) => row.parent_id === null || !subtree.ids.has(row.parent_id))
-        : cwdThreads !== null
-          ? rows.filter((row) => {
-              const threadId = conversationThreadOf(row)
-              return threadId === null || !cwdThreads.has(threadId)
-            })
-          : rows
+    const globalFetch = fetch + (cwdRows?.length ?? 0)
     const global = await this.collectHits(
-      outside,
+      outsideOf(rows),
       limit,
       query,
       caseFilter,
-      rows.length >= fetch + (cwdRows?.length ?? 0),
+      rows.length >= globalFetch,
       // Gateway search applies redaction to the snippet (TODO 855).
-      options.forAgent === true
+      options.forAgent === true,
+      widenWith(globalFetch, queryAll, outsideOf)
     )
     const inside =
       cwdRows === null || options.cwdUri === undefined
         ? null
-        : await this.collectHits(cwdRows, limit, query, caseFilter, cwdRows.length >= fetch)
+        : await this.collectHits(cwdRows, limit, query, caseFilter, cwdRows.length >= fetch, false, widenWith(fetch, queryCwd))
 
     return {
       hits: global.hits,
@@ -2065,6 +2185,16 @@ export class IndexService {
       ...(caseFilter === null ? {} : { caseSensitive: true }),
       tookMs: Date.now() - started
     }
+  }
+
+  /** The directory ids in the trees of the allowed volumes that are away (a JSON array), or undefined if none has rows (TODO 1458). */
+  private async awayDirs(): Promise<string | undefined> {
+    const roots = (await this.fsAbsentRoots?.()) ?? []
+    if (roots.length === 0 || this.shutdown) return undefined
+    const tree = directoryTreeOf(this.store)
+    const trees = roots.map((root) => tree.subtree(root)).filter((found) => found !== null)
+    if (trees.length <= 1) return trees[0]?.json
+    return JSON.stringify(trees.flatMap((found) => [...found.ids]))
   }
 
   /**
@@ -2143,6 +2273,9 @@ export class IndexService {
    * (even if the best chunk differs in case, another chunk of the same document is picked up if it matches).
    * Stops when it reaches `limit` or the reads reach `CASE_MAX_READS`. `total` is
    * the number that passed the re-check, so if stopped / the candidates were not exhausted (`more`), it is `truncated`.
+   *
+   * Rows that are kept but cannot be shown right now (`UNREACHABLE`: a volume that is away, a folder whose permission is gone) count neither
+   * as discarded nor in `total` (TODO 1458): they come up again in every search. If they used up the fetched rows, `widen` fetches more.
    */
   private async collectHits(
     rows: readonly SearchRow[],
@@ -2150,14 +2283,10 @@ export class IndexService {
     query: string,
     caseFilter: CaseFilter | null = null,
     more = false,
-    redact = false
+    redact = false,
+    widen: Widen = () => null
   ): Promise<{ hits: SearchHit[]; total: number; truncated: boolean }> {
-    if (caseFilter !== null) return this.collectCaseHits(rows, limit, query, caseFilter, more, redact)
-    const best = new Map<number, SearchRow>()
-    for (const row of rows) {
-      const current = best.get(row.document_id)
-      if (current === undefined || row.score < current.score) best.set(row.document_id, row)
-    }
+    if (caseFilter !== null) return this.collectCaseHits(rows, limit, query, caseFilter, more, redact, widen)
 
     // Candidates with no canonical copy (deleted files, messages removed by retention or deletion) are discarded, and **the gap is filled from the candidates below**
     // (TODO 860). Previously the top `limit` were cut first and then discarded, so when leftovers got into the top ranks
@@ -2169,17 +2298,33 @@ export class IndexService {
     // (they do count in the discarded count).
     const hits: SearchHit[] = []
     const goneCap = Math.max(limit, GONE_MAX_READS)
-    const dirs: RealDirCache = new Map()
+    const dirs = newDirCache()
     const ocrBudget: SearchOcrBudget = { images: 0, spentMs: 0 }
     let gone = 0
-    for (const row of [...best.values()].sort((a, b) => a.score - b.score)) {
-      if (hits.length >= limit || gone >= goneCap) break
-      const hit = await this.toHit(row, query, null, null, redact, dirs, ocrBudget)
-      if (hit === null) gone += 1
-      else hits.push(hit)
+    let unreachable = 0
+    /** Documents already looked at (a wider fetch returns them again). */
+    const judged = new Set<number>()
+    for (;;) {
+      const best = new Map<number, SearchRow>()
+      for (const row of rows) {
+        if (judged.has(row.document_id)) continue
+        const current = best.get(row.document_id)
+        if (current === undefined || row.score < current.score) best.set(row.document_id, row)
+      }
+      for (const row of [...best.values()].sort((a, b) => a.score - b.score)) {
+        if (hits.length >= limit || gone >= goneCap) break
+        judged.add(row.document_id)
+        best.delete(row.document_id)
+        const hit = await this.toHit(row, query, null, null, redact, dirs, ocrBudget)
+        if (hit === UNREACHABLE) unreachable += 1
+        else if (hit === null) gone += 1
+        else hits.push(hit)
+      }
+      const short = hits.length < limit && gone < goneCap && more && unreachable > 0
+      const wider = short && !this.shutdown ? widen() : null
+      if (wider === null) return { hits, total: hits.length + best.size, truncated: best.size > 0 || short }
+      ;({ rows, more } = wider)
     }
-    const total = best.size - gone
-    return { hits, total, truncated: total > hits.length }
   }
 
   private async collectCaseHits(
@@ -2188,34 +2333,50 @@ export class IndexService {
     query: string,
     caseFilter: CaseFilter,
     more: boolean,
-    redact: boolean
+    redact: boolean,
+    widen: Widen
   ): Promise<{ hits: SearchHit[]; total: number; truncated: boolean }> {
-    const sorted = [...rows].sort((a, b) => a.score - b.score)
-    const accepted = new Set<number>()
+    /** Documents that need no further look: accepted, or not reachable right now. */
+    const settled = new Set<number>()
+    /** Chunks already re-checked (a wider fetch returns them again). */
+    const judged = new Set<number>()
     const canonicals = new Map<number, Canonical | null>()
     const hits: SearchHit[] = []
-    const dirs: RealDirCache = new Map()
+    const dirs = newDirCache()
     const ocrBudget: SearchOcrBudget = { images: 0, spentMs: 0 }
     let reads = 0
-    let stoppedEarly = false
-    for (let i = 0; i < sorted.length; i += 1) {
-      const row = sorted[i]
-      if (row === undefined || accepted.has(row.document_id)) continue
-      if (hits.length >= limit || reads >= CASE_MAX_READS) {
-        stoppedEarly = true
-        break
+    let unreachable = 0
+    for (;;) {
+      let stoppedEarly = false
+      for (const row of [...rows].sort((a, b) => a.score - b.score)) {
+        // The rows of a filter-only search have no chunk (id 0), and one per document.
+        if (settled.has(row.document_id) || (row.chunk_id !== 0 && judged.has(row.chunk_id))) continue
+        if (hits.length >= limit || reads >= CASE_MAX_READS) {
+          stoppedEarly = true
+          break
+        }
+        judged.add(row.chunk_id)
+        const hit = await this.toHit(row, query, caseFilter, canonicals, redact, dirs, ocrBudget)
+        if (hit === UNREACHABLE) {
+          unreachable += 1
+          settled.add(row.document_id)
+          continue
+        }
+        reads += 1
+        if (hit === null) continue
+        settled.add(row.document_id)
+        hits.push(hit)
       }
-      reads += 1
-      const hit = await this.toHit(row, query, caseFilter, canonicals, redact, dirs, ocrBudget)
-      if (hit === null) continue
-      accepted.add(row.document_id)
-      hits.push(hit)
+      const short = !stoppedEarly && hits.length < limit && more && unreachable > 0
+      const wider = short && !this.shutdown ? widen() : null
+      if (wider === null) return { hits, total: hits.length, truncated: stoppedEarly || more }
+      ;({ rows, more } = wider)
     }
-    return { hits, total: hits.length, truncated: stoppedEarly || more }
   }
 
   /**
-   * Search row → hit for display. **The snippet is cut from the canonical copy** (6.5).
+   * Search row → hit for display. null if there is nothing to show for good, `UNREACHABLE` if the canonical copy may only be out of reach
+   * right now (its row stays, TODO 1458). **The snippet is cut from the canonical copy** (6.5).
    *
    * For fs, only **the byte range of the matching chunk** is read. Re-reading the whole document
    * would open 50 whole files in one search. That is exactly why chunks
@@ -2229,10 +2390,10 @@ export class IndexService {
     /** Gateway search (TODO 855). Apply redaction to the excerpt before cutting the snippet (so a secret is not split at the boundary). */
     redact = false,
     /** Parent-directory realpaths reused only during one search (`fsVerdict`). */
-    dirs: RealDirCache | null = null,
+    dirs: DirCache = newDirCache(),
     /** Cap on the number of images and the time for re-running OCR to get the excerpt of an OCR text match (within one search; TODO 998 fix Y). */
     ocrBudget: SearchOcrBudget | null = null
-  ): Promise<SearchHit | null> {
+  ): Promise<SearchHit | null | typeof UNREACHABLE> {
     const document = this.store.getDocument(row.document_id)
     if (document === null) return null
 
@@ -2254,6 +2415,7 @@ export class IndexService {
       const path = this.store.pathOf(document.id)
       if (path === null) return null
       const verdict = await this.fsVerdict(path, dirs)
+      if (verdict === 'absent' || verdict === 'unreadable') return UNREACHABLE
       if (verdict !== 'ok') {
         this.dropFsDebris(document.id, verdict === 'skip' ? 'skip' : 'drop')
         return null
@@ -2293,14 +2455,17 @@ export class IndexService {
                 canonical =
                   !result.ok && result.reason === 'transient' && isImage
                     ? NO_EXCERPT
-                    : result.ok && this.derivedMatches(document.id, path, result.text)
-                      ? { ...EMPTY_CANONICAL, text: result.text }
-                      : null
+                    : !result.ok && result.reason === 'unreadable'
+                      ? UNREADABLE
+                      : result.ok && this.derivedMatches(document.id, path, result.text)
+                        ? { ...EMPTY_CANONICAL, text: result.text }
+                        : null
               }
               canonicals?.set(document.id, canonical)
             }
           }
           if (canonical === null) return null
+          if (canonical === UNREADABLE) return UNREACHABLE
           if (canonical === NO_EXCERPT) noExcerpt = true
           const from = byteToCharApprox(canonical.text, row.byte_start)
           const to = byteToCharApprox(canonical.text, row.byte_end)
@@ -2319,7 +2484,8 @@ export class IndexService {
         }
       } catch (err) {
         // A file that disappeared between search and display, or was replaced by a symlink (`O_NOFOLLOW`). Drop it from the index too.
-        if (isGoneError(err)) this.dropFsDebris(document.id, 'drop')
+        if (!isGoneError(err) || (await this.isAway(path))) return UNREACHABLE
+        this.dropFsDebris(document.id, 'drop')
         return null
       }
       uri = pathToUri(path)
@@ -2623,8 +2789,10 @@ export class IndexService {
    * When there are no rules (in tests), nothing is applied.
    *
    * Results: `ok` may be read; `skip` is a kind that holds no body (the row stays for name search and only the chunks are dropped);
-   * `drop` is an exclusion or an intermediate symlink pointing to an exclusion (permanent. The whole row is dropped); `unresolved` means the parent's realpath
-   * cannot be resolved (gone, or temporarily unreadable. Search drops the whole row, and the index build makes it `failed` and retries).
+   * `drop` is an exclusion or an intermediate symlink pointing to an exclusion (permanent. The whole row is dropped); `gone` means the parent's
+   * realpath does not exist (search drops the whole row, the index build makes it `failed` and retries); `unreadable` means it could not be resolved
+   * for another reason (the permission of a folder above is gone: the scan keeps those rows, so search only leaves them out, TODO 1458);
+   * `absent` is an allowed volume that is ejected or swapped now (search shows nothing but keeps the row, the build makes it `failed` and retries).
    *
    * realpath is applied **only to the parent directory**, and if `dirs` is given it is reused only during one build batch / one search
    * (wave 42 code-review bundle X: realpath + classify twice per document were on the hot path of build and search).
@@ -2633,23 +2801,43 @@ export class IndexService {
    * The window in which an intermediate component is swapped during reuse (one batch, one search) is the same kind as the window between realpath and open,
    * and its length is limited to a single operation.
    */
-  private async fsVerdict(path: string, dirs: RealDirCache | null = null): Promise<FsVerdict> {
+  private async fsVerdict(path: string, dirs: DirCache = newDirCache()): Promise<FsVerdict> {
     // A kind that holds no body (such as `*.env`, which TODO 855 removed) is not shown even if earlier chunks remain.
     if (!isExtractable(path)) return 'skip'
-    const rules = this.fsRules?.() ?? null
-    if (rules === null) return 'ok'
-    const name = basename(path)
-    if (classify(path, name, false, rules).excluded) return 'drop'
+    // Before the rules: an ejected volume is also excluded by them, which would read as "drop the row for good" (TODO 1458).
     const dir = dirname(path)
-    let pending = dirs?.get(dir)
-    if (pending === undefined) {
-      pending = realpath(dir).catch(() => null)
-      dirs?.set(dir, pending)
-    }
-    const realDir = await pending
-    if (realDir === null) return 'unresolved'
+    if (await cached(dirs.away, dir, () => this.isAway(dir))) return 'absent'
+    if ((this.fsRules?.() ?? null) === null) return 'ok'
+    const name = basename(path)
+    const excluded = await this.excludedNow(path, name)
+    if (excluded !== null) return excluded
+    const realDir = await cached(dirs.real, dir, () =>
+      realpath(dir).catch(async (err: unknown) => (isGoneError(err) && !(await this.isAway(dir)) ? GONE_DIR : UNREADABLE_DIR))
+    )
+    if (realDir === GONE_DIR) return 'gone'
+    if (realDir === UNREADABLE_DIR) return 'unreadable'
     if (realDir === dir) return 'ok'
-    return classify(join(realDir, name), name, false, rules).excluded ? 'drop' : 'ok'
+    return (await this.excludedNow(join(realDir, name), name)) ?? 'ok'
+  }
+
+  /**
+   * Whether the current rules exclude `path`, and for good (`drop`) or only because its volume is away (`absent`, asked again here and not from a
+   * cache: the volume may have left in the meantime). `drop` makes the caller remove the row, so it has to hold by the rules of the moment after
+   * that answer too: the volume may as well have come back while it was asked (TODO 1458).
+   */
+  private async excludedNow(path: string, name: string): Promise<'absent' | 'drop' | null> {
+    const excluded = (): boolean => {
+      const rules = this.fsRules?.() ?? null
+      return rules !== null && classify(path, name, false, rules).excluded
+    }
+    if (!excluded()) return null
+    if (await this.isAway(path)) return 'absent'
+    return excluded() ? 'drop' : null
+  }
+
+  /** Whether the path lies in an allowed volume that is not there right now (TODO 1458). */
+  private async isAway(path: string): Promise<boolean> {
+    return (await this.fsAbsent?.(path)) === true
   }
 
   /** Document ids of fs leftovers scheduled to be dropped (wave 42 code-review bundle X). */
@@ -2860,6 +3048,32 @@ const EMPTY_CANONICAL: Canonical = {
 
 /** Marker for an image whose excerpt could not be made (`toHit` tells it apart by identity). The hit stays and only the excerpt is empty. */
 const NO_EXCERPT: Canonical = { ...EMPTY_CANONICAL }
+/** The file could not be read just now (compared by identity, like `NO_EXCERPT`). */
+const UNREADABLE: Canonical = { ...EMPTY_CANONICAL }
+/** Result of `toHit` for a row that stays in the index although it cannot be shown right now (TODO 1458). */
+const UNREACHABLE = Symbol('unreachable')
+
+/** Runs the same search query again with more rows. null once the limit (`WIDEN_MAX`) is reached or the query fails. */
+type Widen = () => { readonly rows: readonly SearchRow[]; readonly more: boolean } | null
+
+function widenWith(
+  fetched: number,
+  query: (count: number) => readonly SearchRow[],
+  keep: (rows: readonly SearchRow[]) => readonly SearchRow[] = (rows) => rows
+): Widen {
+  let count = fetched
+  return () => {
+    if (count >= WIDEN_MAX) return null
+    count = Math.min(count * 4, WIDEN_MAX)
+    try {
+      const rows = query(count)
+      return { rows: keep(rows), more: rows.length >= count }
+    } catch (err) {
+      log.warn('index.search.rejected', errorFields(err))
+      return null
+    }
+  }
+}
 
 /** Whether the fs row carries the "decoding does not round-trip" mark (TODO 925, `IndexStore.setFsLossy`). */
 function isLossyFsRow(row: DocumentRow): boolean {
@@ -3039,11 +3253,41 @@ function charRedactionContext(text: string, from: number, to: number): Redaction
   return { before: text.slice(start, from), after: text.slice(to, end), moreBefore: start > 0, moreAfter: end < text.length }
 }
 
-/** Parent directory → realpath (null means it cannot be resolved). Kept only during one build batch / one search (`fsVerdict`). */
-type RealDirCache = Map<string, Promise<string | null>>
+/** The value of `documents.content_hash`. */
+function hashText(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+const GONE_DIR = Symbol('gone')
+const UNREADABLE_DIR = Symbol('unreadable')
+
+/** What `fsVerdict` found out per parent directory. Kept only during one build batch / one search. */
+interface DirCache {
+  readonly real: Map<string, Promise<string | typeof GONE_DIR | typeof UNREADABLE_DIR>>
+  /** Whether it lies in an allowed volume that is not there. */
+  readonly away: Map<string, Promise<boolean>>
+}
+
+function newDirCache(): DirCache {
+  return { real: new Map(), away: new Map() }
+}
+
+function cached<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
+  let value = cache.get(key)
+  if (value === undefined) {
+    value = make()
+    cache.set(key, value)
+  }
+  return value
+}
 
 /** Result of `fsVerdict`. */
-type FsVerdict = 'ok' | 'skip' | 'drop' | 'unresolved'
+type FsVerdict = 'absent' | 'ok' | 'skip' | 'drop' | 'gone' | 'unreadable'
+
+/** Whether there is no regular file at `path` any more. Any other failure to look at it says nothing. */
+function isGone(path: string): Promise<boolean> {
+  return lstat(path).then((stats) => !stats.isFile(), isGoneError)
+}
 
 /**
  * Whether a read failure means "the file is gone (as a regular file)". `ELOOP` means `O_NOFOLLOW` hit a

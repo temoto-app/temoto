@@ -11,10 +11,12 @@ import { coarseLineDiff, refinedCharChanges, type CharChange, type DiffLimits, t
 
 /**
  * Above this many characters on either side the line-level diff replaces the library's character diff (`diffConfig.override`).
- * The library gives up beyond a few thousand changed characters and then reports one chunk for everything between the first
- * and last change, and with a larger `scanLimit` it can stall for seconds (numbers in docs/notes/wave106.md).
+ * With the merge views' default `scanLimit` (500) the library stops comparing exactly once both sides of the unaligned middle pass 4,000
+ * characters: it looks for one long common run instead, and past 16,000 characters it does not even do that and reports one chunk for
+ * everything between the first and the last change (TODO 1457; 32 K here left the files of 16 K to 32 K characters to that). A larger
+ * `scanLimit` can stall for seconds (numbers in docs/notes/wave106.md). So the library keeps only what it always compares by length.
  */
-export const LINE_DIFF_THRESHOLD = 32 * 1024
+export const LINE_DIFF_THRESHOLD = 4_000
 
 export type DiffJobKind = 'chars' | 'lines'
 

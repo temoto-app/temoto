@@ -557,3 +557,137 @@ describe('P4 to TODO 434: speed levels (full speed / slow / waiting)', () => {
     }
   })
 })
+
+describe('TODO 1461: SQL that fails before the build loop does not become an unhandled rejection', () => {
+  /** A service whose timer is driven by hand. */
+  function failing(): { index: IndexService; tick: () => void; statuses: IndexStatus[]; counters: ReturnType<typeof vi.spyOn> } {
+    let tick: () => void = () => undefined
+    const statuses: IndexStatus[] = []
+    const index = new IndexService({
+      db,
+      store,
+      conversation: { readEventText: async () => null, threadTitle: async () => null },
+      transcripts: null,
+      onStatus: (status) => statuses.push(status),
+      idle: {
+        idleSeconds: () => 1_000,
+        schedule: (fn) => {
+          tick = fn
+          return () => {
+            tick = () => undefined
+          }
+        }
+      }
+    })
+    const counters = vi.spyOn(store, 'counters').mockImplementation(() => {
+      throw new Error('database disk image is malformed')
+    })
+    return { index, tick: () => tick(), statuses, counters }
+  }
+  const settle = (): Promise<void> => new Promise((done) => setTimeout(done, 20))
+
+  it('"stop" works while the failed build waits for its next try', async () => {
+    const failed = vi.spyOn(log, 'error').mockImplementation(() => undefined)
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const { index, tick, counters } = failing()
+    try {
+      index.resume()
+      await settle()
+      expect(index.getStatus().state).toBe('error')
+      // The counts still cannot be read: the stop is reported without them.
+      index.pause()
+      expect(index.getStatus().state).toBe('paused')
+      now += 60 * 60_000
+      tick()
+      index.resume()
+      await settle()
+      expect(failed).toHaveBeenCalledTimes(1)
+      expect(index.getStatus().state).toBe('paused')
+      counters.mockRestore()
+      index.resume({ manual: true })
+      await settle()
+      expect(index.getStatus().state).toBe('done')
+    } finally {
+      vi.restoreAllMocks()
+      await index.stop()
+    }
+  })
+
+  it('resume() reports the error state instead of rejecting, and the ticks retry it with growing waits and nothing else', async () => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown): void => void rejections.push(reason)
+    process.on('unhandledRejection', onRejection)
+    const failed = vi.spyOn(log, 'error').mockImplementation(() => undefined)
+    const warned = vi.spyOn(log, 'warn').mockImplementation(() => undefined)
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const { index, tick, statuses, counters } = failing()
+    const merge = vi.spyOn(store, 'mergeStep').mockImplementation(() => {
+      throw new Error('database disk image is malformed')
+    })
+    // Written after the counts were last read, so the status does not know about it (pending: 0).
+    const dir = store.ensureDirectory('/tmp/aios-1461', 1)
+    store.upsertFsEntry({ parentId: dir, name: 'a.txt', isDirectory: false, ext: 'txt', size: 1, mtimeMs: 1, seenAt: 1 })
+    try {
+      index.resume()
+      await settle()
+      expect(rejections).toEqual([])
+      expect(index.getStatus()).toMatchObject({ state: 'error', message: 'database disk image is malformed', pending: 0 })
+      expect(statuses.at(-1)).toMatchObject({ state: 'error' })
+
+      const builds = (): number => failed.mock.calls.filter(([event]) => event === 'index.build.failed').length
+      expect(builds()).toBe(1)
+      // Within the wait neither the ticks nor the scan's `onIndexable` start another build, and the merge is left alone too.
+      for (let i = 0; i < 10; i += 1) {
+        tick()
+        await settle()
+      }
+      index.resume()
+      await settle()
+      expect(builds()).toBe(1)
+      expect(merge).not.toHaveBeenCalled()
+      expect(warned.mock.calls.filter(([event]) => event === 'index.merge.failed')).toEqual([])
+
+      // Still broken after the first wait (2 s): one more try, and the next wait is longer.
+      now += 2_000
+      tick()
+      await settle()
+      expect(builds()).toBe(2)
+      now += 2_000
+      tick()
+      await settle()
+      expect(builds()).toBe(2)
+
+      // Repaired: the tick alone gets it going again and clears the error.
+      counters.mockRestore()
+      merge.mockRestore()
+      now += 60_000
+      tick()
+      await settle()
+      expect(index.getStatus()).toMatchObject({ state: 'done', pending: 0 })
+      expect(store.counters().pending).toBe(0)
+      expect(rejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onRejection)
+      vi.restoreAllMocks()
+      await index.stop()
+    }
+  })
+
+  it('a subtree request made while the DB fails still gets its answer', async () => {
+    vi.spyOn(log, 'error').mockImplementation(() => undefined)
+    const dir = store.ensureDirectory('/tmp/aios-1461', 1)
+    store.upsertFsEntry({ parentId: dir, name: 'a.txt', isDirectory: false, ext: 'txt', size: 1, mtimeMs: 1, seenAt: 1 })
+    const { index } = failing()
+    vi.spyOn(store, 'pendingAmong').mockImplementation(() => {
+      throw new Error('database disk image is malformed')
+    })
+    try {
+      await expect(index.buildSubtree(dir, '/tmp/aios-1461')).resolves.toMatchObject({ built: 0, left: 1 })
+    } finally {
+      vi.restoreAllMocks()
+      await index.stop()
+    }
+  })
+})

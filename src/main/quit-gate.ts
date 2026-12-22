@@ -101,6 +101,7 @@ export class QuitGate {
     if (deps.reloading()) {
       this.abandon('reload-settling')
       event.preventDefault()
+      log.info('app.quit.held', { reason: 'reload-settling' })
       if (!unattended) deps.deferToReload()
       return
     }
@@ -108,6 +109,8 @@ export class QuitGate {
     if (deps.closeSettling()) {
       this.abandon('close-settling')
       event.preventDefault()
+      // TODO 1482: every quit that stops here for an answer leaves a line; without one the log just ends and says nothing about why.
+      log.info('app.quit.held', { reason: 'close-settling' })
       return
     }
     // TODO 1004: if a conversation is running, ask once (once done, `app.quit()` re-enters and passes). A decline is reported by `QuitConfirm`.
@@ -151,6 +154,7 @@ export class QuitGate {
         this.abandon('drafts-settling')
         return
       }
+      log.info('app.quit.held', { reason: deps.draftSettleBusy() ? 'drafts-already-settling' : 'viewer-drafts' })
       if (deps.draftSettleBusy()) return
       // A restart a person asked for keeps its intent through this settling; a cancel calls it off.
       void deps.settleDrafts().then((ok) => {

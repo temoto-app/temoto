@@ -20,6 +20,19 @@ function relativeSegments(root: string, uri: string): readonly string[] | null {
 }
 
 /**
+ * `uri` as the tree spells it (TODO 1470). A root that is a symlink carries its real location (`realUri`, `/private/tmp` for `/tmp`);
+ * a URI under that location is rewritten to be under the root. Anything else comes back unchanged.
+ */
+export function treeUriOf(roots: readonly { readonly uri: string; readonly realUri?: string }[], uri: string): string {
+  for (const root of roots) {
+    if (root.realUri === undefined) continue
+    const real = trimSlash(root.realUri)
+    if (uri === real || uri.startsWith(`${real}/`)) return `${trimSlash(root.uri)}${uri.slice(real.length)}`
+  }
+  return uri
+}
+
+/**
  * The sequence of URIs leading to a `uri` that is under one of `roots` (from the root to `uri` itself,
  * top to bottom). null if it is not under any root.
  *

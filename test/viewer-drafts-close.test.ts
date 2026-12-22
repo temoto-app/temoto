@@ -3,7 +3,7 @@
  * to the renderer (`ViewerDraftsRequests`), and inserting the native text. Does not call the model.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
+import { damagedNote,
   listedNames,
   NO_PENDING_RELOAD_REQUEST,
   reloadOrDefer,
@@ -228,6 +228,16 @@ describe('ViewerDraftsRequests (requests and replies, main → renderer)', () =>
     expect(sanitizeViewerDraftsReply(null)).toBeNull()
     expect(sanitizeViewerDraftsReply({ unsaved: 'x' })).toBeNull()
     expect(sanitizeViewerDraftsReply({ unsaved: [] })).toEqual({ unsaved: [] })
+  })
+
+  it('TODO 1465: keeps the damaged mark, and the dialog text names the damaged files', () => {
+    expect(sanitizeViewerDraftsReply({ unsaved: [{ uri: A, conflict: false, damaged: true }] })).toEqual({
+      unsaved: [{ uri: A, conflict: false, damaged: true }]
+    })
+    const note = damagedNote('en', [{ uri: A, conflict: false, damaged: true }], () => 'a.ts')
+    expect(note).toContain('a.ts')
+    expect(note).toContain('damaged')
+    expect(damagedNote('en', [{ uri: A, conflict: false }], () => 'a.ts')).toBeNull()
   })
 })
 

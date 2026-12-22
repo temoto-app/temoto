@@ -319,6 +319,7 @@ describe('a folder row is selected in the Files tree (TODO 436)', () => {
       useStore.setState({
         reveal: async (uri: string) => {
           revealCalls.push(uri)
+          return 'shown'
         }
       })
       useThreads.setState({ mode: 'search', sidebarCollapsed: false })

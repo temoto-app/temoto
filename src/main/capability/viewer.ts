@@ -25,6 +25,7 @@ import {
   fstatSync,
   fsyncSync,
   ftruncateSync,
+  futimesSync,
   lstatSync,
   readSync,
   realpathSync,
@@ -50,7 +51,7 @@ import {
   openChecked,
   pathDenialCode,
   pathFromUri,
-  resolvePath,
+  type resolvePath,
   type PathAccess,
   type PathScope
 } from '../../common/fs-policy.js'
@@ -441,7 +442,8 @@ export class ViewerBroker {
         created = made
         fd = made.fd
       } else {
-        fd = openChecked(resolved, constants.O_WRONLY)
+        // TODO 1465: read access too, so the original bytes can be kept for writing back.
+        fd = openChecked(resolved, constants.O_RDWR)
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
@@ -454,12 +456,18 @@ export class ViewerBroker {
 
     // TODO 1073: close the fd in one place, `finally` (so it is not closed twice if audit / settle throws after success).
     let after: ReturnType<typeof fstatSync>
+    // TODO 1465: what was there before, to write back if the save stops partway (the same as `writeCells`).
+    let original: OriginalFile | null = null
+    let writing = false
     try {
       const before = fstatSync(fd)
       if (!create && expectedMtimeMs !== null && Math.round(before.mtimeMs) !== Math.round(expectedMtimeMs)) {
         return fail('conflict', before.mtimeMs, Number(before.size))
       }
       const buffer = Buffer.from(content, 'utf8')
+      // A file far larger than any this viewer can show (it grew outside, then "overwrite") is not kept: a failure there is `damaged`.
+      if (!create && Number(before.size) <= MAX_CELL_EDIT_FILE_BYTES) original = readOriginal(fd, before)
+      writing = true
       // TODO 853: look at the return value (the number of bytes actually written) and loop until all is written. If no progress is made, `io` (do not return ok with only the length matching while the old contents remain).
       let written = 0
       while (written < buffer.byteLength) {
@@ -477,6 +485,7 @@ export class ViewerBroker {
       log.warn('viewer.write.failed', { pluginId, ...errorFields(err) })
       // A half-written new file is not left behind (the draft is still in the window's table).
       if (created !== null) removeIfSame(created.canonical, created.identity)
+      else if (writing) return fail(restoreOriginal(fd, original, pluginId) ? 'io' : 'damaged')
       return fail('io')
     } finally {
       closeSync(fd)
@@ -607,7 +616,7 @@ export class ViewerBroker {
     let after: ReturnType<typeof fstatSync>
     let written = 0
     // TODO 1212 (code-review): if it fails after writing started (ENOSPC, an external volume disconnecting, and so on), write the original bytes back.
-    let original: Buffer | null = null
+    let original: OriginalFile | null = null
     let writing = false
     try {
       const before = fstatSync(fd)
@@ -616,14 +625,8 @@ export class ViewerBroker {
         return fail('conflict', before.mtimeMs, size)
       }
       if (size > MAX_CELL_EDIT_FILE_BYTES) return fail('too-large', before.mtimeMs, size)
-      const orig = Buffer.alloc(size)
-      let read = 0
-      while (read < size) {
-        const n = readSync(fd, orig, read, size - read, read)
-        if (n <= 0) throw new Error('short read')
-        read += n
-      }
-      original = orig
+      original = readOriginal(fd, before)
+      const orig = original.bytes
       let next: Buffer
       try {
         next = await applyCellEdits(orig, edits, draft.sizes)
@@ -652,22 +655,8 @@ export class ViewerBroker {
     } catch (err) {
       log.warn('viewer.write.failed', { pluginId, ...errorFields(err) })
       // An in-place write that stops halfway leaves a zip with only a new head. To keep the inode it does not use a temp file + rename
-      // (the same reason as `write`), and writes the original bytes read beforehand back. If writing back also fails (the disk stays full and so on), give up with io.
-      if (writing && original !== null) {
-        try {
-          let restored = 0
-          while (restored < original.byteLength) {
-            const n = writeSync(fd, original, restored, original.byteLength - restored, restored)
-            if (n <= 0) throw new Error('short write')
-            restored += n
-          }
-          ftruncateSync(fd, original.byteLength)
-          fsyncSync(fd)
-          log.info('viewer.write.cells.restored', { pluginId })
-        } catch (restoreErr) {
-          log.error('viewer.write.cells.restore-failed', { pluginId, ...errorFields(restoreErr) })
-        }
-      }
+      // (the same reason as `write`), and writes the original bytes read beforehand back.
+      if (writing) return fail(restoreOriginal(fd, original, pluginId) ? 'io' : 'damaged')
       return fail('io')
     } finally {
       closeSync(fd)
@@ -702,16 +691,9 @@ export class ViewerBroker {
     uri: string,
     access: PathAccess = 'write'
   ): ReturnType<typeof resolvePath> {
-    const path = pathFromUri(uri)
-    this.deps.broker.assertGranted(pluginId, path)
-    // The scope is the opened URI and the real path at the time of opening (a symlinked file, TODO 558). A write also opens the real path
-    // with O_NOFOLLOW + fstat (`openChecked`), so the TOCTOU protection is unchanged.
-    return resolvePath(
-      path,
-      { rules: this.deps.scope.rules, roots: this.deps.broker.openGrantRoots(pluginId, path) },
-      false,
-      access
-    )
+    // TODO 1466: the Broker judges the links by string before `resolvePath` follows them. A write also opens the real path with
+    // O_NOFOLLOW + fstat (`openChecked`), so the TOCTOU protection is unchanged.
+    return this.deps.broker.resolveOpenedPath(pluginId, pathFromUri(uri), access, this.deps.scope.rules)
   }
 
   /** Whether it passes the write check (no exceptions). Distinguishes what is readable but not writable (item 254). */
@@ -723,6 +705,67 @@ export class ViewerBroker {
       return false
     }
   }
+}
+
+/** The bytes and times of a file about to be rewritten in place. */
+interface OriginalFile {
+  readonly bytes: Buffer
+  readonly atimeMs: number
+  readonly mtimeMs: number
+}
+
+/** Reads the whole file from the open fd. Throws on a short read (nothing has been written yet at that point). */
+function readOriginal(fd: number, stat: { readonly size: number | bigint; readonly atimeMs: number | bigint; readonly mtimeMs: number | bigint }): OriginalFile {
+  const bytes = Buffer.alloc(Number(stat.size))
+  let read = 0
+  while (read < bytes.byteLength) {
+    const n = readSync(fd, bytes, read, bytes.byteLength - read, read)
+    if (n <= 0) throw new Error('short read')
+    read += n
+  }
+  return { bytes, atimeMs: Number(stat.atimeMs), mtimeMs: Number(stat.mtimeMs) }
+}
+
+/** Whether the open file still holds exactly `original` (false when it cannot be read). */
+function stillHolds(fd: number, original: OriginalFile): boolean {
+  try {
+    const stat = fstatSync(fd)
+    return Number(stat.size) === original.bytes.byteLength && readOriginal(fd, stat).bytes.equals(original.bytes)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Writes the original bytes back after an in-place save stopped partway (TODO 1212, 1465). false = the file may be left damaged
+ * (no copy was kept, or writing back failed too: the disk is still full, the volume is gone).
+ * The times are put back as well, so the failed save does not look like an outside change and a retry is not reported as a conflict.
+ */
+function restoreOriginal(fd: number, original: OriginalFile | null, pluginId: string): boolean {
+  if (original === null) return false
+  const { bytes } = original
+  try {
+    let restored = 0
+    while (restored < bytes.byteLength) {
+      const n = writeSync(fd, bytes, restored, bytes.byteLength - restored, restored)
+      if (n <= 0) throw new Error('short write')
+      restored += n
+    }
+    ftruncateSync(fd, bytes.byteLength)
+    fsyncSync(fd)
+    log.info('viewer.write.restored', { pluginId })
+  } catch (err) {
+    log.error('viewer.write.restore-failed', { pluginId, ...errorFields(err) })
+    // Writing back may fail only because nothing can be written at all, in which case nothing was changed either.
+    if (!stillHolds(fd, original)) return false
+  }
+  try {
+    futimesSync(fd, original.atimeMs / 1000, original.mtimeMs / 1000)
+  } catch (err) {
+    // The contents are back; only the next save would be reported as a conflict.
+    log.warn('viewer.write.restore-times-failed', { pluginId, ...errorFields(err) })
+  }
+  return true
 }
 
 /** Removes `path` only if it still is the file with this identity (dev / ino), so a name that now leads somewhere else is never deleted. */

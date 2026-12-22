@@ -22,9 +22,14 @@ export interface WebCertificateStatus {
   readonly trustable: boolean
   /** It changed from the previously trusted certificate (the fingerprint differs). */
   readonly changed: boolean
+  /**
+   * SHA-256 of that certificate (64 lowercase hex digits), null when it cannot be made an exception. The band passes it back when the user presses
+   * "trust", and main trusts only when it is still the certificate it saw last (TODO 1469).
+   */
+  readonly fingerprint: string | null
 }
 
-export const UNTRUSTABLE_CERTIFICATE: WebCertificateStatus = { trustable: false, changed: false }
+export const UNTRUSTABLE_CERTIFICATE: WebCertificateStatus = { trustable: false, changed: false, fingerprint: null }
 
 /**
  * Chromium certificate errors that may be made exceptions (`net_error_list.h`). The equivalent of Chrome's "Advanced -> Proceed":
@@ -53,6 +58,11 @@ export function certificateHostOf(host: unknown): string | null {
   if (typeof host !== 'string') return null
   const lower = host.toLowerCase()
   return HOST_RE.test(lower) ? lower : null
+}
+
+/** A fingerprint that came from the renderer: exactly the form `WebCertificateStatus` gave it, or null (no trimming, no case folding). */
+export function certificateFingerprintOf(value: unknown): string | null {
+  return typeof value === 'string' && FINGERPRINT_RE.test(value) ? value : null
 }
 
 /** Validation of the stored `web.trustedCertificates`. Broken entries are dropped, for the same host the later one is kept, and the oldest are dropped when over the limit. */

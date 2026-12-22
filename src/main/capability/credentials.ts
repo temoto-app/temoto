@@ -18,7 +18,7 @@
  * so a slow seal can never put an older value over a newer one, and a removal made meanwhile is never undone. A keychain that cannot
  * be used now (`SecretUnavailableError`) never deletes, rewrites or flags a stored value. After `stop()` nothing is written.
  */
-import { chmodSync, renameSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, renameSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorFields, log } from '../../common/logger.js'
 import { SECRET_STORAGE_UNAVAILABLE, SecretUnavailableError } from '../keychain/keychain.js'
@@ -92,12 +92,28 @@ export interface OAuthInput {
   readonly header?: string
 }
 
+/** A write was refused because the stored file cannot be read now: writing would lose the rows in it (TODO 1467). */
+export const CREDENTIALS_FILE_UNREADABLE = 'credentials file unreadable'
+
+/**
+ * While the file is unreadable, a read-only entry point reads it again at most this often (TODO 1476): status is asked on many paths,
+ * and a failure that lasts must not turn every one of them into a disk read.
+ */
+const REREAD_AFTER_MS = 5_000
+
 /** Refresh starts this long before expiry (so it does not expire in the middle of a send). */
 const REFRESH_SKEW_MS = 60_000
 
 export class CredentialStore {
   private readonly file: string
   private entries = new Map<string, StoredCredential>()
+  /**
+   * What the last read of the file found (TODO 1467). `ok` includes "no file yet". `unreadable`: it is there but the read failed (permissions, an
+   * I/O error) - its rows may be fine, so nothing may be written over it. `corrupt`: it was read but is not a table of rows.
+   */
+  private fileState: 'ok' | 'unreadable' | 'corrupt' = 'ok'
+  /** When the file was last read (`now()`), for `rereadIfUnreadable`. */
+  private readAt = 0
   private readonly refreshers = new Map<string, TokenRefresher>()
   /** Never run two refreshes of the same credential at once (avoids fighting over the refresh token and wasted round trips). */
   private readonly refreshing = new Map<string, Promise<string | null>>()
@@ -107,26 +123,74 @@ export class CredentialStore {
 
   constructor(
     userDataDir: string,
-    private readonly sealer: SecretSealer
+    private readonly sealer: SecretSealer,
+    private readonly now: () => number = Date.now
   ) {
     this.file = join(userDataDir, 'credentials.json')
     this.load()
   }
 
+  /** Reads the file. Never writes or moves it: a damaged file stays where it is until the first write (`setAsideCorrupt`). */
   private load(): void {
+    const wasUnreadable = this.fileState === 'unreadable'
+    this.readAt = this.now()
+    this.entries = new Map()
+    this.fileState = 'ok'
+    let text: string
     try {
-      const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, StoredCredential>
-      this.entries = new Map(Object.entries(raw))
-    } catch {
-      // If missing or corrupt, start empty. So that we **do not rebuild and silently break it** (8.2),
-      // even when it was corrupt the file is not overwritten until the next save.
-      this.entries = new Map()
+      text = readFileSync(this.file, 'utf8')
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') return
+      this.fileState = 'unreadable'
+      // Once per failure, not once per re-read.
+      if (!wasUnreadable) log.error('credentials.file.unreadable', { code: code ?? 'error' })
+      return
     }
+    try {
+      const raw: unknown = JSON.parse(text)
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not a table')
+      this.entries = new Map(Object.entries(raw as Record<string, StoredCredential>))
+    } catch {
+      // The parser's message quotes the text, so it is not logged.
+      this.fileState = 'corrupt'
+      log.error('credentials.file.corrupt', { bytes: Buffer.byteLength(text) })
+    }
+  }
+
+  /**
+   * TODO 1476: the read-only entry points call this first. A read that failed for a moment at launch would otherwise make them answer
+   * "absent" until some change reads the file again. Nothing is written here.
+   */
+  private rereadIfUnreadable(): void {
+    if (this.fileState !== 'unreadable') return
+    // A clock set back would otherwise hold the next read off for as long as it was moved.
+    const elapsed = this.now() - this.readAt
+    if (elapsed < 0 || elapsed >= REREAD_AFTER_MS) this.load()
+  }
+
+  /** Moves a damaged file out of the way, unchanged. An earlier one set aside is never replaced. Throws if it cannot (then nothing is written). */
+  private setAsideCorrupt(): void {
+    const first = `${this.file}.corrupt`
+    const target = existsSync(first) ? `${first}-${Date.now()}` : first
+    try {
+      renameSync(this.file, target)
+    } catch (err) {
+      // Someone removed it meanwhile: nothing left to keep.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // The change is refused, so it must not be visible in memory either (every row came from this change: the file gave none).
+        this.entries = new Map()
+        throw err
+      }
+    }
+    this.fileState = 'ok'
+    log.warn('credentials.file.set-aside', { file: target })
   }
 
   /** Replaced atomically (0600), so a crash never leaves a half-written file. Never after `stop()`. */
   private save(): void {
     if (this.stopped) return
+    if (this.fileState === 'corrupt') this.setAsideCorrupt()
     const out: Record<string, StoredCredential> = {}
     for (const [name, value] of this.entries) out[name] = value
     const tmp = `${this.file}.tmp`
@@ -142,6 +206,10 @@ export class CredentialStore {
   private mutate<T>(change: () => Promise<T>): Promise<T> {
     const run = this.writes.then(async () => {
       if (this.stopped) throw new SecretUnavailableError('abandoned')
+      // TODO 1467: a file that could not be read at launch is read again now (the failure may have passed). While it cannot be read, no
+      // change is made: saving the empty table would drop every other extension's row.
+      if (this.fileState !== 'ok') this.load()
+      if (this.fileState === 'unreadable') throw new Error(CREDENTIALS_FILE_UNREADABLE)
       return change()
     })
     this.writes = run.then(
@@ -248,11 +316,13 @@ export class CredentialStore {
 
   /** Whether a client row is stored (TODO 1344: asks no keychain; whether it unseals is known only when it is used). */
   hasClient(provider: string): boolean {
+    this.rereadIfUnreadable()
     return this.entries.get(oauthClientEntryName(provider))?.kind === 'client'
   }
 
   /** The sealed client (TODO 952 stage 1). **Used only by main's OAuth flow and refresh.** Absent or unreadable -> null. */
   async clientOf(provider: string): Promise<StoredOAuthClient | null> {
+    this.rereadIfUnreadable()
     const entry = this.entries.get(oauthClientEntryName(provider))
     if (entry === undefined || entry.kind !== 'client') return null
     let text: string
@@ -307,6 +377,7 @@ export class CredentialStore {
 
   /** The credential row used for headers. A client row (TODO 952 stage 1) is treated as absent. */
   private credentialEntry(name: string): StoredCredential | undefined {
+    this.rereadIfUnreadable()
     const entry = this.entries.get(name)
     return entry?.kind === 'client' ? undefined : entry
   }

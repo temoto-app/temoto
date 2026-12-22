@@ -31,7 +31,7 @@ import type {
   ThinkingLevel
 } from '@shared/agent.js'
 import { AGENT_FEATURES } from '@shared/agent.js'
-import { formatReason } from '@shared/reason.js'
+import { formatReason, reasonError } from '@shared/reason.js'
 import { log } from '../../../common/logger.js'
 import type { GrantSubject, OutboundDetail, PersistenceDetail } from '@shared/thread.js'
 import { classifyOutbound } from '../../approval/outbound.js'
@@ -44,6 +44,7 @@ import type {
   AgentAdapter,
   AgentInput,
   LocalModelAdvisor,
+  ListModelsOptions,
   AgentSession,
   PermissionAnswer,
   SpawnHandlers,
@@ -63,7 +64,7 @@ import {
   userConfiguresOllama,
   type LocalModels
 } from './local.js'
-import { OpenCodeServer, type ServerLink } from './server.js'
+import { OpenCodeServer, type ApiResult, type ServerLink, type ServerOptions } from './server.js'
 import { mcpServersOf, mcpToolNameOf } from './mcp.js'
 import { writePreviewOf, writeTargetOf } from './writes.js'
 import {
@@ -93,6 +94,12 @@ const API = {
 
 const VERSION_TIMEOUT_MS = 10_000
 const MODELS_CACHE_MS = 60_000
+/**
+ * TODO 1474: after a failed fetch of the model list, how long the screen's calls (`listModels({ display: true })`) get the previous list
+ * without asking again. A serve that never comes up costs its whole start timeout each time, and the other backends' choices wait on it.
+ * Launches and model checks always ask: an answer that is up to this old would drop the local provider or refuse a model that is there.
+ */
+export const MODELS_RETRY_MS = 30_000
 /**
  * The shortest interval before the list of MCP servers is fetched again (wave 62 review, TODO 1024). Re-fetching after a failure, an empty list or no match
  * waits this long, so a `GET` round trip is not made on every approval. If a server connects later, names are split at the first separator for this long.
@@ -124,6 +131,14 @@ function versionAtLeast(version: string, min: string): boolean {
 
 type Rec = Record<string, unknown>
 const rec = (value: unknown): Rec => (typeof value === 'object' && value !== null ? (value as Rec) : {})
+
+/** TODO 1464: why a request failed, as diagnostic text (not translated): the HTTP status and what the server or `fetch` said. */
+function failureDetailOf(res: ApiResult): string {
+  const error = rec(res.json)['error'] ?? rec(res.json)['message']
+  const said = typeof error === 'string' ? error : typeof rec(error)['message'] === 'string' ? (rec(error)['message'] as string) : ''
+  const status = res.status === 0 ? 'no response' : `HTTP ${res.status}`
+  return said === '' ? status : `${status}: ${said.slice(0, 300)}`
+}
 
 /** One row of the list (`GET /api/model`) -> `ModelChoice`. Zero-cost ones get a `free` badge, and `preferred` ones come first. */
 export function modelChoicesOf(table: OpenCodeTable, rows: readonly unknown[]): ModelChoice[] {
@@ -188,6 +203,8 @@ export interface OpenCodeAdapterOptions {
   readonly link?: ServerLink
   readonly command?: string
   readonly env?: NodeJS.ProcessEnv
+  /** Test: the function that starts the serve child process (a fake child). */
+  readonly spawn?: ServerOptions['spawn']
   /** Test: the fetch that queries Ollama's `/api/tags`. */
   readonly fetch?: typeof fetch
   /** TODO 1066: the runtime environment (a fake value in tests). The default is the OS layer's `hardwareProfile`. */
@@ -236,7 +253,11 @@ export class OpenCodeAdapter implements AgentAdapter {
   private inFlight: Promise<AgentStatus> | null = null
   /** The serve for the model list (no gateway). Started the first time it is needed and stopped by `shutdown`. */
   private catalog: OpenCodeServer | null = null
+  /** TODO 1464: replaced catalog serves that are still being stopped (`shutdown` waits for them). */
+  private readonly retiring = new Set<Promise<void>>()
   private models: { at: number; list: readonly ModelChoice[] } | null = null
+  /** TODO 1474: when the last fetch of the list failed (cleared by a success and by the settings "re-detect"). */
+  private modelsFailedAt: number | null = null
   /**
    * The local provider that aios adds (TODO 1016). null means "do not add" (there is no Ollama, or the user's
    * settings already have one). `listModels` decides it together with the catalog list.
@@ -336,7 +357,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       // The backend version decides whether the native provider is used (cached after the first detection).
       this.getStatus().catch(() => null),
       // Whether the user's own provider settings are used is decided there (cached). A failure leaves it as "not configured".
-      this.listModels().catch(() => [])
+      this.listModels({ display: true }).catch(() => [])
     ])
     const version = local === null ? null : await ollamaVersionOf(this.table, local.base, this.fetchImpl)
     const runtime = runtimeOf(advice, hardware, version, local !== null)
@@ -407,6 +428,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     if (force && status.available) {
       // The cache is only expired (listeners are notified only when it changed from the previous list).
       if (this.models !== null) this.models = { ...this.models, at: 0 }
+      this.modelsFailedAt = null
       await this.listModels().catch(() => undefined)
     }
     return this.withNotes(status)
@@ -480,21 +502,31 @@ export class OpenCodeAdapter implements AgentAdapter {
   }
 
   private catalogServer(): OpenCodeServer {
+    // TODO 1464: a serve that failed to start or has ended is not coming back; replace it (stopping the old one, in case it is
+    // only slow to start and still running).
+    if (this.catalog?.failed === true) {
+      const gone = this.catalog.stop()
+      this.retiring.add(gone)
+      void gone.finally(() => this.retiring.delete(gone))
+      this.catalog = null
+    }
     if (this.catalog === null) {
       this.catalog = new OpenCodeServer(
         this.table,
-        { cwd: process.cwd(), config: serverConfigOf(this.table, null, null), command: this.options.command, env: this.options.env },
+        { cwd: process.cwd(), config: serverConfigOf(this.table, null, null), command: this.options.command, env: this.options.env, spawn: this.options.spawn },
         this.options.link ?? null
       )
     }
     return this.catalog
   }
 
-  async listModels(): Promise<readonly ModelChoice[]> {
+  async listModels(options: ListModelsOptions = {}): Promise<readonly ModelChoice[]> {
     if (this.closed) return []
     if (this.models !== null && Date.now() - this.models.at < MODELS_CACHE_MS) return this.models.list
+    if (options.display === true && this.modelsFailedAt !== null && Date.now() - this.modelsFailedAt < MODELS_RETRY_MS) return this.models?.list ?? []
     const status = await this.getStatus()
-    if (!status.available) return []
+    // TODO 1474: `shutdown` may have run during the wait; no serve is started after it.
+    if (this.closed || !status.available) return []
     try {
       const server = this.catalogServer()
       const [res, userConfig, detected] = await Promise.all([
@@ -503,7 +535,13 @@ export class OpenCodeAdapter implements AgentAdapter {
         detectOllama(this.table, this.options.env ?? process.env, this.options.fetch)
       ])
       const data = rec(res.json)['data']
-      let rows: unknown[] = Array.isArray(data) ? [...data] : []
+      // TODO 1464: a failed fetch is not an empty list. Keep what we had and leave the cache expired so the next call asks again.
+      if (res.status < 200 || res.status >= 300 || !Array.isArray(data) || userConfig.status === 0) {
+        log.warn('backend.models.failed', { backend: this.id, status: res.status })
+        this.modelsFailedAt = Date.now()
+        return this.models?.list ?? []
+      }
+      let rows: unknown[] = [...data]
       const isOllamaRow = (row: unknown): boolean => rec(row)['providerID'] === this.table.ollama.providerId
       // If the user has configured a provider themselves, respect it and do not add one (env overrides baseURL).
       // TODO 1078: decide from the user's settings. A row in the list also appears with 2.1.4's auto-detection (it cannot be used in a session).
@@ -519,10 +557,12 @@ export class OpenCodeAdapter implements AgentAdapter {
       const list = modelChoicesOf(this.table, rows)
       const changed = this.models === null || JSON.stringify(this.models.list) !== JSON.stringify(list)
       this.models = { at: Date.now(), list }
+      this.modelsFailedAt = null
       if (changed) for (const listener of this.listeners) listener()
       return list
     } catch (err) {
       log.warn('backend.models.failed', { backend: this.id, message: (err as Error).message })
+      this.modelsFailedAt = Date.now()
       return this.models?.list ?? []
     }
   }
@@ -642,7 +682,8 @@ export class OpenCodeAdapter implements AgentAdapter {
   async sessionConfigOf(options: SpawnOptions, server?: OpenCodeServer): Promise<Rec> {
     await this.listModels()
     const local = this.local
-    if (local !== null && server !== undefined && (await this.folderConfiguresOllama(server, options.cwd))) {
+    // TODO 1474: `shutdown` may have run during the wait above; asking the folder would start the session's serve.
+    if (local !== null && server !== undefined && !this.closed && (await this.folderConfiguresOllama(server, options.cwd))) {
       return serverConfigOf(this.table, options.gateway, options.sessionId, null)
     }
     return serverConfigOf(this.table, options.gateway, options.sessionId, local)
@@ -665,10 +706,12 @@ export class OpenCodeAdapter implements AgentAdapter {
     const serverOf = (config: Rec): OpenCodeServer =>
       new OpenCodeServer(
         this.table,
-        { cwd: options.cwd, config, command: this.options.command, env: this.options.env },
+        { cwd: options.cwd, config, command: this.options.command, env: this.options.env, spawn: this.options.spawn },
         this.options.link ?? null
       )
     const config = await this.sessionConfigOf(options)
+    // TODO 1474: the same after the waits of a launch - a serve started now would have nobody to stop it.
+    if (this.closed) throw new Error('backend adapter is shut down')
     let server = serverOf(config)
     let folderProvider = false
     if (config['provider'] !== undefined) {
@@ -680,6 +723,11 @@ export class OpenCodeAdapter implements AgentAdapter {
         folderProvider = true
         await server.stop()
         server = serverOf(checked)
+      }
+      // The question above started this session's serve, which `shutdown` does not know about yet.
+      if (this.closed) {
+        await server.stop()
+        throw new Error('backend adapter is shut down')
       }
     }
     const session = new OpenCodeSession(
@@ -712,6 +760,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     await Promise.all([...this.sessions].map((session) => session.stop()))
     if (this.catalog !== null) await this.catalog.stop()
     this.catalog = null
+    await Promise.all(this.retiring)
   }
 }
 
@@ -785,18 +834,12 @@ class OpenCodeSession implements AgentSession {
   async open(): Promise<void> {
     const { options } = this
     await this.server.ensure()
-    this.server.onExit(() => this.finish(null))
     const model = options.modelId === null ? null : splitModelId(options.modelId)
     let resumed = false
-    if (options.resumeBackendSessionId !== null) {
-      const existing = await this.server.api('GET', API.getSession(options.resumeBackendSessionId), undefined, options.cwd)
-      if (existing.status === 200) {
-        this.backendSessionId = options.resumeBackendSessionId
-        resumed = true
-        if (model !== null) await this.server.api('POST', API.switchModel(this.backendSessionId), { model }, options.cwd)
-      } else {
-        log.warn('backend.session.resume-missing', { sessionId: this.sessionId, status: existing.status })
-      }
+    if (options.resumeBackendSessionId !== null && (await this.resumeExists(options.resumeBackendSessionId))) {
+      this.backendSessionId = options.resumeBackendSessionId
+      resumed = true
+      if (model !== null) await this.server.api('POST', API.switchModel(this.backendSessionId), { model }, options.cwd)
     }
     if (this.backendSessionId === null) {
       const created = await this.server.api(
@@ -806,11 +849,16 @@ class OpenCodeSession implements AgentSession {
         options.cwd
       )
       const id = rec(rec(created.json)['data'])['id'] ?? rec(created.json)['id']
-      if (created.status >= 300 || typeof id !== 'string') {
-        throw new Error(`backend session was not created (${created.status})`)
+      if (created.status < 200 || created.status >= 300 || typeof id !== 'string') {
+        throw reasonError('backend-session-not-created', { detail: failureDetailOf(created) })
       }
       this.backendSessionId = id
     }
+    // TODO 1464: registered only now. Until here a failed launch is reported by the rejection alone: with the listener in place, the
+    // `stop()` that follows a failure ran `finish`, which replaced the reason with "exited without a result" and dropped the launch.
+    // There is no `await` between this check and the listener, so an end cannot slip in between.
+    if (!this.server.alive) throw reasonError('backend-session-not-created', { detail: 'the backend server ended' })
+    this.server.onExit(() => this.finish(null))
     const backendSessionId = this.backendSessionId
     this.mapper = new OpenCodeEventMapper(this.table, {
       sessionId: this.sessionId,
@@ -842,6 +890,23 @@ class OpenCodeSession implements AgentSession {
       kind: 'session_started',
       payload
     })
+  }
+
+  /**
+   * TODO 1473: whether the conversation to resume is there. Only a 404 says it is gone (a new one is created). Any other failure says
+   * nothing about it, so it is asked once more and then the launch fails: a new conversation would silently drop the context.
+   */
+  private async resumeExists(backendSessionId: string): Promise<boolean> {
+    for (let attempt = 1; ; attempt += 1) {
+      const existing = await this.server.api('GET', API.getSession(backendSessionId), undefined, this.options.cwd)
+      if (existing.status === 200) return true
+      if (existing.status === 404) {
+        log.warn('backend.session.resume-missing', { sessionId: this.sessionId, status: existing.status })
+        return false
+      }
+      log.warn('backend.session.resume-failed', { sessionId: this.sessionId, status: existing.status, attempt })
+      if (attempt >= 2) throw reasonError('backend-session-not-resumed', { detail: failureDetailOf(existing) })
+    }
   }
 
   private onServerEvent(ev: ServerEvent): void {

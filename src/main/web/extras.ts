@@ -178,7 +178,7 @@ export function registerWebExtras(settings: AppSettingsStore | null, options: We
     callback(accept)
   })
   ipcMain.handle(IpcChannel.webCertificateStatus, (_event, url: unknown) => certificates.status(url))
-  ipcMain.handle(IpcChannel.webTrustCertificate, (_event, url: unknown) => certificates.trust(url))
+  ipcMain.handle(IpcChannel.webTrustCertificate, (_event, url: unknown, fingerprint: unknown) => certificates.trust(url, fingerprint))
   ipcMain.handle(IpcChannel.webTrustedCertificates, () => certificates.trusted())
   ipcMain.handle(IpcChannel.webRevokeCertificate, async (_event, host: unknown) => {
     const before = certificates.trusted().length

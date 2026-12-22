@@ -68,6 +68,9 @@ export interface DraftsCloseDeps {
   readonly conflictUri: () => string | null
   /** Written, so remove it from the table (provided the table's draft is still the text that was written). */
   readonly forget: (uri: string, text: string) => void
+  /** Whether a save may have left this file damaged (TODO 1465). */
+  readonly damaged: (uri: string) => boolean
+  readonly markDamaged: (uri: string) => void
   readonly pane: () => PaneSaver | null
   readonly open: (uri: string) => Promise<ResolvedViewer | null>
   readonly write: (pluginId: string, uri: string, text: string, baseMtimeMs: number) => Promise<TextWriteResult>
@@ -81,7 +84,12 @@ export function listDrafts(deps: DraftsCloseDeps): ViewerDraftsReply {
   const pane = deps.pane()
   const paneUri = pane?.uri() ?? null
   if (pane !== null && paneUri !== null && pane.dirty() && !uris.includes(paneUri)) uris.push(paneUri)
-  return { unsaved: uris.map((uri) => ({ uri, conflict: uri === conflictUri })) }
+  return marked(deps, uris.map((uri) => ({ uri, conflict: uri === conflictUri })))
+}
+
+/** Adds the damaged mark main words its dialog by (TODO 1465). */
+function marked(deps: DraftsCloseDeps, entries: readonly ViewerDraftEntry[]): ViewerDraftsReply {
+  return { unsaved: entries.map((entry) => (deps.damaged(entry.uri) ? { ...entry, damaged: true } : entry)) }
 }
 
 /** Writes one draft of a file that was left. */
@@ -104,6 +112,7 @@ async function writeStored(
       deps.forget(uri, text)
       return null
     }
+    if (result.reason === 'damaged') deps.markDamaged(uri)
     return { uri, conflict: result.reason === 'conflict' }
   } catch {
     return { uri, conflict: false }
@@ -145,7 +154,7 @@ export async function flushDrafts(deps: DraftsCloseDeps): Promise<ViewerDraftsRe
     const left = await writeStored(deps, uri, stored.text, stored.baseMtimeMs)
     if (left !== null) unsaved.push(left)
   }
-  return { unsaved }
+  return marked(deps, unsaved)
 }
 
 /** The entry point that answers the request (part of the preload's `viewer`). */

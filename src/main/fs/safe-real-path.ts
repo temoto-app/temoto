@@ -3,13 +3,13 @@
  *
  * `forbiddenPlace` on the logical path alone misses `~/Movies/nas -> /Volumes/NAS/movies`: the file under the link would be read from a
  * network volume. `realpath` would catch it but touches that volume first (and can hang). This walk reads each link with `readlink`,
- * refuses a forbidden target before following it, and never `lstat`s a forbidden prefix. Returns the resolved path, or null when any
+ * refuses a forbidden target (as it is written, and step by step) before touching it, and never `lstat`s a forbidden prefix. Returns the resolved path, or null when any
  * step is forbidden, missing, or a loop (more than `MAX_HOPS` links). Async (`fs/promises`): callers race it against their own deadline.
  */
 import { lstatSync, readlinkSync } from 'node:fs'
 import { lstat, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { classifyAccess, type ExclusionRules } from '../../common/exclusions.js'
 import { CLOUD_STORAGE_REL } from '../../common/os/macos-paths.js'
 import { isSameOrUnderPath } from '../../common/uri.js'
@@ -38,10 +38,12 @@ export async function safeRealPath(path: string, forbidden: (path: string) => bo
     }
     hops += 1
     if (hops > MAX_HOPS) return null
-    const target = resolve(current, await readlink(next))
-    if (forbidden(target)) return null
+    const target = await readlink(next)
+    // Judged twice (TODO 1475). Here as one string: when a folder on the way is itself a link (a home moved to an allowed volume), the steps go on under
+    // the resolved name and never meet the string `~/Library/CloudStorage`. Then step by step, a `..` taken from where the walk stands, like the kernel does.
+    if (forbidden(resolve(current, target))) return null
     pending = target.split(sep).filter((p) => p !== '').concat(pending)
-    current = sep
+    if (isAbsolute(target)) current = sep
   }
   return forbidden(current) ? null : current
 }
@@ -71,8 +73,9 @@ export function forbiddenPlaceOf(options: {
  * fd handed over). The same walk: a forbidden prefix or link target is refused by its string before it is touched. Only the non-forbidden
  * prefixes are `lstat`ed, so it cannot hang on an external volume; a hung ordinary mount is as exposed as the `realpath` call beside it.
  * Throws on a missing component (callers treat any throw as a refusal).
+ * `maxHops`: a caller that lets a loop go on to `realpath` (`FsAccess`) must walk further than `realpath` itself follows.
  */
-export function safeRealPathSync(path: string, forbidden: (path: string) => boolean): string | null {
+export function safeRealPathSync(path: string, forbidden: (path: string) => boolean, maxHops: number = MAX_HOPS): string | null {
   if (forbidden(path)) return null
   let pending = path.split(sep).filter((part) => part !== '')
   let current: string = sep
@@ -92,11 +95,13 @@ export function safeRealPathSync(path: string, forbidden: (path: string) => bool
       continue
     }
     hops += 1
-    if (hops > MAX_HOPS) return null
-    const target = resolve(current, readlinkSync(next))
-    if (forbidden(target)) return null
+    if (hops > maxHops) return null
+    const target = readlinkSync(next)
+    // Judged twice (TODO 1475). Here as one string: when a folder on the way is itself a link (a home moved to an allowed volume), the steps go on under
+    // the resolved name and never meet the string `~/Library/CloudStorage`. Then step by step, a `..` taken from where the walk stands, like the kernel does.
+    if (forbidden(resolve(current, target))) return null
     pending = target.split(sep).filter((p) => p !== '').concat(pending)
-    current = sep
+    if (isAbsolute(target)) current = sep
   }
   return forbidden(current) ? null : current
 }

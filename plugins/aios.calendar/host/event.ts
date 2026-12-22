@@ -136,6 +136,21 @@ export function compareEvents(a: CalendarEvent, b: CalendarEvent): number {
   return sortKey(a) - sortKey(b) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key)
 }
 
+/**
+ * TODO 1460: order by when the event starts, for a list spanning several days (`listEvents`). `startMs` gives an all-day event the local
+ * midnight of its date (`sortKey` uses UTC, which is only good enough within one day); at the same instant the all-day one comes first.
+ */
+export function compareByStart(a: CalendarEvent, b: CalendarEvent, startMs: (event: CalendarEvent) => number): number {
+  const timedA = a.start.kind === 'date' ? 0 : 1
+  const timedB = b.start.kind === 'date' ? 0 : 1
+  return startMs(a) - startMs(b) || timedA - timedB || a.title.localeCompare(b.title) || a.key.localeCompare(b.key)
+}
+
+/** TODO 1460: whether the signed-in user declined this event. */
+export function isDeclined(event: CalendarEvent): boolean {
+  return event.attendees.some((attendee) => attendee.self && attendee.response === 'declined')
+}
+
 /** Whether an event overlaps the instant range `[fromMs, toMs)`. All-day dates are read as local days. */
 export function overlapsRange(event: CalendarEvent, fromMs: number, toMs: number, timeZone?: string): boolean {
   if (event.start.kind === 'instant' && event.end.kind === 'instant') {

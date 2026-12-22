@@ -31,6 +31,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { CdpSession, listTargets } from './cdp.mjs'
 import {
   QUIT_GRACE_MS,
+  QUIT_LEFTOVER_MS,
+  QUIT_QUESTION_MS,
   WaitAbort,
   appDirProblem,
   devToolsPortOf,
@@ -39,6 +41,9 @@ import {
   ownedProcesses,
   pageTargetOf,
   parsePs,
+  quitProblem,
+  quitQuestionIn,
+  selfForcedQuitIn,
   smokeEnv,
   socketPathFits,
   survivors,
@@ -164,10 +169,22 @@ export async function launch({ keep = false } = {}) {
       } catch {
         // Already gone.
       }
-      const deadline = t0 + QUIT_GRACE_MS
-      while (!exited() && Date.now() < deadline) await delay(100)
-      quit = { ms: Date.now() - t0, forced: !exited() }
-      if (quit.forced) notes.push(`did not exit within ${QUIT_GRACE_MS / 1000} s of SIGTERM, so it was killed with SIGKILL`)
+      const question = () => quitQuestionIn(readAppLog().filter((row) => Date.parse(row.ts) >= t0))
+      while (!exited() && Date.now() < t0 + QUIT_GRACE_MS) {
+        if (Date.now() >= t0 + QUIT_QUESTION_MS && question() !== null) break
+        await delay(100)
+      }
+      const forced = !exited()
+      quit = { ms: Date.now() - t0, forced, waitingFor: forced ? question() : null, code: child.exitCode, signal: child.signalCode, selfForced: false, left: [] }
+      if (!forced) {
+        // Its log file is closed by then, so this line is only on the standard streams.
+        quit.selfForced = [stdoutPath, stderrPath].some((path) => selfForcedQuitIn(readFileSync(path, 'utf8'), t0))
+        // Looked at before the group is killed below, which would hide a helper the app did not stop.
+        const left = () => survivors(known, psRows()).filter((row) => row.pid !== child.pid)
+        const until = Date.now() + QUIT_LEFTOVER_MS
+        while (left().length > 0 && Date.now() < until) await delay(100)
+        quit.left = left().map((row) => `${row.pid} ${row.command.slice(0, 160)}`)
+      }
     }
     try {
       process.kill(-child.pid, 'SIGKILL')
@@ -185,6 +202,24 @@ export async function launch({ keep = false } = {}) {
     const left = survivors(known, psRows())
     if (left.length > 0) notes.push(`processes still alive after cleanup: ${left.map((r) => r.pid).join(', ')}`)
     return quit
+  }
+
+  /** The JSON rows of the app's own log files (`<userData>/logs/`), oldest first. */
+  function readAppLog() {
+    const dir = join(userData, 'logs')
+    if (!existsSync(dir)) return []
+    const rows = []
+    for (const name of readdirSync(dir).sort()) {
+      for (const line of readFileSync(join(dir, name), 'utf8').split('\n')) {
+        if (!line.startsWith('{')) continue
+        try {
+          rows.push(JSON.parse(line))
+        } catch {
+          // Not a JSON line.
+        }
+      }
+    }
+    return rows
   }
 
   /** Spawn the app on a new DevTools port and connect to its main window page. */
@@ -416,29 +451,18 @@ export async function launch({ keep = false } = {}) {
       )
     },
     /** The JSON rows of the app's own log files (`<userData>/logs/`), oldest first. */
-    appLog() {
-      const dir = join(userData, 'logs')
-      if (!existsSync(dir)) return []
-      const rows = []
-      for (const name of readdirSync(dir).sort()) {
-        for (const line of readFileSync(join(dir, name), 'utf8').split('\n')) {
-          if (!line.startsWith('{')) continue
-          try {
-            rows.push(JSON.parse(line))
-          } catch {
-            // Not a JSON line.
-          }
-        }
-      }
-      return rows
-    },
-    /** Quit the app (SIGTERM, as a normal quit) and start it again on the same userData. The page is reconnected. */
+    appLog: readAppLog,
+    /**
+     * Quit the app (SIGTERM, as a normal quit) and start it again on the same userData. The page is reconnected. Throws (after the new start, so the
+     * later checks have an app) when the quit was not a clean one: what comes back after a kill says nothing about a quit.
+     */
     async restart() {
       quitting = true
       page?.close()
       page = null
-      await stopChild()
+      const problem = quitProblem(await stopChild())
       await start()
+      if (problem !== null) throw new Error(`the quit before the restart: ${problem}`)
     },
     /** Reconnect to the main window page (after a renderer crash the page target is a new one). */
     reconnect: connectPage,

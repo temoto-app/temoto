@@ -703,6 +703,62 @@ describe('IndexClient (fake child process)', () => {
     }
   }
 
+  /** Lets the newest child finish `open`, keeps it alive for `aliveMs` and then crashes it (fake timers). */
+  const openThenCrash = async (child: FakeChild, aliveMs: number): Promise<void> => {
+    child.emit('spawn')
+    await vi.advanceTimersByTimeAsync(0)
+    child.reply(1, { version: 0 })
+    await vi.advanceTimersByTimeAsync(aliveMs)
+    child.emit('exit', 1)
+  }
+
+  it('TODO 1461: a child that crashes every time right after open reaches the restart limit and the reason is shown', async () => {
+    vi.useFakeTimers()
+    try {
+      children.length = 0
+      const { client } = await makeClient()
+      void client.start()
+      for (let i = 0; i < 6; i += 1) {
+        expect(children).toHaveLength(i + 1)
+        await openThenCrash(children[i] as FakeChild, 10)
+        // The wait doubles each time (1, 2, 4, 8, 16 s) instead of staying at 1 s.
+        if (i < 5) {
+          await vi.advanceTimersByTimeAsync(1000 * 2 ** i - 1)
+          expect(children).toHaveLength(i + 1)
+          await vi.advanceTimersByTimeAsync(1)
+        }
+      }
+      expect(client.getStatus()).toMatchObject({ state: 'error', message: 'index-restart-failed' })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(children).toHaveLength(6)
+      await expect(client.whenReady()).rejects.toThrow('gave up')
+      await client.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('TODO 1461: a child that stayed up for a minute resets the count, so rare crashes never add up to the limit', async () => {
+    vi.useFakeTimers()
+    try {
+      children.length = 0
+      const { client } = await makeClient()
+      void client.start()
+      for (let i = 0; i < 8; i += 1) {
+        expect(children).toHaveLength(i + 1)
+        await openThenCrash(children[i] as FakeChild, 60_000)
+        expect(client.getStatus().state).toBe('starting')
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      expect(children).toHaveLength(9)
+      await client.stop()
+      // No timer of the last child is left behind.
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a search past the limit is rejected with index-busy and a late response is dropped (item 87)', async () => {
     const { client, child } = await startClient({ timeouts: { 'index.search': 30 } })
 

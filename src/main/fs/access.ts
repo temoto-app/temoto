@@ -35,20 +35,22 @@
  *  - `defaultReferenceDirs` reads directly under the home with `readdir` (same reason).
  *    Both are a few dozen entries and give the same answer whether or not a scan has run.
  */
-import { lstatSync, readdirSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { FOLDER_SHORTCUTS, type FileEntry, type FolderShortcut } from '@shared/types.js'
-import { pathToUri } from '../../common/uri.js'
-import { APPLICATIONS_DIR, ICLOUD_DRIVE_REL } from '../../common/os/macos-paths.js'
+import { foldPath, isSameOrUnderPath, pathToUri } from '../../common/uri.js'
+import { APPLICATIONS_DIR, CLOUD_STORAGE_REL, ICLOUD_DRIVE_REL, SYSTEM_VOLUMES_DIR } from '../../common/os/macos-paths.js'
 import { log, errorFields } from '../../common/logger.js'
-import { pathFromUri, resolvePath, type PathAccess } from '../../common/fs-policy.js'
-import { forbiddenPlaceOf } from './safe-real-path.js'
+import { PathDenied, pathFromUri, resolvePath, type PathAccess } from '../../common/fs-policy.js'
+import { forbiddenPlaceOf, safeRealPathSync } from './safe-real-path.js'
 import { classifyAccessOnDisk, classifyOnDisk, classifyReferenceOnDisk } from '../../common/project-marker.js'
 import {
   DEFAULT_VOLUMES_DIR,
+  TCC_REASON,
   classifyAccess,
   createMacosExclusions,
+  isAutofsPath,
   type ExclusionRules
 } from '../../common/exclusions.js'
 
@@ -70,6 +72,12 @@ const SHORTCUT_PATHS: Readonly<Record<FolderShortcut, string>> = {
 
 /** Cap when reading directly under the home. Do not collect reference-range candidates without limit. */
 const MAX_HOME_ENTRIES = 5000
+
+/**
+ * How many links `assertNoForbiddenStep` walks (TODO 1475). `resolvePath` calls `realpath` for the folder and again for the last name, and each follows
+ * up to 32 links, so the walk must reach past 64 or a long chain would be followed by `realpath` beyond what was judged.
+ */
+const MAX_GATE_HOPS = 128
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')
@@ -178,11 +186,14 @@ export class FsAccess {
             : raw.startsWith('~/')
               ? resolve(this.home, raw.slice(2))
               : raw
+      let real = path
       try {
         // `/tmp` is a symlink the OS places to `/private/tmp`, so follow it (TODO 561). The URI stays `/tmp` -
         // so that revealing an answer's link (`/tmp/…`) hits the shortcut side. Other shortcuts are not followed.
         const stats = kind === 'tmp' ? statSync(path) : lstatSync(path)
         if (!stats.isDirectory()) continue
+        // TODO 1470: tell the tree the other spelling, so a link to `/private/tmp/…` is shown under this root too.
+        if (kind === 'tmp') real = realpathSync(path)
       } catch {
         continue
       }
@@ -195,7 +206,8 @@ export class FsAccess {
         size: 0,
         mtimeMs: 0,
         ext: '',
-        shortcut: kind
+        shortcut: kind,
+        ...(real === path ? {} : { realUri: pathToUri(real) })
       })
     }
     return entries
@@ -272,13 +284,80 @@ export class FsAccess {
    * The return value is the **logical path** (not the canonical one), because the list and the tree
    * must show the path the user walked. The paths that actually open it (the protocol handler / Broker /
    * `ViewerBroker`) use canonical and O_NOFOLLOW.
+   *
+   * TODO 1475: `resolvePath` follows links with `realpath`, so what it would refuse because of the place is refused before it, by string
+   * (`assertNoForbiddenStep`): a stopped network volume must not hang main, and a TCC place must not raise a dialog.
    */
   assertAllowed(uri: string, asDirectory: boolean, access: PathAccess = 'write'): string {
     const path = pathFromUri(uri)
     // The default of `access` is no exceptions (`'write'`). Only read-only callers (resolving links and validating selection ranges,
     // item 254) pass `'read'`, which lets the auto memory `.md` through (the exception in 4.4.1).
+    if (path !== '/' && classifyAccess(path, basename(path), asDirectory, this.rules, access).excluded) throw new PathDenied('excluded')
+    this.assertNoForbiddenStep(path, access)
     resolvePath(path, { rules: this.rules }, asDirectory, access)
     return path
+  }
+
+  /**
+   * Walks the path link by link and refuses it at the first step into a place that is not to be touched, before touching that step (TODO 1475, the
+   * same walk as the Broker's `assertHostWalk`). The path as it is written has passed the rules already, so only a link leads there: the reason is
+   * `symlink-escape`, as `resolvePath` says. Everything else is left to `resolvePath`: a gone file (a stranded draft must pass), a loop, any errno.
+   */
+  private assertNoForbiddenStep(path: string, access: PathAccess): void {
+    let refused = false
+    try {
+      safeRealPathSync(
+        path,
+        (step) => {
+          if (this.isRefusedPlace(step, access)) refused = true
+          return refused
+        },
+        MAX_GATE_HOPS
+      )
+    } catch {
+      return
+    }
+    if (!refused) return
+    // `debug`: the callers log their refusals, and some of them ask again and again (the git summary of a folder).
+    log.debug('fs.access.forbidden-place', { path })
+    throw new PathDenied('symlink-escape')
+  }
+
+  /**
+   * Whether a step of the walk lies in a place that is never touched **and** whose string `resolvePath` refuses for this `access`:
+   * `forbiddenPlace`, the TCC places, another user's home, the autofs mounts, and their second name under `/System/Volumes`.
+   * A link that comes back out of such a place into an allowed one is refused too: where it leads cannot be known without touching it
+   * (except through a link that lies in the volumes folder itself, `isUnderVolumesLink`).
+   *
+   * Three things `forbiddenPlace` alone would stop go on, because they passed before:
+   * - a folder on an allowed volume that is excluded by its name only (`node_modules`): only the last name of a path is judged by name (TODO 1324).
+   *   Hence the empty name, and only the `external-volume` reason (or the cloud folder) under the volumes folder;
+   * - the folders above a home that itself lies on a volume;
+   * - a cloud file that is only handed to an outside app (`'handoff'`).
+   */
+  private isRefusedPlace(step: string, access: PathAccess): boolean {
+    if (isSameOrUnderPath(this.home, step)) return false
+    const { excluded, reason } = classifyAccess(step, '', true, this.rules, access)
+    if (!excluded) return false
+    if (reason === TCC_REASON || reason === 'other-users') return true
+    if (reason === 'system') return isAutofsPath(step) || isSameOrUnderPath(step, SYSTEM_VOLUMES_DIR)
+    if (!this.forbiddenPlace(step)) return false
+    if (reason === 'external-volume') return !this.isUnderVolumesLink(step)
+    return isSameOrUnderPath(step, join(this.home, CLOUD_STORAGE_REL))
+  }
+
+  /**
+   * Whether the entry of the volumes folder that `step` starts with is a symlink, not a mount: `/Volumes/Macintosh HD` is a link to `/`. The link
+   * itself lies on the startup disk, so the walk may read it and judges where it leads. The kind comes from the listing of the volumes folder
+   * (the entry type): an `lstat` of the entry would already ask the mounted volume.
+   */
+  private isUnderVolumesLink(step: string): boolean {
+    const entry = foldPath(step).slice(foldPath(this.volumesDir).length + 1).split('/')[0]
+    try {
+      return readdirSync(this.volumesDir, { withFileTypes: true }).some((item) => item.isSymbolicLink() && foldPath(item.name) === entry)
+    } catch {
+      return false
+    }
   }
 
   /** Metadata for one item. Looks at the file system, not the index (main does not read the index tables). */

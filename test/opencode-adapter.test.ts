@@ -9,6 +9,7 @@
  * - listModels: the list uses `provider/model` ids, free ones first, the preferred one first
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -16,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { HardwareProfile } from '../src/shared/local-models.js'
-import { OpenCodeAdapter, modelChoicesOf, nativeBundleOf, serverConfigOf } from '../src/main/session/adapter-opencode/index.js'
+import { MODELS_RETRY_MS, OpenCodeAdapter, modelChoicesOf, nativeBundleOf, serverConfigOf } from '../src/main/session/adapter-opencode/index.js'
 import { OpenCodeServer } from '../src/main/session/adapter-opencode/server.js'
 import { loadOpenCodeTable } from '../src/main/session/adapter-opencode/compat.js'
 import { detectOllama, ollamaBaseOf, userConfiguresOllama } from '../src/main/session/adapter-opencode/local.js'
@@ -60,6 +61,15 @@ class FakeServe {
   /** TODO 1115: the response to `POST …/prompt`. `'drop'` cuts the connection without a response (imitates a connection failure). */
   promptReply: number | 'drop' = 200
   private nextSession = 1
+  /** TODO 1464: accept any password (the adapter makes a random one when it starts the fake child). */
+  anyAuth = false
+  /** TODO 1464: the status of `GET /api/model` and `POST /api/session` (imitates a failure). */
+  modelStatus = 200
+  sessionStatus = 200
+  /** TODO 1473: the statuses of the next `GET /api/session/<id>` calls (`'drop'` cuts the connection); once used up, answered normally. */
+  getSessionReplies: (number | 'drop')[] = []
+  /** TODO 1464: runs before `POST /api/session` is answered (to end the child in the middle of the request). */
+  onSessionPost: (() => void) | null = null
 
   constructor() {
     this.server = createServer((req, res) => void this.handle(req, res))
@@ -89,7 +99,7 @@ class FakeServe {
     const url = req.url ?? ''
     const method = req.method ?? ''
     this.requests.push({ method, url, body, headers: req.headers })
-    if (req.headers['authorization'] !== 'Basic dGVzdDp0ZXN0') {
+    if (!this.anyAuth && req.headers['authorization'] !== 'Basic dGVzdDp0ZXN0') {
       res.writeHead(401).end()
       return
     }
@@ -104,6 +114,7 @@ class FakeServe {
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload))
     }
     if (method === 'GET' && url === '/api/model') {
+      if (this.modelStatus !== 200) return json(this.modelStatus, { error: 'down' })
       return json(200, { data: this.models })
     }
     if (method === 'GET' && url === '/api/mcp') {
@@ -119,6 +130,8 @@ class FakeServe {
       return config === undefined ? json(404, { error: 'no route' }) : json(200, config)
     }
     if (method === 'POST' && url === '/api/session') {
+      this.onSessionPost?.()
+      if (this.sessionStatus !== 200) return json(this.sessionStatus, { error: 'no such model' })
       const id = `ses_${(this.nextSession += 1)}`
       this.sessions.add(id)
       return json(200, { data: { id } })
@@ -127,6 +140,14 @@ class FakeServe {
     if (m === null) return json(404, { error: 'no route' })
     const id = decodeURIComponent(m[1] ?? '')
     const rest = m[2] ?? ''
+    if (method === 'GET' && rest === '') {
+      const reply = this.getSessionReplies.shift()
+      if (reply === 'drop') {
+        req.socket.destroy()
+        return
+      }
+      if (reply !== undefined) return json(reply, { error: 'storage is busy' })
+    }
     if (!this.sessions.has(id)) return json(404, { error: 'no session' })
     if (method === 'GET' && rest === '') return json(200, { data: { id } })
     if (method === 'POST' && rest === 'prompt') {
@@ -1081,5 +1102,306 @@ describe('OpenCodeSession approval (TODO 1020)', () => {
     await waitFor(() => fake.requests.some((r) => r.url.endsWith('/permission/per_s/reply')))
     expect(fake.requests.find((r) => r.url.endsWith('/permission/per_s/reply'))?.body).toEqual({ decision: 'reject' })
     await session.stop()
+  })
+})
+
+/** A fake `serve` child process (TODO 1464): no real process is started. */
+class FakeChild extends EventEmitter {
+  readonly stdout = new EventEmitter()
+  readonly stderr = new EventEmitter()
+  readonly signals: string[] = []
+  private closed = false
+
+  kill(signal = 'SIGTERM'): boolean {
+    this.signals.push(signal)
+    setImmediate(() => this.close(null))
+    return true
+  }
+
+  close(code: number | null): void {
+    if (this.closed) return
+    this.closed = true
+    this.emit('close', code)
+  }
+}
+
+describe('OpenCodeAdapter failure cleanup (TODO 1464)', () => {
+  const hardware: HardwareProfile = {
+    os: 'mac',
+    arch: 'arm64',
+    cpu: 'Apple M5',
+    appleChip: { name: 'Apple M5', generation: 5, neuralAccelerators: true },
+    gpu: { kind: 'apple', name: 'Apple M5', vramBytes: null },
+    memoryBytes: 24 * 1024 ** 3,
+    gpuBudgetBytes: 16 * 1024 ** 3,
+    budgetSource: 'default-fraction'
+  }
+  let fake: FakeServe
+  let adapter: OpenCodeAdapter | null = null
+  let children: FakeChild[]
+
+  /** `plan` says how the n-th child behaves at start. The ones past the end come up normally. */
+  const adapterWith = (
+    plan: ('listen' | 'exit' | 'error' | 'silent')[] = [],
+    startTimeoutMs = table.serve.startTimeoutMs,
+    fetchImpl: typeof fetch = noOllama
+  ): OpenCodeAdapter => {
+    const spawn = (() => {
+      const child = new FakeChild()
+      const how = plan[children.length] ?? 'listen'
+      children.push(child)
+      setImmediate(() => {
+        if (how === 'listen') child.stdout.emit('data', Buffer.from(`opencode server listening on ${fake.baseUrl}\n`))
+        if (how === 'exit') {
+          child.stderr.emit('data', Buffer.from('config is broken\n'))
+          child.close(1)
+        }
+        if (how === 'error') {
+          child.emit('error', new Error('spawn EACCES'))
+          child.close(null)
+        }
+      })
+      return child
+    }) as unknown as NonNullable<ConstructorParameters<typeof OpenCodeAdapter>[0]>['spawn']
+    adapter = new OpenCodeAdapter(
+      { command: process.execPath, spawn, fetch: fetchImpl, hardware: async () => hardware },
+      { ...table, serve: { ...table.serve, startTimeoutMs } }
+    )
+    return adapter
+  }
+
+  /** TODO 1474: a fake clock for the retry interval (only `Date`, so that timers and the fake HTTP server run as usual). */
+  const later = (ms = MODELS_RETRY_MS): void => {
+    vi.setSystemTime(Date.now() + ms)
+  }
+
+  const handlers = (): { events: AiosEvent[]; onExit: ReturnType<typeof vi.fn>; onEvent: (e: AiosEvent) => void } => {
+    const events: AiosEvent[] = []
+    return { events, onExit: vi.fn(), onEvent: (e) => events.push(e) }
+  }
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    children = []
+    fake = new FakeServe()
+    fake.anyAuth = true
+    await fake.listen()
+  })
+
+  afterEach(async () => {
+    await adapter?.shutdown()
+    adapter = null
+    fake.close()
+    vi.useRealTimers()
+  })
+
+  it('a session that was not created rejects with the reason and reports neither an exit nor an error event', async () => {
+    fake.sessionStatus = 500
+    const h = handlers()
+    await expect(adapterWith().spawn(spawnOptions(), h)).rejects.toThrow(/aios-reason:backend-session-not-created .*500.*no such model/)
+    expect(h.onExit).not.toHaveBeenCalled()
+    expect(h.events).toEqual([])
+    expect(children.at(-1)?.signals).toContain('SIGTERM')
+  })
+
+  it('a serve that ends before the launch finished rejects the launch instead of leaving a live session', async () => {
+    fake.onSessionPost = () => children.at(-1)?.close(1)
+    const h = handlers()
+    await expect(adapterWith().spawn(spawnOptions(), h)).rejects.toThrow(/aios-reason:backend-session-not-created/)
+    expect(h.onExit).not.toHaveBeenCalled()
+    expect(h.events).toEqual([])
+  })
+
+  const getsOfOld = (): number => fake.requests.filter((r) => r.method === 'GET' && r.url === '/api/session/ses_old').length
+  const creations = (): number => fake.requests.filter((r) => r.method === 'POST' && r.url === '/api/session').length
+
+  it.each([503, 'drop'] as const)('TODO 1473: a resume that fails twice (%s) rejects with the reason and creates no new conversation', async (reply) => {
+    fake.getSessionReplies = [reply, reply]
+    const h = handlers()
+    await expect(adapterWith().spawn(spawnOptions({ resumeBackendSessionId: 'ses_old' }), h)).rejects.toThrow(
+      reply === 'drop' ? /aios-reason:backend-session-not-resumed .*no response/ : /aios-reason:backend-session-not-resumed .*503.*storage is busy/
+    )
+    expect(creations()).toBe(0)
+    expect(h.events).toEqual([])
+    expect(h.onExit).not.toHaveBeenCalled()
+    expect(children.at(-1)?.signals).toContain('SIGTERM')
+  })
+
+  it('TODO 1473: a resume that fails once is asked again and continues the conversation', async () => {
+    fake.getSessionReplies = [500]
+    const h = handlers()
+    await adapterWith().spawn(spawnOptions({ resumeBackendSessionId: 'ses_old' }), h)
+    expect(h.events[0]?.kind === 'session_started' && h.events[0].payload.backendSessionId).toBe('ses_old')
+    expect(getsOfOld()).toBe(2)
+    expect(creations()).toBe(0)
+  })
+
+  it('TODO 1473: a 404 is not asked again; a 404 on the second try also means a new conversation', async () => {
+    const a = adapterWith()
+    const gone = handlers()
+    fake.sessions.delete('ses_old')
+    await a.spawn(spawnOptions({ resumeBackendSessionId: 'ses_old' }), gone)
+    expect(getsOfOld()).toBe(1)
+    expect(creations()).toBe(1)
+    const later = handlers()
+    fake.getSessionReplies = [500]
+    await a.spawn(spawnOptions({ sessionId: 'aios-s2', resumeBackendSessionId: 'ses_old' }), later)
+    expect(getsOfOld()).toBe(3)
+    expect(creations()).toBe(2)
+  })
+
+  it('a serve that ends after the launch still reports one exit that was not requested', async () => {
+    const h = handlers()
+    await adapterWith().spawn(spawnOptions(), h)
+    children.at(-1)?.close(1)
+    expect(h.onExit).toHaveBeenCalledTimes(1)
+    expect(h.onExit.mock.calls[0]?.[0]).toMatchObject({ requested: false })
+  })
+
+  it.each(['exit', 'error'] as const)('the model list comes back after the serve failed to start (%s)', async (how) => {
+    const a = adapterWith([how])
+    expect(await a.listModels()).toEqual([])
+    later()
+    expect((await a.listModels()).map((m) => m.id)).toContain('opencode/big-pickle')
+    expect(children).toHaveLength(2)
+  })
+
+  it('the model list comes back after the serve did not start in time, and the slow one is stopped', async () => {
+    const a = adapterWith(['silent'], 30)
+    expect(await a.listModels()).toEqual([])
+    later()
+    expect((await a.listModels()).map((m) => m.id)).toContain('opencode/big-pickle')
+    expect(children).toHaveLength(2)
+    expect(children[0]?.signals).toContain('SIGTERM')
+  })
+
+  it('a serve that ended later is replaced at the next fetch', async () => {
+    const a = adapterWith()
+    await a.listModels()
+    children[0]?.close(1)
+    fake.models = [{ providerID: 'opencode', id: 'new-one', name: 'New', cost: [], status: 'active' }]
+    // Re-detect expires the cache and fetches again.
+    await a.getStatus(true)
+    expect((await a.listModels()).map((m) => m.id)).toEqual(['opencode/new-one'])
+    expect(children).toHaveLength(2)
+  })
+
+  it('a failed fetch keeps the previous list', async () => {
+    const a = adapterWith()
+    const before = await a.listModels()
+    expect(before.length).toBeGreaterThan(0)
+    fake.modelStatus = 500
+    await a.getStatus(true)
+    expect(await a.listModels()).toEqual(before)
+  })
+
+  it('TODO 1474: a serve that keeps failing is not started again until the interval has passed', async () => {
+    const a = adapterWith(['exit', 'exit', 'exit'])
+    expect(await a.listModels({ display: true })).toEqual([])
+    later(MODELS_RETRY_MS - 1)
+    expect(await a.listModels({ display: true })).toEqual([])
+    expect(children).toHaveLength(1)
+    later(1)
+    expect(await a.listModels({ display: true })).toEqual([])
+    expect(children).toHaveLength(2)
+    // The settings "re-detect" asks right away.
+    await a.getStatus(true)
+    expect(children).toHaveLength(3)
+    later()
+    expect((await a.listModels({ display: true })).map((m) => m.id)).toContain('opencode/big-pickle')
+  })
+
+  it('TODO 1474: within the interval a failed fetch returns the previous list without asking', async () => {
+    const a = adapterWith()
+    const before = await a.listModels({ display: true })
+    fake.modelStatus = 500
+    later(61_000)
+    expect(await a.listModels({ display: true })).toEqual(before)
+    const asked = (): number => fake.requests.filter((r) => r.url === '/api/model').length
+    const count = asked()
+    expect(await a.listModels({ display: true })).toEqual(before)
+    expect(asked()).toBe(count)
+  })
+
+  /** A serve that did not come up once and answers 5 seconds later, with `names` installed in the fake Ollama. */
+  const recovered = async (names: string[]): Promise<OpenCodeAdapter> => {
+    fake.models = fake.models.filter((m) => (m as { providerID: string }).providerID !== 'ollama')
+    const a = adapterWith(['silent'], 30, fakeTags(names.map((name) => ({ name, capabilities: ['completion', 'tools'] }))))
+    expect(await a.listModels({ display: true })).toEqual([])
+    later(5_000)
+    return a
+  }
+
+  it('TODO 1474: a launch right after a failed fetch still gets the local provider', async () => {
+    const a = await recovered(['qwen3:0.6b'])
+    expect((await a.sessionConfigOf(spawnOptions()))['provider']).toBeDefined()
+  })
+
+  it('TODO 1474: a model check right after a failed fetch sees the models again', async () => {
+    const a = await recovered([])
+    expect((await a.listModels()).map((m) => m.id)).toContain('opencode/big-pickle')
+  })
+
+  it('TODO 1474: a pulled local model is in the list even after a failed fetch', async () => {
+    fake.models = fake.models.filter((m) => (m as { providerID: string }).providerID !== 'ollama')
+    const names: string[] = []
+    const ollama: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/pull')) names.push('gpt-oss:20b')
+      return new Response(
+        JSON.stringify(
+          url.endsWith('/api/tags')
+            ? { models: names.map((name) => ({ name, capabilities: ['completion', 'tools'] })) }
+            : url.endsWith('/api/version')
+              ? { version: '0.40.16' }
+              : { status: 'success' }
+        )
+      )
+    }
+    const a = adapterWith([], undefined, ollama)
+    fake.modelStatus = 500
+    expect(await a.listModels({ display: true })).toEqual([])
+    fake.modelStatus = 200
+    expect(await a.localModels!.act('pull', 'gpt-oss:20b')).toEqual({ ok: true })
+    expect((await a.listModels({ display: true })).map((m) => m.id)).toContain('ollama/gpt-oss:20b')
+  })
+
+  it('TODO 1474: a launch that was shut down does not ask the folder, so its serve is not started', async () => {
+    fake.models = fake.models.filter((m) => (m as { providerID: string }).providerID !== 'ollama')
+    const a = adapterWith([], undefined, fakeTags([{ name: 'qwen3:0.6b', capabilities: ['completion'] }]))
+    expect((await a.sessionConfigOf(spawnOptions()))['provider']).toBeDefined()
+    await a.shutdown()
+    const spawned = vi.fn()
+    const server = new OpenCodeServer(table, {
+      cwd: '/work/project',
+      config: {},
+      command: process.execPath,
+      spawn: (() => {
+        spawned()
+        const child = new FakeChild()
+        setImmediate(() => child.close(1))
+        return child
+      }) as unknown as NonNullable<ConstructorParameters<typeof OpenCodeServer>[1]['spawn']>
+    })
+    await a.sessionConfigOf(spawnOptions(), server)
+    expect(spawned).not.toHaveBeenCalled()
+  })
+
+  it('TODO 1474: a shutdown while the status is being detected starts no serve', async () => {
+    const a = adapterWith()
+    const listing = a.listModels()
+    await a.shutdown()
+    expect(await listing).toEqual([])
+    expect(children).toHaveLength(0)
+  })
+
+  it('TODO 1474: a shutdown during a launch starts no session serve', async () => {
+    const a = adapterWith()
+    const h = handlers()
+    const launching = expect(a.spawn(spawnOptions(), h)).rejects.toThrow(/shut down/)
+    await a.shutdown()
+    await launching
+    expect(children).toHaveLength(0)
+    expect(h.events).toEqual([])
   })
 })

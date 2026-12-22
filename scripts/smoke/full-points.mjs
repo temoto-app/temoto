@@ -7,9 +7,11 @@
  * Web view (`WebContentsView` is not a CDP page target), the OS (menus, dialogs, the keychain, TCC) or the real model.
  *
  * Every check starts its own conversation (its own title and timeline) so the order does not matter, except that `restart-keeps-state`
- * and `renderer-crash-recovers` restart or crash the app, and `agents-listed` comes last: a turn that leaves background agents alive makes
- * the quit ask the Cmd+Q confirmation (TODO 1004, `activityBlocker`), which nobody answers here, so the app does not exit on SIGTERM and the
- * harness kills it after its 15 s grace (by design, not a failure; measured in TODO 1391). A `usage` turn quits in about half a second.
+ * and `renderer-crash-recovers` restart or crash the app.
+ *
+ * **A check leaves nothing that makes a quit ask** (TODO 1482): SIGTERM is the same as Cmd+Q, so a conversation still responding (or with background
+ * agents alive, TODO 1004) and an unsaved viewer draft (TODO 606) stop the quit at a native question nobody answers here. The harness then kills
+ * the app and the run fails (`quitProblem`). Stop the conversation (`stopConversation`), save or discard the draft before returning.
  *
  * Rules: only the work folder under the disposable profile is read or written; only links to files there are clicked (nothing
  * reaches the OS opener); no check waits for wall-clock time beyond a few seconds.
@@ -46,6 +48,28 @@ async function eventually(what, fn, timeoutMs = 15_000) {
     if (Date.now() - t0 > timeoutMs) throw new Error(`timed out: ${what} (last: ${last})`)
     await new Promise((resolve) => globalThis.setTimeout(resolve, 200))
   }
+}
+
+/** Stop a conversation that is still working and wait until nothing of it runs (otherwise the next quit asks, TODO 1004). */
+async function stopConversation(d, id) {
+  await d.evaluate(`(async () => { await window.aios.threads.stop(${JSON.stringify(id)}); return true })()`)
+  await d.until(
+    'the conversation is stopped',
+    `(async () => { const r = (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime; return r ? { state: r.state, live: r.live, subtasks: r.subtasks.length } : null })()`,
+    (r) => r !== null && !r.live && r.subtasks === 0 && (r.state === 'idle' || r.state === 'error'),
+    15_000
+  )
+}
+
+/**
+ * After a check failed halfway (the runner calls it): stop every conversation it may have left working, so that the failure does not turn up a second
+ * time as a quit that never ends. Not called after a check that passed: one that leaves such state behind is to be fixed itself.
+ */
+export async function stopBusyConversations(d) {
+  const ids = await d.evaluate(`(async () => (await window.aios.threads.list())
+    .filter(({ runtime: r }) => (r.state !== 'idle' && r.state !== 'error') || r.subtasks.length > 0 || r.pendingApprovals > 0)
+    .map((s) => s.thread.id))()`)
+  for (const id of ids) await stopConversation(d, id)
 }
 
 const clickSelector = (selector) => `(() => {
@@ -3174,6 +3198,9 @@ export const POINTS = Object.freeze([
         return [...document.querySelectorAll('.office-sheet tbody tr')][2].children[2].textContent
       })()`)
       if (!r.ok || r.value !== 'TYPED-SMOKE') throw new Error(`after pressing the heading the cell is ${JSON.stringify(r)}`)
+      // An unsaved draft would stop the next quit at "save changes?" (606), so save it.
+      if (!(await d.evaluate(clickSelector('.viewer-save')))) throw new Error('the typed cell left no Save button')
+      await d.until('the workbook is saved', `(() => document.querySelector('.viewer-save') === null && document.querySelector('.viewer-saved') !== null)()`, (v) => v === true, 10_000)
       return `A ${widths.A}px, B ${widths.B}px`
     }
   },
@@ -3237,7 +3264,7 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1340 (4, 5) / 1339: the buttons, F7 / Shift+F7 / Alt+F5, the wrap at both ends, the centering and a layout switch of an openDiff diff',
     title: 'an openDiff of 300 lines with 5 changes: next wraps 5 -> 1, previous wraps 1 -> 5, the keys move, change 2 is centred on both sides, and 1 column keeps it',
     async run(d) {
-      // The changes stay within 16 K characters of each other: past that the library's diff (below 32 K characters) merges them (wave 133 notes).
+      // Changes further apart than this are `open-diff-small-file-far-changes` (TODO 1457).
       const dir = join(d.work, 'full-diff-jump')
       mkdirSync(dir, { recursive: true })
       const words = ['alpha', 'beta', 'gamma', 'delta', 'eps', 'zeta', 'eta', 'theta', 'iota', 'kappa']
@@ -3280,8 +3307,114 @@ export const POINTS = Object.freeze([
       return `split a ${split.a} / b ${split.b} px from the middle, 1 column ${one.unified} px (view ${one.h} px)`
     }
   },
+  // ---- Wave 134 bundle E (TODO 1470, 1457) ----
+  {
+    id: 'reply-folder-link-opens-in-files',
+    ref: 'TODO 1470: a folder path in a reply opens in Files, also one made after its parent was listed, one outside the home and one spelled /private/tmp',
+    title: 'pressing a folder path in the reply selects that folder in Files (a new folder, and the /private spelling); a folder the tree cannot reach says so with a Finder button',
+    async run(d) {
+      // Directly in the run's own directory under /tmp: outside both the home and the conversation's folder, and no watcher reports it.
+      const base = join(dirname(d.work), 'full-folder-link')
+      const make = (name) => {
+        const dir = join(base, name)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, `${name}.py`), 'x = 1\n')
+        return dir
+      }
+      /** Print `path` in a reply (the plain reply echoes the prompt), press it, and wait for what `read` returns. */
+      const press = async (title, path, what, read) => {
+        await showThreadsSidebar(d)
+        await d.newThread(title)
+        await d.typeAndSend(`hello ビルド結果は ${path} にあります(depth.py、*.su)。`)
+        await eventually(`the link to ${path} is pressed`, async () => ((await d.evaluate(clickLinkTo(path))) ? true : undefined))
+        return eventually(what, async () => (await d.evaluate(read)) ?? undefined, 10_000)
+      }
+      const selected = (name) => `(() => {
+        const rows = [...document.querySelectorAll('[role=treeitem]')]
+        const row = rows.find((e) => e.getAttribute('aria-selected') === 'true' && e.innerText.includes(${JSON.stringify(name)}))
+        const inside = rows.some((e) => e.innerText.includes(${JSON.stringify(`${name}.py`)}))
+        return row && inside && row.getAttribute('aria-expanded') === 'true' ? { band: !!document.querySelector('.link-notice') } : null
+      })()`
+      try {
+        for (const [title, name, spell] of [
+          ['full-folder-link-1', 'full-made-first', (p) => `${p}/`],
+          ['full-folder-link-2', 'full-made-later', (p) => `${p}/`],
+          ['full-folder-link-3', 'full-real-path', (p) => `${realpathSync(p)}/`]
+        ]) {
+          const seen = await press(title, spell(make(name)), `${name} is selected and open in Files`, selected(name))
+          if (seen.band) throw new Error(`${name} opened, but the band is shown too`)
+        }
+        // /usr is kept out of the tree, so there is no way down to /usr/local/bin. The Finder button is only looked at, never pressed.
+        const band = await press('full-folder-link-4', '/usr/local/bin', 'the band for a folder the tree cannot reach', `(() => {
+          const band = document.querySelector('.link-notice')
+          return band ? { text: band.innerText, buttons: [...band.querySelectorAll('.link-notice-action')].map((e) => e.innerText) } : null
+        })()`)
+        if (!/(cannot show|表示できません).*bin/.test(band.text) || band.buttons.length !== 1 || !/Finder/.test(band.buttons[0])) throw new Error(`the band is ${JSON.stringify(band)}`)
+        await d.evaluate(clickSelector('.link-notice-close'))
+        return `3 folders selected; "${band.text.split('\n')[0]}"`
+      } finally {
+        await showThreadsSidebar(d)
+        rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
+  // ---- Wave 135 bundle E (TODO 1479) ----
+  {
+    id: 'reply-folder-link-with-japanese-tail',
+    ref: 'TODO 1479: Japanese text right after a path in a reply is part of the link, and pressing it still opens the folder',
+    title: 'pressing "<folder>/にあります" (no space) in the reply selects that folder in Files, with no band',
+    async run(d) {
+      const base = join(dirname(d.work), 'full-tail-link')
+      mkdirSync(base, { recursive: true })
+      writeFileSync(join(base, 'tail.py'), 'x = 1\n')
+      try {
+        await showThreadsSidebar(d)
+        await d.newThread('full-tail-link')
+        await d.typeAndSend(`hello 結果は${base}/にあります`)
+        const href = encodeURI(`${base}/にあります`)
+        await eventually(`the link to ${href} is pressed`, async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined))
+        const seen = await eventually('the folder is selected and open in Files', async () => (await d.evaluate(`(() => {
+          const rows = [...document.querySelectorAll('[role=treeitem]')]
+          const row = rows.find((e) => e.getAttribute('aria-selected') === 'true' && e.innerText.includes('full-tail-link'))
+          const inside = rows.some((e) => e.innerText.includes('tail.py'))
+          return row && inside && row.getAttribute('aria-expanded') === 'true' ? { band: !!document.querySelector('.link-notice') } : null
+        })()`)) ?? undefined, 10_000)
+        if (seen.band) throw new Error('the folder opened, but the band is shown too')
+        return `${base}/ is selected from a link that ends in Japanese text`
+      } finally {
+        await showThreadsSidebar(d)
+        rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'open-diff-small-file-far-changes',
+    ref: 'TODO 1457: far-apart changes in a file of about 23 K characters stay separate',
+    title: 'an openDiff of 600 lines (about 23 KB) with 5 changed words 100 lines apart and more shows 5 changes, in 2 columns and in 1',
+    async run(d) {
+      const dir = join(d.work, 'full-diff-far')
+      mkdirSync(dir, { recursive: true })
+      const before = Array.from({ length: 600 }, (_, i) => `  const v${i} = compute(${(i * 7919) % 1000}) // ${i}`)
+      const after = before.map((s, i) => ([99, 219, 339, 459, 579].includes(i) ? s.replace('compute(', 'computeNew(') : s))
+      const chars = before.join('\n').length
+      if (chars < 17_000 || chars > 32_000) throw new Error(`the file is ${chars} characters, outside the range this check is about`)
+      const fa = join(dir, 'far-base.ts')
+      const fb = join(dir, 'far-after.ts')
+      writeFileSync(fa, before.join('\n') + '\n')
+      writeFileSync(fb, after.join('\n') + '\n')
+      await d.newThread('full-diff-far')
+      await d.typeAndSend(`ptool =openDiff ${JSON.stringify({ path: fb, base: fa })}`)
+      const POS = `(() => (document.querySelector('.diff-names')?.textContent ?? '').includes('far-after.ts') ? document.querySelector('.diff-nav-pos')?.textContent ?? '' : '')()`
+      await d.untilViewer('5 changes are counted', 'aios.diff', POS, (t) => t === '1 / 5', 20_000)
+      await d.inViewer('aios.diff', `document.querySelector('[data-layout=unified]').click()`)
+      await d.untilViewer('5 changes in 1 column too', 'aios.diff', `(() => document.querySelector('.diff-view.diff-unified, .diff-unified') ? ${POS} : '')()`, (t) => t === '1 / 5', 10_000)
+      return `${chars} characters, 5 changes`
+    }
+  },
   {
     id: 'restart-keeps-state',
+    // The quit alone may take up to `QUIT_GRACE_MS` before the harness reports it as stuck.
+    timeoutMs: 90_000,
     ref: 'TODO 1349 / T19 (persistence): a conversation, its reply and the settings survive a quit and a start',
     title: 'after SIGTERM and a new start on the same profile the conversation, its reply and a setting are back',
     async run(d) {
@@ -3343,9 +3476,13 @@ export const POINTS = Object.freeze([
     ref: 'TODO 257 / 321 (344 / 1197): background child agents are listed with their descriptions',
     title: 'a turn that starts two background agents shows both by their descriptions',
     async run(d) {
-      await d.newThread('full-agents')
+      const id = await d.newThread('full-agents')
       await d.typeAndSend('agent')
-      await d.until('both agents are named in the timeline', bodyText, (t) => t.includes('Survey notes') && t.includes('Clean temp'), 25_000)
+      try {
+        await d.until('both agents are named in the timeline', bodyText, (t) => t.includes('Survey notes') && t.includes('Clean temp'), 25_000)
+      } finally {
+        await stopConversation(d, id)
+      }
     }
   }
 ])

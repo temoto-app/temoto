@@ -499,7 +499,7 @@ const api: AiosApi = {
     resolveLink: (url) => ipcRenderer.invoke(IpcChannel.webResolveLink, url),
     // Wave 27 bundle B (TODO 547)
     certificateStatus: (url) => ipcRenderer.invoke(IpcChannel.webCertificateStatus, url),
-    trustCertificate: (url) => ipcRenderer.invoke(IpcChannel.webTrustCertificate, url),
+    trustCertificate: (url, fingerprint) => ipcRenderer.invoke(IpcChannel.webTrustCertificate, url, fingerprint),
     trustedCertificates: () => ipcRenderer.invoke(IpcChannel.webTrustedCertificates),
     revokeCertificate: (host) => ipcRenderer.invoke(IpcChannel.webRevokeCertificate, host),
     // TODO 1055 (2)

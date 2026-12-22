@@ -3,7 +3,7 @@
  * Vision is not called: the analyzer is fake (the contents are "label | text"), and the helper boundary is a fake child process that speaks the same protocol. User images are not read.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
@@ -26,6 +26,7 @@ import { imageBoostText, imageTerms, imageWeightedTerms, labelWeight, APPLE_VISI
 import { StdioHelper } from '../src/index-kernel/helper-process.js'
 import { imageDocKind } from '../src/common/image-labels/receipt.js'
 import type { ImageAnalyzer, ImageLabel } from '../src/common/os/image-analysis.js'
+import { pathToUri } from '../src/common/uri.js'
 import { makeTestDir, removeTestDir } from './helpers/tmp.js'
 
 vi.mock('@parcel/watcher', () => ({
@@ -779,5 +780,104 @@ describe('TODO 1234: a classification timeout in the build is retried once, like
     internals().classifyDeferred.set(flaky, { fails: 1, until: Date.now() + 60_000 })
     internals().pruneClassifyDeferred()
     expect(internals().classifyDeferred.size).toBe(1)
+  })
+})
+
+describe('review of TODO 1458: images that cannot be reached for now stay in the OCR queue', () => {
+  const AWAY = 250
+  let base: string
+  let db: Db
+  let store: IndexStore
+  let fs: FsIndexer
+  let index: IndexService
+  let asked: string[]
+  let now: number
+  const home = (): string => join(base, 'home')
+  const ext = (): string => join(base, 'Volumes', 'Ext')
+  const step = (): Promise<void> => (index as unknown as { ocrStep(p: string): Promise<void> }).ocrStep('slow')
+  const read = (): string[] => calls.filter((call) => call.ocr).map((call) => call.body.split('|')[1] as string)
+
+  beforeEach(async () => {
+    setImageAnalyzer(fake)
+    clearDerivedTextCache()
+    asked = []
+    base = makeTestDir('image-ocr-away')
+    mkdirSync(join(home(), 'locked'), { recursive: true })
+    mkdirSync(ext(), { recursive: true })
+    const image = (path: string, text: string, mtime: number): void => {
+      writeFileSync(path, `cat:0.9|${text}`)
+      utimesSync(path, mtime, mtime)
+    }
+    for (let i = 0; i < AWAY; i += 1) image(join(ext(), `v${i}.png`), `volume ${i}`, 1_700_000_000 + i)
+    image(join(home(), 'locked', 'l.png'), 'locked', 1_650_000_000)
+    image(join(home(), 'h.png'), 'home', 1_600_000_000)
+    db = new Database(':memory:')
+    db.pragma('foreign_keys = ON')
+    runMigrations(db)
+    store = new IndexStore(db)
+    fs = new FsIndexer(db, { onScanStatus: () => {}, onFileChanges: () => {} }, store, home(), [home()], {
+      volumesDir: join(base, 'Volumes'),
+      probeUuid: async () => 'UUID-1'
+    })
+    index = new IndexService({
+      db,
+      store,
+      conversation: { readEventText: async () => null, threadTitle: async () => null },
+      transcripts: null,
+      fsRules: () => fs.exclusionRules,
+      fsAbsent: (path) => {
+        asked.push(path)
+        return fs.isAbsentVolumePath(path)
+      },
+      onStatus: () => {}
+    })
+    await fs.setVolumeAllowed(pathToUri(ext()), true)
+    await fs.rescan()
+    await index.build()
+    expect(store.ocrQueueSize()).toBe(AWAY + 2)
+    calls.length = 0
+    now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    chmodSync(join(home(), 'locked'), 0o755)
+    await index.stop()
+    await fs.stop()
+    db.close()
+    removeTestDir(base)
+  })
+
+  it('an ejected volume and a locked folder do not hold up the other images, are not tried on every step, and are read later', async () => {
+    renameSync(ext(), join(base, 'Ext.off'))
+    chmodSync(join(home(), 'locked'), 0o000)
+    await step()
+    expect(read()).toEqual(['home'])
+    expect(store.ocrQueueSize()).toBe(AWAY + 1)
+
+    asked.length = 0
+    for (let i = 0; i < 5; i += 1) await step()
+    expect(asked).toEqual([])
+
+    renameSync(join(base, 'Ext.off'), ext())
+    chmodSync(join(home(), 'locked'), 0o755)
+    now += 11 * 60_000
+    for (let i = 0; i <= AWAY; i += 1) await step()
+    expect(read()).toHaveLength(AWAY + 2)
+    expect(store.ocrQueueSize()).toBe(0)
+  })
+
+  it('a locked image file stays too; one whose file is gone leaves the queue', async () => {
+    renameSync(ext(), join(base, 'Ext.off'))
+    chmodSync(join(home(), 'h.png'), 0o000)
+    renameSync(join(home(), 'locked', 'l.png'), join(base, 'elsewhere.png'))
+    await step()
+    await step()
+    expect(read()).toEqual([])
+    expect(store.ocrQueueSize()).toBe(AWAY + 1)
+    chmodSync(join(home(), 'h.png'), 0o644)
+    now += 11 * 60_000
+    await step()
+    expect(read()).toEqual(['home'])
   })
 })

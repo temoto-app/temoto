@@ -21,6 +21,7 @@ import {
   type SettlePurpose,
   type UnsavedChoice,
   type ViewerDraftsCloseDeps
+  , damagedNote
 } from './viewer-drafts-close.js'
 
 export interface ViewerDraftsCloseWiring {
@@ -45,7 +46,9 @@ export interface ViewerDraftsCloser {
 }
 
 /** The dialog body: list the file names, then the explanation at the end. */
-function detailOf(locale: Locale, entries: readonly ViewerDraftEntry[], tail: string): string {
+function detailOf(locale: Locale, entries: readonly ViewerDraftEntry[], text: string): string {
+  const note = damagedNote(locale, entries, uriBasename)
+  const tail = note === null ? text : `${note}\n\n${text}`
   if (entries.length <= 1) return tail
   const { names, more } = listedNames(entries, uriBasename)
   const lines = [...names]

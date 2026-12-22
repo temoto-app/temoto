@@ -14,6 +14,7 @@ import { useThreads } from './threadStore.js'
 import { useStore } from './store.js'
 import { installViewerDraftReport } from './viewer-drafts.js'
 import { currentPaneSaver, installViewerDraftsClose } from './viewer-drafts-close.js'
+import { reportDamagedSave } from './viewer-save-damaged.js'
 import { installFilesDragForgetGuards } from './files-drag.js'
 import { applyWindowLayout, installWindowLayoutReport } from './windowLayout.js'
 import { DEFAULT_WINDOW_LAYOUT, parseWindowLayout, type WindowLayout } from '@shared/window-layout.js'
@@ -59,6 +60,8 @@ installViewerDraftsClose(window.aios.viewer, {
     const state = useStore.getState()
     if (state.viewerDrafts[uri]?.text === text) state.forgetDraft(uri)
   },
+  damaged: (uri) => useStore.getState().damagedDrafts.has(uri),
+  markDamaged: (uri) => reportDamagedSave(uri, false),
   pane: currentPaneSaver,
   open: (uri) => window.aios.viewer.open(uri),
   write: (pluginId, uri, text, baseMtimeMs) => window.aios.viewer.write(pluginId, uri, text, baseMtimeMs),

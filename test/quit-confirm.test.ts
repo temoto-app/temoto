@@ -1,5 +1,6 @@
 /** TODO 1004: confirmation for ⌘Q (once, and only when a conversation is running). */
 import { describe, expect, it, vi } from 'vitest'
+import { log } from '../src/common/logger.js'
 import { QuitConfirm } from '../src/main/quit-confirm.js'
 import { nativeText } from '../src/main/i18n-native.js'
 
@@ -97,6 +98,20 @@ describe('QuitConfirm', () => {
     expect(t.proceed).toHaveBeenCalledTimes(1)
     expect(t.gate.check()).toBe('pass')
     expect(t.ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a line in the log while it waits for the answer, with what is running (TODO 1482)', async () => {
+    const info = vi.spyOn(log, 'info').mockImplementation(() => undefined)
+    try {
+      const t = make('session', false)
+      t.gate.check()
+      expect(info.mock.calls).toEqual([['app.quit.confirm.asked', { kind: 'quit', blocker: 'session' }]])
+      t.answer()
+      await flush()
+      expect(info.mock.calls.at(-1)).toEqual(['app.quit.confirm.answered', { kind: 'quit', ok: false }])
+    } finally {
+      info.mockRestore()
+    }
   })
 
   it('on cancel it does not quit, and the next ⌘Q asks again', async () => {

@@ -4,6 +4,9 @@
  * It is an explicit action, so it does not break the "never auto-select" promise (item 80).
  * The automatic form (TODO 1300: Files follows the viewer's file without switching the mode) is `files-follow-viewer.ts`.
  */
+import { formatReason } from '@shared/reason.js'
+import { uriBasename } from '@shared/uri.js'
+import { useLinkNotice } from './linkNoticeStore.js'
 import { useStore } from './store.js'
 import { useThreads } from './threadStore.js'
 
@@ -17,5 +20,25 @@ export function showInFiles(uri: string): void {
   // setMode collapses when the same mode is pressed again, so call it only when it needs to be pressed.
   if (threads.mode !== 'files') threads.setMode('files')
   else if (threads.sidebarCollapsed) threads.toggleSidebar()
-  void useStore.getState().reveal(uri)
+  revealOrSay(uri, false)
+}
+
+/**
+ * Reveals `uri` in the tree, and when the tree has no way to it (excluded on the way, inside an .app, ...), says so in the band (TODO 1470).
+ * The caller has already switched to Files.
+ */
+export function revealOrSay(uri: string, isDirectory: boolean): void {
+  void useStore
+    .getState()
+    .reveal(uri)
+    .then((outcome) => {
+      if (outcome !== 'unreachable') return
+      if (useThreads.getState().error !== null) useThreads.setState({ error: null })
+      useLinkNotice.getState().show({
+        ok: false,
+        reason: formatReason('link-not-in-tree', { name: uriBasename(uri) }),
+        handoffUri: uri,
+        ...(isDirectory ? { handoffDirectory: true as const } : {})
+      })
+    })
 }
