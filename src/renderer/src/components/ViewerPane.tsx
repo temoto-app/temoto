@@ -11,7 +11,7 @@
  * The channel to the viewer is **a single MessageChannel port**. The iframe has an opaque origin, so the other side cannot be checked by
  * the targetOrigin of `postMessage`. Right after load, exactly one port is handed over, and from then on we talk only over that port.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ResolvedViewer, ViewerChoices, ViewerGuestMessage, ViewerHostMessage } from '@shared/plugin.js'
 import type { ViewerResource } from '@shared/types.js'
 import { isOpenDefaultAllowed } from '@shared/open-default.js'
@@ -82,6 +82,7 @@ import { SAVE_SHORTCUT_ID, isSaveShortcut } from '../shortcuts.js'
 import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.js'
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
+import { StartScreen } from './StartScreen.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
 import { canCopyStranded, canRecreateStranded, copyStrandedDraft, draftBaseOf, restoreDraft, saveStrandedDraft, strandedDraft, syncDraft } from '../viewer-drafts.js'
 import { whenCarriedDraftsRestored } from '../carried-drafts.js'
@@ -89,7 +90,6 @@ import { reselectDecision, shownViewer, type ShownViewer } from '../viewer-resel
 import { acceptAcceptsEdits, dropInsertable, useViewerDrop, type AcceptsEditsReport } from '../viewer-drop.js'
 import { openDroppedUris } from '../drop-open.js'
 import { dropInsertFormat, type DropLinkDenial } from '@shared/drop-link.js'
-import { setViewerSearchFocus } from '../ascii-input.js'
 import { initAutoSave, useAutoSave } from '../autoSaveStore.js'
 import { useKeybindings } from '../keybindingStore.js'
 import { armsDelay, canAutoSave, planBackgroundSave, watchFrameFocusLoss } from '../viewer-auto-save.js'
@@ -299,9 +299,6 @@ function FileViewerPane(): React.JSX.Element {
   /** The result of the band's "Copy to the clipboard" (the label says it; reset when the band closes). */
   const [strandedCopy, setStrandedCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
   const frame = useRef<HTMLIFrameElement | null>(null)
-  /** Focus key of the search field inside the viewer (TODO 463). Released when the pane disappears. */
-  const searchFocusKey = useId()
-  useEffect(() => () => setViewerSearchFocus(searchFocusKey, false), [searchFocusKey])
   /** The port handed to the current iframe and that iframe's `src` (item 149: which viewer's port it is). */
   const port = useRef<{ readonly port: MessagePort; readonly url: string } | null>(null)
   /** The URI last sent to the current port (= the file the viewer is drawing). Used to receive drafts. */
@@ -717,10 +714,11 @@ function FileViewerPane(): React.JSX.Element {
   // TODO 563: a drop onto a viewer that does not accept edits (image, PDF, read-only, truncated) opens that file. While editing, as before it is an
   // insert, and dropping with Option held opens it (owner decision 2026-10-09). Opening also goes through main's `drop.checkLinks` (choke point).
   const drop = useViewerDrop({
-    enabled: viewer !== null,
+    // TODO 1485: with nothing open, the start screen takes the drop and opens the file.
+    enabled: viewer !== null || uri === null,
     // TODO 587: the Preview of `aios.markdown` / `aios.html` does not accept insertion, so it falls back to opening, per the viewer's report.
     // A cell-value draft (`.xlsx`) does not accept inserted text - a dropped file is opened.
-    insertable: dropInsertable(textEditable, acceptsEdits, uri),
+    insertable: uri !== null && dropInsertable(textEditable, acceptsEdits, uri),
     open: (uris) => void openDroppedUris(uris, (list) => window.aios.drop.checkLinks(list)),
     format: dropInsertFormat(viewer?.pluginId ?? ''),
     insert: (text) => {
@@ -870,8 +868,6 @@ function FileViewerPane(): React.JSX.Element {
     const own = channel.port1
     const pluginId = viewer.pluginId
     port.current = { port: own, url: viewer.url }
-    // Release the previous iframe's search field focus without waiting for the blur notice (TODO 463).
-    setViewerSearchFocus(searchFocusKey, false)
     pushedUri.current = null
     lastPush.current = null
     /** Whether this port still belongs to the current iframe. Requests and replies after the iframe was replaced are discarded. */
@@ -967,11 +963,6 @@ function FileViewerPane(): React.JSX.Element {
         if (typeof message.href === 'string' && message.href.length <= MAX_LINK_HREF) {
           openLinkHref(message.href, pushedUri.current)
         }
-        return
-      }
-      if (message.type === 'search-focus') {
-        // Focus of the search field inside the viewer (TODO 463). It only reports; whether to switch is main's decision.
-        setViewerSearchFocus(searchFocusKey, message.focused === true)
         return
       }
       if (message.type === 'open-default-app') {
@@ -1078,7 +1069,7 @@ function FileViewerPane(): React.JSX.Element {
     latestPush.current()
     latestPushRecenter.current()
     latestPushLine.current()
-  }, [viewer, searchFocusKey, setDraft])
+  }, [viewer, setDraft])
 
   const loadedAtRender = loaded
   const draftAtRender = draft
@@ -1420,7 +1411,23 @@ function FileViewerPane(): React.JSX.Element {
   // A state without a header (loading, no viewer) shows only the message. ⌘W still closes it (`requestClose` is registered
   // above; there is no draft yet). The floating X it had (item 70) went away with the heading's in TODO 1326.
   const emptyState = (message: string): React.JSX.Element => <div className="viewer-pane empty">{message}</div>
-  if (uri === null) return <div className="viewer-pane empty">{t('viewer.empty')}</div>
+  if (uri === null) {
+    return (
+      <div className="viewer-pane empty start">
+        <div
+          className={drop.dragging ? 'viewer-body viewer-dropping' : 'viewer-body'}
+          onDragOver={drop.handlers.onDragOver}
+          onDragLeave={drop.handlers.onDragLeave}
+          onDrop={drop.handlers.onDrop}
+        >
+          <StartScreen />
+          {drop.dragging ? (
+            <div className="viewer-drop-overlay" onPointerMove={drop.handlers.onPointerMove} onPointerDown={drop.handlers.onPointerDown} />
+          ) : null}
+        </div>
+      </div>
+    )
+  }
   if (loaded === null) return emptyState(t('common.loading'))
   if (viewer === null) return emptyState(t('viewer.noViewer'))
   const indicator = saveIndicator({

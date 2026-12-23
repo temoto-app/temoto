@@ -34,7 +34,8 @@ export function registerAsciiInput(
   const preference = new AsciiInputPreference(settings, (enabled) => {
     log.info('input.helper.settingChanged', { enabled })
     if (enabled) helper.warm()
-    active.settingChanged(enabled)
+    active.settingChanged(enabled) // OFF sends `restore` first
+    if (!enabled) helper.stop()
     onSettingChanged()
   })
   // TODO 675: one line with the setting value at launch.

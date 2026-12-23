@@ -26,7 +26,7 @@ import type { SearchHit } from '@shared/search.js'
 import { displayPath } from '@shared/uri.js'
 import { NewChatButton } from './NewChatButton.js'
 import { conversationSnippet } from '../search-snippet.js'
-import { NO_HITS, isConversationLocked, useSearch, type SearchRange } from '../searchStore.js'
+import { NO_HITS, isConversationLocked, useSearch, type SearchFailure, type SearchRange } from '../searchStore.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { selectActiveCwd } from '../active-cwd.js'
@@ -120,6 +120,30 @@ export function selectableFor(rows: readonly Row[], target: FocusTarget | null):
   return rows.map((row) => (row.kind === 'hit' || row.kind === 'name' || row.kind === 'plugin') && row.section === target)
 }
 
+/**
+ * The one line right below a field whose search failed (TODO 1484), so that it cannot be taken for "no hits". It stays until the next search
+ * of that field. Pressing the button does not take the focus away from the field.
+ */
+function SearchFailureNotice({
+  failure,
+  t,
+  onRetry
+}: {
+  readonly failure: SearchFailure | null
+  readonly t: Translate
+  readonly onRetry: () => void
+}): React.JSX.Element | null {
+  if (failure === null) return null
+  return (
+    <div className="search-failure" role="alert">
+      <span>{t(failure === 'timeout' ? 'search.failure.timeout' : 'search.failure.failed')}</span>
+      <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onRetry}>
+        {t('search.failure.retry')}
+      </button>
+    </div>
+  )
+}
+
 export function SearchMode(): React.JSX.Element {
   const fileHits = useSearch((state) => state.fileHits)
   const nameHits = useSearch((state) => state.nameHits)
@@ -135,6 +159,9 @@ export function SearchMode(): React.JSX.Element {
   const fileCaseSensitive = useSearch((state) => state.fileCaseSensitive)
   const nameCaseSensitive = useSearch((state) => state.nameCaseSensitive)
   const conversationCaseSensitive = useSearch((state) => state.conversationCaseSensitive)
+  const fileFailure = useSearch((state) => state.fileFailure)
+  const nameFailure = useSearch((state) => state.nameFailure)
+  const conversationFailure = useSearch((state) => state.conversationFailure)
   const setFileQuery = useSearch((state) => state.setFileQuery)
   const setNameQuery = useSearch((state) => state.setNameQuery)
   const setConversationQuery = useSearch((state) => state.setConversationQuery)
@@ -704,6 +731,7 @@ export function SearchMode(): React.JSX.Element {
           ) : null}
           <SearchCaseBadge shown={fileCaseSensitive && fileDraft.trim() !== ''} />
         </div>
+        <SearchFailureNotice failure={fileFailure} t={t} onRetry={() => setFileQuery(fileDraft)} />
         {fileMissingChars > 0 && (
           <div className="search-hint">{t('search.hint.missingChars', { n: fileMissingChars })}</div>
         )}
@@ -733,6 +761,7 @@ export function SearchMode(): React.JSX.Element {
           ) : null}
           <SearchCaseBadge shown={nameCaseSensitive && nameDraft.trim() !== ''} />
         </div>
+        <SearchFailureNotice failure={nameFailure} t={t} onRetry={() => setNameQuery(nameDraft)} />
         <div className="search-input-wrap">
           <input
             ref={conversationInput}
@@ -759,6 +788,11 @@ export function SearchMode(): React.JSX.Element {
             shown={conversationCaseSensitive && conversationDraft.trim() !== ''}
           />
         </div>
+        <SearchFailureNotice
+          failure={conversationFailure}
+          t={t}
+          onRetry={() => setConversationQuery(conversationDraft)}
+        />
         {conversationMissingChars > 0 && (
           <div className="search-hint">
             {t('search.hint.missingChars', { n: conversationMissingChars })}

@@ -25,6 +25,7 @@ import {
   BrowserWindow,
   dialog,
   globalShortcut,
+  ipcMain,
   Notification,
   nativeTheme,
   powerMonitor,
@@ -35,7 +36,7 @@ import {
 import type { Database } from 'better-sqlite3-multiple-ciphers'
 import type { AgentFeatureMap } from '@shared/agent.js'
 import type { AppInfo, Platform } from '@shared/types.js'
-import { IpcEvent } from '@shared/ipc.js'
+import { IpcChannel, IpcEvent } from '@shared/ipc.js'
 import { THEME_BACKGROUND, THEME_QUERY_KEY, resolveTheme, type Theme } from '@shared/theme.js'
 import { LOCALE_QUERY_KEY, localeFromTag, resolveLocale, type Locale } from '@shared/locale.js'
 import { BOOT_OS_QUERY_KEY, DATA_NAME_QUERY_KEY, type BootLook, type BootOs } from '@shared/boot.js'
@@ -138,11 +139,12 @@ import {
   type RestoreEntry,
   type WindowBounds
 } from './windows.js'
-import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, FS_TCC_DEFER_UNTIL, type StoredWindowState } from '../common/settings-keys.js'
+import { WINDOW_BOUNDS, AUDIT_RETENTION_DAYS, DEFAULT_AUDIT_RETENTION_DAYS, WEB_TAB_READ_CONSENT, PLUGIN_UPDATED_VERSIONS, PLUGIN_SETTINGS, FS_ALLOWED_VOLUMES, FS_TCC_DEFER_UNTIL, type StoredWindowState } from '../common/settings-keys.js'
 import { log, errorFields } from '../common/logger.js'
 import { LOOP_SUSPENDED_EVENT, startLoopWatch, type LoopWatch } from '../common/loop-watch.js'
 import { startFileLogging, closeLogFile } from './log-file.js'
 import { ShutdownRegistry } from './shutdown-registry.js'
+import { closeDbAndSilenceIpc } from './ipc/close-db.js'
 import { armForcedExit } from './shutdown.js'
 import { SHUTDOWN_PLAN } from './shutdown-plan.js'
 import { VoiceTranscriber } from './voice/transcriber.js'
@@ -218,6 +220,7 @@ import { registerConnectionHandlers } from './connection-ipc.js'
 import { ScheduledJobStore } from './schedule/store.js'
 import { JobScheduler } from './schedule/scheduler.js'
 import { AiReminderGate } from './schedule/ai-reminders.js'
+import { AiScheduleGate } from './schedule/ai-schedules.js'
 import { resolveLaterAttachments } from './schedule/later-attachments.js'
 import { pushScheduleOverview, registerScheduleHandlers } from './schedule/ipc.js'
 import { RoleStore } from './role/store.js'
@@ -1471,7 +1474,7 @@ async function bootstrap(): Promise<void> {
   }
   const databaseMs = Date.now() - databaseStarted
   db = opened.db
-  shutdownSteps.add('db.close', 'db', () => db?.close())
+  shutdownSteps.add('db.close', 'db', () => closeDbAndSilenceIpc(ipcMain, Object.values(IpcChannel), db))
 
   // A push from main to the renderer **goes to all windows** (T21, chapter 3). No destination filtering:
   // missing an approval would leave the CLI stopped, and there are only a few windows.
@@ -1489,6 +1492,8 @@ async function bootstrap(): Promise<void> {
   // Resolving `system` is nativeTheme's job; if the OS changes, it is pushed to the renderer.
   const settings = new AppSettingsStore(opened.db)
   windowSettings = settings
+  // TODO 1491: read at a refusal only, so it is always what the index process last wrote.
+  access.setConfiguredVolumes(() => settings.readTyped(FS_ALLOWED_VOLUMES).map((volume) => volume.path))
   // TODO 1391: the smoke test's way to press a menu accelerator (only off the default userData, only with AIOS_SMOKE_MENU=1).
   if (smokeMenuEnabled(process.env, isDefaultUserData(app.getPath('userData')))) {
     const stopSmokeMenu = watchSmokeMenuCommands(app.getPath('userData'), (action) => {
@@ -1556,7 +1561,7 @@ async function bootstrap(): Promise<void> {
   const pluginDocuments = new PluginDocumentStore(opened.db)
 
   // Git summary for the BottomBar (5.6, TODO 51). The URI gate is FsAccess's, used as is.
-  gitStatus = new GitStatusReader({ assertAllowed: (uri) => access.assertAllowed(uri, true) })
+  gitStatus = new GitStatusReader({ fs: access })
   shutdownSteps.add('gitStatus.dispose', 'no-db', () => gitStatus?.dispose())
 
   // Open in an external editor (item 115). The setting is one key of `settings` (the same table as theme / language),
@@ -1656,7 +1661,11 @@ async function bootstrap(): Promise<void> {
       onFileChanges: (batch) => pusher.fileChanges(batch),
       onIndexStatus: (status) => pusher.indexStatus(status),
       // The allowed volumes changed. Rebuild main's rules from the same material (3.5).
-      onRules: (payload) => access.rebuildRules(payload.allowedVolumes, payload.volumesDir)
+      onRules: (payload) => {
+        access.rebuildRules(payload.allowedVolumes, payload.volumesDir)
+        // TODO 1491: a volume came or went; events waiting for a folder on it are looked at again.
+        if (!closingDown) triggerService?.recheckFolders()
+      }
     }
   })
   shutdownSteps.add('indexClient.stop', 'db', () => indexClient?.stop())
@@ -2239,6 +2248,9 @@ async function bootstrap(): Promise<void> {
     requestRelaunch: (spec, onCancel) => {
       relaunchIntent.request('update', spec, { onCancel })
     },
+    // TODO 1416: `??` also turns the `null` that means "nothing blocks" into 'session', so the idle restart
+    // never happens. Left as is on purpose: fixing it exposes a restart loop when the swap fails at quit and
+    // restarts during playback, exports and agent updates. Fix those first (see todo/1416.md).
     restartBlocker: (options) => sessions?.restartBlocker(Date.now(), options) ?? 'session',
     restartBlockerDetail: (options) => (sessions === null ? null : { ...sessions.restartBlockerDetail(Date.now(), options) }),
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
@@ -2706,8 +2718,8 @@ async function bootstrap(): Promise<void> {
           approvalStrict: job.action.approvalStrict,
           // TODO 972: the role (Teammate) the job starts its conversation under (the manager falls back to the job's values if it is gone).
           ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId }),
-          // TODO 1431: the job's own "run without the OS sandbox" (omitted = the unattended default, ON).
-          ...(job.action.osSandbox === false ? { osSandbox: false } : {})
+          // TODO 1496: the job's own checkbox, always passed explicitly (a job without the key runs without the sandbox).
+          osSandbox: job.action.osSandbox === true
         }),
       // TODO 628: do not start a new thread; send to the existing thread through the same entry point as a normal send (item 94's reservation).
       resume: async (threadId, prompt) => {
@@ -2767,6 +2779,18 @@ async function bootstrap(): Promise<void> {
       remove: (id) => void scheduler.remove(id)
     })
   )
+  // TODO 1497 (7.6.9): the gateway's scheduled-job tools (registering only after a person allowed it).
+  manager.setAiSchedules(
+    new AiScheduleGate(
+      {
+        create: (input, threadId) => scheduler.createAiPrompt(input, threadId),
+        list: () => scheduler.promptRows()
+      },
+      (uri) => {
+        access.assertAllowed(uri, true)
+      }
+    )
+  )
   // TODO 1251: at launch, sweep the permission rows of deleted jobs that remained because the DB deletion failed (it needs the job table, so here).
   manager.sweepOrphanJobGrants((jobId) => scheduler.hasJob(jobId))
   // Wave 20 bundle B (TODO 372): align the list with the scheduled tasks plugins declared (`scheduledTasks`). All
@@ -2784,9 +2808,7 @@ async function bootstrap(): Promise<void> {
   const sessionsForRoles = sessions
   registerRoleHandlers({
     store: roleStore,
-    assertDirectory: (uri) => {
-      access.assertAllowed(uri, true)
-    },
+    assertDirectory: (uri) => access.assertSavableFolder(uri),
     onRemoved: (roleId) => sessionsForRoles.forgetRole(roleId),
     moveThread: (threadId, roleId) => sessionsForRoles.moveThreadToRole(threadId, roleId),
     targets: () => windows.list().map((window) => window.webContents),
@@ -2799,9 +2821,7 @@ async function bootstrap(): Promise<void> {
   })
   registerScheduleHandlers(
     scheduler,
-    (uri) => {
-      access.assertAllowed(uri, true)
-    },
+    (uri) => access.assertSavableFolder(uri),
     // TODO 1280: the same condition as the sidebar list itself (`sidebarTitleOf`): an enabled bundled plugin that declares a `sidebarView`.
     (id) => pluginHost.manifestOf(id)?.sidebarView !== undefined && pluginHost.isBundled(id) && pluginHost.summaries().some((entry) => entry.id === id && entry.enabled)
   )
@@ -2851,14 +2871,8 @@ async function bootstrap(): Promise<void> {
       autoRun: scheduleAutoRun,
       // TODO 1371: triggers run with no window, so the language comes from the setting (the same value the windows are drawn in).
       locale: () => localeController?.locale ?? localeFromTag(app.getLocale()),
-      cwdAllowed: (path) => {
-        try {
-          access.assertAllowed(pathToUri(path), true)
-          return true
-        } catch {
-          return false
-        }
-      },
+      workingFolderProblem: (path) => access.workingFolderProblem(path),
+      volumesKnown: () => access.rulesReceived,
       ownersReady: () => triggerOwnersReady,
       onChanged: () => {
         if (closingDown) return
@@ -2877,9 +2891,7 @@ async function bootstrap(): Promise<void> {
     triggerOwnersReady = true
     if (!closingDown) triggers.start()
   })
-  registerTriggerHandlers(triggers, (uri) => {
-    access.assertAllowed(uri, true)
-  })
+  registerTriggerHandlers(triggers, (uri) => access.assertSavableFolder(uri))
 
   // TODO 1392 stage 3a (6.2.6.1): write proposals. What an unattended trigger conversation asked to write is frozen here and waits for a person; only a person's approval
   // (the IPC below, from a main window) runs the extension. The service never touches the approval broker.

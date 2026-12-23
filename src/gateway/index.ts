@@ -836,6 +836,72 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
     async (args) => respond(await forward('cancelReminder', { id: args.id }))
   )
 
+  // TODO 1497 stage 1 (7.6.9): scheduled prompt jobs. main re-validates everything, asks the user every time with the whole job in the frame, and refuses in unattended
+  // turns. There is deliberately no argument for strict mode, permissions, the OS sandbox or the model.
+  server.registerTool(
+    'addSchedule',
+    {
+      title: 'aios add scheduled job',
+      description:
+        'Register a recurring job in aios (this app): at each scheduled time aios starts a new conversation with prompt and nobody watching. ' +
+        'Use it only when the user asked for something to be done regularly ("every morning at 9 do this"). For a one-time notification use addReminder. ' +
+        'The user is shown the whole job and decides each time; if they decline, do not ask again. ' +
+        'prompt must be self-contained: the runs do not see this conversation. ' +
+        'schedule.kind is daily (times), days (days and times), interval (minutes) or cron (expression: minute hour day month weekday); times are local, 24-hour "HH:MM". ' +
+        'Runs must be at least 60 minutes apart, and the AI can have at most 10 registered jobs; other requests are refused with a reason. ' +
+        "cwd is the working folder (absolute path); omitted, it is this conversation's folder. " +
+        'The model is the default of the settings; strict mode and the OS sandbox follow this conversation. Changing, stopping or deleting a job, and other options, are done by the user in the scheduled-runs list. ' +
+        'Not available in turns that run unattended.',
+      inputSchema: {
+        name: z.string().max(200).describe('Short title of the job, one line'),
+        prompt: z.string().max(20_000),
+        schedule: z.object({
+          kind: z.enum(['daily', 'days', 'interval', 'cron']),
+          times: z.array(z.string().max(5)).max(24).optional(),
+          days: z.array(z.enum(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'])).max(7).optional(),
+          minutes: z.number().int().optional(),
+          expression: z.string().max(200).optional()
+        }),
+        cwd: z.string().max(4096).optional()
+      }
+    },
+    async (args, extra) => {
+      const callId = randomUUID()
+      const toolUseId = toolUseIdOf(extra)
+      const stopWatching = watchCancellation(extra, () => {
+        callMain({ kind: 'approveCancelled', sessionId: session, callId, toolUseId }).catch(() => {})
+      })
+      const stopProgress = keepAlive(extra)
+      try {
+        return respond(
+          await forward('addSchedule', {
+            name: args.name,
+            prompt: args.prompt,
+            schedule: args.schedule,
+            ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+            callId,
+            toolUseId
+          })
+        )
+      } finally {
+        stopProgress()
+        stopWatching()
+      }
+    }
+  )
+
+  server.registerTool(
+    'listSchedules',
+    {
+      title: 'aios list scheduled jobs',
+      description:
+        'List the scheduled prompt jobs of aios (name, schedule, runs per day, folder, next and last run, whether the AI registered it). ' +
+        'Their prompts are not returned. Call it before addSchedule to avoid registering the same job twice.',
+      inputSchema: {}
+    },
+    async () => respond(await forward('listSchedules', {}))
+  )
+
   // ---- Plugin tools (7.6.7, TODO 847). The list is received from main once, at startup ----
 
   /**

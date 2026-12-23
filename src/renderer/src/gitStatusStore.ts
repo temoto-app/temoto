@@ -21,6 +21,11 @@ interface GitStatusState {
   status: GitStatus | null
   /** Switch the basis cwd. Read once right away and re-arm the polling. Null stops it. */
   setCwd(cwdUri: string | null): void
+  /**
+   * A screen that lists the changed files is there (TODO 1485), until the returned function is called. Reads once right away. Without one the
+   * summary is read without the files, which main checks on disk one by one.
+   */
+  showFiles(): () => void
   /** Reread now (on focus, polling). Not read in a hidden window. */
   refresh(): Promise<void>
   /**
@@ -34,6 +39,7 @@ interface GitStatusState {
 
 let timer: ReturnType<typeof setInterval> | null = null
 let seq = 0
+let filesShown = 0
 let pokeTimer: ReturnType<typeof setTimeout> | null = null
 
 /** The interval over which signals are coalesced (right after a push they can arrive in quick succession). */
@@ -53,13 +59,22 @@ export const useGitStatus = create<GitStatusState>((set, get) => ({
     timer = setInterval(() => void get().refresh(), POLL_MS)
   },
 
+  showFiles(): () => void {
+    filesShown += 1
+    void get().refresh()
+    return () => {
+      filesShown -= 1
+    }
+  },
+
   async refresh(): Promise<void> {
     const cwdUri = get().cwdUri
     if (cwdUri === null) return
     // Do not wake git every 15 seconds for a window that is not visible. It is read on the next focus.
     if (typeof document !== 'undefined' && document.hidden) return
     const mine = ++seq
-    const status = await window.aios.git.status(cwdUri)
+    // `undefined` comes from a main that is shutting down (its handlers answer nothing any more).
+    const status = (await window.aios.git.status(cwdUri, filesShown > 0)) ?? null
     if (mine !== seq || get().cwdUri !== cwdUri) return
     set({ status })
   },

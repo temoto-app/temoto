@@ -20,7 +20,8 @@ import {
   type LaterSettings,
   type ScheduleSpec,
   type ScheduledJobInput,
-  type ScheduledJobOutcome
+  type ScheduledJobOutcome,
+  type ScheduledPromptAction
 } from '@shared/schedule.js'
 import type { ScheduledTaskDeclaration } from '@shared/plugin.js'
 import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
@@ -142,10 +143,16 @@ export interface StoredPromptAction {
   /** TODO 972: the role (Teammate) to start the conversation under. Kept in the `action` JSON (no migration). Omitted means no role. */
   readonly roleId?: string
   /**
-   * TODO 1431: `false` = start the job's conversations without the OS sandbox. Kept in the `action` JSON (no migration); omitted means ON,
-   * so a row written before this key, and a version that does not know the key, both keep the sandbox.
+   * TODO 1496: `true` = start the job's conversations with the OS sandbox. Kept in the `action` JSON (no migration); omitted means OFF, and a
+   * `false` written by 1431 (when omitted meant ON) is read the same way.
    */
-  readonly osSandbox?: false
+  readonly osSandbox?: true
+  /**
+   * TODO 1497: set only on a job the AI registered through the gateway (`ai-schedules.ts`, after a person allowed it): the conversation that
+   * registered it. Like a reminder's `origin`, it lives in the action JSON, and saving the row in the editor with
+   * other contents drops it (the user took it over). Switching it off or on does not (`updateJob`).
+   */
+  readonly origin?: { readonly kind: 'ai'; readonly threadId: string }
 }
 
 interface JobRow {
@@ -175,6 +182,14 @@ function parseJson(raw: string): unknown {
   } catch {
     return null
   }
+}
+
+/** The AI's mark in an action JSON (TODO 1265 / 1497), or nothing. */
+function originOf(record: Record<string, unknown>): { origin?: { kind: 'ai'; threadId: string } } {
+  const origin = record['origin']
+  if (typeof origin !== 'object' || origin === null) return {}
+  const { kind, threadId } = origin as Record<string, unknown>
+  return kind === 'ai' && typeof threadId === 'string' && threadId !== '' ? { origin: { kind, threadId } } : {}
 }
 
 function parseAction(kind: string, raw: string): StoredAction | null {
@@ -209,18 +224,7 @@ function parseAction(kind: string, raw: string): StoredAction | null {
   }
   if (kind === 'reminder') {
     const body = record['body']
-    const origin = record['origin']
-    const originThread =
-      typeof origin === 'object' && origin !== null && (origin as Record<string, unknown>)['kind'] === 'ai'
-        ? (origin as Record<string, unknown>)['threadId']
-        : null
-    return {
-      kind: 'reminder',
-      body: typeof body === 'string' ? body : '',
-      ...(typeof originThread === 'string' && originThread !== ''
-        ? { origin: { kind: 'ai' as const, threadId: originThread } }
-        : {})
-    }
+    return { kind: 'reminder', body: typeof body === 'string' ? body : '', ...originOf(record) }
   }
   if (kind !== 'prompt') return null
   if (typeof record['prompt'] !== 'string') return null
@@ -236,7 +240,8 @@ function parseAction(kind: string, raw: string): StoredAction | null {
     thinking: isThinkingLevel(thinking) ? thinking : null,
     approvalStrict: record['approvalStrict'] === true,
     ...(typeof roleId === 'string' && roleId !== '' ? { roleId } : {}),
-    ...(record['osSandbox'] === false ? { osSandbox: false as const } : {})
+    ...(record['osSandbox'] === true ? { osSandbox: true as const } : {}),
+    ...originOf(record)
   }
 }
 
@@ -282,7 +287,7 @@ function storedAction(input: ScheduledJobInput): StoredAction {
     thinking: action.thinking,
     approvalStrict: action.approvalStrict,
     ...(action.roleId === undefined ? {} : { roleId: action.roleId }),
-    ...(action.osSandbox === false ? { osSandbox: false as const } : {})
+    ...(action.osSandbox === true ? { osSandbox: true as const } : {})
   }
 }
 
@@ -325,7 +330,7 @@ export function toJobInput(job: StoredJob): ScheduledJobInput {
       thinking: job.action.thinking,
       approvalStrict: job.action.approvalStrict,
       ...(job.action.roleId === undefined ? {} : { roleId: job.action.roleId }),
-      ...(job.action.osSandbox === false ? { osSandbox: false } : {})
+      ...(job.action.osSandbox === true ? { osSandbox: true } : {})
     }
   }
 }
@@ -342,6 +347,16 @@ function sameSpec(a: ScheduleSpec, b: ScheduleSpec): boolean {
   return specJson(a) === specJson(b)
 }
 
+/** Whether the input has the same name, schedule, run limit and action as the row (everything but `enabled`). Not for resume / later rows. */
+function sameContents(job: StoredJob, input: ScheduledJobInput): boolean {
+  return (
+    job.name === input.name &&
+    job.maxRuns === (input.maxRuns ?? null) &&
+    sameSpec(job.spec, input.spec) &&
+    JSON.stringify(storedAction(toJobInput(job))) === JSON.stringify(storedAction(input))
+  )
+}
+
 export class ScheduledJobStore {
   private readonly selectAll: Statement
   private readonly selectOne: Statement
@@ -351,6 +366,7 @@ export class ScheduledJobStore {
   private readonly remove: Statement
   private readonly markRun: Statement
   private readonly markResult: Statement
+  private readonly undoRunStmt: Statement
   private readonly markSkip: Statement
   private readonly rename: Statement
   private readonly disableStmt: Statement
@@ -391,6 +407,15 @@ export class ScheduledJobStore {
       UPDATE scheduled_jobs SET last_thread_id = COALESCE(@thread_id, last_thread_id),
         last_outcome = @outcome, last_error = @error
       WHERE id = @id
+    `)
+    // TODO 1491: only while the run at `run_at` is still the last one and has no result. An edit made since then is kept: it leaves another
+    // `updated_at` (so a row the user turned off stays off) or another `anchor_at`.
+    this.undoRunStmt = db.prepare(`
+      UPDATE scheduled_jobs SET last_run_at = @last_run_at, last_thread_id = @last_thread_id, last_outcome = @last_outcome,
+        last_error = @last_error, last_skip_at = @last_skip_at, run_count = MAX(run_count - 1, 0),
+        anchor_at = CASE WHEN anchor_at = @run_at THEN @anchor_at ELSE anchor_at END,
+        enabled = CASE WHEN updated_at = @run_at THEN @enabled ELSE enabled END
+      WHERE id = @id AND last_run_at = @run_at AND last_outcome IS NULL
     `)
     // TODO 351: keep the scheduled time (`due`) of the skipped run itself in `last_skip_at`. `last_run_at` is not
     // moved (it stays the time of the run that last ran) - so that "previous" and "the skipped run" are shown as separate values.
@@ -452,6 +477,12 @@ export class ScheduledJobStore {
   updateJob(id: string, input: ScheduledJobInput, now: number): StoredJob | null {
     const current = this.get(id)
     if (current === null) return null
+    let action = storedAction(input)
+    // TODO 1497: the list's switch also sends the whole row. While nothing but `enabled` changed, a job the AI registered stays the AI's: the mark stays and it
+    // still counts toward the limit. (A reminder drops its mark on any save, as before.)
+    if (action.kind === 'prompt' && current.action.kind === 'prompt' && current.action.origin !== undefined && sameContents(current, input)) {
+      action = { ...action, origin: current.action.origin }
+    }
     const reenabled = !current.enabled && input.enabled
     const rearm = !sameSpec(current.spec, input.spec) || reenabled
     const maxRuns = input.maxRuns ?? null
@@ -471,7 +502,7 @@ export class ScheduledJobStore {
       name: input.name,
       enabled: enabled ? 1 : 0,
       spec: specJson(input.spec),
-      action: JSON.stringify(storedAction(input)),
+      action: JSON.stringify(action),
       anchor_at: rearm ? now : current.anchorAt,
       max_runs: maxRuns,
       reset_runs: reenabled ? 1 : 0,
@@ -615,6 +646,25 @@ export class ScheduledJobStore {
     return this.get(id) as StoredReminderJob
   }
 
+  /**
+   * TODO 1497: a prompt job the AI registered, after a person allowed it. The same row as `create`, plus the AI's mark. The caller (`AiScheduleGate`)
+   * has done the checks.
+   */
+  createAiPrompt(input: ScheduledJobInput & { readonly action: ScheduledPromptAction }, threadId: string, now: number): StoredJob {
+    const id = randomUUID()
+    this.insert.run({
+      id,
+      name: input.name,
+      enabled: input.enabled ? 1 : 0,
+      kind: 'prompt',
+      spec: specJson(input.spec),
+      action: JSON.stringify({ ...storedAction(input), origin: { kind: 'ai', threadId } }),
+      max_runs: input.maxRuns ?? null,
+      now
+    })
+    return this.get(id) as StoredJob
+  }
+
   /** TODO 1265: the reminders the AI registered and that are still waiting to fire (enabled one-shots). */
   listAiReminders(): readonly StoredReminderJob[] {
     return this.list().filter(
@@ -634,6 +684,24 @@ export class ScheduledJobStore {
    */
   recordRun(id: string, now: number, advanceAnchor: boolean, countsTowardMax: boolean = false): void {
     this.markRun.run({ id, now, anchor: advanceAnchor ? now : null, increment: countsTowardMax ? 1 : 0 })
+  }
+
+  /**
+   * TODO 1491: takes back `recordRun` (counted) and the disabling that follows it (a "once", the run count limit) for a run that never started because
+   * aios was shutting down, so the next launch catches it up. `before` is the row as it was before the run at `runAt`.
+   */
+  undoRun(before: StoredJob, runAt: number): void {
+    this.undoRunStmt.run({
+      id: before.id,
+      run_at: runAt,
+      anchor_at: before.anchorAt,
+      enabled: before.enabled ? 1 : 0,
+      last_run_at: before.lastRunAt,
+      last_thread_id: before.lastThreadId,
+      last_outcome: before.lastOutcome,
+      last_error: before.lastError,
+      last_skip_at: before.lastSkipAt
+    })
   }
 
   /** The result of a run. */

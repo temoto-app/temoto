@@ -27,7 +27,6 @@ import {
   type KeybindingOverrides
 } from '@shared/keybindings.js'
 import { useT, type Translate } from '../i18n/index.js'
-import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { currentKeybindings } from '../shortcuts.js'
 import { saveKeybindings, setKeybindingRecording, useKeybindings } from '../keybindingStore.js'
 import { foldForSearch } from '../settings-model.js'
@@ -128,7 +127,6 @@ export function ShortcutSettings(): React.JSX.Element {
       <div className="shortcut-settings-toolbar">
         <input
           type="search"
-          {...ASCII_INPUT}
           className="shortcut-settings-filter"
           placeholder={t('shortcuts.filter.placeholder')}
           aria-label={t('shortcuts.filter.placeholder')}
@@ -171,7 +169,6 @@ export function ShortcutSettings(): React.JSX.Element {
                     {editing ? (
                       <input
                         className="shortcut-settings-record"
-                        {...ASCII_INPUT}
                         autoFocus
                         readOnly
                         aria-label={t('shortcuts.recording.prompt')}

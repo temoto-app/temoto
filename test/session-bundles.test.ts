@@ -20,7 +20,7 @@ import { AGENT_FEATURES, type AgentFeature } from '../src/shared/agent.js'
 import { runMigrations } from '../src/common/migrations.js'
 import { ThreadStore } from '../src/main/session/store.js'
 import { SessionManager, type SessionManagerDeps } from '../src/main/session/manager.js'
-import { SETTING_UNATTENDED_MESSAGE } from '../src/main/session/gateway-requests.js'
+import { SCHEDULE_UNATTENDED_MESSAGE, SETTING_UNATTENDED_MESSAGE } from '../src/main/session/gateway-requests.js'
 import type { AgentSettings } from '../src/main/agent-settings.js'
 import type { AgentAdapter, AgentInput, AgentSession, SpawnHandlers, SpawnOptions } from '../src/main/session/types.js'
 import type { FsAccess } from '../src/main/fs/access.js'
@@ -660,6 +660,12 @@ describe('SessionManager gateway startBundles', () => {
 
     // The child's first turn (sent by aios).
     expect(await setTheme(child.sessionId)).toEqual({ error: SETTING_UNATTENDED_MESSAGE })
+    // TODO 1497: neither the job's own turn nor its child can register a job (a job must not make more jobs), and nobody is asked.
+    for (const session of [parent, child]) {
+      const add = { sessionId: session.sessionId, kind: 'addSchedule', payload: { name: 'x', prompt: 'p', schedule: { kind: 'daily', times: ['09:00'] } } }
+      expect(await manager.handleGatewayRequest(add)).toEqual({ error: SCHEDULE_UNATTENDED_MESSAGE })
+    }
+    expect(manager.listApprovals()).toEqual([])
     child.emit({ kind: 'result', payload: RESULT })
     // The report waits as a reservation behind the parent's own (still running) first turn.
     await new Promise((resolve) => setTimeout(resolve, 20))

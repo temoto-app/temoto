@@ -250,10 +250,6 @@ describe('wiring (checked by source)', () => {
     expect(read('src/renderer/src/components/SubagentBlock.tsx')).toMatch(/useFindPending\(`subagent:\$\{toolUseId\}`/)
   })
 
-  it('the search field is a target of Latin-letter input (the mark of 463)', () => {
-    expect(read('src/renderer/src/components/ThreadFind.tsx')).toMatch(/\{\.\.\.ASCII_INPUT\}/)
-  })
-
   it("App's keydown dispatches ThreadPane's ⌘F via appShortcut", () => {
     const src = read('src/renderer/src/App.tsx')
     expect(src).toMatch(/appShortcut\(event, \{ inThreadPane: threadPaneHasFocus\(\) \}\)/)

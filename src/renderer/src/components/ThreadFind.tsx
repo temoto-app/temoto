@@ -19,7 +19,6 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AiosEvent } from '@shared/agent.js'
-import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { useThreads } from '../threadStore.js'
 import { closeThreadFind, useThreadFind } from '../threadFindStore.js'
 import { termsCaseSensitive } from '../thread/find-text.js'
@@ -401,7 +400,6 @@ export function ThreadFind({
           <input
             ref={input}
             type="text"
-            {...ASCII_INPUT}
             className="thread-find-input"
             value={query}
             placeholder={label}

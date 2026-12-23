@@ -131,7 +131,7 @@ describe('the main entry point does not run the plant (TODO 836)', () => {
   it('BottomBar git status (GitStatusReader)', async () => {
     dirty(join(repo, 'a.txt'))
     dirty(join(repo, 'big.bin'))
-    const reader = new GitStatusReader({ assertAllowed: (uri) => pathFromUri(uri), timeoutMs: 15_000 })
+    const reader = new GitStatusReader({ fs: { allowedInTime: async (uri) => ({ path: pathFromUri(uri), kind: 'directory' }) }, timeoutMs: 15_000 })
     const status = await reader.read(pathToUri(repo))
     expect(status).not.toBeNull()
     expect(status?.branch).toBe('main')

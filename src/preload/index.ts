@@ -156,6 +156,7 @@ const api: AiosApi = {
       ipcRenderer.invoke(IpcChannel.threadSetViewerState, threadId, uri, highlight),
     viewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadViewerHistory, threadId),
     clearViewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadClearViewerHistory, threadId),
+    viewerRecents: (threadId) => ipcRenderer.invoke(IpcChannel.threadViewerRecents, threadId),
     onViewerHistoryCleared: (listener) => subscribe<string>(IpcEvent.viewerHistoryCleared, listener),
     workspaceCopyFailed: (threadId, kinds) => ipcRenderer.send(IpcChannel.threadWorkspaceCopyFailed, threadId, kinds),
     setViewerHistory: (threadId, snapshot) =>
@@ -298,7 +299,8 @@ const api: AiosApi = {
     onChanged: (listener) => subscribe<LocaleState>(IpcEvent.localeChanged, listener)
   },
   git: {
-    status: (cwdUri) => ipcRenderer.invoke(IpcChannel.gitStatus, cwdUri)
+    status: (cwdUri, withFiles) => ipcRenderer.invoke(IpcChannel.gitStatus, cwdUri, withFiles),
+    diff: (request) => ipcRenderer.invoke(IpcChannel.gitDiff, request)
   },
   // Help (TODO 1174). Pass only the URI; main reads the bundled HTML and returns it.
   help: {

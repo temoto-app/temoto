@@ -1,14 +1,15 @@
 /**
- * TODO 1477: a task run that started before a sign-out must not put the old account's sidebar rows / status back.
+ * TODO 1477 / 1492: a task run that started before a sign-out must not put the old account's sidebar rows / status back, notify, or start a conversation
+ * from an event.
  *
- * The real `PluginTaskInvoker`, `PluginHost`, `CapabilityBroker`, `PluginSurfaces` and the real plugin-host entry (`src/plugin-host/index.ts`)
+ * The real `PluginTaskInvoker`, `PluginHost`, `CapabilityBroker`, `PluginSurfaces`, `TriggerService` and the real plugin-host entry (`src/plugin-host/index.ts`)
  * are joined by a fake utility process. No model and no external service is called.
  */
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import { runMigrations } from '../src/common/migrations.js'
@@ -17,6 +18,9 @@ import { CredentialStore } from '../src/main/capability/credentials.js'
 import { CapabilityBroker, type PluginPolicy } from '../src/main/capability/broker.js'
 import type { PluginHost } from '../src/main/plugin/host.js'
 import { PluginSurfaces } from '../src/main/plugin/surfaces.js'
+import { DEFAULT_TRIGGER_RULE } from '../src/shared/trigger.js'
+import { TriggerService, type TriggerLaunch } from '../src/main/trigger/service.js'
+import { TriggerStore } from '../src/main/trigger/store.js'
 import { PluginTaskInvoker, PluginTaskStateStore } from '../src/main/plugin/tasks.js'
 import type { CapabilityName } from '../src/shared/plugin.js'
 import { testExclusions } from './helpers/tmp.js'
@@ -57,14 +61,21 @@ interface Gate {
   label: string
   started: () => void
   release: Promise<void>
+  /** Speak through the `api` that `activate` was given (its requests name no call). */
+  useKept?: boolean
+  emitted?: unknown
 }
 const holder = globalThis as unknown as { __staleGate: Gate }
 
 let dir: string
 let db: Db
+let audit: AuditLog
 let host: PluginHost
 let surfaces: PluginSurfaces
 let invoker: PluginTaskInvoker
+let triggers: TriggerService
+const notices: string[] = []
+const launches: TriggerLaunch[] = []
 const argvLength = process.argv.length
 const parentPort = Object.getOwnPropertyDescriptor(process, 'parentPort')
 
@@ -81,19 +92,24 @@ beforeAll(async () => {
       host: { entry: 'host/index.js' },
       sidebarView: { title: 'T' },
       capabilities: { ui: { sidebar: true, status: true } },
+      triggers: [{ id: 'new-event', name: 'New event' }],
       scheduledTasks: [{ id: 'refresh', name: 'Refresh', defaultInterval: 15 }]
     })
   )
   const entry = join(pluginDir, 'host', 'index.js')
   writeFileSync(
     entry,
-    `export default { tasks: { refresh: async (arg, api) => {
+    `let kept
+     export default { activate: (api) => { kept = api }, tasks: { refresh: async (arg, own) => {
        const gate = globalThis.__staleGate
        const label = gate.label
        gate.started()
        await gate.release
+       const api = gate.useKept ? kept : own
        await api.sidebar.setRows([{ id: 'a', label }])
        await api.status.report({ done: 1, total: null, state: 'needs-reauth' })
+       await api.ui.notify(label)
+       gate.emitted = await api.triggers.emit({ trigger: 'new-event', key: label, title: label, prompt: 'Ref: 1' })
        return { more: false }
      } } }\n`
   )
@@ -111,17 +127,19 @@ beforeAll(async () => {
   })
   const policy: PluginPolicy = {
     id: ID,
-    declared: { credentials: [], networkHosts: [], fsRead: [], fsWrite: [], indexSources: [], ui: true, uiSidebar: true, uiStatus: true },
-    consented: new Set<CapabilityName>(['ui']),
+    declared: { credentials: [], networkHosts: [], fsRead: [], fsWrite: [], indexSources: [], ui: true, uiSidebar: true, uiStatus: true, triggers: ['new-event'] },
+    consented: new Set<CapabilityName>(['ui', 'triggers']),
     identity: ''
   } as unknown as PluginPolicy
+  audit = new AuditLog(db)
   const broker = new CapabilityBroker({
     scope: { rules: testExclusions() },
-    audit: new AuditLog(db),
+    audit,
     credentials: new CredentialStore(dir, { available: () => false, seal: () => Buffer.alloc(0), open: () => '' }),
     policyOf: () => policy,
     index: { put: async () => undefined, remove: async () => undefined },
-    notify: () => undefined,
+    notify: (_id: string, title: string) => notices.push(title),
+    triggers: () => triggers,
     surfaces
   } as unknown as ConstructorParameters<typeof CapabilityBroker>[0])
   host = new Host({
@@ -134,11 +152,28 @@ beforeAll(async () => {
   })
   host.load()
   invoker = new PluginTaskInvoker(host, new PluginTaskStateStore(db))
+  const triggerStore = new TriggerStore(db)
+  triggerStore.setRule(ID, 'new-event', { ...DEFAULT_TRIGGER_RULE, enabled: true })
+  triggers = new TriggerService(
+    triggerStore,
+    { entries: () => [{ pluginId: ID, pluginName: 'T', enabled: true, triggers: [{ id: 'new-event', name: 'New event' }], identity: 'bundled' }] },
+    {
+      run: async (launch) => {
+        launches.push(launch)
+        return `thread-${launches.length}`
+      },
+      isUnattended: () => false,
+      hasRoom: () => true
+    },
+    { autoRun: true, workingFolderProblem: () => null }
+  )
 })
 
 afterAll(async () => {
   await host.stop()
   surfaces.dispose()
+  await triggers.stop()
+  audit.dispose()
   db.close()
   rmSync(dir, { recursive: true, force: true })
   process.argv.length = argvLength
@@ -146,41 +181,95 @@ afterAll(async () => {
   else Object.defineProperty(process, 'parentPort', parentPort)
 })
 
+beforeEach(() => {
+  surfaces.clear(ID)
+  notices.length = 0
+  launches.length = 0
+})
+
+interface StartedRun {
+  /** Lets the plugin go on, and returns what `triggers.emit` answered it. */
+  readonly finish: () => Promise<unknown>
+}
+
 /** Starts a run and returns once the plugin is inside it. */
-async function start(label: string): Promise<{ finish: () => Promise<unknown> }> {
+async function start(label: string, useKept = false): Promise<StartedRun> {
   let started!: () => void
   let release!: () => void
   const inside = new Promise<void>((resolve) => (started = resolve))
-  holder.__staleGate = { label, started, release: new Promise<void>((resolve) => (release = resolve)) }
+  const gate: Gate = { label, started, release: new Promise<void>((resolve) => (release = resolve)), useKept }
+  holder.__staleGate = gate
   const run = invoker.run(ID, 'refresh', 'scheduled')
   await inside
   return {
-    finish: () => {
+    finish: async () => {
       release()
-      return run
+      await run
+      return gate.emitted
     }
   }
 }
 
 /** What `onSignedOut` does in `src/main/index.ts`. */
-function signOut(): void {
-  invoker.reset(ID)
-  surfaces.clear(ID)
+function signOut(id = ID): void {
+  invoker.reset(id)
+  surfaces.clear(id)
 }
 
-describe('TODO 1477: rows published by a run that started before a sign-out', () => {
-  it('are dropped by main, and so is its status badge', async () => {
+/** What the user sees: list rows, badges, notifications, and the conversations started from events. */
+const shown = (): unknown => ({
+  rows: surfaces.snapshot().sidebar.flatMap((list) => list.rows.map((row) => row.label)),
+  badges: surfaces.snapshot().status.length,
+  notices: [...notices],
+  conversations: launches.map((launch) => launch.title)
+})
+const nothing = { rows: [], badges: 0, notices: [], conversations: [] }
+const all = (label: string): unknown => ({ rows: [label], badges: 1, notices: [label], conversations: [label] })
+const NOT_NOW = { accepted: false, reason: 'unavailable' }
+
+describe('TODO 1477 / 1492: a run that started before a sign-out', () => {
+  it('shows nothing of the old account, and its event is answered "not now"', async () => {
     const old = await start('old account')
     signOut()
-    await old.finish()
-    expect(surfaces.snapshot()).toEqual({ sidebar: [], status: [] })
+    expect(await old.finish()).toEqual(NOT_NOW)
+    expect(shown()).toEqual(nothing)
+    audit.flush()
+    const refused = db.prepare(`SELECT op FROM audit_log WHERE reason = 'signed-out' ORDER BY id`).all() as { op: string }[]
+    expect(refused.map((row) => row.op)).toEqual(['setSidebarRows', 'reportStatus', 'notify', 'emit'])
   })
 
-  it('a run that starts after the sign-out publishes as usual', async () => {
+  it('a run that starts after the sign-out works as usual', async () => {
+    signOut()
     const next = await start('sign in')
-    await next.finish()
-    expect(surfaces.snapshot().sidebar.map((list) => list.rows.map((row) => row.label))).toEqual([['sign in']])
-    expect(surfaces.snapshot().status.map((entry) => entry.pluginId)).toEqual([ID])
-    surfaces.clear(ID)
+    expect(await next.finish()).toEqual({ accepted: true })
+    expect(shown()).toEqual(all('sign in'))
+  })
+
+  it('signed in again while the old run is still going: only the new run gets through, whichever ends first', async () => {
+    const old = await start('old first')
+    signOut()
+    const next = await start('new second')
+    expect(await next.finish()).toEqual({ accepted: true })
+    expect(await old.finish()).toEqual(NOT_NOW)
+    expect(shown()).toEqual(all('new second'))
+  })
+
+  it('a request that names no call cannot be told apart: refused while an old run is still going, let through once it is over', async () => {
+    const old = await start('old run')
+    signOut()
+    const kept = await start('kept api', true)
+    expect(await kept.finish()).toEqual(NOT_NOW)
+    expect(shown()).toEqual(nothing)
+    await old.finish()
+    const later = await start('kept api later', true)
+    expect(await later.finish()).toEqual({ accepted: true })
+    expect(shown()).toEqual(all('kept api later'))
+  })
+
+  it("another extension's sign-out does not touch this one's run", async () => {
+    const run = await start('unrelated')
+    signOut('test.other')
+    expect(await run.finish()).toEqual({ accepted: true })
+    expect(shown()).toEqual(all('unrelated'))
   })
 })

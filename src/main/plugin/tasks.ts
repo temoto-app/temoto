@@ -86,10 +86,10 @@ export interface PluginTaskHost {
     arg: unknown,
     kind: 'task',
     timeoutMs: number,
-    signal?: AbortSignal,
-    /** TODO 1477: tells the host that this run has become an old account's (`reset` since it started). */
-    stale?: () => boolean
+    signal?: AbortSignal
   ): Promise<unknown>
+  /** TODO 1492: the account signed out; what the calls made so far still ask the Broker for is no longer let out. */
+  accountSignedOut(pluginId: string): void
 }
 
 /** The reason for a call cut off at shutdown (`JobScheduler` does not record it as a failure). */
@@ -156,7 +156,6 @@ export class PluginTaskInvoker {
     if (signal.aborted) throw new Error(PLUGIN_TASK_SHUTDOWN)
     const locale = this.locale?.()
     const generation = this.generations.get(pluginId) ?? 0
-    const stale = (): boolean => (this.generations.get(pluginId) ?? 0) !== generation
     const arg: PluginTaskArg = { state: this.states.get(pluginId, taskId), reason, ...(locale === undefined ? {} : { locale }) }
     // Even if the host does not watch the signal, do not wait here once aborted.
     let onAbort: (() => void) | null = null
@@ -166,13 +165,13 @@ export class PluginTaskInvoker {
     })
     let raw: unknown
     try {
-      raw = await Promise.race([this.host.invoke(pluginId, taskId, arg, 'task', PLUGIN_TASK_TIMEOUT_MS, signal, stale), aborted])
+      raw = await Promise.race([this.host.invoke(pluginId, taskId, arg, 'task', PLUGIN_TASK_TIMEOUT_MS, signal), aborted])
     } finally {
       if (onAbort !== null) signal.removeEventListener('abort', onAbort)
     }
     if (signal.aborted) throw new Error(PLUGIN_TASK_SHUTDOWN)
     // TODO 1459: signed out (or swapped accounts) while this ran. Its state, continuation and wait time all come from the old account.
-    if (stale()) {
+    if ((this.generations.get(pluginId) ?? 0) !== generation) {
       log.info('plugin.task.state.stale', { pluginId, taskId })
       return { more: false, retryAfterMs: null }
     }
@@ -188,6 +187,7 @@ export class PluginTaskInvoker {
   reset(pluginId: string): void {
     if (this.aborter.signal.aborted) return
     this.generations.set(pluginId, (this.generations.get(pluginId) ?? 0) + 1)
+    this.host.accountSignedOut(pluginId)
     this.states.clear(pluginId)
   }
 }

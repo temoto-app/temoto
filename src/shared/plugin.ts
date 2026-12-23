@@ -1014,12 +1014,6 @@ export type ViewerGuestMessage =
       readonly layout?: DiffLayout
     }
   /**
-   * The focus of a search field inside the viewer (such as the Cmd+F field) changed (TODO 463, wave 23 bundle C). **A notification only**: the host
-   * (renderer) receives it, folds it into the window's "does a search field have focus", and reports it to main, and main decides
-   * whether to switch the input source. No capability is passed to the plugin. The host treats a non-boolean value as false.
-   */
-  | { readonly type: 'search-focus'; readonly focused: boolean }
-  /**
    * Whether the displayed file has a symbol list (TODO 468, wave 23 bundle F). The viewer sends it each time the language pack is applied again.
    * The host accepts it only when `uri` equals what it is displaying, and if `available` shows a "Go to symbol" button in the heading.
    * **A notification only**: the symbols themselves are not included (the list is self-contained in the viewer).

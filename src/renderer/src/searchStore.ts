@@ -114,6 +114,17 @@ export interface SearchRange {
 /** The request number of the scope. Discards the answer of a `buildScope` that arrives after ✕ / switching to another scope. */
 let rangeRequest = 0
 
+/**
+ * Why a search returned nothing at all (TODO 1484). `timeout` = the index did not answer within the limit (`index-busy`), `failed` = anything else
+ * (the index process went down or is waiting to be restarted). It is not "0 hits": the field shows it in one line with a retry button.
+ */
+export type SearchFailure = 'timeout' | 'failed'
+
+function failureOf(err: unknown): SearchFailure {
+  const message = err instanceof Error ? err.message : String(err)
+  return parseReason(message)?.code === 'index-busy' ? 'timeout' : 'failed'
+}
+
 /** How long (ms) to keep "the index is busy" in the status bar (item 87). The next response clears it earlier. */
 const BUSY_NOTICE_MS = 15_000
 let busyTimer: ReturnType<typeof setTimeout> | null = null
@@ -170,6 +181,14 @@ interface SearchState {
   fileCaseSensitive: boolean
   nameCaseSensitive: boolean
   conversationCaseSensitive: boolean
+
+  /**
+   * The latest search of that field failed (TODO 1484). null while it is running and when it was answered. Stays until the next search of the
+   * same field starts (or the field is emptied), and the results of the previous term are dropped at the same time.
+   */
+  fileFailure: SearchFailure | null
+  nameFailure: SearchFailure | null
+  conversationFailure: SearchFailure | null
 
   nameTookMs: number
   searching: boolean
@@ -244,6 +263,9 @@ export const useSearch = create<SearchState>((set, get) => ({
   fileCaseSensitive: false,
   nameCaseSensitive: false,
   conversationCaseSensitive: false,
+  fileFailure: null,
+  nameFailure: null,
+  conversationFailure: null,
 
   nameTookMs: 0,
   searching: false,
@@ -277,7 +299,7 @@ export const useSearch = create<SearchState>((set, get) => ({
   },
 
   setFileQuery(query: string): void {
-    set({ fileQuery: query })
+    set({ fileQuery: query, fileFailure: null })
     if (query.trim() === '') {
       set({
         fileHits: NO_HITS,
@@ -315,14 +337,25 @@ export const useSearch = create<SearchState>((set, get) => ({
         })
       })
       .catch((err: unknown) => {
-        // The index is busy / went down (item 87). Release "searching"; the reason goes to the status bar.
-        if (get().fileQuery === query) set({ searching: false })
+        // A search that was overtaken says nothing about the results shown now (TODO 1484). The number is checked too: the same term is
+        // searched again when the cwd or the scope changes.
+        if (get().fileQuery !== query || seq.files !== order) return
+        // The index is busy / went down (item 87). The hits of the previous term go away: they would read as the answer for this term.
+        set({
+          fileHits: NO_HITS,
+          fileCwd: null,
+          fileTookMs: 0,
+          fileMissingChars: 0,
+          fileCaseSensitive: false,
+          fileFailure: failureOf(err),
+          searching: false
+        })
         get().noteIndexError(err)
       })
   },
 
   setConversationQuery(query: string): void {
-    set({ conversationQuery: query })
+    set({ conversationQuery: query, conversationFailure: null })
     if (query.trim() === '') {
       set({
         conversationHits: NO_HITS,
@@ -356,13 +389,23 @@ export const useSearch = create<SearchState>((set, get) => ({
         })
       })
       .catch((err: unknown) => {
-        if (get().conversationQuery === query) set({ searching: false })
+        // Same as the in-file search (TODO 1484).
+        if (get().conversationQuery !== query || seq.conversation !== order) return
+        set({
+          conversationHits: NO_HITS,
+          conversationCwd: null,
+          conversationTookMs: 0,
+          conversationMissingChars: 0,
+          conversationCaseSensitive: false,
+          conversationFailure: failureOf(err),
+          searching: false
+        })
         get().noteIndexError(err)
       })
   },
 
   setNameQuery(query: string): void {
-    set({ nameQuery: query })
+    set({ nameQuery: query, nameFailure: null })
     if (query.trim() === '') {
       set({
         nameHits: NO_HITS,
@@ -412,7 +455,17 @@ export const useSearch = create<SearchState>((set, get) => ({
         })
       })
       .catch((err: unknown) => {
-        if (get().nameQuery === query) set({ searching: false })
+        // Same as the in-file search (TODO 1484).
+        if (get().nameQuery !== query || request !== nameRequest) return
+        set({
+          nameHits: NO_HITS,
+          nameOutcome: NO_NAME_OUTCOME,
+          nameCwd: null,
+          nameTookMs: 0,
+          nameCaseSensitive: false,
+          nameFailure: failureOf(err),
+          searching: false
+        })
         get().noteIndexError(err)
       })
   },

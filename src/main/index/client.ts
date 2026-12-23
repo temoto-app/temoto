@@ -103,6 +103,9 @@ const CALL_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'index.getChunk': 10_000
 }
 
+/** The searches typed in the sidebar. They carry the time of sending, so that the index process can tell how long they waited there (TODO 1484). */
+const TIMED_SEARCHES: ReadonlySet<string> = new Set(['index.search', 'fs.searchFiles'])
+
 /**
  * Where one message is (item 78). The index keeps it in `documents.metadata`, and it comes back via
  * reverse RPC every time a snippet is re-read. The contents are only numbers and an opaque version.
@@ -590,8 +593,9 @@ export class IndexClient {
     const peer = this.peer
     if (peer === null) throw new Error('index process is not running')
     const timeoutMs = this.deps.timeouts?.[method] ?? CALL_TIMEOUT_MS[method]
+    const sent = TIMED_SEARCHES.has(method) ? { ...(params as Record<string, unknown>), sentAt: Date.now() } : params
     try {
-      return await peer.request(method, params, timeoutMs === undefined ? {} : { timeoutMs })
+      return await peer.request(method, sent, timeoutMs === undefined ? {} : { timeoutMs })
     } catch (err) {
       if (err instanceof Error && err.name === RPC_TIMEOUT && timeoutMs !== undefined) {
         log.warn('index.client.busy', { method, timeoutMs })

@@ -192,7 +192,8 @@ export class AttachmentService {
    * folder or the refusal is not an exclusion (the original refusal is returned).
    */
   private async resolveTemporaryImage(err: unknown, uri: string): Promise<AttachmentResolution | null> {
-    if (!(err instanceof PathDenied) || (err.reason !== 'excluded' && err.reason !== 'symlink-escape')) return null
+    if (!(err instanceof PathDenied)) return null
+    if (err.reason !== 'excluded' && err.reason !== 'symlink-escape' && err.reason !== 'volume-away' && err.reason !== 'volume-unchecked') return null
     let path: string
     try {
       path = pathFromUri(uri)

@@ -94,6 +94,7 @@ import {
   type StepClock,
   type ThermalState
 } from './pace.js'
+import type { SearchStages } from './search-stages.js'
 import { IdleUpkeep } from './upkeep.js'
 import { AppSettingsStore } from '../common/settings.js'
 
@@ -1995,9 +1996,12 @@ export class IndexService {
        * (no `cwd` section is made). If the subtree is not in the index, 0 hits.
        */
       scope?: string
+      /** Receives how long each stage took (TODO 1484). Omitted by callers whose searches are not timed. */
+      stages?: SearchStages
     } = {}
   ): Promise<SearchResponse> {
     const started = Date.now()
+    const stages = options.stages
     // **If a newer query has arrived, do not run a single statement** (P6).
     // better-sqlite3 has no interrupt, so **a statement already running cannot be stopped**.
     // What is dropped here is only "what was waiting in front of the queue", but that is enough to stop
@@ -2040,6 +2044,7 @@ export class IndexService {
     }
     const limit = Math.min(options.limit ?? DEFAULT_LIMIT, 200)
     const tokenizer = await ensureTokenizer()
+    stages?.mark('tokenizer')
     // It may have been overtaken while waiting for the dictionary load (about 1.3 s the first time).
     if (this.isStale(seqKey, options.seq)) {
       return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started, stale: true }
@@ -2070,6 +2075,7 @@ export class IndexService {
     // The trees of the volumes that are away (TODO 1458) are left out in SQL: their rows stay in the index, so a big disk would fill every
     // fetched candidate for as long as it is unplugged.
     const away = scope === 'files' ? await this.awayDirs() : undefined
+    stages?.mark('volumes')
     if (this.isStale(seqKey, options.seq)) {
       return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started, stale: true }
     }
@@ -2082,6 +2088,7 @@ export class IndexService {
       let scopedRows: readonly SearchRow[]
       try {
         scopedRows = queryScoped(fetch)
+        stages?.mark('queryScope')
       } catch (err) {
         log.warn('index.search.rejected', errorFields(err))
         return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started }
@@ -2095,6 +2102,7 @@ export class IndexService {
         false,
         widenWith(fetch, queryScoped)
       )
+      stages?.mark('snippets')
       return {
         hits: inside.hits,
         total: inside.total,
@@ -2143,7 +2151,9 @@ export class IndexService {
         // and one synchronous call would take longer than the single global query. Split, each is at most the single global query,
         // and we can return to the event loop in between (so list and search RPCs arriving meanwhile are not kept waiting).
         cwdRows = queryCwd(fetch)
+        stages?.mark('queryCwd')
         await yieldToEventLoop()
+        stages?.mark('yield')
         if (this.isStale(seqKey, options.seq)) {
           return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started, stale: true }
         }
@@ -2153,6 +2163,7 @@ export class IndexService {
       }
       // The global query later excludes the ones inside cwd, so fetch that many extra.
       rows = queryAll(fetch + (cwdRows?.length ?? 0))
+      stages?.mark('queryAll')
     } catch (err) {
       // A FTS5 syntax error (such as a symbol typed midway) is treated as an empty result.
       log.warn('index.search.rejected', errorFields(err))
@@ -2174,6 +2185,7 @@ export class IndexService {
       cwdRows === null || options.cwdUri === undefined
         ? null
         : await this.collectHits(cwdRows, limit, query, caseFilter, cwdRows.length >= fetch, false, widenWith(fetch, queryCwd))
+    stages?.mark('snippets')
 
     return {
       hits: global.hits,

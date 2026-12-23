@@ -6,7 +6,7 @@
  *
  * The real `/Volumes` is not touched: `volumesDir` is a temporary directory and `diskutil` is replaced by injection. The model is not called.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, existsSync, mkdirSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
@@ -39,6 +39,20 @@ const incremental = (): Promise<void> => service.scan({ deep: false, roots: [hom
 const mtimeOf = (path: string): number =>
   db.prepare(`SELECT mtime_ms FROM documents WHERE id = ?`).pluck().get(store.findByPath(path)) as number
 
+const makeService = (): FsIndexer =>
+  new FsIndexer(
+    db,
+    {
+      onScanStatus: (status) => onStatus?.(status),
+      onFileChanges: () => {},
+      onRules: (allowed) => rulesSent.push(allowed)
+    },
+    store,
+    home,
+    [home],
+    { volumesDir, probeUuid: () => probe() }
+  )
+
 beforeEach(() => {
   base = makeTestDir('scan-unseen')
   home = join(base, 'home')
@@ -55,21 +69,11 @@ beforeEach(() => {
   probe = async () => uuid
   onStatus = null
   rulesSent = []
-  service = new FsIndexer(
-    db,
-    {
-      onScanStatus: (status) => onStatus?.(status),
-      onFileChanges: () => {},
-      onRules: (allowed) => rulesSent.push(allowed)
-    },
-    store,
-    home,
-    [home],
-    { volumesDir, probeUuid: () => probe() }
-  )
+  service = makeService()
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await service.stop()
   db.close()
   removeTestDir(base)
@@ -590,6 +594,117 @@ describe('TODO 1458: a folder that could not be read', () => {
     await service.enqueueChanges([])
     expect(has(join(secret(), 'a.md'))).toBe(true)
     expect(has(join(secret(), 'b.md'))).toBe(true)
+  })
+})
+
+describe('TODO 1489: what a stopped or truncated scan left over is made up for by the next incremental scan', () => {
+  const docs = (): string => join(home, 'docs')
+  const secret = (): string => join(docs(), 'secret')
+  const touch = (dir: string, at: string): void => utimesSync(dir, new Date(at), new Date(at))
+  type Inner = Record<'sweepChangedDirs' | 'dropDeletedDuringScan', (...args: unknown[]) => Promise<unknown>> & {
+    abortAutoScan(reason: string): void
+  }
+  /** Runs `interrupt` right after `method` has started (it is then at its first `await`). */
+  const during = (method: 'sweepChangedDirs' | 'dropDeletedDuringScan', interrupt: () => void): void => {
+    const inner = service as unknown as Inner
+    const original = inner[method].bind(service)
+    vi.spyOn(inner, method).mockImplementationOnce((...args) => {
+      const running = original(...args)
+      interrupt()
+      return running
+    })
+  }
+  const heat = (): void => (service as unknown as Inner).abortAutoScan('test')
+
+  /** Changes `secret`, and its parent too: otherwise the incremental scan does not get there. */
+  const change = (): void => {
+    rmSync(join(secret(), 'b.md'))
+    touch(secret(), '2020-01-01T00:00:00Z')
+    touch(docs(), '2020-01-01T00:00:00Z')
+  }
+
+  for (const method of ['sweepChangedDirs', 'dropDeletedDuringScan'] as const) {
+    it(`an incremental scan interrupted during its cleanup (${method})`, async () => {
+      await service.rescan()
+      change()
+      during(method, heat)
+      await service.scan({ deep: false, auto: true, roots: [home] })
+      expect(has(join(secret(), 'b.md'))).toBe(true)
+
+      await incremental()
+      expect(has(join(secret(), 'b.md'))).toBe(false)
+      expect(has(join(secret(), 'a.md'))).toBe(true)
+      // The real mtimes are back: the scan after this one prunes again.
+      expect(mtimeOf(docs())).toBe(Date.parse('2020-01-01T00:00:00Z'))
+      expect(mtimeOf(secret())).toBe(Date.parse('2020-01-01T00:00:00Z'))
+    })
+  }
+
+  it('a folder that was walked but could not be read again in the cleanup', async () => {
+    const quiet = join(home, 'quiet', 'deep')
+    mkdirSync(quiet, { recursive: true })
+    await service.rescan()
+    change()
+    // The cleanup is at the first folder (the root) at this point.
+    during('sweepChangedDirs', () => chmodSync(secret(), 0o000))
+    const forget = vi.spyOn(store, 'forgetDirectoryMtimes')
+    try {
+      await incremental()
+      expect(has(join(secret(), 'b.md'))).toBe(true)
+      // As long as it stays unreadable, each scan opens only the way to it.
+      for (let i = 0; i < 2; i += 1) {
+        forget.mockClear()
+        const statuses: ScanStatus[] = []
+        onStatus = (status) => statuses.push(status)
+        await incremental()
+        expect(statuses.at(-1)).toMatchObject({ state: 'done', seen: 3 })
+        const reopened = new Set(forget.mock.calls.flatMap(([ids]) => ids))
+        expect(reopened).toEqual(new Set([store.findByPath(docs()), store.findByPath(secret())]))
+      }
+    } finally {
+      chmodSync(secret(), 0o755)
+    }
+    await incremental()
+    expect(has(join(secret(), 'b.md'))).toBe(false)
+    expect(has(join(secret(), 'a.md'))).toBe(true)
+    expect(mtimeOf(secret())).toBe(Date.parse('2020-01-01T00:00:00Z'))
+    // Readable again: nothing is set back any more.
+    forget.mockClear()
+    await incremental()
+    expect(forget).not.toHaveBeenCalled()
+  })
+
+  it('a subtree scan stopped by shutdown during its cleanup', async () => {
+    mkdirSync(join(secret(), 'sub'))
+    await service.rescan()
+    // `docs` has not changed for the index. Two changed folders: the second one is not read any more.
+    const docsBefore = new Date(mtimeOf(docs())).toISOString()
+    change()
+    touch(docs(), docsBefore)
+    touch(join(secret(), 'sub'), '2020-01-01T00:00:00Z')
+    during('sweepChangedDirs', () => void service.stop())
+    await expect(service.scanSubtree(secret())).resolves.toEqual({ state: 'skipped', reason: 'stopped' })
+    await service.stop()
+    expect(has(join(secret(), 'b.md'))).toBe(true)
+
+    service = makeService()
+    await incremental()
+    expect(has(join(secret(), 'b.md'))).toBe(false)
+  })
+
+  it('a truncated subtree scan below a parent that has not changed', async () => {
+    const repo = join(docs(), 'repo')
+    for (const dir of ['d0', 'd1', 'd2']) mkdirSync(join(repo, dir), { recursive: true })
+    await service.rescan()
+    const docsBefore = mtimeOf(docs())
+    for (const dir of ['d0', 'd1', 'd2']) writeFileSync(join(repo, dir, 'note.md'), 'x')
+    touch(join(repo, 'd2'), '2020-01-01T00:00:00Z')
+
+    await expect(service.scanSubtree(repo, { maxEntries: 3 })).resolves.toMatchObject({ state: 'truncated' })
+    expect(has(join(repo, 'd2', 'note.md'))).toBe(false)
+    await incremental()
+    for (const dir of ['d0', 'd1', 'd2']) expect(has(join(repo, dir, 'note.md'))).toBe(true)
+    expect(mtimeOf(docs())).toBe(docsBefore)
   })
 })
 

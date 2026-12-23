@@ -59,6 +59,9 @@ export function approvalReasonMessage(
       return reason.action === 'open-url'
         ? { key: 'approval.reason.unattendedOpenUrl' }
         : { key: 'approval.reason.unattended', params: { action: reason.action } }
+    case 'schedule-add':
+      // TODO 1497: the AI wants to register a scheduled job. One answer covers every unattended run that follows.
+      return { key: 'approval.reason.scheduleAdd' }
     case 'question':
       return { key: 'approval.reason.question' }
     case 'plan':

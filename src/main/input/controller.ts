@@ -5,7 +5,7 @@
  * - **Collects "does the search field have focus" per window** (`report(source, focused)`, source is the
  *   webContents id). If any one has focus, switch to ASCII (send `ascii` exactly once); when all have lost
  *   it, switch back after a grace period (`ASCII_INPUT_GRACE_MS`) (`restore`). If another field (another
- *   window, including inside a viewer iframe) gets focus during the grace period, do not switch back -
+ *   window) gets focus during the grace period, do not switch back -
  *   switching back and forth every time focus moves from field to field would flicker and lag.
  * - **Only one `ascii` per "switching period".** If the user switches to Japanese by hand inside the field,
  *   the helper notices and stops restoring (`user-changed`). main does not resend `ascii` in that time, so

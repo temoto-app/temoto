@@ -811,17 +811,15 @@ export const USAGE_LAST_SNAPSHOT = defineKey<UsageSnapshot | null>(
 // ---------------------------------------------------------------------------
 
 /**
- * "Switch to ASCII input in the search box" (TODO 463, ARCHITECTURE 4.5.11). Default true (owner decision).
+ * "Switch to ASCII input in the sidebar's search fields" (TODO 463, ARCHITECTURE 4.5.11). Default false (owner decision 2026-12-23, TODO 1488;
+ * it was true before). The key is written only when the value is changed, so an unset key is a user who never chose: they follow the new default.
  * One for the whole app. It does nothing, whatever the value, on non-macOS or when the helper is absent.
  * The owner is main (`AsciiInputPreference` in `src/main/input/preference.ts` is the only writer).
  */
 export const INPUT_ASCII_FOR_SEARCH = defineKey<boolean>(
   'input.asciiForSearch',
   'main',
-  (raw) => {
-    const parsed = parseJsonRaw(raw)
-    return typeof parsed === 'boolean' ? parsed : true
-  },
+  (raw) => parseJsonRaw(raw) === true,
   (v) => JSON.stringify(v)
 )
 

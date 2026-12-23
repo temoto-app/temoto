@@ -210,6 +210,7 @@ function TriggerSection(): React.JSX.Element | null {
                 <span className="schedule-item-meta">{row.pluginName}</span>
                 <span className="schedule-item-meta">{describeTriggerToday(t, row)}</span>
                 {row.lastSandboxMissing === true ? <SandboxMissingMark /> : null}
+                <TriggerHeldNote row={row} />
                 {row.pluginEnabled ? null : <span className="schedule-item-meta">{t('trigger.pluginDisabled')}</span>}
                 {row.autoDisabled === null ? null : <span className="schedule-item-meta">{t('trigger.autoDisabled.short')}</span>}
               </button>
@@ -228,6 +229,23 @@ export function SandboxMissingMark(): React.JSX.Element {
     <span className="schedule-item-meta sandbox-missing" title={t('sandbox.missing.title')} data-sandbox-missing="true">
       {t('sandbox.missing.badge')}
     </span>
+  )
+}
+
+/** TODO 1491: why this rule's events are waiting, and how many were dropped meanwhile. */
+export function TriggerHeldNote({ row }: { row: TriggerRow }): React.JSX.Element {
+  const t = useT()
+  return (
+    <>
+      {row.held === undefined ? null : (
+        <span className="schedule-item-meta denied" data-trigger-held="true">
+          {t('trigger.held', { count: row.held.waiting, reason: describeReason(t, row.held.reason) })}
+        </span>
+      )}
+      {row.heldDropped === undefined ? null : (
+        <span className="schedule-item-meta denied">{t('trigger.heldDropped', { count: row.heldDropped })}</span>
+      )}
+    </>
   )
 }
 
@@ -293,6 +311,10 @@ function ScheduleItem({
           ) : null}
           {/* TODO 1265: a reminder the AI registered through the gateway. */}
           {job.byAi === true ? <span className="schedule-plugin-badge">{t('schedule.reminder.byAi')}</span> : null}
+          {/* TODO 1496: off is the default, so the mark is on the jobs whose runs are inside the OS sandbox. */}
+          {job.action.kind === 'prompt' && job.action.osSandbox === true ? (
+            <span className="schedule-plugin-badge" data-os-sandbox="true">{t('schedule.sandboxBadge')}</span>
+          ) : null}
         </span>
         {/* TODO 527: a summary of how the time is written ("Mon, Wed, Fri 09:00", "weekdays 08:00"). */}
         <span className="schedule-item-meta schedule-item-spec">{describeSpec(t, job.spec)}</span>

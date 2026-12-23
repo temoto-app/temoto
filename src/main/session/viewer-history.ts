@@ -21,12 +21,14 @@ import {
 } from '@shared/viewer-history.js'
 import { prunePositions, type ViewerPositionTable } from '@shared/viewer-position.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
+import { replaceUriPrefix } from '@shared/uri.js'
 import { persistableWebUrl } from '@shared/web-tabs.js'
 import { log } from '../../common/logger.js'
 import { pathToUri, uriToPath } from '../../common/uri.js'
 import { redactText } from '../../common/redact.js'
 import type { FsAccess } from '../fs/access.js'
 import type { ThreadStore } from './store.js'
+import { RECENTS_PER_THREAD, recentChange } from './viewer-recents.js'
 import { MAX_VIEWER_HIGHLIGHT } from './viewer-tools.js'
 
 /** Upper limit on the number of steps the renderer sends (so even broken input is not heavy. A legitimate history is 50 or fewer). */
@@ -140,6 +142,7 @@ export class ViewerHistoryService {
    */
   renameUris(fromUri: string, toUri: string, now = Date.now()): void {
     if (fromUri === toUri) return
+    this.deps.store.renameViewerRecents((uri) => replaceUriPrefix(uri, fromUri, toUri))
     for (const row of this.deps.store.allViewerHistoryJson()) {
       let parsed: ViewerHistorySnapshot
       try {
@@ -162,8 +165,17 @@ export class ViewerHistoryService {
       this.deps.store.setViewerHistoryJson(threadId, null, now)
       return
     }
+    // What this save says was opened goes to the start screen's list too (TODO 1485).
+    const { opened, replaced } = recentChange(parseStoredHistory(this.deps.store.viewerHistoryJson(threadId), this.deps.fs), snapshot)
+    if (opened.length > 0) this.deps.store.noteViewerRecents(threadId, opened, replaced, RECENTS_PER_THREAD, now)
     // Count only (URIs and search terms are not written).
     log.info('thread.viewerHistory.saved', { threadId, steps: snapshot.entries.length })
     this.deps.store.setViewerHistoryJson(threadId, JSON.stringify(snapshot), now)
+  }
+
+  /** "Clear Viewer History" (TODO 1442): the saved list, and what the start screen would list from this conversation. */
+  clear(threadId: string): void {
+    this.deps.store.setViewerHistoryJson(threadId, null)
+    this.deps.store.clearViewerRecents(threadId)
   }
 }

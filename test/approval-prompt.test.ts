@@ -102,6 +102,33 @@ describe('ApprovalPrompt: permission requests (item 182)', () => {
     expect(host.querySelectorAll('.question-choice')).toHaveLength(2)
   })
 
+  it('TODO 1497: a scheduled job the AI registers shows the whole job, unmasked and uncut, with only Allow / Deny', async () => {
+    const secretLike = 'export API_KEY=sk-ant-REDACTED'
+    const prompt = `${'line\n'.repeat(3000)}${secretLike}\nlast line`
+    const job = {
+      name: 'Morning mail',
+      prompt,
+      spec: { kind: 'daily' as const, times: ['09:00', '18:00'] },
+      cwdUri: 'file:///Users/tester/my%20work',
+      modelId: 'model-a',
+      thinking: null,
+      approvalStrict: false,
+      osSandbox: false
+    }
+    await render({ toolName: 'mcp__aios__addSchedule', summary: 'Register', input: {}, reason: { kind: 'schedule-add', job } })
+    expect(host.querySelector('.approval-schedule-prompt')!.textContent).toBe(prompt)
+    const text = host.querySelector('.approval-schedule')!.textContent!
+    for (const part of ['Morning mail', '09:00, 18:00', '2× a day', '/Users/tester/my work', 'model-a', 'Off: shell commands']) expect(text).toContain(part)
+    expect(host.textContent).toContain(`${prompt.length} characters, 3002 lines`)
+    expect(host.querySelector('.approval-reason')!.textContent).toContain('nobody watching')
+    expect(host.querySelectorAll('.question-choice')).toHaveLength(2)
+    const value = (key: string): string => host.querySelector(`.approval-schedule-${key} dd`)!.textContent!
+    expect(value('strict')).toBe('Off')
+    await render({ toolName: 'mcp__aios__addSchedule', summary: 'Register', input: {}, reason: { kind: 'schedule-add', job: { ...job, approvalStrict: true, osSandbox: true } } })
+    expect(value('strict')).toContain('On: every tool request waits')
+    expect(value('sandbox')).toBe('On')
+  })
+
   it('writing in the deny field and pressing Enter refuses with a message; Enter during IME composition does not send', async () => {
     const frame = await render()
     press(frame, '3')

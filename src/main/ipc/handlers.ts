@@ -64,6 +64,7 @@ import type { ThemeController } from '../theme.js'
 import type { LocaleController } from '../locale.js'
 import { nativeText } from '../i18n-native.js'
 import type { GitStatusReader } from '../git/status.js'
+import { readChangedDiff } from '../git/changed-diff.js'
 import { isEditorId } from '@shared/editor.js'
 import type { EditorLauncher } from '../editor/launcher.js'
 import { reportProblem } from '../problem-report.js'
@@ -638,7 +639,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   })
 
   // BottomBar git information (5.6). The reader validates both type and URI, and every failure becomes null (never throws).
-  ipcMain.handle(IpcChannel.gitStatus, (_event, cwdUri: unknown) => git.read(cwdUri))
+  ipcMain.handle(IpcChannel.gitStatus, (_event, cwdUri: unknown, withFiles: unknown) => git.read(cwdUri, withFiles === true))
+  // TODO 1485: the diff of a file the start screen lists. Both URIs go through the choke point there.
+  ipcMain.handle(IpcChannel.gitDiff, (_event, request: unknown) => readChangedDiff(request, fs))
 
   // Open in an external editor (item 115). The setting is one key only; the open path re-validates the URI first.
   ipcMain.handle(IpcChannel.editorGet, () => editorPreference.get())
@@ -1406,15 +1409,18 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle(IpcChannel.threadSetViewerHistory, (_event, threadId: unknown, snapshot: unknown) => {
     sessions.setViewerHistory(asString(threadId, 'threadId'), snapshot)
   })
-  // TODO 1442: "Clear Viewer History". The row is deleted through the same validated write (null = nothing to keep), then every window
+  // TODO 1442: "Clear Viewer History". The saved list and the conversation's recent rows (TODO 1485) are deleted, then every window
   // is told so that one showing the same conversation folds its own list instead of writing it back later.
   ipcMain.handle(IpcChannel.threadClearViewerHistory, (_event, threadId: unknown) => {
     const id = asString(threadId, 'threadId')
-    sessions.setViewerHistory(id, null)
+    sessions.clearViewerHistory(id)
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(IpcEvent.viewerHistoryCleared, id)
     }
   })
+
+  // TODO 1485: the start screen's "recent" section. main checks every entry as it lists them.
+  ipcMain.handle(IpcChannel.threadViewerRecents, (_event, threadId: unknown) => sessions.viewerRecents(asString(threadId, 'threadId')))
 
   // "Rewind to here" (item 113, 4.5.6). The id is a UUID assigned by main, so only `typeof` (the shape of item 86).
   // `files` accepts only a boolean true (the call after the preview was acknowledged).

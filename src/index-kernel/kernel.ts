@@ -38,6 +38,7 @@ import {
   type TranscriptMessageInput
 } from './service.js'
 import { FsIndexer } from './indexer.js'
+import { withSearchStages } from './search-stages.js'
 import { pathFromUri } from '../common/fs-policy.js'
 import { conversationCwdPathOf } from '../common/uri.js'
 import type { VolumeRegistryOptions } from './volumes.js'
@@ -127,6 +128,12 @@ function asNumber(params: unknown, key: string, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
+/** Main's clock when it sent the search (TODO 1484). null when it is not there (another caller, a test). */
+function asSentAt(params: unknown): number | null {
+  const value = record(params)['sentAt']
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
 export class IndexKernel {
   private opened: Opened | null = null
   private stopping: Promise<void> | null = null
@@ -182,13 +189,17 @@ export class IndexKernel {
     'fs.listDirectory': (params) =>
       this.require().indexer.listDirectory(asString(params, 'uri'), asListDirectoryOptions(params)),
     'fs.searchFiles': (params) =>
-      this.require().indexer.searchFiles(
-        // File-name filters (TODO 813): `ext:md` -> `.md`, `name:X` -> `X`.
-        asNameTerms(parseQueryFilter(asString(params, 'query'))),
-        asNumber(params, 'limit', 200),
-        asOptionalString(params, 'cwdUri'),
-        // The scope (TODO 437). After main's gate, FsIndexer checks it once more.
-        asOptionalString(params, 'scopeUri')
+      withSearchStages('fs.searchFiles', asSentAt(params), (stages) =>
+        this.require().indexer.searchFiles(
+          // File-name filters (TODO 813): `ext:md` -> `.md`, `name:X` -> `X`.
+          asNameTerms(parseQueryFilter(asString(params, 'query'))),
+          asNumber(params, 'limit', 200),
+          asOptionalString(params, 'cwdUri'),
+          // The scope (TODO 437). After main's gate, FsIndexer checks it once more.
+          asOptionalString(params, 'scopeUri'),
+          'user',
+          stages
+        )
       ),
     // Re-looking up a link in an answer (code-review of TODO 816). It does not advance the user's search generation and is not cut off.
     'fs.searchFilesForLink': (params) =>
@@ -255,12 +266,12 @@ export class IndexKernel {
       const origin = record(params)['origin']
       if (typeof origin === 'number' && Number.isFinite(origin)) this.require().service.forgetOrigin(Math.trunc(origin))
     },
-    'index.search': (params) => {
+    'index.search': (params) => withSearchStages('index.search', asSentAt(params), (stages) => {
       const scope: SearchScope = record(params)['scope'] === 'conversation' ? 'conversation' : 'files'
       const raw = record(record(params)['options'])
       const { cwdUri, scopeUri, threadIds, seq: _seq, origin: _origin, ...rest } = raw
       // The number and the window (P6 / TODO 497) are passed on after their types are checked.
-      const options = { ...rest, ...seqOptions(raw) }
+      const options = { ...rest, ...seqOptions(raw), stages }
       // The cwd (item 100) URI is re-verified at FsIndexer's gate before use. For in-File search the section is built from a path and a subtree,
       // and for conversation search from thread ids (TODO 1096).
       const opened = this.require()
@@ -290,7 +301,7 @@ export class IndexKernel {
         ...options,
         ...(cwd === null || uri === null ? {} : { cwd, cwdUri: uri })
       })
-    },
+    }),
     // Builds the subtree at the moment the scope (TODO 437) is decided (`buildSubtree` of item 249). The URI is checked again here
     // after main's gate. If refused, it throws (the renderer does not show the badge).
     'index.buildScope': async (params) => {

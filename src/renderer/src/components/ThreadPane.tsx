@@ -733,7 +733,8 @@ function onMarkdownLinkClick(event: React.MouseEvent<HTMLElement>): void {
     undefined,
     // TODO 995: when unresolved, the balloon is at the lower left of the link (the small offset is in one place in LinkPopover).
     { x: rect.left, y: rect.bottom },
-    true
+    true,
+    anchor.getAttribute('data-link-folder')
   )
 }
 
@@ -814,7 +815,10 @@ function Message({
   text: string
 }): React.JSX.Element {
   const redmineBase = useRedmine((state) => state.baseUrl)
-  const html = useMemo(() => renderMarkdown(text, { linkPaths: true, redmineBase, math: true }).html, [text, redmineBase])
+  const html = useMemo(
+    () => renderMarkdown(text, { linkPaths: true, folderNames: true, redmineBase, math: true }).html,
+    [text, redmineBase]
+  )
   return (
     <div className={`message ${role}`}>
       <MarkdownBody html={html} />

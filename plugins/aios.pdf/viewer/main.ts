@@ -18,7 +18,6 @@ import '@pluginshared/viewer.css'
 import './pdf.css'
 import { connect, type ViewerResourceEvent } from '@pluginshared/bridge.js'
 import { vt } from '@pluginshared/i18n.js'
-import { ASCII_INPUT_ATTRIBUTE } from '@shared/ascii-input.js'
 import {
   GlobalWorkerOptions,
   TextLayer,
@@ -401,7 +400,6 @@ function mount(s: Session, pageCount: number, widthPt: number, heightPt: number)
   const find = document.createElement('input')
   find.type = 'search'
   find.className = 'pdf-find'
-  find.setAttribute(ASCII_INPUT_ATTRIBUTE, '') // Latin-letter input of the search field (TODO 463)
   find.placeholder = vt('pdfFind')
   find.setAttribute('aria-label', vt('pdfFind'))
   const findCount = document.createElement('span')

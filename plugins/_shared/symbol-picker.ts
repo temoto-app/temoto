@@ -11,7 +11,6 @@
  */
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
-import { ASCII_INPUT_ATTRIBUTE } from '@shared/ascii-input.js'
 import { vt } from './i18n.js'
 import {
   collectSymbols,
@@ -156,8 +155,6 @@ export function createListPicker<T>(view: EditorView, source: ListPickerSource<T
   input.className = 'symbol-picker-input'
   input.spellcheck = false
   input.autocomplete = 'off'
-  // This is a search / filter field, so it is an ASCII-input target (TODO 463). The bridge's watcher sees this marker and tells the host.
-  input.setAttribute(ASCII_INPUT_ATTRIBUTE, '')
   const note = doc.createElement('div')
   note.className = 'symbol-picker-note'
   const list = doc.createElement('ul')

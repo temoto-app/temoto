@@ -19,6 +19,7 @@ import { SETTING_KEYS_WITHOUT_RESET, type SettingValues, type SettingsSnapshot }
 import {
   SETTINGS_CATEGORIES,
   SETTINGS_ITEMS,
+  settingsItemsFor,
   categoriesOf,
   countModified,
   currentCategory,
@@ -236,6 +237,15 @@ describe('main defaults (item 187)', () => {
     expect(DEFAULTS.autoAllowAll).toBe(true)
   })
 
+  it('TODO 1488: ASCII input in search fields is off by default and shown only on macOS', () => {
+    expect(DEFAULTS.asciiForSearch).toBe(false)
+    const ids = (platform: string | undefined): string[] => settingsItemsFor(platform).map((entry) => entry.id)
+    expect(ids('darwin')).toContain('asciiForSearch')
+    expect(ids('win32')).not.toContain('asciiForSearch')
+    expect(ids(undefined)).not.toContain('asciiForSearch')
+    expect(ids('win32')).toHaveLength(SETTINGS_ITEMS.length - 1)
+  })
+
   it('snapshot reads the current values from each entry point and returns them alongside the defaults', () => {
     const snapshot = settingsSnapshot({
       theme: () => 'dark',
@@ -243,7 +253,7 @@ describe('main defaults (item 187)', () => {
       editor: () => DEFAULTS.editor,
       notifyEnabled: () => false,
       autoLogin: () => true,
-      asciiForSearch: () => false,
+      asciiForSearch: () => true,
       autoSave: () => ({ mode: 'afterDelay', delayMs: 1500 }),
       autoUpdate: () => false,
       agentAutoUpdate: () => true,
@@ -269,7 +279,7 @@ describe('main defaults (item 187)', () => {
       locale: 'ja',
       notifyEnabled: false,
       autoLogin: true,
-      asciiForSearch: false,
+      asciiForSearch: true,
       autoSave: 'afterDelay',
       autoSaveDelayMs: 1500,
       autoUpdate: false,

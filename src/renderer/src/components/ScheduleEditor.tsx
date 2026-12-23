@@ -280,7 +280,7 @@ function JobSummary({
         <span>{describeNext(t, job, autoRun, now)}</span>
         <span>{describePerDay(t, runsPerDay(job.spec, now))}</span>
         {job.action.kind === 'prompt' && job.action.approvalStrict ? <span>{t('schedule.strictBadge')}</span> : null}
-        {job.action.kind === 'prompt' && job.action.osSandbox === false ? <span>{t('schedule.noSandboxBadge')}</span> : null}
+        {job.action.kind === 'prompt' && job.action.osSandbox === true ? <span>{t('schedule.sandboxBadge')}</span> : null}
         {job.action.kind === 'plugin' ? <span className="schedule-plugin-badge">{t('schedule.plugin.badge')}</span> : null}
         {reminder ? <span className="schedule-plugin-badge">{t('schedule.reminder.badge')}</span> : null}
         {job.running ? <span className="schedule-running">{t('schedule.running')}</span> : null}
@@ -903,15 +903,15 @@ function PromptFields({
         <span className="hint schedule-strict-note">{t('schedule.field.strictUnattended')}</span>
       </ScheduleField>
 
-      {/* TODO 1431: ON by default (TODO 1106). Unticking stores an explicit false; ticking drops the key again. */}
+      {/* TODO 1496: OFF by default. Ticking stores an explicit true; unticking drops the key again. */}
       <ScheduleField description={t('schedule.field.osSandboxDescription')}>
         <label className="schedule-check">
           <input
             type="checkbox"
-            checked={action.osSandbox !== false}
+            checked={action.osSandbox === true}
             onChange={(event) => {
               const { osSandbox: _osSandbox, ...rest } = action
-              onChange(event.target.checked ? rest : { ...rest, osSandbox: false })
+              onChange(event.target.checked ? { ...rest, osSandbox: true } : rest)
             }}
           />
           <span>{t('schedule.field.osSandbox')}</span>

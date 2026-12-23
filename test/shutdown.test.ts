@@ -10,7 +10,7 @@
  * Vitest fails on an uncaught exception as is, so here we check directly that "after closing the DB and waiting a while, nothing fails".
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
@@ -36,6 +36,8 @@ import type { IndexClient } from '../src/main/index/client.js'
 import type { GatewayServer } from '../src/main/approval/server.js'
 import { makeTestDir } from './helpers/tmp.js'
 import { SHUTDOWN_TIMEOUT_MS, shutdownWithin } from '../src/main/shutdown.js'
+import { closeDbAndSilenceIpc } from '../src/main/ipc/close-db.js'
+import { IpcChannel } from '../src/shared/ipc.js'
 
 const KEY = 'd'.repeat(64)
 
@@ -447,5 +449,36 @@ describe('before-quit procedure (TODO 566, src/main/shutdown.ts)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('renderer requests after the DB is closed (TODO 1493)', () => {
+  it('a viewer history write arriving after the close is answered by a no-op and does not touch the DB', () => {
+    const closedDb = new Database(':memory:')
+    runMigrations(closedDb)
+    const threads = new ThreadStore(closedDb)
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    const listeners = new Set<string>()
+    const ipc = {
+      removeHandler: (channel: string) => void handlers.delete(channel),
+      handle: (channel: string, listener: (...args: unknown[]) => unknown) => {
+        // electron refuses a second handler for a channel.
+        if (handlers.has(channel)) throw new Error(`second handler for ${channel}`)
+        handlers.set(channel, listener)
+      },
+      removeAllListeners: (channel: string) => void listeners.delete(channel)
+    }
+    ipc.handle(IpcChannel.threadSetViewerHistory, () => threads.setViewerHistoryJson('t', null))
+    listeners.add(IpcChannel.appSetWindowLayout)
+    closeDbAndSilenceIpc(ipc, Object.values(IpcChannel), closedDb)
+    expect(closedDb.open).toBe(false)
+    expect(() => handlers.get(IpcChannel.threadSetViewerHistory)!()).not.toThrow()
+    expect(listeners.size).toBe(0)
+  })
+
+  it('src/main/index.ts closes the main DB only through that gate', () => {
+    const source = readFileSync(join(process.cwd(), 'src', 'main', 'index.ts'), 'utf8')
+    expect(source).toContain("shutdownSteps.add('db.close', 'db', () => closeDbAndSilenceIpc(ipcMain, Object.values(IpcChannel), db))")
+    expect(source).not.toContain('db?.close()')
   })
 })

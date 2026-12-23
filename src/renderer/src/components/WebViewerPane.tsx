@@ -34,7 +34,6 @@ import { openLinkHref } from '../markdown-link.js'
 import { onKeybindingsChanged, webViewKeyLabel, webViewShortcuts } from '../shortcuts.js'
 import { keyPlatformOf } from '../composer-keys.js'
 import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
-import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { WEB_BLANK_URL, isLocalPathInput, isWebPageUrl, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
 import { acceptViewerPosition } from '@shared/viewer-position.js'
 import { recordViewerPosition, viewerGenerationFor } from '../viewerHistory.js'
@@ -617,7 +616,6 @@ export function WebViewerPane({
           <input
             ref={findInput}
             type="search"
-            {...ASCII_INPUT}
             className="web-find-input"
             value={find.text}
             placeholder={findLabel}

@@ -37,6 +37,9 @@ export type TriggerEventState =
   /** Attempts used up. The same key is not accepted again. */
   | 'gave-up'
 
+/** TODO 1491: the `reason` of an event dropped because the rule's working folder stayed unusable (state `failed`, so it is accepted if reported again). */
+export const TRIGGER_FOLDER_DROPPED = 'folder-unusable'
+
 /** Cleanup: event rows older than this are deleted (if the same key arrives again it is accepted as a new event). */
 export const TRIGGER_EVENT_RETENTION_MS = 180 * 24 * 60 * 60_000
 /** The window over which the list counts "given up" events. */
@@ -120,6 +123,8 @@ export interface TriggerStats {
   readonly lastAcceptedAt: number | null
   readonly lastThreadId: string | null
   readonly failedRecent: number
+  /** TODO 1491: events dropped while the rule's working folder could not be used (the same window). */
+  readonly folderDropped: number
 }
 
 /** The deduplication key. The extension's key string itself is not kept. */
@@ -213,6 +218,7 @@ export class TriggerStore {
   private readonly countSince: Statement
   private readonly selectLast: Statement
   private readonly countFailed: Statement
+  private readonly countFolderDropped: Statement
   private readonly failQueued: Statement
   private readonly selectPending: Statement
   private readonly sweepEvents: Statement
@@ -286,6 +292,10 @@ export class TriggerStore {
     this.countFailed = db.prepare(
       `SELECT COUNT(*) AS n FROM trigger_events
        WHERE plugin_id = ? AND trigger_id = ? AND state = 'gave-up' AND updated_at >= ?`
+    )
+    this.countFolderDropped = db.prepare(
+      `SELECT COUNT(*) AS n FROM trigger_events
+       WHERE plugin_id = ? AND trigger_id = ? AND state = 'failed' AND reason = '${TRIGGER_FOLDER_DROPPED}' AND updated_at >= ?`
     )
     // A `queued` row with no contents (from before migration 36) cannot be restored, so as before it falls to `failed`.
     this.failQueued = db.prepare(
@@ -598,7 +608,8 @@ export class TriggerStore {
       capped: rule !== undefined && rule.capped_day === localDay(now) ? rule.capped_count : 0,
       lastAcceptedAt: last?.created_at ?? null,
       lastThreadId: last?.last_thread ?? null,
-      failedRecent: (this.countFailed.get(pluginId, triggerId, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n
+      failedRecent: (this.countFailed.get(pluginId, triggerId, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n,
+      folderDropped: (this.countFolderDropped.get(pluginId, triggerId, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n
     }
   }
 

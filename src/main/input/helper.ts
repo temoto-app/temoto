@@ -70,9 +70,11 @@ export function summarizeReply(line: string): Record<string, string | boolean | 
   for (const key of ['ok', 'switched', 'restored', 'ready'] as const) {
     if (typeof record[key] === 'boolean') out[key] = record[key]
   }
-  for (const key of ['reason', 'error', 'event', 'from', 'to'] as const) {
+  for (const key of ['reason', 'error', 'from', 'to'] as const) {
     if (typeof record[key] === 'string') out[key] = record[key]
   }
+  // Not under `event`: that is the log line's own name, and the line would disappear from `grep input.helper` (TODO 1488).
+  if (typeof record['event'] === 'string') out['reply'] = record['event']
   if (typeof record['status'] === 'number') out['status'] = record['status']
   return out
 }
@@ -130,10 +132,8 @@ export class InputSourceHelper implements AsciiInputPort {
     }
   }
 
-  /** Shut down. Closing stdin makes the helper restore what it remembers and exit. */
-  dispose(): void {
-    if (this.disposed) return
-    this.disposed = true
+  /** The setting was turned OFF: do not keep the helper running (TODO 1488). The next `warm` / `ascii` starts a new one. */
+  stop(): void {
     const child = this.child
     this.child = null
     if (child === null) return
@@ -142,6 +142,13 @@ export class InputSourceHelper implements AsciiInputPort {
     } catch {
       child.kill('SIGTERM')
     }
+  }
+
+  /** Shut down. Closing stdin makes the helper restore what it remembers and exit. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.stop()
   }
 
   private ensure(): HelperProcess | null {
@@ -190,7 +197,7 @@ export class InputSourceHelper implements AsciiInputPort {
       this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1)
       const summary = summarizeReply(line)
       // TODO 675: debug -> info (so we can follow whether 463 works on the real machine). Only the words that
-      // summarizeReply keeps (ok / switched / restored / reason / error / event); input source IDs are not logged.
+      // summarizeReply keeps (ok / switched / restored / reason / error / reply / from / to / status).
       if (summary !== null) log.info('input.helper.reply', summary)
       newline = this.stdoutBuffer.indexOf('\n')
     }

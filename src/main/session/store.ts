@@ -1780,6 +1780,67 @@ export class ThreadStore {
     this.upsertViewerHistoryStatement.run(threadId, json, now)
   }
 
+  // ---- What the viewer showed, for the start screen (TODO 1485, migration 55). Values are validated by the caller (`viewer-recents.ts`). ----
+
+  /** Notes `opened` (oldest first) as opened up to `now`, drops `replaced`, and keeps the newest `keep` rows of the conversation. */
+  noteViewerRecents(threadId: string, opened: readonly string[], replaced: string | null, keep: number, now: number): void {
+    this.db.transaction(() => {
+      if (replaced !== null) {
+        this.db.prepare(`DELETE FROM thread_viewer_recents WHERE thread_id = ? AND uri = ?`).run(threadId, replaced)
+      }
+      const upsert = this.db.prepare(
+        `INSERT INTO thread_viewer_recents (thread_id, uri, opened_at) VALUES (?, ?, ?)
+         ON CONFLICT(thread_id, uri) DO UPDATE SET opened_at = excluded.opened_at`
+      )
+      opened.forEach((uri, i) => upsert.run(threadId, uri, now - (opened.length - 1 - i)))
+      this.db
+        .prepare(
+          `DELETE FROM thread_viewer_recents WHERE thread_id = @threadId AND uri NOT IN (
+             SELECT uri FROM thread_viewer_recents WHERE thread_id = @threadId ORDER BY opened_at DESC, rowid DESC LIMIT @keep)`
+        )
+        .run({ threadId, keep })
+    })()
+  }
+
+  /** Forgets what one conversation showed ("Clear Viewer History", TODO 1442). */
+  clearViewerRecents(threadId: string): void {
+    this.db.prepare(`DELETE FROM thread_viewer_recents WHERE thread_id = ?`).run(threadId)
+  }
+
+  /** Re-points every row for which `rename` returns a new URI (TODO 1149). A row already at the new URI gives way. */
+  renameViewerRecents(rename: (uri: string) => string | null): void {
+    const rows = this.db.prepare(`SELECT DISTINCT uri FROM thread_viewer_recents`).all() as { uri: string }[]
+    const update = this.db.prepare(`UPDATE OR REPLACE thread_viewer_recents SET uri = ? WHERE uri = ?`)
+    for (const { uri } of rows) {
+      const next = rename(uri)
+      if (next !== null && next !== uri) update.run(next, uri)
+    }
+  }
+
+  /**
+   * What the conversations with exactly this working folder showed, newest first, each URI once. Deleted conversations are left out.
+   * A Web page is there only while it is in the Web history: removing it there removes it here.
+   */
+  viewerRecentsOf(cwd: string, limit: number): { readonly uri: string; readonly title: string | null }[] {
+    const key = foldPath(cwd)
+    const out = new Map<string, { readonly uri: string; readonly title: string | null }>()
+    const rows = this.db
+      .prepare(
+        `SELECT r.uri, t.cwd, w.title FROM thread_viewer_recents r
+         JOIN threads t ON t.id = r.thread_id AND t.deleted_at IS NULL
+         LEFT JOIN web_history w ON w.url = r.uri
+         WHERE r.uri LIKE 'file:%' OR w.id IS NOT NULL
+         ORDER BY r.opened_at DESC, r.rowid DESC`
+      )
+      .iterate() as IterableIterator<{ uri: string; cwd: string; title: string | null }>
+    for (const { uri, cwd: from, title } of rows) {
+      if (out.has(uri) || foldPath(from) !== key) continue
+      out.set(uri, { uri, title })
+      if (out.size >= limit) break
+    }
+    return [...out.values()]
+  }
+
   /**
    * **Logically deletes** a thread (item 64). The rows of `threads` / `sessions` / `thread_events`
    * remain, and from then on are invisible to `getThread` / `listThreads`. There is no physical purge, so

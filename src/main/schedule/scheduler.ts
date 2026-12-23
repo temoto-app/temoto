@@ -68,7 +68,9 @@ import {
   type StoredLaterAction,
   type StoredResumeAction
 } from './store.js'
+import { RunNotStartedError } from './not-started.js'
 import { AI_REMINDER_LIMITS } from './ai-reminders.js'
+import type { AiScheduleRow } from './ai-schedules.js'
 
 /** The judgment interval. The delay from the scheduled time is within this. */
 export const SCHEDULE_TICK_MS = 30_000
@@ -799,6 +801,12 @@ export class JobScheduler {
           this.store.recordResult(job.id, 'started', threadId, null)
         },
         (err: unknown) => {
+          if (err instanceof RunNotStartedError) {
+            // TODO 1491: cut off by the shutdown before anything was made. `job` is the row as it was before this run.
+            this.store.undoRun(job, now)
+            log.info('schedule.run.undone', { jobId: job.id })
+            return
+          }
           log.warn('schedule.run.failed', { jobId: job.id, error: errorText(err) })
           this.store.recordResult(job.id, 'failed', null, errorText(err))
         }
@@ -1072,7 +1080,7 @@ export class JobScheduler {
       maxRuns: job.maxRuns,
       runCount: job.runCount,
       snoozedUntil: isReminderJob(job) ? job.snoozeAt : null,
-      ...(isReminderJob(job) && job.action.origin !== undefined ? { byAi: true } : {}),
+      ...((isReminderJob(job) || isPromptJob(job)) && job.action.origin !== undefined ? { byAi: true } : {}),
       ...(job.lastThreadId !== null && this.runner.isSandboxMissing?.(job.lastThreadId) === true ? { lastSandboxMissing: true } : {})
     }
   }
@@ -1147,6 +1155,38 @@ export class JobScheduler {
     this.onChanged?.()
     this.armReminderTimer()
     return job
+  }
+
+  /**
+   * TODO 1497: the entry for the gateway's `addSchedule` (`AiScheduleGate.commit`, called only after a person allowed it in the approval frame).
+   * Returns the row, or null once shutdown has begun.
+   */
+  createAiPrompt(input: ScheduledJobInput, threadId: string): StoredJob | null {
+    if (this.stopped) return null
+    const { action } = input
+    if (action.kind !== 'prompt') throw reasonError('invalid-value', { field: 'action' })
+    const job = this.store.createAiPrompt({ ...input, action }, threadId, this.now())
+    log.info('schedule.created', { jobId: job.id, kind: job.spec.kind, action: 'prompt', enabled: job.enabled, by: 'ai' })
+    this.onChanged?.()
+    return job
+  }
+
+  /** TODO 1497: the prompt jobs as `listSchedules` reads them (no prompt text). */
+  promptRows(): readonly AiScheduleRow[] {
+    return this.store
+      .list()
+      .filter(isPromptJob)
+      .map((job) => ({
+        id: job.id,
+        name: job.name,
+        enabled: job.enabled,
+        spec: job.spec,
+        cwd: job.action.cwd,
+        nextRunAt: job.enabled ? nextScheduleTime(job.spec, job.anchorAt) : null,
+        lastRunAt: job.lastRunAt,
+        lastOutcome: job.lastOutcome,
+        aiThreadId: job.action.origin?.threadId ?? null
+      }))
   }
 
   /** TODO 1265: the AI-registered reminders still waiting to fire. */

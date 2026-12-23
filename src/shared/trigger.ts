@@ -244,6 +244,10 @@ export interface TriggerRow {
   readonly failedRecent: number
   /** TODO 1404 (8): an event was refused for the queue limit (`unavailable`) recently, so the extension is carrying it over. In memory only. */
   readonly carriedOver: boolean
+  /** TODO 1491: events wait because the rule's working folder cannot be used now (`reason` is a code of `shared/reason.ts`). Absent otherwise. */
+  readonly held?: { readonly reason: string; readonly waiting: number }
+  /** TODO 1491: count dropped while the working folder could not be used (the last 7 days). Absent when none. */
+  readonly heldDropped?: number
 }
 
 /**

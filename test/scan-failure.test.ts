@@ -5,7 +5,7 @@
  * The broken DB is a fake: reading the settings throws. The model is not called.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
@@ -209,5 +209,99 @@ describe('TODO 1472: a scan that fails as a whole', () => {
       process.off('unhandledRejection', unhandled)
       await deferring.stop()
     }
+  })
+})
+
+describe('TODO 1489: the scan after one that failed in the middle', () => {
+  const parent = (): string => join(home, 'parent')
+  const nested = (): string => join(parent(), 'mid', 'nested')
+  const incremental = (): Promise<void> => service.scan({ deep: false, roots: [home] })
+  const has = (path: string): boolean => store.findByPath(path) !== null
+  const fail = (): never => {
+    throw new Error('database or disk is full')
+  }
+
+  beforeEach(async () => {
+    mkdirSync(nested(), { recursive: true })
+    writeFileSync(join(nested(), 'before.md'), 'x')
+    await service.rescan()
+    expect(has(join(nested(), 'before.md'))).toBe(true)
+    rmSync(join(nested(), 'before.md'))
+    writeFileSync(join(nested(), 'after.md'), 'x')
+    utimesSync(nested(), new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
+  })
+
+  /** What the failed scan left is made up for by an incremental scan, although `parent` and `mid` have not changed. */
+  const expectCaughtUp = async (): Promise<void> => {
+    expect(service.getScanStatus()).toMatchObject({ state: 'error' })
+    expect(has(join(nested(), 'before.md'))).toBe(true)
+    await incremental()
+    expect(service.getScanStatus().state).toBe('done')
+    expect(has(join(nested(), 'after.md'))).toBe(true)
+    expect(has(join(nested(), 'before.md'))).toBe(false)
+  }
+
+  it('a deep scan that failed in its cleanup', async () => {
+    vi.spyOn(store, 'removeStale').mockImplementationOnce(async () => fail())
+    await service.rescan()
+    await expectCaughtUp()
+  })
+
+  it('a deep scan whose write failed: the rows of the batch that was rolled back are not trusted', async () => {
+    // Enough entries next to `nested` for its row to be in a batch before the one that fails.
+    for (let i = 0; i < 2_500; i += 1) writeFileSync(join(parent(), 'mid', `bulk-${i}.txt`), 'x')
+    await service.rescan()
+    rmSync(join(nested(), 'after.md'))
+    mkdirSync(join(nested(), 'new'))
+    writeFileSync(join(nested(), 'new', 'inside.md'), 'x')
+    const real = store.transaction.bind(store)
+    let batches = 0
+    vi.spyOn(store, 'transaction').mockImplementation((fn) =>
+      real(() => {
+        fn()
+        batches += 1
+        if (batches === 2) fail()
+      })
+    )
+    await service.rescan()
+    vi.restoreAllMocks()
+    expect(service.getScanStatus()).toMatchObject({ state: 'error' })
+    // Not even the id remembered for the row that does not exist any more.
+    expect(has(join(nested(), 'new'))).toBe(false)
+    await incremental()
+    expect(service.getScanStatus().state).toBe('done')
+    expect(has(join(nested(), 'after.md'))).toBe(false)
+    expect(has(join(nested(), 'new', 'inside.md'))).toBe(true)
+  })
+
+  it('a DB that cannot be written at that moment either: the next scan sets the folders back first', async () => {
+    vi.spyOn(store, 'removeStale').mockImplementationOnce(async () => fail())
+    const forget = vi.spyOn(store, 'forgetDirectoryMtimes').mockImplementation(async () => fail())
+    await service.rescan()
+    // Still failing on the next one: nothing is given up.
+    await incremental()
+    forget.mockRestore()
+    await expectCaughtUp()
+  })
+
+  it('a subtree scan that could not set the folders back: the next subtree scan does it, without waiting for a full one', async () => {
+    vi.spyOn(store, 'removeMissingChildren').mockImplementationOnce(async () => fail())
+    const forget = vi.spyOn(store, 'forgetDirectoryMtimes').mockImplementation(async () => fail())
+    const mid = join(parent(), 'mid')
+    await expect(service.scanSubtree(mid)).resolves.toEqual({ state: 'skipped', reason: 'failed' })
+    // Still not writable: this one is not held up by it.
+    await expect(service.scanSubtree(mid)).resolves.toMatchObject({ state: 'done' })
+    expect(has(join(nested(), 'before.md'))).toBe(true)
+    forget.mockRestore()
+    await expect(service.scanSubtree(mid)).resolves.toMatchObject({ state: 'done', removed: 1 })
+    expect(has(join(nested(), 'before.md'))).toBe(false)
+  })
+
+  it('a subtree scan that failed in its cleanup', async () => {
+    vi.spyOn(store, 'removeMissingChildren').mockImplementationOnce(async () => fail())
+    await expect(service.scanSubtree(nested())).resolves.toEqual({ state: 'skipped', reason: 'failed' })
+    expect(has(join(nested(), 'before.md'))).toBe(true)
+    await incremental()
+    expect(has(join(nested(), 'before.md'))).toBe(false)
   })
 })

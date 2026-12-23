@@ -66,7 +66,6 @@ import {
 import { navKey } from '../list-keys.js'
 import { FolderNotice } from './FolderNotice.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
-import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { rainbowStyle } from '../rainbow.js'
 import { claimEscape } from '../escape-claim.js'
 
@@ -104,7 +103,6 @@ function CwdFilter({
     <input
       ref={ref}
       type="search"
-      {...ASCII_INPUT}
       className="new-thread-filter"
       value={value}
       placeholder={t('newThread.cwd.filter')}

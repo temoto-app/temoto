@@ -113,7 +113,9 @@ export function openLinkHref(
   /** TODO 995: position of the pressed link (viewport). If given, a bubble is shown next to it when unresolved (not found / excluded). */
   anchor?: { x: number; y: number },
   /** TODO 1376 (review): true only from a human handler (a click in the timeline, the address bar). A viewer's iframe message leaves it false. */
-  user = false
+  user = false,
+  /** TODO 1486: the only folder the answer names, a further base for a relative link. */
+  folder: string | null = null
 ): void {
   // TODO 1155: a link to a message in a past conversation. `linkAction` makes `thread:` 'none' (shared with the plugin viewer), so check this first.
   const threadTarget = parseThreadLink(href)
@@ -132,7 +134,7 @@ export function openLinkHref(
   useLinkNotice.getState().clear()
   useLinkPopover.getState().clear()
   const clickSeq = ++linkClickSeq
-  void window.aios.fs.resolveLink({ href, threadId, baseUri }).then(
+  void window.aios.fs.resolveLink({ href, threadId, baseUri, ...(folder === null ? {} : { folder }) }).then(
     (result) => {
       // TODO 995: when unresolved, also show a small bubble next to the pressed link (the band is still shown below as before).
       if (!result.ok && anchor !== undefined && onNotFound === undefined && clickSeq === linkClickSeq) {

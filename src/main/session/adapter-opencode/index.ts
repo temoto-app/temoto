@@ -839,7 +839,7 @@ class OpenCodeSession implements AgentSession {
     if (options.resumeBackendSessionId !== null && (await this.resumeExists(options.resumeBackendSessionId))) {
       this.backendSessionId = options.resumeBackendSessionId
       resumed = true
-      if (model !== null) await this.server.api('POST', API.switchModel(this.backendSessionId), { model }, options.cwd)
+      if (model !== null) await this.switchResumedModel(options.resumeBackendSessionId, model)
     }
     if (this.backendSessionId === null) {
       const created = await this.server.api(
@@ -906,6 +906,19 @@ class OpenCodeSession implements AgentSession {
       }
       log.warn('backend.session.resume-failed', { sessionId: this.sessionId, status: existing.status, attempt })
       if (attempt >= 2) throw reasonError('backend-session-not-resumed', { detail: failureDetailOf(existing) })
+    }
+  }
+
+  /**
+   * TODO 1490: the chosen model has to be in place before a resumed conversation goes on - without it the previous model would
+   * answer silently. Asked once more on a failure, then the launch fails (the stored conversation stays and the next send tries again).
+   */
+  private async switchResumedModel(backendSessionId: string, model: ReturnType<typeof splitModelId>): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      const res = await this.server.api('POST', API.switchModel(backendSessionId), { model }, this.options.cwd)
+      if (res.status >= 200 && res.status < 300) return
+      log.warn('backend.session.model-switch-failed', { sessionId: this.sessionId, status: res.status, attempt })
+      if (attempt >= 2) throw reasonError('backend-model-not-switched', { detail: failureDetailOf(res) })
     }
   }
 

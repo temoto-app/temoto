@@ -365,7 +365,7 @@ describe('TriggerService.dropPlugin (TODO 1233, wave 86 fix Y)', () => {
       store,
       { entries: () => entries },
       { run: async () => 't1', isUnattended: () => true, hasRoom: () => false },
-      { autoRun: true, cwdAllowed: () => true, setInterval: () => 0, clearInterval: () => undefined }
+      { autoRun: true, workingFolderProblem: () => null, setInterval: () => 0, clearInterval: () => undefined }
     )
     for (const entry of entries) store.setRule(entry.pluginId, 'new-mail', { ...DEFAULT_TRIGGER_RULE, enabled: true }, 1, { ownerIdentity: 'bundled' })
     service.start()

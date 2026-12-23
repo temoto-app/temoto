@@ -72,6 +72,7 @@ import {
 } from '../common/settings-keys.js'
 import type { IndexStore, ChildRow } from './store.js'
 import { FileNameSearch } from './file-search.js'
+import type { SearchStages } from './search-stages.js'
 import { collectRecent } from './recent.js'
 import type { RecentCandidate } from '@shared/recent-files.js'
 import type { ExclusionRules } from '../common/exclusions.js'
@@ -318,6 +319,11 @@ export class FsIndexer {
    */
   private deletedDuringScan: Set<string> | null = null
   private stopRequested = false
+  /**
+   * Directories a failed scan could not even set back (the same DB error hit that write too). The next full or subtree scan does it before it walks
+   * (TODO 1489). Only in memory: after a restart they wait for the deep scan.
+   */
+  private readonly owedReopen = new Set<string>()
   /**
    * Whether it entered shutdown. `stopRequested` is the interruption of a single scan and is reset to false at the start of
    * `scan()`. This one is the app's shutdown itself and never returns from true.
@@ -748,8 +754,8 @@ export class FsIndexer {
    */
   private abortAutoScan(reason: string): void {
     if (!this.scanning || !this.currentScanPaced || this.stopRequested) return
-    // The cleanup after a scan (`removeStale` / `sweepChangedDirs`) does not look at `stopRequested` and goes to the end at a slow
-    // pace. Meanwhile `paceStep` comes here on every yield, so from the second time on the
+    // The cleanup of a deep scan (`removeStale`) does not look at `stopRequested` and goes to the end at a slow
+    // pace (that of an incremental scan stops while it is still reading). Meanwhile `paceStep` comes here on every yield, so from the second time on the
     // flag is not set again and the log is written only once (a finding of the wave 22 code-review).
     log.info('fs.scan.auto.abort', { reason })
     this.stopRequested = true
@@ -1450,10 +1456,19 @@ export class FsIndexer {
     /** Allowed volumes walked to their end in this run (folded). Only their rows may be cleaned up (TODO 1458). */
     const walkedVolumes = new Set<string>()
     let completed = false
+    /** The cleanup ran to its end: nothing below has to be opened again on its account. */
+    let cleaned = false
+    /** What this run leaves half done if it ends before `cleaned` (see the comment at the cleanup below). */
+    const halfDone = (): string[] => {
+      const dirs = [...changedDirs.values()]
+      for (const [dir, id] of unfinished) if (id !== null) dirs.push(dir)
+      return dirs
+    }
 
     try {
       this.index.resetCaches()
       this.index.ensureRoot()
+      await this.settleOwedReopen()
       // Scan history (6.2). First tidy what the previous launch left unfinished when it crashed, then create this time's rows.
       this.index.abortDanglingScanRuns(startedAt)
       const leftBefore = new Set(
@@ -1575,12 +1590,15 @@ export class FsIndexer {
           const uncleaned: string[] = []
           for (const [id, path] of changedDirs) {
             if (id !== rootId && !foldPath(path).startsWith(prefix)) continue
-            changedDirs.delete(id)
             uncleaned.push(path)
           }
           // Their rows may carry the new mtime already, and the cleanup of deleted entries is skipped: without this the next incremental scan
           // would see "same mtime" and never do it (TODO 1471).
           await this.forgetForReopen(uncleaned, rootIds)
+          // Only now: if that write fails, the `catch` below still knows them.
+          for (const [id, path] of changedDirs) {
+            if (id === rootId || foldPath(path).startsWith(prefix)) changedDirs.delete(id)
+          }
           log.info('fs.scan.volume-lost', { root })
         }
         walked.push(foldPath(root))
@@ -1603,6 +1621,8 @@ export class FsIndexer {
       // If a scheduled deep scan is interrupted, the next one is deep too, so there is no harm, but when a manual rescan (deep) was
       // stopped by shutdown, the next launch becomes `aborted` -> incremental and falls into the same hole. A run stopped by shutdown
       // also passes through here (`stop()` waits for this scan, so the DB is still open).
+      // **It is decided after the cleanup, by whether the cleanup ran to its end** (TODO 1489): the interruption may also arrive during it.
+      // A run that failed goes through the same in the `catch` below.
       let forgotten = 0
       // **What could not be read is not "gone"** (TODO 1458, the same safe side as `sweepChangedDirs`). Every batch has been written, so the rows
       // can be looked up. A deep scan keeps those trees. Both kinds of scan reopen the directory next time, because its row now carries the real
@@ -1616,11 +1636,6 @@ export class FsIndexer {
         }
         await this.forgetForReopen(reopen, rootIds)
         log.info('fs.scan.unseen', { deep, unseen: unseen.length, reopen: reopen.size })
-      }
-      if (this.stopRequested) {
-        const dirs = [...changedDirs.values()]
-        for (const [dir, id] of unfinished) if (id !== null) dirs.push(dir)
-        forgotten = await this.forgetForReopen(dirs, rootIds)
       }
 
       // What disappeared during the scan (TODO 262). If a batch wrote it back, it is dropped here.
@@ -1638,15 +1653,17 @@ export class FsIndexer {
         const removed = deep
           ? await this.index.removeStale(startedAt, scanYield, keepSubtrees)
           : await this.sweepChangedDirs(changedDirs, keepSubtrees, undefined, scanYield)
+        cleaned = removed !== null
         log.info('fs.scan.swept', {
           deep,
-          removed,
+          removed: removed ?? 0,
           resurrected,
           scope: deep ? roots.length : changedDirs.size,
           kept: keepSubtrees.length,
           ms: Date.now() - sweepStartedAt
         })
       }
+      if (!cleaned) forgotten = await this.forgetForReopen(halfDone(), rootIds)
 
       const finishedAt = Date.now()
       if (!this.stopRequested) {
@@ -1707,6 +1724,8 @@ export class FsIndexer {
       this.events.onIndexable?.()
     } catch (err) {
       this.scanFailed(err)
+      // `scanning` is still set, so no other scan starts before this is written.
+      if (!cleaned) await this.reopenAfterFailure([...reopen, ...halfDone()], rootIds)
     } finally {
       // A run that did not complete (interrupted or an exception) marks all rows of the same run aborted.
       // That includes roots that finished walking: since the cleanup did not run, it is not a completion.
@@ -1774,6 +1793,30 @@ export class FsIndexer {
     return ids.size
   }
 
+  /** `forgetForReopen` for a scan that threw (TODO 1489). Does not throw: what cannot be written now is left to the next scan (`owedReopen`). */
+  private async reopenAfterFailure(dirs: readonly string[], rootIds: ReadonlySet<number>): Promise<void> {
+    try {
+      // A batch that was rolled back leaves ids of rows that do not exist.
+      this.index.resetCaches()
+      await this.forgetForReopen(dirs, rootIds)
+    } catch (err) {
+      for (const dir of dirs) this.owedReopen.add(dir)
+      log.warn('fs.scan.reopen.failed', { dirs: dirs.length, ...errorFields(err) })
+    }
+  }
+
+  /** Sets back what an earlier failed scan could not. Called with `scanning` or `subtreeActive` held; if it throws, nothing is given up. */
+  private async settleOwedReopen(): Promise<void> {
+    if (this.owedReopen.size === 0) return
+    await this.forgetForReopen(this.owedReopen, new Set())
+    this.owedReopen.clear()
+  }
+
+  /** The row ids of the scan roots, where `forgetForReopen` stops. */
+  private scanRootIds(): Set<number> {
+    return new Set(this.scanRoots().map((root) => this.index.findByPath(root) ?? -1))
+  }
+
   /** Whether pruning is enabled (setting `0` in `scan.prune` turns it off). */
   private pruneEnabled(): boolean {
     return this.settings.readTyped(SCAN_PRUNE) !== 0
@@ -1784,7 +1827,10 @@ export class FsIndexer {
    * rows whose names no longer exist are dropped. It does not look at `seen_at`, so it never touches rows of roots that were not walked or of
    * pruned trees. A directory that could not be read is **skipped** (the safe side:
    * contents are not deleted just because a permission was revoked). So is one whose volume was ejected or swapped while it was read
-   * (TODO 1458); its mtime is forgotten, so that the next incremental scan does the cleanup.
+   * (TODO 1458); its mtime is forgotten, so that the next incremental scan does the cleanup. The same goes for one that could be walked
+   * but not read again here (TODO 1489), with its ancestors: under the home directory they would be pruned.
+   *
+   * Returns the number of rows dropped, or null if it was stopped before dropping any: the caller then makes the next scan open them (TODO 1489).
    */
   private async sweepChangedDirs(
     changed: ReadonlyMap<number, string>,
@@ -1794,11 +1840,12 @@ export class FsIndexer {
     shouldStop: () => boolean = () => this.stopRequested || this.stopped,
     // A scheduled scan passes the entry point that rests at the slow stage (TODO 434). The default only yields.
     yieldToLoop: () => Promise<void> = yieldToEventLoop
-  ): Promise<number> {
+  ): Promise<number | null> {
     const entries: { parentId: number; present: Set<string> }[] = []
     const lost: number[] = []
+    const unread: string[] = []
     for (const [parentId, path] of changed) {
-      if (shouldStop()) return 0
+      if (shouldStop()) return null
       const volumeGone = this.volumes.watchPresence(path)
       let present: Set<string>
       try {
@@ -1814,8 +1861,11 @@ export class FsIndexer {
           }
         }
         dropExcludedProjectDirs(present, candidates, this.rules)
-      } catch {
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
         if (await volumeGone()) lost.push(parentId)
+        // One that is gone is dropped with its parent. Outside the home directory nothing is pruned, so it is opened anyway.
+        else if (code !== 'ENOENT' && code !== 'ENOTDIR' && isUnderHome(path, this.home)) unread.push(path)
         continue
       }
       if (await volumeGone()) {
@@ -1826,7 +1876,9 @@ export class FsIndexer {
       await yieldToLoop()
     }
     if (lost.length > 0) await this.index.forgetDirectoryMtimes(lost, yieldToLoop)
-    return this.index.removeMissingChildren(entries, yieldToLoop, keepIds)
+    const removed = await this.index.removeMissingChildren(entries, yieldToLoop, keepIds)
+    if (unread.length > 0) await this.forgetForReopen(unread, this.scanRootIds())
+    return removed
   }
 
   /**
@@ -1969,6 +2021,8 @@ export class FsIndexer {
       log.debug('fs.scan.subtree.skipped', { path, reason })
       return { state: 'skipped', reason }
     }
+    // Before anything is looked at, so that nothing judged below gets old while it is written. A failure does not stop this scan.
+    await this.settleOwedReopen().catch((err: unknown) => log.warn('fs.scan.reopen.failed', { dirs: this.owedReopen.size, ...errorFields(err) }))
     // A working folder on an allowed volume: make sure it is still that disk (TODO 1458).
     if (isUnderHome(path, this.volumes.volumesDir)) await this.refreshVolumes()
     const gate = this.subtreeGate(path)
@@ -2007,8 +2061,11 @@ export class FsIndexer {
     let written = 0
     let truncated = false
     let volumeLost = false
-    /** Directory rows touched (those whose mtime is forgotten when truncated). */
-    const dirIds: number[] = []
+    /**
+     * Directories whose row was written (made to be opened again when this scan does not get to its end). **The ancestors above `path`
+     * are put back too** (TODO 1489): this scan starts below them, so they may well be unchanged, and the next incremental scan would prune there.
+     */
+    const writtenDirs: string[] = []
     /** Directories whose mtime differed from last time (the scope of cleanup). The root is always included. */
     const changedDirs = new Map<number, string>()
     /** Directories that could not be read, to be opened by the next incremental scan (TODO 1458). */
@@ -2034,7 +2091,7 @@ export class FsIndexer {
         rootId = row.id
         this.index.rememberDirectory(path, row.id)
       })
-      dirIds.push(rootId)
+      writtenDirs.push(path)
       changedDirs.set(rootId, path)
 
       // Pruning only applies under the home directory (6.2.2). Under an allowed volume there is no watch, so everything is walked.
@@ -2083,7 +2140,7 @@ export class FsIndexer {
             if (row.changed) written += 1
             if (entry.isDirectory) {
               this.index.rememberDirectory(entry.path, row.id)
-              dirIds.push(row.id)
+              writtenDirs.push(entry.path)
             }
           }
         })
@@ -2092,22 +2149,22 @@ export class FsIndexer {
       }
       if (!this.stopped && (volumeLost || (await volumeGone()))) {
         // The rest of the walk may have seen nothing, which is not "gone". No cleanup; what was written is opened again next time.
-        await this.index.forgetDirectoryMtimes(dirIds, yieldToEventLoop)
+        await this.forgetForReopen(writtenDirs, this.scanRootIds())
         log.info('fs.scan.volume-lost', { root: path })
         return skipped('missing')
       }
-      let removed = 0
+      let removed: number | null = null
       if (reopen.size > 0) {
-        await this.forgetForReopen(reopen, new Set(this.scanRoots().map((root) => this.index.findByPath(root) ?? -1)))
+        await this.forgetForReopen(reopen, this.scanRootIds())
       }
-      if (truncated || this.stopped) {
-        // So that the next incremental scan does not prune trees left unopened (see the store's explanation). No cleanup is done:
+      if (!truncated && !this.stopped) removed = await this.sweepChangedDirs(changedDirs, [], () => this.stopped)
+      if (removed === null) {
+        // So that the next incremental scan does not prune trees left unopened (see the store's explanation). No cleanup was done:
         // the next incremental scan opens them because the mtimes disagree and does the direct-children cleanup there. A run that
         // left because of shutdown is the same (`stop()` waits for this scan, so the DB is still open).
-        await this.index.forgetDirectoryMtimes(dirIds, yieldToEventLoop)
+        await this.forgetForReopen(writtenDirs, this.scanRootIds())
         if (this.stopped) return skipped('stopped')
-      } else {
-        removed = await this.sweepChangedDirs(changedDirs, [], () => this.stopped)
+        removed = 0
       }
       const result: SubtreeScanResult = {
         state: truncated ? 'truncated' : 'done',
@@ -2136,6 +2193,7 @@ export class FsIndexer {
       return result
     } catch (err) {
       log.warn('fs.scan.subtree.failed', { path, ...errorFields(err) })
+      await this.reopenAfterFailure([...reopen, ...writtenDirs], new Set())
       return { state: 'skipped', reason: 'failed' }
     }
   }
@@ -2988,7 +3046,9 @@ export class FsIndexer {
      * (`searchSeq`) and is not cut off by it (it stops only during shutdown). Even when keystrokes in ⌘P / the Sidebar overlap with a link
      * click, neither makes the other `cancelled`.
      */
-    lane: 'user' | 'link' = 'user'
+    lane: 'user' | 'link' = 'user',
+    /** Receives how long each stage took (TODO 1484). */
+    stages?: SearchStages
   ): Promise<FileSearchResult> {
     const max = Math.min(Math.max(1, Math.trunc(limit)), MAX_ROWS)
     if (this.stopped) return EMPTY_SEARCH
@@ -3007,7 +3067,9 @@ export class FsIndexer {
     // The cwd (item 100) is also a URI that came over RPC, so it is not trusted. One that hits an exclusion or a broken URI falls back to
     // "no cwd": the search itself does not stop. It is not used when there is a scope.
     const cwdPath = cwdUri === null || scopePath !== null ? null : this.indexedPathOf(cwdUri)
+    stages?.mark('paths')
     const outcome = await this.nameSearch.search(query, max, shouldStop, cwdPath, scopePath)
+    stages?.mark('names')
     if (outcome.cancelled || this.stopped) {
       return { ...EMPTY_SEARCH, cancelled: true, tookMs: outcome.tookMs }
     }

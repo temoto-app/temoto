@@ -61,6 +61,16 @@ async function stopConversation(d, id) {
   )
 }
 
+/** Wait until the conversation's turn has ended by itself, with nothing waiting for an answer (otherwise the next quit asks, TODO 1004). */
+async function turnOver(d, id) {
+  await d.until(
+    'the turn is over',
+    `(async () => { const r = (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime; return r ? { state: r.state, subtasks: r.subtasks.length, approvals: r.pendingApprovals } : null })()`,
+    (r) => r !== null && r.state === 'idle' && r.subtasks === 0 && r.approvals === 0,
+    15_000
+  )
+}
+
 /**
  * After a check failed halfway (the runner calls it): stop every conversation it may have left working, so that the failure does not turn up a second
  * time as a quit that never ends. Not called after a check that passed: one that leaves such state behind is to be fixed itself.
@@ -1684,6 +1694,47 @@ export const POINTS = Object.freeze([
       } finally {
         // If the change was allowed by mistake, put the list back; a failed run must not leave the profile changed.
         await d.evaluate(`window.aios.approvals.setPolicy({ sshAllowedHosts: [] })`).catch(() => undefined)
+      }
+    }
+  },
+  {
+    id: 'gateway-add-schedule-asks-with-the-whole-job',
+    ref: 'TODO 1497: the AI registering a scheduled job always asks with the whole prompt; a denial leaves nothing, an approval makes a row marked "Set by AI"',
+    title: 'addSchedule shows the job with its full prompt and no "always allow"; denied nothing is registered, allowed the list has it with the AI mark',
+    async run(d) {
+      const name = 'full-ai-schedule'
+      const last = 'THE-LAST-LINE-OF-THE-PROMPT'
+      const prompt = `${Array.from({ length: 60 }, (_, i) => `line ${i + 1} of the job`).join('\n')}\n${last}`
+      const call = JSON.stringify({ name, prompt, schedule: { kind: 'days', days: ['mon', 'thu'], times: ['09:00', '18:00'] } })
+      const jobs = () => d.evaluate(`(async () => (await window.aios.schedule.list()).jobs.filter((j) => j.name === ${JSON.stringify(name)}))()`)
+      const rows = `[...document.querySelectorAll('.approval-prompt .question-choice')]`
+      const cardShown = () => eventually('the approval card appears', async () => ((await d.evaluate(`${rows}.length`)) > 0 ? true : undefined))
+      const id = await d.newThread('full-gw-addschedule')
+      try {
+        await d.typeAndSend(`ptool =addSchedule ${call}`)
+        await cardShown()
+        const shown = await d.evaluate(`document.querySelector('.approval-schedule-prompt')?.textContent ?? ''`)
+        if (shown !== prompt) throw new Error(`the card does not show the whole prompt (${shown.length} of ${prompt.length} characters)`)
+        const count = await d.evaluate(`${rows}.length`)
+        if (count !== 2) throw new Error(`expected only allow and deny, got ${count} rows`)
+        if ((await jobs()).length !== 0) throw new Error('the job exists before anybody allowed it')
+        await d.evaluate(`${rows}[1].click()`)
+        const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter })
+        await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...enter })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter })
+        await d.until('the refusal reaches the turn', bodyText, (t) => t.includes('The tool use was rejected'), 15_000)
+        await turnOver(d, id)
+        if ((await jobs()).length !== 0) throw new Error('the job was registered although it was refused')
+        await d.typeAndSend(`ptool =addSchedule ${call}`)
+        await cardShown()
+        await d.evaluate(`${rows}[0].click()`)
+        const made = await eventually('the job is registered', async () => (await jobs())[0], 15_000)
+        if (made.byAi !== true || made.action.prompt !== prompt || made.action.osSandbox === true) throw new Error(`unexpected job: ${JSON.stringify(made).slice(0, 300)}`)
+        // The row is there before the tool's answer has ended the turn; leaving now would make the quit ask.
+        await turnOver(d, id)
+      } finally {
+        for (const job of await jobs().catch(() => [])) await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(job.id)}).then(() => true)`).catch(() => undefined)
       }
     }
   },
@@ -3384,6 +3435,103 @@ export const POINTS = Object.freeze([
       } finally {
         await showThreadsSidebar(d)
         rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
+  // ---- Wave 136 bundle E (TODO 1486) ----
+  {
+    id: 'reply-file-name-next-to-the-only-folder',
+    ref: 'TODO 1486: a file name in a reply that names one folder links into that folder',
+    title: 'pressing `<name>.txt` in a reply that names one folder opens that file in the viewer',
+    async run(d) {
+      const base = join(dirname(d.work), 'full-named-folder')
+      mkdirSync(base, { recursive: true })
+      const file = join(base, 'full-named.txt')
+      writeFileSync(file, 'named\n')
+      try {
+        await showThreadsSidebar(d)
+        await d.newThread('full-named-folder')
+        await d.typeAndSend(`hello \`${base}/\` に生成しました (\`full-named.txt\`)。`)
+        const href = encodeURI(file)
+        await eventually(`the link to ${href} is pressed`, async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined))
+        // The path is the value of the address field, not text; `title` holds it in full.
+        await eventually('the viewer heading names the file', async () => (await d.evaluate(`(() => (document.querySelector('.viewer-header input.viewer-address')?.title ?? '').endsWith('/full-named-folder/full-named.txt') && !document.querySelector('.link-notice') ? true : null)()`)) ?? undefined, 10_000)
+        return `${href} opened`
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
+  // ---- Wave 136 bundle F (TODO 1485) ----
+  {
+    id: 'start-screen-changed-file-diff',
+    ref: 'TODO 1485: the viewer with nothing open shows how to open something and the changed files of the working folder',
+    title: 'a new conversation in a git folder lists its changed files; pressing one opens its diff, and closing that comes back to the list',
+    async run(d) {
+      const repo = join(dirname(d.work), 'full-start-screen')
+      mkdirSync(repo, { recursive: true })
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, stdio: 'ignore' })
+      git('init', '-q')
+      for (const name of ['full-start-mod.txt', 'full-start-gone.txt']) writeFileSync(join(repo, name), 'before the change\n')
+      git('add', '-A')
+      git('commit', '-q', '-m', 'first')
+      writeFileSync(join(repo, 'full-start-mod.txt'), 'after the change\n')
+      rmSync(join(repo, 'full-start-gone.txt'))
+      writeFileSync(join(repo, 'full-start-new.txt'), 'new\n')
+      const rows = `(() => [...document.querySelectorAll('.start-changed button')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim()))()`
+      const press = (name) => d.evaluate(`(() => { const e = [...document.querySelectorAll('.start-changed button')].find((x) => x.textContent.includes(${JSON.stringify(name)})); if (!e) return false; e.click(); return true })()`)
+      let id = null
+      try {
+        await showThreadsSidebar(d)
+        id = await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${repo}`)}, title: 'full-start-screen' })).id)()`)
+        await d.selectThread('full-start-screen')
+        const listed = await d.until('the changed files are listed', rows, (v) => Array.isArray(v) && v.length === 3, 15_000)
+        const want = ['full-start-gone.txt D', 'full-start-mod.txt M', 'full-start-new.txt U']
+        if (JSON.stringify(listed) !== JSON.stringify(want)) throw new Error(`the list is ${JSON.stringify(listed)}`)
+        if (!(await press('full-start-mod.txt'))) throw new Error('no row to press')
+        await d.untilViewer('the diff shows both sides', 'aios.diff', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('before the change') && t.includes('after the change'), 15_000)
+        await d.evaluate(clickSelector('.viewer-transient .viewer-close'))
+        await d.until('the list is back', rows, (v) => Array.isArray(v) && v.length === 3, 5_000)
+        return listed.join(', ')
+      } finally {
+        if (id !== null) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        rmSync(repo, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'start-screen-recent-in-the-same-folder',
+    ref: 'TODO 1485: the start screen lists what was opened recently in the working folder',
+    title: 'a file opened in one conversation is listed in a new conversation of the same folder, opens from there, and is not listed in another folder',
+    async run(d) {
+      const dir = join(dirname(d.work), 'full-start-recent')
+      mkdirSync(dir, { recursive: true })
+      const path = join(dir, 'full-recent.txt')
+      writeFileSync(path, 'recent body\n')
+      const rows = `(() => [...document.querySelectorAll('.start-recent button')].map((e) => e.innerText.replace(/\\s+/g, ' ').trim()))()`
+      const create = (title, cwd) => d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: ${JSON.stringify(title)} })).id)()`)
+      const ids = []
+      try {
+        await showThreadsSidebar(d)
+        ids.push(await create('full-recent-first', dir))
+        await d.selectThread('full-recent-first')
+        await openThroughLink(d, path)
+        await d.until('the file is noted', `window.aios.threads.viewerRecents(${JSON.stringify(ids[0])}).then((items) => items.length)`, (n) => n === 1, 10_000)
+        ids.push(await create('full-recent-second', dir))
+        await d.selectThread('full-recent-second')
+        await d.until('the new conversation lists the file', rows, (v) => JSON.stringify(v) === '["full-recent.txt"]', 10_000)
+        await d.evaluate(clickSelector('.start-recent button'))
+        await d.untilViewer('the file is open', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('recent body'), 15_000)
+        mkdirSync(join(dir, 'elsewhere'))
+        ids.push(await create('full-recent-elsewhere', join(dir, 'elsewhere')))
+        await d.selectThread('full-recent-elsewhere')
+        await d.until('the start screen of another folder', `document.querySelector('.start-screen') !== null`, (v) => v === true, 10_000)
+        const other = await d.evaluate(`window.aios.threads.viewerRecents(${JSON.stringify(ids[2])}).then((items) => items.length)`)
+        if (other !== 0) throw new Error(`another folder lists ${other}`)
+        return 'listed in the same folder only'
+      } finally {
+        for (const id of ids) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        rmSync(dir, { recursive: true, force: true })
       }
     }
   },

@@ -10,8 +10,8 @@
  * - Item 94 (formerly B-8): a send during a response becomes a reservation and is not written to stdin. The head is sent one at a time on `result`.
  *   An interrupt sends the interruption, and the interrupting input is sent ahead of the reservations.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -27,8 +27,9 @@ import { PluginToolRelay } from '../src/main/plugin/tools.js'
 import type { EnabledPluginTool } from '../src/main/plugin/host.js'
 import { pluginToolFingerprint } from '../src/main/plugin/tool-fingerprint.js'
 import { runMigrations } from '../src/common/migrations.js'
-import { uriToPath } from '../src/common/uri.js'
+import { pathToUri, uriToPath } from '../src/common/uri.js'
 import {
+  JOB_VOLUME_WAIT_MS,
   SCHEDULED_APPROVAL_MARGIN_MS,
   SessionManager,
   TRIGGER_APPROVAL_WAIT_MS,
@@ -36,7 +37,9 @@ import {
   type SessionManagerDeps
 } from '../src/main/session/manager.js'
 import { ThreadStore } from '../src/main/session/store.js'
-import { SETTING_UNATTENDED_MESSAGE } from '../src/main/session/gateway-requests.js'
+import { SCHEDULE_UNATTENDED_MESSAGE, SETTING_UNATTENDED_MESSAGE } from '../src/main/session/gateway-requests.js'
+import { AiScheduleGate } from '../src/main/schedule/ai-schedules.js'
+import type { ScheduledJobInput } from '../src/shared/schedule.js'
 import type { AgentSettings } from '../src/main/agent-settings.js'
 import { RoleStore } from '../src/main/role/store.js'
 import type {
@@ -54,6 +57,31 @@ import type { IndexClient } from '../src/main/index/client.js'
 import type { GatewayServer } from '../src/main/approval/server.js'
 import { scratchCwd, scratchRoot } from '../src/main/session/scratch.js'
 import { parseEvent } from '../src/main/session/adapter/parse.js'
+import { makeTestDir } from './helpers/tmp.js'
+
+/**
+ * TODO 1491: the paths the code under test hands to `node:fs` and `node:fs/promises`, recorded only while `on`. The functions are the real ones.
+ */
+const fsCalls = vi.hoisted(() => {
+  const calls = { on: false, paths: [] as string[], record: <T extends object>(module: T): T => record(module) }
+  const record = <T extends object>(module: T): T => {
+    const out = { ...module } as Record<string, unknown>
+    for (const [name, value] of Object.entries(module)) {
+      // Classes (`Stats`, `ReadStream`) stay as they are.
+      if (typeof value !== 'function' || /^[A-Z]/.test(name)) continue
+      const wrapped = (...args: unknown[]): unknown => {
+        if (calls.on && typeof args[0] === 'string') calls.paths.push(args[0])
+        return (value as (...a: unknown[]) => unknown)(...args)
+      }
+      const native = (value as { native?: unknown }).native
+      out[name] = typeof native === 'function' ? Object.assign(wrapped, record({ native })) : wrapped
+    }
+    return out as T
+  }
+  return calls
+})
+vi.mock('node:fs', async (importOriginal) => fsCalls.record(await importOriginal<typeof import('node:fs')>()))
+vi.mock('node:fs/promises', async (importOriginal) => fsCalls.record(await importOriginal<typeof import('node:fs/promises')>()))
 
 /** A session that only records what is sent. */
 class FakeSession implements AgentSession {
@@ -4588,6 +4616,128 @@ describe('SessionManager - scheduled-run thread (TODO 323, wave 18 bundle A)', (
     expect('scheduledJobId' in plain).toBe(false)
   })
 
+  /**
+   * TODO 1491, with the real gate. `vol/work` is an allowed volume, and a folder of that name is really there the whole time: what another disk with the
+   * same name, or a folder left behind at the mount point, looks like. Only the rules from the index process may say that it is the volume itself.
+   */
+  describe.each(['a job', 'a job under a Teammate'])('TODO 1491: the working folder of %s goes through the gate before a run', (kind) => {
+    let root: string
+    let access: FsAccess
+    let roles: RoleStore
+    let sessionsBefore: number
+    let threadsBefore: number
+    const at = (path: string): string => join(root, path)
+    const threads = (): number => (db.prepare('SELECT COUNT(*) AS n FROM threads WHERE deleted_at IS NULL').get() as { n: number }).n
+    const run = (path: string): Promise<string> => {
+      if (kind === 'a job') return manager.runScheduledJob({ ...request, cwd: at(path) })
+      const role = roles.create({ name: 'R', cwdUri: pathToUri(at(path)), instructions: '', modelId: null, thinking: null })
+      return manager.runScheduledJob({ ...request, cwd: null, roleId: role.id })
+    }
+    /** Attaches the handlers at once, so that a refusal during the wait is not an unhandled one. */
+    const watch = (running: Promise<string>): { result: string | null } => {
+      const seen: { result: string | null } = { result: null }
+      running.then(
+        () => (seen.result = 'started'),
+        (err: unknown) => (seen.result = (err as Error).message)
+      )
+      return seen
+    }
+    const nothingStarted = (): void => {
+      expect(adapter.sessions).toHaveLength(sessionsBefore)
+      expect(threads()).toBe(threadsBefore)
+    }
+    const touchedVolume = (): readonly string[] => fsCalls.paths.filter((path) => path === at('vol/work') || path.startsWith(`${at('vol/work')}/`))
+
+    beforeEach(async () => {
+      const { FsAccess: RealFsAccess } = await import('../src/main/fs/access.js')
+      root = realpathSync(makeTestDir('job-folder'))
+      for (const dir of ['home/proj', 'home/.ssh', 'vol/work/proj']) mkdirSync(at(dir), { recursive: true })
+      symlinkSync(at('vol/work/proj'), at('home/to-work'))
+      symlinkSync(at('home/.ssh'), at('vol/work/to-ssh'))
+      await manager.stop()
+      // The volumes folder reaches the gate with the rules only, so an instance that has none yet is told where it is by hand.
+      access = new RealFsAccess(at('home'))
+      const inner = access as unknown as { volumesDir: string; rules: unknown; buildRules(): unknown }
+      inner.volumesDir = at('vol')
+      inner.rules = inner.buildRules()
+      access.setConfiguredVolumes(() => [at('vol/work')])
+      roles = new RoleStore(db)
+      manager = build([adapter], at('home'), { fs: access, roles })
+      sessionsBefore = adapter.sessions.length
+      threadsBefore = threads()
+      fsCalls.paths.length = 0
+      fsCalls.on = true
+    })
+    afterEach(() => {
+      fsCalls.on = false
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    it.each(['vol/work/proj', 'home/to-work'])('%s: once the rules are here, a folder of that name does not make it the volume', async (path) => {
+      access.rebuildRules([], at('vol'))
+      await expect(run(path)).rejects.toThrow('aios-reason:path-volume-away')
+      nothingStarted()
+      expect(touchedVolume()).toEqual([])
+    })
+
+    it.each(['vol/work/proj', 'home/to-work'])('%s: before the rules it waits without touching the volume, and runs if they allow it', async (path) => {
+      const seen = watch(run(path))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(seen.result).toBeNull()
+      nothingStarted()
+      expect(touchedVolume()).toEqual([])
+      access.rebuildRules([at('vol/work')], at('vol'))
+      await vi.waitFor(() => expect(seen.result).toBe('started'))
+      expect(adapter.sessions).toHaveLength(sessionsBefore + 1)
+      // The recording does see the volume when it is touched.
+      expect(touchedVolume()).not.toEqual([])
+    })
+
+    it('does not run if the rules arrive without the volume', async () => {
+      const seen = watch(run('vol/work/proj'))
+      access.rebuildRules([], at('vol'))
+      await vi.waitFor(() => expect(seen.result).toContain('aios-reason:path-volume-away'))
+      nothingStarted()
+      expect(touchedVolume()).toEqual([])
+    })
+
+    it('does not run if the rules do not arrive in time', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const seen = watch(run('vol/work/proj'))
+      await vi.advanceTimersByTimeAsync(JOB_VOLUME_WAIT_MS - 1)
+      expect(seen.result).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      // Not "not connected": nobody has looked.
+      expect(seen.result).toContain('aios-reason:path-volume-unchecked')
+      nothingStarted()
+      expect(touchedVolume()).toEqual([])
+    })
+
+    it('the shutdown does not wait for the rules', async () => {
+      const { RunNotStartedError } = await import('../src/main/schedule/not-started.js')
+      const running = run('vol/work/proj')
+      manager.beginStop()
+      // The kind of error the scheduler puts the job back for.
+      await expect(running).rejects.toBeInstanceOf(RunNotStartedError)
+      await expect(run('home/proj')).rejects.toBeInstanceOf(RunNotStartedError)
+      nothingStarted()
+    })
+
+    it('a link on the volume that leads to a refused place is refused after the wait, too', async () => {
+      const seen = watch(run('vol/work/to-ssh'))
+      access.rebuildRules([at('vol/work')], at('vol'))
+      await vi.waitFor(() => expect(seen.result).toContain('aios-reason:path-symlink-escape'))
+      nothingStarted()
+    })
+
+    it('a folder that is not on a volume does not wait', async () => {
+      await run('home/proj')
+      expect(access.rulesReceived).toBe(false)
+      expect(adapter.sessions).toHaveLength(sessionsBefore + 1)
+    })
+  })
+
   it("if the working folder is null it has no owner (scratch area). Strict mode is the job's setting", async () => {
     const home = mkdtempSync(join(tmpdir(), 'aios-schedule-'))
     try {
@@ -4952,8 +5102,8 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
   const threadOf = (id: string): ThreadSummary['thread'] | undefined =>
     manager.listSummaries().find((s) => s.thread.id === id)?.thread
 
-  it('an unattended thread (scheduled job) is ON by default, and an interactive thread is OFF. If ON, the allow table is passed to startup', async () => {
-    const threadId = await manager.runScheduledJob(request)
+  it('a scheduled job that asks for it is ON, and an interactive thread is OFF. If ON, the allow table is passed to startup', async () => {
+    const threadId = await manager.runScheduledJob({ ...request, osSandbox: true })
     expect(threadOf(threadId)?.osSandbox).toBe(true)
     expect(lastSpawn().osSandbox).toEqual({
       allowedDomains: ['registry.npmjs.org', 'github.com', '*.github.com'],
@@ -4965,33 +5115,33 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
     expect(lastSpawn().osSandbox).toBeUndefined()
   })
 
-  it('TODO 1431: a job the person switched the OS sandbox off for starts without it, and is not marked as missing it', async () => {
-    const threadId = await manager.runScheduledJob({ ...request, osSandbox: false })
+  it.each([[false], [undefined]])('TODO 1496: a job with osSandbox=%s starts without it, and is not marked as missing it', async (osSandbox) => {
+    const threadId = await manager.runScheduledJob({ ...request, ...(osSandbox === undefined ? {} : { osSandbox }) })
     expect(threadOf(threadId)?.osSandbox).toBeUndefined()
     expect(lastSpawn().osSandbox).toBeUndefined()
     expect(manager.isSandboxMissing(threadId)).toBe(false)
-    // The next job without the setting is back to the unattended default.
-    const other = await manager.runScheduledJob({ ...request, jobId: 'job-other' })
+    // Another job that ticked it is not affected.
+    const other = await manager.runScheduledJob({ ...request, jobId: 'job-other', osSandbox: true })
     expect(threadOf(other)?.osSandbox).toBe(true)
   })
 
   it('if the backend does not have it, a scheduled job is also created OFF (creating it ON would make it unsendable)', async () => {
     adapter.features = { 'os-sandbox': false }
-    const threadId = await manager.runScheduledJob(request)
+    const threadId = await manager.runScheduledJob({ ...request, osSandbox: true })
     expect(threadOf(threadId)?.osSandbox).toBeUndefined()
     expect(lastSpawn().osSandbox).toBeUndefined()
   })
 
   it('TODO 1405 (3): a job created without the sandbox it wanted is marked, one that never wanted it is not, and turning it ON clears the mark', async () => {
     adapter.features = { 'os-sandbox': false }
-    const missing = await manager.runScheduledJob(request)
+    const missing = await manager.runScheduledJob({ ...request, osSandbox: true })
     expect(manager.isSandboxMissing(missing)).toBe(true)
     // The user chose OFF (an explicit false, as a bundle child of a parent with the sandbox OFF does): nothing was lost.
     const chosen = await manager.createThread({})
     expect(manager.isSandboxMissing(chosen.id)).toBe(false)
     // A conversation made while the backend has it is not marked, and neither is one the sandbox is later turned ON for.
     adapter.features = {}
-    const fine = await manager.runScheduledJob(request)
+    const fine = await manager.runScheduledJob({ ...request, osSandbox: true })
     expect(manager.isSandboxMissing(fine)).toBe(false)
     manager.setOsSandbox(missing, true)
     expect(manager.isSandboxMissing(missing)).toBe(false)
@@ -5079,7 +5229,7 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
   it('a process woken with the sandbox enabled refuses a request to "run outside the sandbox" without asking, even with the default allow-all', async () => {
     ;(adapter as unknown as { unsandboxedRequest: (tool: string, input: unknown) => boolean }).unsandboxedRequest = (tool, input) =>
       tool === 'Bash' && (input as Record<string, unknown>)['dangerouslyDisableSandbox'] === true
-    const threadId = await manager.runScheduledJob(request)
+    const threadId = await manager.runScheduledJob({ ...request, osSandbox: true })
     const session = adapter.sessions.at(-1)
     if (session === undefined) throw new Error('no session')
     const denied = await manager.handleGatewayRequest({
@@ -5624,8 +5774,12 @@ describe('SessionManager - roles / Teammates (TODO 972)', () => {
     expect(thread?.cwdUri).toBe('file:///Users/tester/work')
     expect(thread?.modelId).toBe('model-b')
     expect(lastSpawn().roleInstructions).toBe('Report in bullet points.')
+    // TODO 1496: the job follows its own checkbox (off), not the Teammate's default; a conversation started by hand keeps that default.
+    expect(thread?.osSandbox).toBeUndefined()
+    expect(manager.isSandboxMissing(threadId)).toBe(false)
     // A hand-made conversation of the same role sits next to it (both carry the role).
     const manual = await manager.createThread({ roleId: role.id })
+    expect(manual.osSandbox).toBe(true)
     expect(summaries.filter((s) => s.thread.roleId === role.id).map((s) => s.thread.id).sort()).toEqual(
       [threadId, manual.id].sort()
     )
@@ -5835,6 +5989,76 @@ describe('SessionManager - the reminder tools refuse unattended turns (wave 96 f
       await manager.handleGatewayRequest({ sessionId, kind: 'addReminder', payload: { message: 'x', inMinutes: 5 } })
     ).toMatchObject({ ok: true })
     expect(registered).toHaveLength(1)
+  })
+})
+
+describe('SessionManager - a scheduled job registered by the AI (TODO 1497, ARCHITECTURE 7.6.9)', () => {
+  const created: { input: ScheduledJobInput; threadId: string }[] = []
+  const wire = (): void => {
+    created.length = 0
+    manager.setAiSchedules(
+      new AiScheduleGate(
+        {
+          create: (input, threadId) => {
+            created.push({ input, threadId })
+            return { id: 'j1' }
+          },
+          list: () => []
+        },
+        () => undefined
+      )
+    )
+  }
+  beforeEach(wire)
+  const add = (payload: Record<string, unknown> = {}): Promise<unknown> =>
+    manager.handleGatewayRequest({
+      sessionId: adapter.sessions.at(-1)!.sessionId,
+      kind: 'addSchedule',
+      payload: { name: 'Mail', prompt: 'Read the mail', schedule: { kind: 'daily', times: ['09:00'] }, ...payload } as never
+    })
+
+  it("a scheduled job's own turn cannot register one (not even ask); a person's follow-up asks, also in full delegation", async () => {
+    manager.setApprovalPolicy({ autoAllowAll: true, fullDelegation: true })
+    const threadId = await manager.runScheduledJob({ jobId: 'job-1', name: 'n', prompt: 'p', cwd: tmpdir(), modelId: null, thinking: null, approvalStrict: false })
+    expect(await add()).toEqual({ error: SCHEDULE_UNATTENDED_MESSAGE })
+    expect(manager.listApprovals()).toEqual([])
+    finishTurn(threadId)
+    await settle()
+    await manager.send(threadId, { text: 'do this every morning' }, 'human')
+    const result = add()
+    await settle()
+    const [item] = manager.listApprovals()
+    expect(item?.reason).toMatchObject({ kind: 'schedule-add', job: { cwdUri: pathToUri(tmpdir()) } })
+    expect(created).toEqual([])
+    manager.decideApproval(item!.id, { kind: 'allow' })
+    expect(await result).toMatchObject({ ok: true })
+    expect(created.map((row) => row.threadId)).toEqual([threadId])
+  })
+
+  it('a job follows the strict mode and the OS sandbox of the conversation that asks', async () => {
+    const thread = await manager.createThread({ cwdUri: pathToUri(tmpdir()), approvalStrict: true })
+    db.prepare('UPDATE threads SET os_sandbox = 1 WHERE id = ?').run(thread.id)
+    await manager.send(thread.id, { text: 'every morning' }, 'human')
+    const result = add({ approvalStrict: false, osSandbox: false })
+    await settle()
+    manager.decideApproval(manager.listApprovals()[0]!.id, { kind: 'allow' })
+    await result
+    expect(created[0]?.input.action).toMatchObject({ kind: 'prompt', approvalStrict: true, osSandbox: true })
+  })
+
+  it("a scratch conversation's job has no folder of its own (the conversation's scratch folder goes away with it)", async () => {
+    await manager.stop()
+    const home = mkdtempSync(join(tmpdir(), 'aios-ai-schedule-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    manager = build([adapter], home)
+    wire()
+    const thread = await manager.createThread({ scratch: true })
+    await manager.send(thread.id, { text: 'every morning' }, 'human')
+    const result = add()
+    await settle()
+    manager.decideApproval(manager.listApprovals()[0]!.id, { kind: 'allow' })
+    await result
+    expect(created[0]?.input.action).toMatchObject({ kind: 'prompt', cwdUri: null })
   })
 })
 

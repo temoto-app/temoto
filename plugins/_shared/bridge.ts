@@ -42,7 +42,6 @@ import type { Locale } from '@shared/locale.js'
 import { setViewerLocale } from './i18n.js'
 import { clipSelectionText, sameSelection } from './selection.js'
 import { matchViewerMouseButton, matchViewerShortcut } from './shortcuts.js'
-import { VIEWER_ASCII_INPUT_SELECTOR } from '@shared/ascii-input.js'
 import { isViewerKeybindingCommandId, type ViewerKeybindingCommandId } from '@shared/keybindings.js'
 import { acceptSetViewMode, type ViewerViewMode } from '@shared/viewer-view-mode.js'
 import { acceptViewerPosition, samePosition } from '@shared/viewer-position.js'
@@ -742,9 +741,6 @@ export function connect(pluginId: string): ViewerBridge {
     for (const message of queued.splice(0)) port.postMessage(message)
   })
 
-  // Tell the host about search-field focus (TODO 463).
-  watchSearchFocus(window, send)
-
   return {
     onResource(next) {
       handler = next
@@ -849,37 +845,4 @@ export function connect(pluginId: string): ViewerBridge {
       setViewModeHandler = next
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// Wave 23 bundle C (TODO 463): tell the host about focus of search fields inside the viewer
-// ---------------------------------------------------------------------------
-
-/** Whether it is a target search field (a marked field and the search-term field of CodeMirror's search panel). */
-export function isViewerSearchField(target: EventTarget | null): boolean {
-  // `instanceof Element` differs per document (realm), so check for the presence of `matches` instead.
-  const element = target as { matches?: unknown } | null
-  return typeof element?.matches === 'function' && (target as Element).matches(VIEWER_ASCII_INPUT_SELECTOR)
-}
-
-/**
- * Tells the host of focus / blur of a search field inside the iframe (such as the Cmd+F field) with `search-focus`. **Notification only** -
- * whether to switch the input source is decided by main via the host (renderer) (no capability is given to the plugin, constraint 8).
- * The same value is not re-sent. When the whole iframe loses focus (another app, a field in the parent), the field's blur also fires, so it becomes false.
- */
-export function watchSearchFocus(win: Window, send: (message: ViewerGuestMessage) => void): void {
-  let reported = false
-  const report = (focused: boolean): void => {
-    if (focused === reported) return
-    reported = focused
-    send({ type: 'search-focus', focused })
-  }
-  win.document.addEventListener('focusin', (event) => report(isViewerSearchField(event.target)), true)
-  win.document.addEventListener(
-    'focusout',
-    (event) => {
-      if (isViewerSearchField(event.target)) report(false)
-    },
-    true
-  )
 }

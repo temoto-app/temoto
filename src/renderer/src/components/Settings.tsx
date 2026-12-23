@@ -67,10 +67,10 @@ import {
   thinkingSelectLevels
 } from '../composer-choice.js'
 import {
-  SETTINGS_ITEMS,
   categoriesOf,
   currentCategory,
   filterSettingsItems,
+  settingsItemsFor,
   isModified,
   type SettingsCategory,
   type SettingsItem
@@ -84,7 +84,6 @@ import { UnattendedAuthGuide } from './UnattendedAuthGuide.js'
 import { MenuPopover } from './MenuPopover.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 import { SettingsIcon } from '../icons/SettingsIcon.js'
-import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { AUTO_SAVE_MODES, MAX_AUTO_SAVE_DELAY_MS, MIN_AUTO_SAVE_DELAY_MS, isAutoSaveMode } from '@shared/auto-save.js'
 import { initAutoSave, useAutoSave } from '../autoSaveStore.js'
 import { FILE_SORT_ORDERS, isFileSortOrder } from '@shared/file-sort.js'
@@ -1502,9 +1501,11 @@ export function Settings(): React.JSX.Element {
     }
   }
 
+  const platform = useStore((state) => state.appInfo?.platform)
+  const items = useMemo(() => settingsItemsFor(platform), [platform])
   const visible = useMemo(
-    () => filterSettingsItems(SETTINGS_ITEMS, query, (entry) => searchTextOf(t, entry)),
-    [query, t]
+    () => filterSettingsItems(items, query, (entry) => searchTextOf(t, entry)),
+    [items, query, t]
   )
   const categories = useMemo(() => categoriesOf(visible), [visible])
 
@@ -1524,7 +1525,7 @@ export function Settings(): React.JSX.Element {
     const name = useSettingsJump.getState().pending
     if (name === null || list.current === null) return
     // A field with no gear (destinations not asked about, key bindings) has `value` null, and the field's id is the same as the setting name.
-    const entry = SETTINGS_ITEMS.find((item) => item.value === name) ?? SETTINGS_ITEMS.find((item) => item.id === name)
+    const entry = items.find((item) => item.value === name) ?? items.find((item) => item.id === name)
     if (entry === undefined) {
       useSettingsJump.getState().consume()
       return
@@ -1546,7 +1547,7 @@ export function Settings(): React.JSX.Element {
       window.clearTimeout(unflash)
       row.classList.remove('settings-item-flash')
     }
-  }, [settingsJumpSeq, visible])
+  }, [settingsJumpSeq, items, visible])
 
   const onScroll = useCallback((): void => {
     const host = list.current
@@ -1752,7 +1753,7 @@ export function Settings(): React.JSX.Element {
           <SettingsItemView
             {...common}
             checkbox={{
-              checked: asciiForSearch ?? true,
+              checked: asciiForSearch ?? false,
               disabled: asciiForSearch === null,
               onChange: applyAscii
             }}
@@ -2294,7 +2295,6 @@ export function Settings(): React.JSX.Element {
         <input
           ref={search}
           type="search"
-          {...ASCII_INPUT}
           className="settings-search"
           placeholder={t('settings.search.placeholder')}
           aria-label={t('settings.search.placeholder')}

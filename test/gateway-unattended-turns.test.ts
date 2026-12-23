@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AI_REMINDER_UNATTENDED_MESSAGE,
   GatewayRequests,
+  SCHEDULE_UNATTENDED_MESSAGE,
   SETTING_UNATTENDED_MESSAGE,
   UNATTENDED_DENIED_MESSAGE,
   UNATTENDED_OPEN_URL_ACTION,
@@ -25,6 +26,7 @@ import { BROWSER_UNATTENDED_MESSAGE } from '../src/main/session/gateway-browser.
 import type { ApprovalRequestInput, ApprovalResult } from '../src/main/approval/broker.js'
 import { ApprovalBroker } from '../src/main/approval/broker.js'
 import type { AgentSettings } from '../src/main/agent-settings.js'
+import { AiScheduleGate } from '../src/main/schedule/ai-schedules.js'
 import type { ResolvedPluginTool } from '../src/main/plugin/tools.js'
 import { DEFAULT_APPROVAL_POLICY, GATEWAY_TOOL_PREFIX, asksEveryTime, type ApprovalItem, type Thread } from '../src/shared/thread.js'
 import { approvalReasonMessage } from '../src/renderer/src/approval-reason.js'
@@ -64,6 +66,8 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   addReminder: { message: 'open the page', inMinutes: 10 },
   listReminders: {},
   cancelReminder: { id: 'r1' },
+  addSchedule: { name: 'Every day', prompt: 'open the page', schedule: { kind: 'daily', times: ['09:00'] } },
+  listSchedules: {},
   pluginTools: {},
   pluginTool: { name: 'readThing', arguments: {} },
   browserSnapshot: {},
@@ -102,6 +106,9 @@ const UNATTENDED_TURN: Readonly<Record<string, Outcome>> = {
   addReminder: 'refused',
   listReminders: 'passes',
   cancelReminder: 'refused',
+  // TODO 1497 (owner decision 2026-12-23): no unattended turn registers a job, and it is not even asked.
+  addSchedule: 'refused',
+  listSchedules: 'passes',
   pluginTools: 'passes',
   pluginTool: 'passes',
   browserSnapshot: 'refused',
@@ -115,7 +122,7 @@ const UNATTENDED_TURN: Readonly<Record<string, Outcome>> = {
 }
 
 /**
- * The same kinds outside an unattended turn, on a host with no window: nothing is refused, and only the bundle question asks
+ * The same kinds outside an unattended turn, on a host with no window: nothing is refused, and only the bundle question and a new scheduled job ask
  * (`openUrl` passes because, with no window, it keeps the page in a waiting tab without asking — TODO 1388).
  */
 const ATTENDED: Readonly<Record<string, Outcome>> = {
@@ -124,6 +131,7 @@ const ATTENDED: Readonly<Record<string, Outcome>> = {
   setSetting: 'passes',
   addReminder: 'passes',
   cancelReminder: 'passes',
+  addSchedule: 'asks',
   browserSnapshot: 'passes',
   browserScreenshot: 'passes',
   browserNavigate: 'passes',
@@ -233,13 +241,16 @@ function probe(flags: { readOnly: boolean; unattendedTurn: boolean }, answer: Ap
           return { ok: true, cancelled: 'r1' }
         }
       }) as unknown as ReturnType<NonNullable<GatewayRequestHost['aiReminders']>>,
+    aiSchedules: () =>
+      new AiScheduleGate({ create: () => ({ id: 'j1' }), list: () => [] }, () => undefined),
+    aiScheduleDefaults: () => ({ cwdUri: null, modelId: null, thinking: null, approvalStrict: false, osSandbox: false }),
     isUnattendedReadOnly: () => flags.readOnly,
     isUnattendedTurn: () => flags.unattendedTurn
   }
   return { requests: new GatewayRequests(host as GatewayRequestHost), asked, committed, opened, reminders }
 }
 
-const UNATTENDED_TEXTS = [UNATTENDED_DENIED_MESSAGE, AI_REMINDER_UNATTENDED_MESSAGE, SETTING_UNATTENDED_MESSAGE, BROWSER_UNATTENDED_MESSAGE]
+const UNATTENDED_TEXTS = [UNATTENDED_DENIED_MESSAGE, AI_REMINDER_UNATTENDED_MESSAGE, SETTING_UNATTENDED_MESSAGE, SCHEDULE_UNATTENDED_MESSAGE, BROWSER_UNATTENDED_MESSAGE]
 
 async function outcomeOf(kind: string, flags: { readOnly: boolean; unattendedTurn: boolean }): Promise<Outcome> {
   const p = probe(flags)
@@ -279,9 +290,10 @@ describe('every gateway kind in an unattended turn (TODO 1289)', () => {
 
   it('(a) the read-only turn of a trigger still refuses all of the decided tools (not weakened)', async () => {
     const readOnly = await table({ readOnly: true, unattendedTurn: true })
-    for (const kind of ['openUrl', 'setSetting', 'openSettings', 'startBundles', 'addReminder', 'cancelReminder', 'openFile', 'openDiff', 'closeFile', 'browserSnapshot', 'browserNavigate']) {
+    for (const kind of ['openUrl', 'setSetting', 'openSettings', 'startBundles', 'addReminder', 'cancelReminder', 'addSchedule', 'openFile', 'openDiff', 'closeFile', 'browserSnapshot', 'browserNavigate']) {
       expect([kind, readOnly[kind]]).toEqual([kind, 'refused'])
     }
+    expect(readOnly['listSchedules']).toBe('passes')
     // Even a host that wires only the read-only mark closes the new rows.
     expect(readOnly['setSetting']).toBe('refused')
   })

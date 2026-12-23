@@ -63,6 +63,8 @@ export interface LinkContext {
    * (it reads saved tool calls synchronously in main, so it is not read for relative links resolved by the cwd or for images in answers. A code-review fix).
    */
   readonly shellDirs?: readonly string[] | (() => readonly string[])
+  /** TODO 1486: the only folder the answer names (absolute or `~/`). Relative links only, after the base and auto memory, before the shell's `cd` places. */
+  readonly folder?: string | null
   /** The home used to expand `~/`. */
   readonly home: string
 }
@@ -148,6 +150,24 @@ function primaryCandidates(parsed: { readonly paths: readonly LinkTarget[] }, co
   return out
 }
 
+/** TODO 1486: candidates inside the folder the answer names. A form that leaves it (`..`) is not one. */
+function folderCandidates(
+  parsed: { readonly paths: readonly LinkTarget[] },
+  context: LinkContext,
+  seen: readonly LinkTarget[]
+): LinkTarget[] {
+  const written = context.folder ?? null
+  if (!isRelative(parsed) || written === null) return []
+  const folder = written.startsWith('~/') ? join(context.home, written.slice(1)) : written
+  if (!isAbsolute(folder) || folder.includes('\0')) return []
+  const out: LinkTarget[] = []
+  for (const { path, position } of parsed.paths) {
+    const candidate = resolve(folder, path)
+    if (insideRoots(candidate, [resolve(folder)]) && !seen.some((entry) => entry.path === candidate)) out.push({ path: candidate, position })
+  }
+  return out
+}
+
 /**
  * TODO 816: candidates from where the shell `cd`-ed (newest first). Only those that do not overlap `seen` (the earlier candidates). As with the cwd, a form that
  * leaves with `..` is treated like an absolute path. Empty if it is not a relative link (`shellDirs` is not called either).
@@ -180,7 +200,8 @@ export function linkCandidates(href: unknown, context: LinkContext): readonly Li
   const parsed = parseHref(href, context.home)
   if (parsed === null) return null
   const primary = primaryCandidates(parsed, context)
-  return [...primary, ...shellCandidates(parsed, context, primary)]
+  const named = [...primary, ...folderCandidates(parsed, context, primary)]
+  return [...named, ...shellCandidates(parsed, context, named)]
 }
 
 function isFile(path: string): boolean {
@@ -328,7 +349,8 @@ export function resolveLink(
     return null
   }
   const primary = primaryCandidates(parsed, context)
-  const found = check(primary) ?? check(shellCandidates(parsed, context, primary))
+  const inFolder = folderCandidates(parsed, context, primary)
+  const found = check(primary) ?? check(inFolder) ?? check(shellCandidates(parsed, context, [...primary, ...inFolder]))
   if (found !== null) return found
   const name = linkName(href, context.home)
   // A candidate that exists but was in an excluded location is the real link target (stronger than a candidate that did not exist).
@@ -395,6 +417,8 @@ export function resolveLinkRequest(input: unknown, deps: LinkRequestDeps): LinkR
   if (typeof href !== 'string' || href.length > MAX_LINK_HREF) return invalid('href')
   if (threadId !== null && typeof threadId !== 'string') return invalid('threadId')
   if (baseUri !== null && typeof baseUri !== 'string') return invalid('baseUri')
+  const folder = record['folder'] ?? null
+  if (folder !== null && (typeof folder !== 'string' || folder.length > MAX_LINK_HREF)) return invalid('folder')
 
   const thread = threadId === null ? null : deps.threadContext(threadId)
   let baseDir = thread?.cwd ?? null
@@ -413,6 +437,7 @@ export function resolveLinkRequest(input: unknown, deps: LinkRequestDeps): LinkR
       baseDir,
       memoryDirs: thread?.memoryDirs ?? [],
       ...(thread?.shellDirs === undefined ? {} : { shellDirs: thread.shellDirs }),
+      folder,
       home: deps.home
     },
     deps.gate,

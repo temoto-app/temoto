@@ -116,6 +116,17 @@ describe('the "Triggers" section (ScheduleList)', () => {
     expect(mark?.getAttribute('title')).toBe(en['sandbox.missing.title'])
   })
 
+  it('TODO 1491: the row says why its events wait and how many were dropped, and nothing when there is nothing to say', async () => {
+    await act(async () => root.render(createElement(ScheduleList)))
+    const text = (): string => container.querySelector('[data-trigger]')?.textContent ?? ''
+    expect(text()).not.toContain('working folder')
+    useTriggers.setState({ overview: { ...overview, triggers: [row({ held: { reason: 'path-volume-away', waiting: 3 }, heldDropped: 2 })] } })
+    await act(async () => undefined)
+    expect(text()).toContain('3 waiting')
+    expect(text()).toContain(en['reason.path-volume-away'])
+    expect(text()).toContain('2 dropped')
+  })
+
   it('does not show the whole section when there is no declaration', async () => {
     useTriggers.setState({ overview: { autoRun: true, queued: 0, triggers: [] } })
     await act(async () => root.render(createElement(ScheduleList)))

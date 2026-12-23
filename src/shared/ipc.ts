@@ -32,6 +32,7 @@ import type {
 } from './update.js'
 import type { SearchHistoryEntry, SearchHistoryMode } from './search-history.js'
 import type { ViewerHistorySnapshot } from './viewer-history.js'
+import type { ViewerRecent } from './viewer-recents.js'
 import type { ViewerShownReport } from './viewer-shown.js'
 import type { AgentUpdateStatus } from './agent-update.js'
 import type { ConversationExport, ExportScope, SavePdfResult } from './conversation-export.js'
@@ -77,7 +78,7 @@ import type {
   SearchScope,
   ThreadSearchResponse
 } from './search.js'
-import type { GitStatus } from './git.js'
+import type { GitChangedDiff, GitDiffRequest, GitStatus } from './git.js'
 import type { EditorId, EditorOpenOptions } from './editor.js'
 import type { VoiceTranscribeResult } from './voice.js'
 import type { DataExportResult, DataImportResult } from './data-transfer.js'
@@ -328,6 +329,7 @@ export const IpcChannel = {
   threadViewerHistory: 'aios:thread/viewerHistory',
   threadSetViewerHistory: 'aios:thread/setViewerHistory',
   threadClearViewerHistory: 'aios:thread/clearViewerHistory',
+  threadViewerRecents: 'aios:thread/viewerRecents',
   /** TODO 1337 (11): a part of the workspace copy failed (kind names only, fire and forget). main re-validates and writes one log line. */
   threadWorkspaceCopyFailed: 'aios:thread/workspaceCopyFailed',
   /** "Rewind to here" (item 113, 4.5.6): preview and execution. */
@@ -370,6 +372,8 @@ export const IpcChannel = {
   authAutoLoginSet: 'aios:auth/autoLogin/set',
   /** The BottomBar's git summary (5.6, TODO 51). main re-validates the URI, and null if it cannot be produced. */
   gitStatus: 'aios:git/status',
+  /** TODO 1485: a changed file's `HEAD` version against the working copy. main re-validates the URIs. */
+  gitDiff: 'aios:git/diff',
   settingsGet: 'aios:settings/get',
   settingsSet: 'aios:settings/set',
 
@@ -1179,6 +1183,8 @@ export interface AiosApi {
      */
     clearViewerHistory(threadId: string): Promise<void>
     onViewerHistoryCleared(listener: (threadId: string) => void): Unsubscribe
+    /** TODO 1485: files and Web pages the conversations in this one's working folder showed, newest first. Only what can be opened now. */
+    viewerRecents(threadId: string): Promise<readonly ViewerRecent[]>
     /** TODO 1337 (11): reports the kinds whose workspace copy failed (names only, no values). It does not wait for a reply. */
     workspaceCopyFailed(threadId: string, kinds: readonly string[]): void
     /**
@@ -1588,11 +1594,14 @@ export interface AiosApi {
   }
   /**
    * The BottomBar's git information (5.6, TODO 51). cwd is the active thread's `cwdUri`.
-   * main calls the real `git` after passing `assertAllowed`. Not under git, no `git`,
+   * main calls the real `git` after passing the gate. Not under git, no `git`,
    * timeout and refusal are all `null` (the reason is not passed to the renderer). **It does not throw.**
    */
   readonly git: {
-    status(cwdUri: string): Promise<GitStatus | null>
+    /** `withFiles` also lists the changed files (TODO 1485); without it `files` is empty. */
+    status(cwdUri: string, withFiles: boolean): Promise<GitStatus | null>
+    /** TODO 1485: both sides of one changed file, for `aios.diff`. A failure is a reason, not a reject. */
+    diff(request: GitDiffRequest): Promise<GitChangedDiff>
   }
   /**
    * Help (TODO 1174, ARCHITECTURE.md 7.4.13). `open` takes a URI such as `help://index?lang=ja`, and main reads and returns the bundled
@@ -2051,9 +2060,9 @@ export interface AiosApi {
     localFile(url: string): Promise<string | null>
   }
   /**
-   * ASCII input in search fields (TODO 463, 4.5.11, wave 23 bundle C). The renderer only reports whether a search field of this window (including
-   * those inside the viewer's iframe) has focus, and main decides whether to switch and when to switch back (does nothing on non-macOS, without the helper, or
-   * when the setting is OFF). The setting (`input.asciiForSearch`, default true) has main as its only writer.
+   * ASCII input in search fields (TODO 463, 4.5.11, wave 23 bundle C). The renderer only reports whether a search field of this window's
+   * sidebar has focus, and main decides whether to switch and when to switch back (does nothing on non-macOS, without the helper, or
+   * when the setting is OFF). The setting (`input.asciiForSearch`, default false) has main as its only writer.
    */
   readonly input: {
     asciiForSearch(focused: boolean): void

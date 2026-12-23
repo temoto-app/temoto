@@ -37,6 +37,10 @@ export type DenyReason =
   | 'not-absolute'
   | 'excluded'
   | 'symlink-escape'
+  /** TODO 1491: refused only because the allowed volume it lies on is not there now (`FsAccess` alone says this). */
+  | 'volume-away'
+  /** TODO 1491: the same, but nothing has told yet which allowed volumes are there, so it may well be connected (`FsAccess` alone says this). */
+  | 'volume-unchecked'
   | 'outside-grant'
   | 'not-found'
   | 'changed'
@@ -56,6 +60,8 @@ const DENY_REASON_CODES: Readonly<Record<DenyReason, ReasonCode>> = {
   'not-absolute': 'path-not-absolute',
   excluded: 'path-excluded',
   'symlink-escape': 'path-symlink-escape',
+  'volume-away': 'path-volume-away',
+  'volume-unchecked': 'path-volume-unchecked',
   'outside-grant': 'path-outside-grant',
   'not-found': 'path-not-found',
   changed: 'path-changed',

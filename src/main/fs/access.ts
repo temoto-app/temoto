@@ -36,14 +36,16 @@
  *    Both are a few dozen entries and give the same answer whether or not a scan has run.
  */
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { FOLDER_SHORTCUTS, type FileEntry, type FolderShortcut } from '@shared/types.js'
 import { foldPath, isSameOrUnderPath, pathToUri } from '../../common/uri.js'
 import { APPLICATIONS_DIR, CLOUD_STORAGE_REL, ICLOUD_DRIVE_REL, SYSTEM_VOLUMES_DIR } from '../../common/os/macos-paths.js'
 import { log, errorFields } from '../../common/logger.js'
-import { PathDenied, pathFromUri, resolvePath, type PathAccess } from '../../common/fs-policy.js'
-import { forbiddenPlaceOf, safeRealPathSync } from './safe-real-path.js'
+import { PathDenied, pathDenialCode, pathFromUri, resolvePath, type PathAccess } from '../../common/fs-policy.js'
+import { reasonError, type ReasonCode } from '@shared/reason.js'
+import { forbiddenPlaceOf, safeRealPath, safeRealPathSync } from './safe-real-path.js'
 import { classifyAccessOnDisk, classifyOnDisk, classifyReferenceOnDisk } from '../../common/project-marker.js'
 import {
   DEFAULT_VOLUMES_DIR,
@@ -51,6 +53,7 @@ import {
   classifyAccess,
   createMacosExclusions,
   isAutofsPath,
+  isVolumeMountPath,
   type ExclusionRules
 } from '../../common/exclusions.js'
 
@@ -79,6 +82,16 @@ const MAX_HOME_ENTRIES = 5000
  */
 const MAX_GATE_HOPS = 128
 
+/** How long `allowedInTime` waits for the places on the way. */
+const ANSWER_TIMEOUT_MS = 500
+
+export interface AllowedInTime {
+  /** The logical path, as `assertAllowed` returns it. */
+  readonly path: string
+  /** What is at the end of the way, links followed. */
+  readonly kind: 'file' | 'directory' | 'missing'
+}
+
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')
   if (dot <= 0) return ''
@@ -89,6 +102,10 @@ export class FsAccess {
   private rules: ExclusionRules
   private allowedVolumes: readonly string[] = []
   private volumesDir: string = DEFAULT_VOLUMES_DIR
+  private configuredVolumes: () => readonly string[] = () => []
+  /** TODO 1491: whether `rebuildRules` was ever called. Never goes back: a restarted index process sends new rules, and the old ones hold until then. */
+  private received = false
+  private readonly rulesWaiters = new Set<() => void>()
 
   constructor(
     private readonly home: string = homedir(),
@@ -119,6 +136,40 @@ export class FsAccess {
     this.allowedVolumes = [...allowedVolumes]
     this.volumesDir = volumesDir
     this.rules = this.buildRules()
+    this.received = true
+    for (const done of [...this.rulesWaiters]) done()
+  }
+
+  /**
+   * TODO 1491: whether the index process has told which allowed volumes are really there (mounted, UUID checked). Until then every volume is refused as
+   * `volume-unchecked`; after it, `volume-away` means what it says. That something exists at the path is no proof of either: another disk may bear the name.
+   */
+  get rulesReceived(): boolean {
+    return this.received
+  }
+
+  /** Resolves when the first rules arrive, after `timeoutMs`, or when `signal` aborts, whichever is first. The caller asks the gate again: this grants nothing. */
+  whenRulesReceived(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (this.received || signal?.aborted === true) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        this.rulesWaiters.delete(done)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, timeoutMs)
+      this.rulesWaiters.add(done)
+      signal?.addEventListener('abort', done)
+    })
+  }
+
+  /**
+   * TODO 1491: the volumes the user allowed, whether or not they are mounted (`rebuildRules` gets only those mounted and checked). Read at a refusal
+   * only, to tell "not connected now" from "not allowed". It never lets anything through.
+   */
+  setConfiguredVolumes(read: () => readonly string[]): void {
+    this.configuredVolumes = read
   }
 
   /** The Broker / ViewerBroker read this each time (the scope in `index.ts` wraps it in a getter). */
@@ -292,7 +343,9 @@ export class FsAccess {
     const path = pathFromUri(uri)
     // The default of `access` is no exceptions (`'write'`). Only read-only callers (resolving links and validating selection ranges,
     // item 254) pass `'read'`, which lets the auto memory `.md` through (the exception in 4.4.1).
-    if (path !== '/' && classifyAccess(path, basename(path), asDirectory, this.rules, access).excluded) throw new PathDenied('excluded')
+    if (path !== '/' && classifyAccess(path, basename(path), asDirectory, this.rules, access).excluded) {
+      throw new PathDenied(this.awayReason(path, asDirectory, access) ?? 'excluded')
+    }
     this.assertNoForbiddenStep(path, access)
     resolvePath(path, { rules: this.rules }, asDirectory, access)
     return path
@@ -304,23 +357,119 @@ export class FsAccess {
    * `symlink-escape`, as `resolvePath` says. Everything else is left to `resolvePath`: a gone file (a stranded draft must pass), a loop, any errno.
    */
   private assertNoForbiddenStep(path: string, access: PathAccess): void {
-    let refused = false
+    let refused: string | null = null
     try {
       safeRealPathSync(
         path,
         (step) => {
-          if (this.isRefusedPlace(step, access)) refused = true
-          return refused
+          if (this.isRefusedPlace(step, access)) refused = step
+          return refused !== null
         },
         MAX_GATE_HOPS
       )
     } catch {
       return
     }
-    if (!refused) return
+    if (refused === null) return
     // `debug`: the callers log their refusals, and some of them ask again and again (the git summary of a folder).
     log.debug('fs.access.forbidden-place', { path })
-    throw new PathDenied('symlink-escape')
+    throw new PathDenied(this.awayReason(refused, true, access) ?? 'symlink-escape')
+  }
+
+  /**
+   * Whether a refused path is refused only because the volume it lies on is not there: with every volume the user allowed taken as mounted, the
+   * same rules would let it through (TODO 1491). By string only, like the refusal itself: nothing on the volume is touched.
+   */
+  private isOnAwayVolume(path: string, asDirectory: boolean, access: PathAccess): boolean {
+    if (!isSameOrUnderPath(path, this.volumesDir)) return false
+    const allowedVolumes = this.configuredVolumes().filter((volume) => isVolumeMountPath(volume, this.volumesDir))
+    if (!allowedVolumes.some((volume) => isSameOrUnderPath(path, volume))) return false
+    const rules = createMacosExclusions(this.home, { allowedVolumes, volumesDir: this.volumesDir })
+    return !classifyAccess(path, basename(path), asDirectory, rules, access).excluded
+  }
+
+  /** Which of the two it is, for a path `isOnAwayVolume` says yes to. null = refused for another reason. */
+  private awayReason(path: string, asDirectory: boolean, access: PathAccess): 'volume-away' | 'volume-unchecked' | null {
+    if (!this.isOnAwayVolume(path, asDirectory, access)) return null
+    return this.rulesReceived ? 'volume-away' : 'volume-unchecked'
+  }
+
+  /**
+   * The check of a working folder that is only being **saved** (a trigger's rule, a scheduled job, a Teammate; TODO 1491): a folder on an allowed
+   * volume that is not connected may be kept, everything else is refused as ever. Whoever starts a conversation there asks again
+   * (`workingFolderProblem` / `assertAllowed`): what lies behind the volume cannot be judged now. Throws the reason code.
+   */
+  assertSavableFolder(uri: string): void {
+    try {
+      this.assertAllowed(uri, true)
+    } catch (err) {
+      if (!(err instanceof PathDenied)) throw err
+      if (err.reason !== 'volume-away' && err.reason !== 'volume-unchecked') throw reasonError(pathDenialCode(err.reason))
+    }
+  }
+
+  /** Why a conversation cannot start in this folder now (null = it can). The gate first, then whether the folder is there. */
+  workingFolderProblem(path: string): ReasonCode | null {
+    try {
+      this.assertAllowed(pathToUri(path), true)
+    } catch (err) {
+      if (!(err instanceof PathDenied)) throw err
+      return pathDenialCode(err.reason)
+    }
+    try {
+      return statSync(path).isDirectory() ? null : 'cwd-not-directory'
+    } catch {
+      return 'cwd-not-found'
+    }
+  }
+
+  /** Places with a question that is late and has not come back (`allowedInTime`). */
+  private readonly silent = new Set<string>()
+
+  /** The part of a path that stops answering as a whole: a volume, otherwise the first two folders. */
+  private placeOf(path: string): string {
+    const depth = isSameOrUnderPath(path, this.volumesDir) ? this.volumesDir.split('/').length + 1 : 3
+    return path.split('/').slice(0, depth).join('/')
+  }
+
+  /**
+   * `assertAllowed` for a caller that checks paths nobody is waiting for: the lists of the start screen and the git summary (TODO 1485).
+   * `assertAllowed` touches the disk synchronously, so a volume that is allowed but does not answer would stop main. Here every place on the
+   * way must answer an asynchronous walk first, which refuses a step by the same judgement before it is touched. Null if refused or late.
+   *
+   * A place that is late is not asked again until the question comes back: each one holds one of the few threads all file access shares.
+   * It is the place the walk had reached, which behind a link is another one than the path says.
+   */
+  async allowedInTime(uri: string, asDirectory: boolean, access: PathAccess = 'write', timeoutMs: number = ANSWER_TIMEOUT_MS): Promise<AllowedInTime | null> {
+    try {
+      const path = pathFromUri(uri)
+      if (path !== '/' && classifyAccess(path, basename(path), asDirectory, this.rules, access).excluded) return null
+      const kind = await this.kindInTime(path, access, timeoutMs)
+      return kind === null ? null : { path: this.assertAllowed(uri, asDirectory, access), kind }
+    } catch {
+      return null
+    }
+  }
+
+  private kindInTime(path: string, access: PathAccess, timeoutMs: number): Promise<AllowedInTime['kind'] | null> {
+    let asking = ''
+    let gaveUpOn: string | null = null
+    const found = safeRealPath(path, (step) => {
+      asking = this.placeOf(step)
+      return this.isRefusedPlace(step, access) || this.silent.has(asking)
+    })
+      .then(async (real) => (real === null ? null : (await lstat(real)).isDirectory() ? 'directory' : 'file'))
+      .catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' || err.code === 'ENOTDIR' ? 'missing' : null))
+      .finally(() => (gaveUpOn === null ? undefined : this.silent.delete(gaveUpOn)))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        gaveUpOn = asking
+        this.silent.add(gaveUpOn)
+        resolve(null)
+      }, timeoutMs)
+    })
+    return Promise.race([found, late]).finally(() => clearTimeout(timer))
   }
 
   /**

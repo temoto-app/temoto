@@ -38,6 +38,9 @@
  * - **Paths outside the working folder** (TODO 1020, `EXTERNAL_DIRECTORY_TOOL`): the heading becomes "outside the working folder" and the body
  *   "path outside the working folder: ...". The name is aios's neutral one; which backend's what it stands for is in the compat table.
  *
+ * - **A scheduled job the AI wants to register** (TODO 1497, reason `schedule-add`): the body is the whole job as main will write it - when, how often, folder,
+ *   Model, whether the OS sandbox is on, and the prompt **in full** (it scrolls inside; nothing is cut or masked). `Always allow` is not shown.
+ *
  * **The renderer does not look at backend tool names** (it branches on `item.plan` / `item.questions` / `item.diffable`).
  * The route that sends the decision (`window.aios.approvals.decide`) and the validation of the content (main's `asDecision` / Broker) are unchanged.
  */
@@ -52,10 +55,12 @@ import {
   isRoleGrantScope,
   type ApprovalDiffFailure,
   type ApprovalItem,
+  type ApprovalScheduleDetail,
   type OutboundDetail,
   type RoleGrantOffer,
   type RoleGrantScope
 } from '@shared/thread.js'
+import { nextScheduleTime, runsPerDay } from '@shared/schedule.js'
 import { renderMarkdown } from '@shared/markdown/render.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
@@ -64,6 +69,9 @@ import { moveCursor, questionKeyAction } from '../question-keys.js'
 import { useT, type Translate } from '../i18n/index.js'
 import { approvalReasonMessage, siteConsentSummary } from '../approval-reason.js'
 import { useSchedule } from '../scheduleStore.js'
+import { describePerDay, describeSpec, formatScheduleWhen } from '../schedule-format.js'
+import { thinkingLabel } from '../composer-choice.js'
+import { pathOfFileUri } from '../composer-at.js'
 import { Composer } from './Composer.js'
 import { ProposalPrompt } from './ProposalPrompt.js'
 import { useProposals } from '../proposalStore.js'
@@ -498,6 +506,14 @@ function PermissionBody({ item, details }: { item: ApprovalItem; details: boolea
   const shownSummary = siteConsentSummary(item, t) ?? item.summary
   // Confirmation of a path outside the working folder (TODO 1020): instead of the summary, "path outside the working folder: ...".
   const outside = item.toolName === EXTERNAL_DIRECTORY_TOOL ? externalDirectoryPath(item.input) : null
+  if (item.reason?.kind === 'schedule-add') {
+    return (
+      <>
+        <ScheduleBody job={item.reason.job} />
+        {details ? <ToolInput input={item.input} className="approval-input" /> : null}
+      </>
+    )
+  }
   if (outside !== null) {
     return (
       <>
@@ -546,6 +562,48 @@ function OutboundBody({ outbound }: { outbound: OutboundDetail }): React.JSX.Ele
         </div>
       ))}
     </dl>
+  )
+}
+
+/**
+ * The scheduled job the AI wants to register (TODO 1497). The values are the ones main will write. **Not redacted, unlike the other bodies**: a masked part
+ * could hide what the prompt says, and this is the only time a person reads it before it runs unattended.
+ */
+function ScheduleBody({ job }: { job: ApprovalScheduleDetail }): React.JSX.Element {
+  const t = useT()
+  const now = Date.now()
+  const next = nextScheduleTime(job.spec, now)
+  const folder = job.cwdUri === null ? t('schedule.field.folderNone') : (pathOfFileUri(job.cwdUri) ?? job.cwdUri)
+  const model = job.modelId ?? t('approval.schedule.modelDefault')
+  const rows: { key: string; label: string; value: string }[] = [
+    { key: 'name', label: t('schedule.field.name'), value: job.name },
+    {
+      key: 'when',
+      label: t('schedule.field.when'),
+      value: next === null ? describeSpec(t, job.spec) : t('approval.schedule.when', { spec: describeSpec(t, job.spec), next: formatScheduleWhen(t, next, now) })
+    },
+    { key: 'runs', label: t('approval.schedule.runs'), value: describePerDay(t, runsPerDay(job.spec, now)) },
+    { key: 'folder', label: t('schedule.field.folder'), value: folder },
+    { key: 'model', label: 'Model', value: job.thinking === null ? model : `${model} / Thinking: ${thinkingLabel(job.thinking, false, t)}` },
+    { key: 'strict', label: t('schedule.strictBadge'), value: t(job.approvalStrict ? 'approval.schedule.strictOn' : 'approval.schedule.strictOff') },
+    { key: 'sandbox', label: t('schedule.sandboxBadge'), value: t(job.osSandbox ? 'approval.schedule.sandboxOn' : 'approval.schedule.sandboxOff') }
+  ]
+  return (
+    <>
+      <dl className="approval-outbound approval-schedule">
+        {rows.map((row) => (
+          <div key={row.key} className={`approval-outbound-row approval-schedule-${row.key}`}>
+            <dt>{row.label}</dt>
+            <dd>{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {/* The size is written so that a part below the fold is noticed. */}
+      <p className="approval-plan-heading">{t('approval.schedule.prompt', { chars: job.prompt.length, lines: job.prompt.split('\n').length })}</p>
+      <pre className="approval-outbound-command approval-schedule-prompt" tabIndex={0}>
+        {job.prompt}
+      </pre>
+    </>
   )
 }
 

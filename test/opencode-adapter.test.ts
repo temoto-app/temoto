@@ -68,6 +68,8 @@ class FakeServe {
   sessionStatus = 200
   /** TODO 1473: the statuses of the next `GET /api/session/<id>` calls (`'drop'` cuts the connection); once used up, answered normally. */
   getSessionReplies: (number | 'drop')[] = []
+  /** TODO 1490: the same for `POST …/model`. */
+  modelSwitchReplies: (number | 'drop')[] = []
   /** TODO 1464: runs before `POST /api/session` is answered (to end the child in the middle of the request). */
   onSessionPost: (() => void) | null = null
 
@@ -159,6 +161,12 @@ class FakeServe {
     }
     if (method === 'POST' && rest === 'interrupt') return json(200, { interrupted: true })
     if (method === 'POST' && rest === 'model') {
+      const reply = this.modelSwitchReplies.shift()
+      if (reply === 'drop') {
+        req.socket.destroy()
+        return
+      }
+      if (reply !== undefined) return json(reply, { error: 'model is not available' })
       res.writeHead(204).end()
       return
     }
@@ -1248,6 +1256,33 @@ describe('OpenCodeAdapter failure cleanup (TODO 1464)', () => {
     await a.spawn(spawnOptions({ sessionId: 'aios-s2', resumeBackendSessionId: 'ses_old' }), later)
     expect(getsOfOld()).toBe(3)
     expect(creations()).toBe(2)
+  })
+
+  const switches = (): number => fake.requests.filter((r) => r.method === 'POST' && r.url === '/api/session/ses_old/model').length
+  const resumeWithModel = (h: ReturnType<typeof handlers>): Promise<unknown> =>
+    adapterWith().spawn(spawnOptions({ resumeBackendSessionId: 'ses_old', modelId: 'opencode/big-pickle' }), h)
+
+  it.each([503, 404, 'drop'] as const)('TODO 1490: a model switch that fails twice (%s) stops the resumed turn with the reason', async (reply) => {
+    fake.sessions.add('ses_old')
+    fake.modelSwitchReplies = [reply, reply]
+    const h = handlers()
+    await expect(resumeWithModel(h)).rejects.toThrow(
+      reply === 'drop' ? /aios-reason:backend-model-not-switched .*no response/ : new RegExp(`aios-reason:backend-model-not-switched .*${reply}.*model is not available`)
+    )
+    expect(switches()).toBe(2)
+    expect(creations()).toBe(0)
+    expect(h.events).toEqual([])
+    expect(h.onExit).not.toHaveBeenCalled()
+    expect(children.at(-1)?.signals).toContain('SIGTERM')
+  })
+
+  it('TODO 1490: a model switch that fails once is asked again and the conversation continues', async () => {
+    fake.sessions.add('ses_old')
+    fake.modelSwitchReplies = [500]
+    const h = handlers()
+    await resumeWithModel(h)
+    expect(h.events[0]?.kind === 'session_started' && h.events[0].payload.backendSessionId).toBe('ses_old')
+    expect(switches()).toBe(2)
   })
 
   it('a serve that ends after the launch still reports one exit that was not requested', async () => {

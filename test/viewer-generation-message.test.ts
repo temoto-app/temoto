@@ -56,7 +56,7 @@ function fakeAios(): unknown {
   const deep = (path: string): unknown =>
     new Proxy(() => Promise.resolve(undefined), {
       get: (_target, key) => (typeof key === 'string' ? deep(`${path}.${key}`) : undefined),
-      apply: () => (path.includes('.on') ? noop() : Promise.resolve(undefined))
+      apply: () => (path.includes('.on') ? noop() : Promise.resolve(path.endsWith('.viewerRecents') ? [] : undefined))
     })
   return new Proxy(
     { viewer, plugins: { onChanged: noop }, app: { onMenuCommand: noop, openExternal: async () => undefined } },

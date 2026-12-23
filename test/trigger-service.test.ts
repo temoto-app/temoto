@@ -26,7 +26,7 @@ import {
   type TriggerLaunch,
   type TriggerSourceEntry
 } from '../src/main/trigger/service.js'
-import { reasonError } from '../src/shared/reason.js'
+import { reasonError, type ReasonCode } from '../src/shared/reason.js'
 import { ThreadStore } from '../src/main/session/store.js'
 
 const PLUGIN = 'aios.fake'
@@ -217,7 +217,7 @@ let now: number
 let changes: number
 let threadSeq: number
 
-function service(options: { autoRun?: boolean; cwdAllowed?: (path: string) => boolean; locale?: 'en' | 'ja' } = {}): TriggerService {
+function service(options: { autoRun?: boolean; folderProblem?: (path: string) => ReasonCode | null; locale?: 'en' | 'ja' } = {}): TriggerService {
   return new TriggerService(
     store,
     { entries: () => entries },
@@ -239,7 +239,7 @@ function service(options: { autoRun?: boolean; cwdAllowed?: (path: string) => bo
     {
       autoRun: options.autoRun ?? true,
       ...(options.locale === undefined ? {} : { locale: () => options.locale! }),
-      cwdAllowed: options.cwdAllowed ?? (() => true),
+      workingFolderProblem: options.folderProblem ?? (() => null),
       now: () => now,
       onChanged: () => {
         changes += 1
@@ -386,7 +386,7 @@ describe('TriggerService: receiver', () => {
         },
         {
           autoRun: true,
-          cwdAllowed: (path) => !path.includes('excluded'),
+          workingFolderProblem: (path) => (path.includes('excluded') ? 'path-excluded' : null),
           realpath: (path) => real[path] ?? null,
           now: () => now,
           setInterval: () => 'timer',
@@ -427,11 +427,12 @@ describe('TriggerService: receiver', () => {
     await triggers.emit(PLUGIN, event({ key: 'no-rule', cwd: '/Users/tester/rule/repo' }))
     await flush()
     expect(launches.at(-1)?.cwd).toBeNull()
-    // When the rule's folder is no longer usable (excluded), it also has no affiliation.
+    // When the rule's folder is no longer usable (excluded), nothing starts (TODO 1491; it used to start without a folder). More in trigger-folder.test.ts.
+    const before = launches.length
     enable({ cwdUri: 'file:///Users/tester/rule/excluded' })
     await triggers.emit(PLUGIN, event({ key: 'rule-excluded', cwd: '/Users/tester/rule/excluded' }))
     await flush()
-    expect(launches.at(-1)?.cwd).toBeNull()
+    expect(launches).toHaveLength(before)
   })
 
   it('isWithin: true only for the same or inside, and false for a prefix match, a parent, or a relative path', () => {
@@ -709,7 +710,7 @@ describe('TriggerService: queue', () => {
         isUnattended: () => false,
         hasRoom: () => true
       },
-      { autoRun: true, cwdAllowed: () => true, now: () => now }
+      { autoRun: true, workingFolderProblem: () => null, now: () => now }
     )
     await triggers.emit(PLUGIN, event())
     let stopped = false
@@ -942,7 +943,7 @@ describe('TODO 1227: tools of outside extensions allowed in an unattended turn, 
     let ready = false
     const triggers = new TriggerService(store, { entries: () => entries }, { run: async () => 'x', isUnattended: () => false, hasRoom: () => true }, {
       autoRun: true,
-      cwdAllowed: () => true,
+      workingFolderProblem: () => null,
       ownersReady: () => ready,
       now: () => now,
       setInterval: () => 'timer',

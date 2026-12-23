@@ -250,6 +250,18 @@ describe('ScheduleList (sidebar list, TODO 372)', () => {
     expect(container.querySelector('.schedule-item .schedule-item-spec')?.textContent).toBe('Mon, Wed, Fri at 09:00')
   })
 
+  it('TODO 1496: only the rows of jobs that run inside the OS sandbox have the badge (off is the default, with or without the key)', async () => {
+    const withSandbox = (id: string, osSandbox?: boolean): ScheduledJob => {
+      const base = job({ id })
+      if (base.action.kind !== 'prompt') throw new Error('expected a prompt job')
+      return { ...base, action: { ...base.action, ...(osSandbox === undefined ? {} : { osSandbox }) } }
+    }
+    useSchedule.setState({ overview: { ...overview, jobs: [withSandbox('on', true), withSandbox('off', false), withSandbox('omitted')] } })
+    await render()
+    const badge = (id: string): string | undefined => container.querySelector(`[data-job="${id}"] [data-os-sandbox]`)?.textContent ?? undefined
+    expect([badge('on'), badge('off'), badge('omitted')]).toEqual([en['schedule.sandboxBadge'], undefined, undefined])
+  })
+
   it("TODO 351: a skipped run (lastSkipAt) is shown with that run's time, separate from Last", async () => {
     useSchedule.setState({
       overview: {
@@ -459,6 +471,21 @@ describe('ScheduleEditor (editor on the main side, TODO 372)', () => {
     await act(async () => save.click())
     expect(update).toHaveBeenCalledWith('job-1', expect.objectContaining({ name: 'Renamed' }))
     expect(useSchedule.getState().editing).toBeNull()
+  })
+
+  it('TODO 1496: the OS sandbox checkbox is off for a job without the key, and ticking it saves an explicit true', async () => {
+    useSchedule.setState({ editing: { id: 'job-1' } })
+    await render()
+    expect(container.querySelector('.schedule-summary')?.textContent).not.toContain(en['schedule.sandboxBadge'])
+    const form = container.querySelector('form.schedule-form') as HTMLFormElement
+    const box = [...form.querySelectorAll('label.schedule-check')]
+      .find((label) => label.textContent === en['schedule.field.osSandbox'])
+      ?.querySelector('input') as HTMLInputElement
+    expect(box.checked).toBe(false)
+    await act(async () => box.click())
+    const save = [...form.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === en['schedule.save'])!
+    await act(async () => save.click())
+    expect(update).toHaveBeenCalledWith('job-1', expect.objectContaining({ action: expect.objectContaining({ osSandbox: true }) }))
   })
 
   it('a push (it ran, etc.) redraws the summary but does not discard the draft', async () => {

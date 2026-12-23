@@ -3,6 +3,39 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.136.1] - 2026-12-24
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.136.0 as a build; there are no other user-visible changes.
+
+## [0.136.0] - 2026-12-24
+
+### Added
+
+- With nothing open, the viewer now shows a start screen: how to open a file or a URL, the changed files in the conversation's git repository (click one to see its diff), and the files and web pages opened recently in the same folder. You can also drop a file onto the empty viewer to open it.
+- Ask in a conversation for something to be done regularly and the AI can register a scheduled run. You see the whole prompt, the times, the folder and the model and decide every time; such runs are at least an hour apart, and there can be up to 10 of them. They are marked "added by AI" in the list.
+
+### Changed
+
+- **Scheduled runs no longer use the OS sandbox by default, and existing jobs are switched off too.** Turn it on per job with the "OS sandbox" checkbox in the job's editor; the list marks the jobs that use it.
+- The official repository card in Settings now opens the releases page.
+- Switching to English input in search fields is now off by default and applies only to the search fields in the sidebar. You can turn it on in Settings > Input (macOS only). In some setups the input source switches back right away; this is a known problem.
+- A trigger whose working folder cannot be used (for example, because its external volume is disconnected) now waits and shows why, instead of starting a conversation without the folder. It starts once the folder is back.
+- A folder on an allowed volume that is currently disconnected can now be saved as the working folder of a trigger, a scheduled run or a Teammate.
+- "Clear Viewer History" also removes that conversation's entries from the recent list on the start screen.
+- When a reply names exactly one folder, file names written next to it in code style (`a.png`, `b/x.png`) are now links that open from that folder.
+
+### Fixed
+
+- A path in a reply is now a link even when the Japanese text after it contains a `/` further on.
+- With a backend other than the default one, resuming a conversation no longer continues with the previous model when switching to the chosen one fails; it retries once, then stops and shows the reason.
+- Signing out of an Extension's account no longer lets a sync that was still running show a notification or start a conversation.
+- A scheduled run no longer starts on a different disk that happens to have the same name as an allowed volume.
+- When a search times out or fails, the search field now says so and offers Retry, instead of looking like there were no results.
+- A request arriving while the app quits no longer tries to write to the closed database.
+- Files could stay missing from search, or deleted files could stay listed, for up to a week after a scan was interrupted, cut short in a very large folder, or failed. The next scan now catches up.
+
 ## [0.135.1] - 2026-12-23
 
 ### Changed

@@ -3,16 +3,17 @@
  * TODO 463 (wave 23 bundle C): when a search or filter field gets focus, switch the macOS input source to ASCII, and restore it when leaving.
  *
  *  - main's judgment (`AsciiInputController`): folds the focus per window, and `ascii` happens only once during the switch. After leaving all fields, `restore` runs after
- *    a grace period (100 ms). If focus moves during the grace period to another field (another window, or inside a viewer), it is not restored (to prevent flicker).
+ *    a grace period (100 ms). If focus moves during the grace period to another field (another window), it is not restored (to prevent flicker).
  *    Restores at once when sent to the background, when the setting is turned off, or when quitting.
  *  - The helper entry point (`InputSourceHelper`): on non-macOS or with no helper, it wakes nothing and does nothing (regression). `restore` goes only to a live helper.
  *    If it has died, the next `ascii` wakes it again; past a limit, it gives up. Closes stdin when quitting.
- *  - Setting (`input.asciiForSearch`, default true, owner is main).
- *  - renderer (jsdom): reports only focus / blur of fields with the mark (`ASCII_INPUT`). ORed with the viewer's reports.
- *  - viewer (jsdom): the bridge sends focus of a search field inside the iframe (a marked field / CodeMirror's search term field) as `search-focus`.
+ *  - Setting (`input.asciiForSearch`, default false since TODO 1488, owner is main). While OFF, no helper process runs.
+ *  - renderer (jsdom): reports only focus / blur of fields with the mark (`ASCII_INPUT`), and only the sidebar's search fields carry the mark.
  *
  * Switching the real input source (Carbon's TIS) can only be checked on a real machine. The helper is a fake. The model is not called.
  */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3-multiple-ciphers'
 import { runMigrations } from '../src/common/migrations.js'
@@ -31,14 +32,8 @@ import {
   type HelperProcess
 } from '../src/main/input/helper.js'
 import { AsciiInputPreference } from '../src/main/input/preference.js'
-import {
-  SearchFocusAggregator,
-  installAsciiInputTracker,
-  setViewerSearchFocus
-} from '../src/renderer/src/ascii-input.js'
+import { installAsciiInputTracker } from '../src/renderer/src/ascii-input.js'
 import { ASCII_INPUT_ATTRIBUTE } from '../src/shared/ascii-input.js'
-import { isViewerSearchField, watchSearchFocus } from '../plugins/_shared/bridge.js'
-import type { ViewerGuestMessage } from '../src/shared/plugin.js'
 
 // ---------------------------------------------------------------------------
 // main: AsciiInputController
@@ -277,6 +272,37 @@ describe('InputSourceHelper (TODO 463)', () => {
     expect(spawn).toHaveBeenCalledTimes(1)
   })
 
+  it('stop closes the helper without counting it as a crash, and the next ascii starts a new one (TODO 1488)', () => {
+    const { helper, spawn, children } = helperWith()
+    helper.warm()
+    helper.stop()
+    expect(children[0]?.ended).toBe(true)
+    children[0]?.exit(0)
+    for (let i = 0; i < MAX_HELPER_RESTARTS + 1; i++) {
+      helper.warm()
+      helper.stop()
+      children.at(-1)?.exit(0)
+    }
+    helper.send('ascii')
+    expect(spawn).toHaveBeenCalledTimes(MAX_HELPER_RESTARTS + 3)
+    expect(children.at(-1)?.written).toEqual(['ascii\n'])
+  })
+
+  it('a notice of the helper keeps the event name of the log line (TODO 1488)', () => {
+    const lines: Record<string, unknown>[] = []
+    setLogSink(() => {})
+    setLogSink(null)
+    setLogSink((line) => lines.push(JSON.parse(line) as Record<string, unknown>))
+    try {
+      const { helper, children } = helperWith()
+      helper.warm()
+      children[0]?.reply('{"event":"user-changed"}\n')
+      expect(lines.at(-1)).toMatchObject({ event: 'input.helper.reply', reply: 'user-changed' })
+    } finally {
+      setLogSink(null)
+    }
+  })
+
   it('answer lines are readable even when delivered split', () => {
     const { helper, children } = helperWith()
     helper.warm()
@@ -357,9 +383,10 @@ describe('InputSourceHelper (TODO 463)', () => {
 // ---------------------------------------------------------------------------
 
 describe('input.asciiForSearch (TODO 463)', () => {
-  it('defaults to true; a broken value also falls to true', () => {
-    expect(INPUT_ASCII_FOR_SEARCH.parse(null)).toBe(true)
-    expect(INPUT_ASCII_FOR_SEARCH.parse('nope')).toBe(true)
+  it('defaults to false (TODO 1488); a broken value also falls to false, and an explicit true stays on', () => {
+    expect(INPUT_ASCII_FOR_SEARCH.parse(null)).toBe(false)
+    expect(INPUT_ASCII_FOR_SEARCH.parse('nope')).toBe(false)
+    expect(INPUT_ASCII_FOR_SEARCH.parse('true')).toBe(true)
     expect(INPUT_ASCII_FOR_SEARCH.parse('false')).toBe(false)
     expect(INPUT_ASCII_FOR_SEARCH.owner).toBe('main')
   })
@@ -370,11 +397,11 @@ describe('input.asciiForSearch (TODO 463)', () => {
     const settings = new AppSettingsStore(db)
     const changes: boolean[] = []
     const preference = new AsciiInputPreference(settings, (enabled) => changes.push(enabled))
-    expect(preference.get()).toBe(true)
-    preference.set(true)
+    expect(preference.get()).toBe(false)
     preference.set(false)
-    expect(changes).toEqual([false])
-    expect(new AsciiInputPreference(settings).get()).toBe(false)
+    preference.set(true)
+    expect(changes).toEqual([true])
+    expect(new AsciiInputPreference(settings).get()).toBe(true)
     db.close()
   })
 })
@@ -382,22 +409,6 @@ describe('input.asciiForSearch (TODO 463)', () => {
 // ---------------------------------------------------------------------------
 // renderer
 // ---------------------------------------------------------------------------
-
-describe('SearchFocusAggregator (TODO 463)', () => {
-  it("reports the OR of the renderer's field and the viewer's field only when it changes", () => {
-    const sent: boolean[] = []
-    const aggregator = new SearchFocusAggregator((focused) => sent.push(focused))
-    aggregator.setLocal(true)
-    aggregator.setViewer('v1', true) // renderer -> viewer field (the viewer's focus comes first, the renderer's blur after)
-    aggregator.setLocal(false)
-    expect(sent).toEqual([true])
-    aggregator.setViewer('v1', false)
-    expect(sent).toEqual([true, false])
-    aggregator.setViewer('v2', true)
-    aggregator.clear()
-    expect(sent).toEqual([true, false, true, false])
-  })
-})
 
 describe('installAsciiInputTracker (TODO 463, jsdom)', () => {
   let uninstall: (() => void) | null = null
@@ -428,56 +439,34 @@ describe('installAsciiInputTracker (TODO 463, jsdom)', () => {
     expect(sent.at(-1)).toBe(false)
   })
 
-  it("the viewer's notice (setViewerSearchFocus) is folded into the same window's notice; a window blur clears everything", () => {
+  it('a window blur counts as leaving the field; coming back reports it again', () => {
     const sent: boolean[] = []
     uninstall = installAsciiInputTracker((focused) => sent.push(focused))
-    setViewerSearchFocus('pane', true)
-    expect(sent).toEqual([true])
+    const search = document.createElement('input')
+    search.setAttribute(ASCII_INPUT_ATTRIBUTE, '')
+    document.body.append(search)
+    search.focus()
     window.dispatchEvent(new Event('blur'))
     expect(sent).toEqual([true, false])
+    window.dispatchEvent(new Event('focus'))
+    expect(sent).toEqual([true, false, true])
   })
 })
 
-// ---------------------------------------------------------------------------
-// viewer (the plugin's bridge)
-// ---------------------------------------------------------------------------
-
-describe('viewer search field notices (TODO 463, jsdom)', () => {
-  afterEach(() => {
-    document.body.innerHTML = ''
-  })
-
-  it("fields with the mark and CodeMirror's search term field are targets; the replace field and the body are not", () => {
-    document.body.innerHTML = `
-      <div class="cm-search"><input name="search"><input name="replace"></div>
-      <input class="pdf-find" ${ASCII_INPUT_ATTRIBUTE}>
-      <div class="cm-content" contenteditable="true"></div>`
-    const [search, replace] = Array.from(document.querySelectorAll('.cm-search input'))
-    expect(isViewerSearchField(search ?? null)).toBe(true)
-    expect(isViewerSearchField(replace ?? null)).toBe(false)
-    expect(isViewerSearchField(document.querySelector('.pdf-find'))).toBe(true)
-    expect(isViewerSearchField(document.querySelector('.cm-content'))).toBe(false)
-    expect(isViewerSearchField(null)).toBe(false)
-  })
-
-  it('sends focus / blur by search-focus; does not resend the same value', () => {
-    const sent: ViewerGuestMessage[] = []
-    // Look at it in a separate document, so it does not mix with the listeners of earlier tests.
-    const frame = document.createElement('iframe')
-    document.body.append(frame)
-    const win = frame.contentWindow as Window
-    watchSearchFocus(win, (message) => sent.push(message))
-    const doc = win.document
-    doc.body.innerHTML = `<div class="cm-search"><input name="search"><input name="replace"></div><textarea></textarea>`
-    const [search, replace] = Array.from(doc.querySelectorAll('input'))
-    const body = doc.querySelector('textarea') as HTMLTextAreaElement
-    search?.focus()
-    search?.focus()
-    replace?.focus()
-    body.focus()
-    expect(sent).toEqual([
-      { type: 'search-focus', focused: true },
-      { type: 'search-focus', focused: false }
-    ])
+describe('target fields (TODO 1488: only the search fields of the sidebar)', () => {
+  it('the mark is on the Files filter and the three search fields, and nowhere else', () => {
+    const root = join(__dirname, '..')
+    const count: Record<string, number> = {}
+    for (const dir of ['src/renderer/src', 'plugins']) {
+      for (const entry of readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })) {
+        if (!/\.tsx?$/.test(entry)) continue
+        const n = readFileSync(join(root, dir, entry), 'utf8').split(/\{\.\.\.ASCII_INPUT\}|data-ascii-input|ASCII_INPUT_ATTRIBUTE/).length - 1
+        if (n > 0) count[`${dir}/${entry}`] = n
+      }
+    }
+    expect(count).toEqual({
+      'src/renderer/src/components/SearchMode.tsx': 3,
+      'src/renderer/src/components/Sidebar.tsx': 1
+    })
   })
 })

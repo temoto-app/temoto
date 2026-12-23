@@ -101,10 +101,14 @@ interface Running {
   readonly pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>
   nextId: number
   /**
-   * TODO 1477: invoke id -> whether that run now belongs to a signed-out account. Kept until plugin-host answers the invoke (not only
-   * until the caller gives up: a handler that timed out here may still be running).
+   * TODO 1477 / 1492: which calls belong to an account that has signed out since. Every invoke id below `accountSince` was handed out before the
+   * latest sign-out, whether its handler has answered or not; `bornOld` has the calls asked for before a sign-out but sent after it (the process
+   * was still starting).
    */
-  readonly staleRuns: Map<number, () => boolean>
+  accountSince: number
+  readonly bornOld: Set<number>
+  /** Calls plugin-host has not answered yet (kept after the caller gave up: a handler that timed out here may still be running). */
+  readonly open: Set<number>
   /**
    * Waiting for the `ready` frame. Rejects if startup fails.
    * **`ensureRunning` always waits for this.** Registration happens before `ready`, so
@@ -259,6 +263,8 @@ export class PluginHost {
    */
   private readonly reloading = new Map<string, Promise<void>>()
   private readonly crashes = new Map<string, number>()
+  /** TODO 1492: how many times each extension's account signed out (a call that sees the number change while its process starts is an old one). */
+  private readonly signOuts = new Map<string, number>()
   private readonly enabledStatement: Statement
   private readonly consentStatement: Statement
   /**
@@ -1489,7 +1495,9 @@ export class PluginHost {
       process: child,
       pending: new Map(),
       nextId: 1,
-      staleRuns: new Map(),
+      accountSince: 0,
+      bornOld: new Set(),
+      open: new Set(),
       ready,
       readyResolve,
       readyReject,
@@ -1602,7 +1610,7 @@ export class PluginHost {
       return
     }
     if (frame.kind === 'result' || frame.kind === 'error') {
-      running.staleRuns.delete(frame.id)
+      running.open.delete(frame.id)
       const waiter = running.pending.get(frame.id)
       if (waiter === undefined) return
       running.pending.delete(frame.id)
@@ -1613,15 +1621,11 @@ export class PluginHost {
     if (frame.kind === 'broker') {
       // **This is the trust boundary.** Requests from plugin-host must always go through the Broker.
       // Shape validation (zod) is also done at the Broker's entrance, and rejected ones are left in the audit as `invalid-request` (A-3).
-      // TODO 1477: a run that started before a sign-out must not put the old account's rows / badge back (sign-out has cleared them).
-      // Decided here, before the first await, so it cannot fall between the sign-out's two steps.
-      if (typeof frame.invoke === 'number' && isSurfaceRequest(frame.payload) && running.staleRuns.get(frame.invoke)?.() === true) {
-        log.info('plugin.surface.stale', { pluginId })
-        running.process.postMessage({ id: frame.id, kind: 'result', payload: { ok: true } })
-        return
-      }
+      // TODO 1492: whose account the request belongs to is decided here, before the first await, so it cannot fall between the sign-out's two
+      // steps. The Broker refuses what must not outlive the account.
+      const signedOut = fromSignedOutAccount(running, frame.invoke)
       try {
-        const result = await this.deps.broker().handleUntrusted(pluginId, frame.payload)
+        const result = await this.deps.broker().handleUntrusted(pluginId, frame.payload, { signedOut })
         running.process.postMessage({ id: frame.id, kind: 'result', payload: result })
       } catch (err) {
         running.process.postMessage({
@@ -1644,9 +1648,7 @@ export class PluginHost {
     arg: unknown,
     kind: HostExportKind = 'command',
     timeoutMs: number = INVOKE_TIMEOUT_MS,
-    signal?: AbortSignal,
-    /** TODO 1477: true once the account this run started with is gone; its sidebar rows and status reports are then dropped. */
-    stale?: () => boolean
+    signal?: AbortSignal
   ): Promise<unknown> {
     const manifest = this.plugins.get(pluginId)?.manifest
     if (manifest === undefined || !this.enabled.has(pluginId)) throw new Error('plugin not available')
@@ -1654,8 +1656,10 @@ export class PluginHost {
     // TODO 896: the search section is for bundled plugins only (even if an external plugin claims `searchProvider`, it is not called).
     if (kind === 'search' && this.plugins.get(pluginId)?.bundled !== true) throw new Error('plugin not available')
     if (signal?.aborted === true) throw new Error('plugin invoke aborted')
+    const signOuts = this.signOuts.get(pluginId) ?? 0
     const running = await this.ensureRunning(pluginId)
     const id = running.nextId++
+    if ((this.signOuts.get(pluginId) ?? 0) !== signOuts) running.bornOld.add(id)
     return new Promise((resolve, reject) => {
       // After the limit, reject and remove from `pending` (TODO 573). A late-arriving `result` is
       // not in `pending`, so `onFrame` discards it (the same shape as the RPC's `RpcPeer`).
@@ -1692,9 +1696,19 @@ export class PluginHost {
           reject(err)
         }
       })
-      if (stale !== undefined) running.staleRuns.set(id, stale)
+      running.open.add(id)
       running.process.postMessage({ id, kind: 'invoke', payload: { kind, command, arg } })
     })
+  }
+
+  /**
+   * TODO 1492: the extension's account signed out. What the calls made until now still ask for is no longer let out (sidebar rows, status badge,
+   * notification, trigger); a call made from here on belongs to the next account.
+   */
+  accountSignedOut(pluginId: string): void {
+    this.signOuts.set(pluginId, (this.signOuts.get(pluginId) ?? 0) + 1)
+    const running = this.running.get(pluginId)
+    if (running !== undefined) running.accountSince = running.nextId
   }
 
   /** Stops the process and waits for `exit` up to `STOP_WAIT_MS`. */
@@ -1736,11 +1750,15 @@ function isHostFrame(value: unknown): value is HostFrame {
   )
 }
 
-/** A request that draws on the host: the sidebar list or the progress badge. */
-function isSurfaceRequest(payload: unknown): boolean {
-  if (typeof payload !== 'object' || payload === null) return false
-  const request = payload as Record<string, unknown>
-  return request['capability'] === 'ui' && (request['op'] === 'setSidebarRows' || request['op'] === 'reportStatus')
+/**
+ * Whether a Broker request comes from before the latest sign-out. The number is main's own (`nextId`), so the handler does not have to know or
+ * say that its account is gone. A request that names no call (the `api` given to `activate`) or one main never made cannot be told
+ * apart, so it counts as old while a call from before the sign-out is still running.
+ */
+function fromSignedOutAccount(running: Running, invoke: unknown): boolean {
+  const old = (id: number): boolean => id < running.accountSince || running.bornOld.has(id)
+  if (typeof invoke === 'number' && Number.isSafeInteger(invoke) && invoke > 0 && invoke < running.nextId) return old(invoke)
+  return [...running.open].some(old)
 }
 
 /** The list of exports carried by `ready` (C-4). null if the shape is wrong (an old plugin-host carries nothing). */

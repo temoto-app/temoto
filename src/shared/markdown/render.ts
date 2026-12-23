@@ -58,6 +58,8 @@ interface RenderEnv {
   readonly headingLines?: boolean
   /** Carries `RenderOptions.linkPaths` (TODO 548, `link-paths.ts`). */
   readonly linkPaths?: boolean
+  /** Carries `RenderOptions.folderNames` (TODO 1486). */
+  readonly folderNames?: boolean
   /** The validated `RenderOptions.redmineBase` (TODO 811, `link-redmine.ts`). */
   readonly redmineBase?: string
   /** Carries `RenderOptions.math` (TODO 1342, `math.ts`). */
@@ -208,6 +210,11 @@ export interface RenderOptions {
    */
   readonly linkPaths?: boolean
   /**
+   * With `linkPaths`: link file names next to the only folder the answer names (TODO 1486, `link-paths.ts`). Off while the answer is still
+   * arriving, a second folder would take the links away again.
+   */
+  readonly folderNames?: boolean
+  /**
    * The Redmine base URL (setting `web.redmineBaseUrl`, TODO 811). Only when it is a usable https value, `#22955` in the body and the numbers in a table's
    * `#` / ticket column become `<base>/issues/<n>` links. Nothing happens if it is unset or unusable.
    */
@@ -225,6 +232,7 @@ export function renderMarkdown(source: string, options: RenderOptions = {}): Ren
   const env: RenderEnv = {
     headingLines: options.headingLines === true,
     linkPaths: options.linkPaths === true,
+    folderNames: options.folderNames === true,
     math: options.math === true,
     ...(redmineBase === null ? {} : { redmineBase })
   }

@@ -235,6 +235,12 @@ const HOST_VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.webm'])
 /** Upper bound on the app's own tokens. When exceeded, the oldest are dropped (a dropped URL is re-fetched on redraw). */
 const MAX_HOST_RESOURCES = 512
 
+/** What main knows about where a request came from. Never read from the request itself. */
+export interface RequestOrigin {
+  /** TODO 1492: it comes from a call made before the extension's account signed out (`PluginHost.accountSignedOut`). */
+  readonly signedOut?: boolean
+}
+
 export class CapabilityBroker {
   private readonly rateLimiter = new RateLimiter()
   /** `browser` is counted separately from `network` (TODO 848). */
@@ -392,7 +398,7 @@ export class CapabilityBroker {
    * Entry point for a request from the plugin-host **whose type is unknown** (review A-3). Validates the shape and then
    * passes it to `handle`. Anything that fails is recorded in the audit as `deny('invalid-request')` and thrown.
    */
-  async handleUntrusted(pluginId: string, raw: unknown): Promise<unknown> {
+  async handleUntrusted(pluginId: string, raw: unknown, origin: RequestOrigin = {}): Promise<unknown> {
     const request = parseBrokerRequest(raw)
     if (request === null) {
       this.deps.audit.record({
@@ -408,7 +414,7 @@ export class CapabilityBroker {
       log.warn('broker.invalid', { pluginId })
       throw new InvalidBrokerRequest()
     }
-    return this.handle(pluginId, request)
+    return this.handle(pluginId, request, origin)
   }
 
   /**
@@ -447,9 +453,25 @@ export class CapabilityBroker {
   }
 
   /** Entry point for validated requests. No privileged operation avoids this. */
-  async handle(pluginId: string, request: BrokerRequest): Promise<unknown> {
+  async handle(pluginId: string, request: BrokerRequest, origin: RequestOrigin = {}): Promise<unknown> {
     const started = Date.now()
     const target = targetOf(request)
+    // TODO 1477 / 1492: a run that started before a sign-out may still be going. What the user would see of the old account ends here. The answer is not
+    // an error (the run is not at fault, and its result is thrown away anyway); an event is "not now", so an extension never counts it as delivered.
+    if (origin.signedOut === true && isShownToUser(request)) {
+      this.deps.audit.record({
+        at: started,
+        pluginId,
+        capability: request.capability,
+        op: request.op,
+        target,
+        decision: 'deny',
+        reason: 'signed-out',
+        ms: 0
+      })
+      log.info('broker.signed-out', { pluginId, capability: request.capability, op: request.op })
+      return request.capability === 'triggers' ? ({ accepted: false, reason: 'unavailable' } satisfies TriggerEmitResult) : { ok: true }
+    }
     try {
       const result = await this.dispatch(pluginId, request)
       this.deps.audit.record({
@@ -1080,6 +1102,11 @@ function targetOf(request: BrokerRequest): string | null {
     default:
       return null
   }
+}
+
+/** Requests whose effect the user sees at once: the sidebar list, the status badge, a notification, and a trigger (it starts a conversation). */
+function isShownToUser(request: BrokerRequest): boolean {
+  return request.capability === 'ui' || request.capability === 'triggers'
 }
 
 /** TODO 1216: the reason an event was not accepted (the audit's `reason`). null if it was accepted. */

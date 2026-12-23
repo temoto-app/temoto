@@ -26,7 +26,7 @@ import { describeReason, useT } from '../i18n/index.js'
 import { useLocale } from '../localeStore.js'
 import { formatScheduleWhen } from '../schedule-format.js'
 import { ScheduleField } from './ScheduleEditor.js'
-import { describeTriggerToday, SandboxMissingMark, useScheduleNow } from './ScheduleList.js'
+import { describeTriggerToday, SandboxMissingMark, TriggerHeldNote, useScheduleNow } from './ScheduleList.js'
 import { Tooltip } from './Tooltip.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 
@@ -147,6 +147,7 @@ function TriggerBody({ row, autoRun }: { row: TriggerRow; autoRun: boolean }): R
           <span>{describeTriggerToday(t, row)}</span>
           {row.pluginEnabled ? null : <span>{t('trigger.pluginDisabled')}</span>}
           {row.lastSandboxMissing === true ? <SandboxMissingMark /> : null}
+          <TriggerHeldNote row={row} />
           {row.failedRecent > 0 ? <span className="denied">{t('trigger.failedRecent', { count: row.failedRecent })}</span> : null}
         </div>
         {row.description === null ? null : <p className="hint">{row.description}</p>}

@@ -92,8 +92,6 @@ describe('editor symbol list', () => {
     expect(picker().hidden).toBe(false)
     expect(rows()).toEqual(['alpha', 'Beta', 'gamma', 'delta'])
     expect(document.activeElement).toBe(input())
-    // The narrowing field is a target of ASCII input (TODO 463, code-review of wave 23).
-    expect(input().hasAttribute('data-ascii-input')).toBe(true)
     done()
   })
 

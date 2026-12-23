@@ -154,9 +154,9 @@ export interface ScheduledPromptAction {
    */
   readonly roleId?: string
   /**
-   * TODO 1431: whether the job's conversations start with the OS sandbox (TODO 1106). **Omitted means ON** - the default for an unattended
-   * run. Only an explicit `false` (the person unticked it in the editor) starts them without it, for a job whose work the sandbox cannot
-   * allow (it needs the keychain's credentials, or writes outside the working folder). Only `false` is ever stored.
+   * TODO 1431 / 1496: whether the job's conversations start with the OS sandbox (TODO 1106). **Omitted means OFF** (owner decision
+   * 2026-12-23; it was ON before 1496, when only `false` was stored). Only an explicit `true` (the person ticked it in the editor) is kept,
+   * so every row saved before 1496 reads as OFF without a migration. A version before 1496 ignores `true` and reads the row as ON.
    */
   readonly osSandbox?: boolean
 }
@@ -251,7 +251,7 @@ export interface ScheduledJob extends ScheduledJobInput {
    * (`nextRunAt`). Always null for other kinds.
    */
   readonly snoozedUntil: number | null
-  /** TODO 1265: true on a reminder the AI registered through the gateway (shown with a small mark in the list). Absent otherwise. */
+  /** TODO 1265 / 1497: true on a reminder or a prompt job the AI registered through the gateway (shown with a small mark in the list). Absent otherwise. */
   readonly byAi?: boolean
   /**
    * TODO 1405 (3): true when the last run's conversation wanted the OS sandbox but started without it (the backend could not use it). The list row
@@ -762,11 +762,20 @@ const GAP_CHECK_MAX_HITS = 2400
  * Validates a notation. null if there is no problem. `from` is the time to start examining the cron expression's intervals (default now).
  * A cron expression is refused if **anywhere two consecutive runs are closer than the minimum** within 8 days
  * (`*\/5 * * * *` or `0,5 9 * * *`).
+ *
+ * `minMinutes` raises the minimum (TODO 1497: 60 for a job the AI registers). From 60 up, a cron expression with two different minutes is refused
+ * outright: they always meet in the same hour, and the 8-day look-ahead would miss it when the day is further away (`0,30 9 1 * *`).
  */
-export function checkScheduleSpec(spec: ScheduleSpec, from: number = Date.now()): ScheduleSpecProblem | null {
+export function checkScheduleSpec(
+  spec: ScheduleSpec,
+  from: number = Date.now(),
+  minMinutes: number = MIN_SCHEDULE_INTERVAL_MINUTES
+): ScheduleSpecProblem | null {
   const compiled = compile(spec)
   if (typeof compiled === 'string') return compiled
-  if (compiled.kind === 'interval' || compiled.kind === 'once') return null
+  if (compiled.kind === 'interval') return compiled.minutes < minMinutes ? 'schedule-too-frequent' : null
+  if (compiled.kind === 'once') return null
+  if (minMinutes >= 60 && compiled.crons.some((cron) => cron.minutes.size > 1)) return 'schedule-too-frequent'
   const first = nextOfCrons(compiled.crons, from)
   if (first === null) return 'schedule-cron-invalid'
   const end = from + GAP_CHECK_DAYS * 86_400_000
@@ -774,7 +783,7 @@ export function checkScheduleSpec(spec: ScheduleSpec, from: number = Date.now())
   for (let hits = 0; hits < GAP_CHECK_MAX_HITS; hits += 1) {
     const next = nextOfCrons(compiled.crons, previous)
     if (next === null || next > end) return null
-    if (next - previous < MIN_SCHEDULE_INTERVAL_MINUTES * 60_000) return 'schedule-too-frequent'
+    if (next - previous < minMinutes * 60_000) return 'schedule-too-frequent'
     previous = next
   }
   return null
@@ -943,8 +952,8 @@ export function validateScheduledJobInput(
       // TODO 1015: the default is OFF (omitted is also false). The "default ON" of 959 was overturned.
       approvalStrict: action['approvalStrict'] === true,
       ...(roleId === null || roleId === '' ? {} : { roleId }),
-      // TODO 1431: only an explicit boolean false switches the sandbox off; anything else is the default (ON).
-      ...(action['osSandbox'] === false ? { osSandbox: false } : {})
+      // TODO 1496: only an explicit boolean true switches the sandbox on; anything else is the default (OFF).
+      ...(action['osSandbox'] === true ? { osSandbox: true } : {})
     }
   }
 }

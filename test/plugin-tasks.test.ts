@@ -85,6 +85,7 @@ describe('PluginTaskInvoker and state (migration 33)', () => {
     const invoker = new PluginTaskInvoker(
       {
         hasTask: (pluginId, taskId) => pluginId === 'aios.mail' && taskId === 'sync',
+        accountSignedOut: () => undefined,
         invoke: async (_id, _name, arg) => {
           seen.push(arg as PluginTaskArg)
           return reply
@@ -116,6 +117,7 @@ describe('PluginTaskInvoker and state (migration 33)', () => {
     const invoker = new PluginTaskInvoker(
       {
         hasTask: () => true,
+        accountSignedOut: () => undefined,
         invoke: () => new Promise((resolve) => replies.push(resolve))
       },
       states
@@ -480,6 +482,7 @@ describe('PluginTaskInvoker shutdown (review 56-6)', () => {
     const invoker = new PluginTaskInvoker(
       {
         hasTask: () => true,
+        accountSignedOut: () => undefined,
         invoke: (_id, _name, _arg, _kind, _timeout, signal) => {
           seenSignal = signal
           // Even if the host does not look at the signal, the invoker does not wait.

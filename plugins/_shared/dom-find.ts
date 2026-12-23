@@ -8,9 +8,7 @@
  *   keydown. On mac, Ctrl+F is in the table the host sends back as "body search" and is taken in the capture phase (bridge.ts), so it never arrives here.
  * - Whenever the host redraws (`root.textContent = ''`), both the box and the highlights disappear. Calling `refresh()` after a redraw re-applies the box with
  *   the same query if it is open and keeps the current match number (it moves neither scroll nor focus).
- * - The input field is an ASCII-input target (Latin letters can be typed even if the IME is still in Japanese mode).
  */
-import { ASCII_INPUT_ATTRIBUTE } from '@shared/ascii-input.js'
 import { createDomHits } from './dom-highlight.js'
 import type { HitStep } from './hit-nav.js'
 import { vt } from './i18n.js'
@@ -88,7 +86,6 @@ export function createDomFind(options: DomFindOptions): DomFind {
   const input = doc.createElement('input')
   input.type = 'search'
   input.className = 'doc-find-input'
-  input.setAttribute(ASCII_INPUT_ATTRIBUTE, '')
   const count = doc.createElement('span')
   count.className = 'doc-find-count'
   const button = (text: string, onClick: () => void): HTMLButtonElement => {

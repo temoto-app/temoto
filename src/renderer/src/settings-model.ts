@@ -215,6 +215,14 @@ export function foldForSearch(text: string): string {
   return text.normalize('NFKC').toLowerCase()
 }
 
+/** Items that do nothing outside macOS and are not shown there (TODO 1488). */
+const MAC_ONLY_ITEMS: ReadonlySet<SettingsItemId> = new Set(['asciiForSearch'])
+
+/** The items to show on this OS. While the OS is not known yet (`undefined`), the macOS-only ones are left out. */
+export function settingsItemsFor(platform: string | undefined): readonly SettingsItem[] {
+  return platform === 'darwin' ? SETTINGS_ITEMS : SETTINGS_ITEMS.filter((entry) => !MAC_ONLY_ITEMS.has(entry.id))
+}
+
 /**
  * Filter by the search term. Terms are split by whitespace, and only items that contain **all terms** somewhere remain (AND, same as VS Code).
  * With an empty term, everything. `textOf` returns the strings to match, such as the item's title and description (the dictionary is the caller's).

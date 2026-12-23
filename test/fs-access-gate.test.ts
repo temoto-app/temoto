@@ -250,6 +250,28 @@ describe('FsAccess.assertAllowed: the answers', () => {
     }
   })
 
+  it('TODO 1491: refused only because an allowed volume is not there says so, for every access, and still touches nothing on it', () => {
+    const away = new FsAccess(join(root, 'home'))
+    away.rebuildRules([], join(root, 'vol'))
+    away.setConfiguredVolumes(() => [join(root, 'vol', 'nas'), join(root, 'home')])
+    const rows: readonly (readonly [string, string])[] = [
+      ['vol/nas/proj/a.txt', 'volume-away'],
+      ['home/to-nas/a.txt', 'volume-away'],
+      ['home/to-nas-file', 'volume-away'],
+      ['home/chain-nas-1/a.txt', 'volume-away'],
+      // Not a volume the user allowed, or a place refused anyway.
+      ['vol/work/proj/a.txt', 'excluded'],
+      ['home/to-work/a.txt', 'symlink-escape'],
+      ['home/to-mail/a.txt', 'symlink-escape'],
+      ['home/.ssh/proj/a.txt', 'excluded'],
+      ['home/proj/a.txt', 'pass']
+    ]
+    for (const [path, value] of rows) {
+      for (const kind of ['read', 'write', 'edit'] as const) expect(answer(away, pathToUri(join(root, path)), false, kind), `${path} ${kind}`).toBe(value)
+    }
+    expect(touched.filter((call) => isSameOrUnderPath(call.path, join(root, 'vol', 'nas')))).toEqual([])
+  })
+
   it('returns the path as it was written, not where the link leads', () => {
     for (const path of ['home/to-proj/a.txt', 'home/to-work/a.txt', 'home/chain-1']) {
       expect(access.assertAllowed(pathToUri(join(root, path)), false)).toBe(join(root, path))

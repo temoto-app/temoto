@@ -16,7 +16,7 @@
  * - The output limit is `maxBytes`. Beyond it, `too-large`.
  */
 import type { ExecFileException } from 'node:child_process'
-import { basename, dirname } from 'node:path'
+import { dirname, relative } from 'node:path'
 import { MAX_GIT_REV, isGitRev } from '../../common/git-rev.js'
 import { runGit } from './run.js'
 
@@ -36,13 +36,16 @@ export interface GitShowOptions {
   readonly gitCommand?: string
   readonly timeoutMs?: number
   readonly maxBytes: number
+  /** A folder above `path` to run in, when the file's own folder may be gone (a deleted file, TODO 1485). Default: the file's folder. */
+  readonly cwd?: string
 }
 
 /** The contents of `path` (an absolute path that passed the gate) at `rev`. Does not throw. */
 export function readFileAtRevision(path: string, rev: string, options: GitShowOptions): Promise<GitShowResult> {
   if (!isGitRev(rev)) return Promise.resolve({ ok: false, reason: 'invalid-rev' })
-  return runGit(['cat-file', '--filters', `${rev}:./${basename(path)}`], {
-    cwd: dirname(path),
+  const cwd = options.cwd ?? dirname(path)
+  return runGit(['cat-file', '--filters', `${rev}:./${relative(cwd, path)}`], {
+    cwd,
     gitCommand: options.gitCommand,
     timeoutMs: options.timeoutMs ?? GIT_SHOW_TIMEOUT_MS,
     maxBuffer: options.maxBytes

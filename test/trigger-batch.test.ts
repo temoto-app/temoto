@@ -63,7 +63,7 @@ function service(ownersReady: () => boolean = () => true): TriggerService {
       isUnattended: (threadId) => unattended.has(threadId),
       hasRoom: () => true
     },
-    { autoRun: true, cwdAllowed: () => true, ownersReady, now: () => now, setInterval: () => 'timer', clearInterval: () => undefined, retryDelayMs: 1_000 }
+    { autoRun: true, workingFolderProblem: () => null, ownersReady, now: () => now, setInterval: () => 'timer', clearInterval: () => undefined, retryDelayMs: 1_000 }
   )
 }
 

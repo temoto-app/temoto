@@ -125,7 +125,7 @@ export function matchesCommandKey(
 }
 
 /** The tooltip notation of a command whose assignment was removed. */
-const UNBOUND_LABEL = '—'
+export const UNBOUND_LABEL = '—'
 
 /** If the user changed it, that notation. If not, `legacy` (show the long-standing notation as is). */
 function labelOf(id: KeybindingCommandId, platform: ShortcutPlatform, legacy: () => string): string {
@@ -592,6 +592,11 @@ export function searchKeyLabel(target: SearchTarget, platform: ShortcutPlatform)
     const letter = key.toUpperCase()
     return platform === 'mac' ? `⌘${shift ? '⇧' : ''}${letter}` : `Ctrl+${shift ? 'Shift+' : ''}${letter}`
   })
+}
+
+/** The "new Web tab" key (`web.newTab`, ⌘T / Ctrl+T): the start screen's "Open a URL" (TODO 1485). */
+export function newWebTabKeyLabel(platform: ShortcutPlatform): string {
+  return labelOf('web.newTab', platform, () => (platform === 'mac' ? '⌘T' : 'Ctrl+T'))
 }
 
 /**

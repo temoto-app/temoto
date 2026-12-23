@@ -15,12 +15,12 @@ export function canShowInFiles(uri: string | null): uri is string {
   return uri !== null && uri.startsWith('file://')
 }
 
-export function showInFiles(uri: string): void {
+export function showInFiles(uri: string, isDirectory = false): void {
   const threads = useThreads.getState()
   // setMode collapses when the same mode is pressed again, so call it only when it needs to be pressed.
   if (threads.mode !== 'files') threads.setMode('files')
   else if (threads.sidebarCollapsed) threads.toggleSidebar()
-  revealOrSay(uri, false)
+  revealOrSay(uri, isDirectory)
 }
 
 /**

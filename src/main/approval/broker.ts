@@ -69,6 +69,7 @@ import {
   type ApprovalRule,
   type ApprovalSubtask,
   type ApprovalQueueReason,
+  type ApprovalScheduleDetail,
   type ApprovalSiteConsentReason,
   type OutboundDetail,
   type PersistenceDetail,
@@ -228,6 +229,11 @@ export interface ApprovalRequestInput {
   readonly delegationAsks?: boolean
   /** TODO 1452 (3): this `alwaysAsk` request is the site consent card of the AI's browser (the reason becomes `site-consent`, not `side-effect`). */
   readonly siteConsent?: Omit<ApprovalSiteConsentReason, 'kind'>
+  /**
+   * TODO 1497: the scheduled job the AI's `addSchedule` wants to register. **Queued by itself, whatever the policy** (rules, defaults, role table, strict mode
+   * and full delegation): one answer covers every unattended run that follows. No "always allow". The frame shows all of it.
+   */
+  readonly scheduleAdd?: ApprovalScheduleDetail
   /**
    * TODO 1289: a gateway tool that an **unattended turn** wants to use (the action name, `open-url` for `openUrl`). Always queued, without
    * looking at defaults, rules, the role table, strict mode **or full delegation** (nobody chose to let an unwatched turn do this), and the
@@ -653,6 +659,8 @@ export class ApprovalBroker {
     if (isRequestedPlan(input)) return null
     // TODO 1289: a gateway tool asked for by an unattended turn. Nothing lets it through, full delegation included.
     if (nonEmpty(input.unattended) !== null) return null
+    // TODO 1497: a scheduled job the AI registers. The same: nothing lets it through.
+    if (input.scheduleAdd !== undefined) return null
     // Plugin tools with side effects (TODO 847). Neither rules nor defaults let them through.
     if (input.alwaysAsk === true && !delegated) return null
     // Writes that would persist or switch off a safeguard (TODO 1042). Neither rules, defaults nor quiet standard commands let them through (`echo … >> ~/.zshrc` is made
@@ -722,7 +730,7 @@ export class ApprovalBroker {
   private delegatedDecision(input: ApprovalRequestInput): { by: 'rule' | 'default' } | null {
     if (this.policy.fullDelegation !== true || input.settingsGate === true || input.delegationAsks === true || input.strict === true) return null
     // TODO 1289: full delegation does not remove the unattended-turn line either (the re-judgment would stop there anyway; kept explicit).
-    if (nonEmpty(input.unattended) !== null) return null
+    if (nonEmpty(input.unattended) !== null || input.scheduleAdd !== undefined) return null
     const decision = this.autoDecision(input, true)
     return decision === null ? null : { by: decision.by }
   }
@@ -733,6 +741,7 @@ export class ApprovalBroker {
     if (isRequestedPlan(input)) return { kind: 'plan' }
     const unattended = nonEmpty(input.unattended)
     if (unattended !== null) return { kind: 'unattended', action: unattended }
+    if (input.scheduleAdd !== undefined) return { kind: 'schedule-add', job: input.scheduleAdd }
     if (input.alwaysAsk === true && input.siteConsent !== undefined) return { kind: 'site-consent', ...input.siteConsent }
     if (input.alwaysAsk === true) return { kind: 'side-effect' }
     if (input.outbound !== undefined && input.outbound !== null) return { kind: 'outbound', match: input.outbound.match }
@@ -1666,7 +1675,9 @@ function drillRefusalOf(reason: ApprovalQueueReason): DrillGrantRefusal {
     case 'deny-pattern':
       return reason.kind
     // TODO 1452 (3): the AI browser's site card was `side-effect` before; the drill's refusal is unchanged.
+    // TODO 1497: `schedule-add` is never reached (a drill stops the gateway tool itself, before any reason is made).
     case 'site-consent':
+    case 'schedule-add':
       return 'side-effect'
     default:
       return 'no-subject'

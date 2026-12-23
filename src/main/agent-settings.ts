@@ -175,7 +175,7 @@ const CATALOGUE: Catalogue = {
   },
   asciiForSearch: {
     key: INPUT_ASCII_FOR_SEARCH,
-    description: 'Switch the keyboard to English input while a search field has focus.',
+    description: 'Switch the keyboard to English input while a search field of the sidebar has focus (macOS only). In some environments macOS switches it back right away.',
     allowed: 'true | false',
     check: bool
   },

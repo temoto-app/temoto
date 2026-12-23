@@ -26,6 +26,7 @@ import {
 } from '../src/shared/schedule.js'
 import { ScheduledJobStore, type StoredJob } from '../src/main/schedule/store.js'
 import { decideJob, JobScheduler, LATER_AUTO_RETRIES, LATER_PAST_DELAY_MS, RESUME_PAST_DELAY_MS, type JobRunner } from '../src/main/schedule/scheduler.js'
+import { RunNotStartedError } from '../src/main/schedule/not-started.js'
 import { asId, checkJobInput } from '../src/main/schedule/input.js'
 
 const MIN = 60_000
@@ -512,6 +513,75 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
     expect(scheduler.tick().size).toBe(0)
     expect(() => scheduler.runNow(job.id)).not.toThrow()
     db = new Database(':memory:')
+  })
+
+  describe('TODO 1491: a run cut off by the shutdown before it made a conversation', () => {
+    /** Starts the due run, lets `during` happen while it waits, and quits. Returns the row left for the next launch. */
+    const quitDuringRun = async (job: StoredJob, during: (scheduler: JobScheduler) => void = () => undefined): Promise<StoredJob> => {
+      const scheduler = make()
+      pending = () => undefined
+      expect(scheduler.tick().get(job.id)).toBe('run')
+      during(scheduler)
+      const stopping = scheduler.stop()
+      fail = new RunNotStartedError()
+      ;(pending as unknown as () => void)()
+      await stopping
+      fail = null
+      pending = null
+      runs = []
+      clock += 5 * MIN
+      return store.get(job.id)!
+    }
+
+    it.each([
+      ['daily', { kind: 'daily', times: ['08:00'] }, null],
+      ['once', { kind: 'once', at: '2026-10-05T08:00' }, null],
+      ['the last of its run count', { kind: 'daily', times: ['08:00'] }, 1]
+    ] as const)('%s: the row is as before, and the next launch runs it once', async (_name, spec, maxRuns) => {
+      const job = store.create(input({ spec, maxRuns } as Partial<ScheduledJobInput>), clock)
+      clock = mon(8, 1)
+      const left = await quitDuringRun(job)
+      expect({ ...left, updatedAt: 0 }).toEqual({ ...job, updatedAt: 0 })
+      const next = make()
+      expect(next.tick().get(job.id)).toBe('run')
+      await settle()
+      expect(runs).toHaveLength(1)
+      expect(store.get(job.id)).toMatchObject({ lastOutcome: 'started', runCount: 1, enabled: maxRuns === null && spec.kind !== 'once' })
+      clock += MIN
+      expect(next.tick().get(job.id)).not.toBe('run')
+      expect(runs).toHaveLength(1)
+    })
+
+    it('the result of the run before it is shown again', async () => {
+      const job = store.create(input(), clock)
+      clock = mon(8)
+      make().tick()
+      await settle()
+      clock = mon(8) + DAY
+      const left = await quitDuringRun(job)
+      expect(left).toMatchObject({ lastRunAt: mon(8), lastOutcome: 'started', lastThreadId: 'thread-1', lastError: null, runCount: 1 })
+    })
+
+    it('what the user changed while it waited is kept: a job that was turned off stays off', async () => {
+      const job = store.create(input(), clock)
+      clock = mon(8)
+      const left = await quitDuringRun(job, (scheduler) => {
+        clock += 1_000
+        scheduler.update(job.id, input({ enabled: false }))
+      })
+      expect(left.enabled).toBe(false)
+      expect(make().tick().get(job.id)).not.toBe('run')
+    })
+
+    it('any other failure during the shutdown stays a failure (a conversation may have been made)', async () => {
+      const scheduler = make()
+      const job = store.create(input(), clock)
+      clock = mon(8)
+      fail = new Error('aios is shutting down')
+      scheduler.tick()
+      await scheduler.stop()
+      expect(store.get(job.id)).toMatchObject({ lastOutcome: 'failed', anchorAt: mon(8) })
+    })
   })
 
   it('TODO 629: a "Once" becomes disabled once it runs (not deleted; the last run in the list stays)', async () => {

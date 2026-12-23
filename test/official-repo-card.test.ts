@@ -31,7 +31,7 @@ describe('OfficialRepoCard', () => {
   it('shows the card with a URL built from product.json and opens it in the Web view, then closes settings', async () => {
     const { OfficialRepoCard, OFFICIAL_REPO_URL } = await import('../src/renderer/src/components/OfficialRepoCard.js')
     const { useSettingsEditor } = await import('../src/renderer/src/settingsEditorStore.js')
-    expect(OFFICIAL_REPO_URL).toBe(`https://github.com/${product.releaseRepo}`)
+    expect(OFFICIAL_REPO_URL).toBe(`https://github.com/${product.releaseRepo}/releases`)
     const closeSpy = vi.fn()
     useSettingsEditor.setState({ close: closeSpy } as never)
     act(() => root.render(createElement(OfficialRepoCard)))

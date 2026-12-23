@@ -11,9 +11,9 @@
  * unchanged. Behavior is the same as before the move.
  */
 import { randomUUID } from 'node:crypto'
-import { constants, realpathSync, statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import type { ResolvedGrantPath } from '../approval/grants.js'
-import { stat, type FileHandle } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { AiosEvent, ApprovalOutcome, JsonValue } from '@shared/agent.js'
 import type { DiffPayload } from '@shared/plugin.js'
@@ -23,6 +23,7 @@ import { isWebViewerUrl, MAX_EXTERNAL_URL_LENGTH } from '@shared/open-external.j
 import {
   GATEWAY_TOOL_PREFIX,
   workingCwdUri,
+  type ApprovalScheduleDetail,
   type ApprovalSiteConsentReason,
   type ApprovalSubtask,
   type GrantSubject,
@@ -41,6 +42,7 @@ import type { IndexClient } from '../index/client.js'
 import type { FsAccess } from '../fs/access.js'
 import { ASK_TOOL, isAnswerRequest, questionsOf } from '../approval/questions.js'
 import { isGitRev, readFileAtRevision, type GitShowFailure } from '../git/show.js'
+import { MAX_OPEN_DIFF_BYTES, decodeText, readDiffText, type DiffTextFailure } from '../git/changed-diff.js'
 import { MAX_VIEWER_HIGHLIGHT, resolveToolPath } from './viewer-tools.js'
 import { PendingDiffs } from './pending-diffs.js'
 import {
@@ -54,13 +56,13 @@ import type { AgentAdapter } from './types.js'
 import { checkPreview, type ProposeResult } from '../proposal/service.js'
 import { sanitizeLine } from '@shared/proposal.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
+import type { AiScheduleDefaults, AiScheduleGate } from '../schedule/ai-schedules.js'
 import { checkSettingName, isGatedSettingName, type AgentSettings } from '../agent-settings.js'
 import { consentSummary, type PluginToolRelay, type ResolvedPluginTool } from '../plugin/tools.js'
 import { webHostOf } from '@shared/web-view.js'
 import type { ViewerShownReport, ViewerShownSelection } from '@shared/viewer-shown.js'
 import { redactText } from '../../common/redact.js'
 import type { ScreenshotFailure, ScreenshotOutcome } from './viewer-screenshot.js'
-import { openNoFollow } from '../../common/os/open-flags.js'
 import {
   DEFAULT_PAGE_TEXT_SLICE_BYTES,
   MAX_PAGE_TEXT_SLICE_BYTES,
@@ -101,12 +103,6 @@ const GATEWAY_VIEWER_KINDS: ReadonlySet<string> = new Set([
   'getViewerScreenshot'
 ])
 
-/**
- * The per-side limit (bytes) of `openDiff` (TODO 826). Anything over it is refused without being read. Even above
- * `MAX_DIFF_BYTES` (1 MB, `shared/plugin.ts`), up to this size is passed to the window, and the viewer does not compute the diff but shows the two side by side (item 104).
- */
-export const MAX_OPEN_DIFF_BYTES = 2 * 1024 * 1024
-
 /** A failure of `git show` -> a fixed English sentence returned to the model (TODO 826). */
 const GIT_SHOW_ERRORS: Readonly<Record<GitShowFailure, string>> = {
   missing: 'git is not available',
@@ -118,10 +114,14 @@ const GIT_SHOW_ERRORS: Readonly<Record<GitShowFailure, string>> = {
   error: 'git failed'
 }
 
-/** Reads it as a string. If there is a NUL in the first 8 KB it is binary and the result is null (the same view as git's). */
-export function decodeText(bytes: Buffer): string | null {
-  if (bytes.subarray(0, 8000).includes(0)) return null
-  return bytes.toString('utf8')
+/** A failure to read one side of `openDiff` -> a fixed English sentence. The reason of a refusal (an exclusion rule's name) is not passed to the model. */
+const DIFF_TEXT_ERRORS: Readonly<Record<DiffTextFailure, string>> = {
+  denied: 'this path is not allowed',
+  'not-found': 'file not found',
+  directory: 'this is a directory, not a file',
+  'not-regular': 'not a regular file',
+  'too-large': 'the file is too large to compare',
+  binary: 'binary files cannot be compared'
 }
 
 /** A short name with the parent folder name (`src/a.ts`). `DiffSide.name` carries no absolute path. */
@@ -292,6 +292,12 @@ export interface GatewayRequestHost {
    */
   aiReminders?(): AiReminderGate | null
   /**
+   * TODO 1497 (7.6.9): the entry that registers scheduled prompt jobs for the AI (`addSchedule` / `listSchedules`), and what such a job takes from the
+   * conversation and the settings. Wired later, like `aiReminders`. If omitted or null, both tools refuse.
+   */
+  aiSchedules?(): AiScheduleGate | null
+  aiScheduleDefaults?(thread: Thread): AiScheduleDefaults
+  /**
    * TODO 1216 (6.2.6): whether that conversation is in the middle of a trigger's first (unattended) turn. While true it is **read-only**: anything outside the table of
    * read tools (`unattendedAllows`) is refused without asking (nobody would answer, so refuse and move on rather than stall on a pending approval). Omitted means false.
    */
@@ -364,7 +370,9 @@ export const UNATTENDED_GATEWAY_READ_TOOLS: ReadonlySet<string> = new Set([
   'getDocumentText',
   'getChunk',
   'listOpenFiles',
-  'getSettings'
+  'getSettings',
+  // TODO 1497: names, times and folders of the scheduled jobs (no prompt text). Registering one (`addSchedule`) is not here.
+  'listSchedules'
 ])
 
 /**
@@ -399,6 +407,17 @@ export const AI_REMINDER_UNATTENDED_MESSAGE =
 export const SETTING_UNATTENDED_MESSAGE =
   'Settings cannot be changed in a turn that runs unattended (a scheduled job, a trigger, or a bundle started from one). If a setting should change, say so in your answer so the user can change it.'
 
+/**
+ * TODO 1497 (owner decision 2026-12-23): the text returned when an unattended turn tries `addSchedule`. Text read from outside must not be able to plant a
+ * job that runs every day, and a job must not make more jobs - so it is refused, not asked.
+ */
+export const SCHEDULE_UNATTENDED_MESSAGE =
+  'Scheduled jobs cannot be registered in a turn that runs unattended (a scheduled job, a trigger, or a bundle started from one). If one seems useful, say so in your answer so the user can add it.'
+
+/** TODO 1497: the text returned when strict mode or the OS sandbox was turned on in the conversation while the frame for `addSchedule` waited. */
+export const SCHEDULE_STRICTER_MESSAGE =
+  'Strict mode or the OS sandbox was turned on in this conversation while the approval was waiting, so what the user saw no longer applies. The job was NOT registered. Call addSchedule again to ask with the current settings.'
+
 /** TODO 1289: the approval-reason action of `openUrl` asked in an unattended turn (`ApprovalRequestInput.unattended`). */
 export const UNATTENDED_OPEN_URL_ACTION = 'open-url'
 
@@ -426,6 +445,8 @@ export const DRILL_DENIED_REASON = 'approval-cancelled-drill'
 
 /** TODO 1060: the settings tools (7.6.8). */
 export const SET_SETTING_TOOL = 'setSetting'
+/** TODO 1497 (7.6.9): registering a scheduled prompt job. Asked every time at the tool stage; refused in every unattended turn. */
+export const ADD_SCHEDULE_TOOL = 'addSchedule'
 /** TODO 1265 (7.6.9): the reminder tools. Not in the unattended allowlist, so an unattended read-only turn is refused before it reaches the handler. */
 export const AI_REMINDER_KINDS: ReadonlySet<string> = new Set(['addReminder', 'listReminders', 'cancelReminder'])
 
@@ -729,6 +750,8 @@ export class GatewayRequests {
     if ((bare === SET_SETTING_TOOL || bare === 'openUrl') && this.unattendedTurn(threadId)) return true
     // TODO 1388: the tool stage refuses browser control in an unattended turn without asking (`handleBrowser`).
     if (BROWSER_KINDS.has(bare) && this.unattendedTurn(threadId)) return true
+    // TODO 1497: the tool stage always asks about a new scheduled job itself (or refuses it), with the whole job in the frame.
+    if (bare === ADD_SCHEDULE_TOOL) return true
     if (bare === SET_SETTING_TOOL) {
       return isGatedSettingName((input as Record<string, unknown> | null | undefined)?.['name'])
     }
@@ -973,6 +996,8 @@ export class GatewayRequests {
     if (request.kind === SET_SETTING_TOOL) return this.handleSetSetting(request)
     if (request.kind === OPEN_SETTINGS_TOOL) return this.handleOpenSettings(request)
     if (AI_REMINDER_KINDS.has(request.kind)) return this.handleReminder(request)
+    if (request.kind === ADD_SCHEDULE_TOOL) return this.handleAddSchedule(request)
+    if (request.kind === 'listSchedules') return this.handleListSchedules(request)
     if (request.kind !== 'approve') return this.handleIndexRequest(request)
     // An approval request that arrives after shutdown is refused without touching the DB (item 79). The Broker also returns
     // a system refusal for the same reason, but the `getThread` before it would already touch the DB.
@@ -1484,6 +1509,75 @@ export class GatewayRequests {
     const result = gate.register(threadId, request.payload)
     log.info('gateway.reminder.add', { threadId, ok: 'ok' in result })
     return result
+  }
+
+  /** TODO 1497 (7.6.9): lists the scheduled prompt jobs. Changes nothing and returns no prompt text, so every turn may call it. */
+  private handleListSchedules(request: GatewayRequest): unknown {
+    const { host } = this
+    if (host.isStopped()) return { error: 'aios is shutting down' }
+    const threadId = host.threadIdForSession(request.sessionId)
+    if (threadId === undefined) throw new Error('unknown session')
+    return host.aiSchedules?.()?.list(threadId) ?? { error: 'scheduled jobs are not available right now' }
+  }
+
+  /**
+   * TODO 1497 (7.6.9, owner decision 2026-12-23): registers a scheduled prompt job - **only after a person allowed it, every time**. The job then runs
+   * unattended again and again, so this is asked even in full delegation (an exception to "few dialogs"), and no unattended turn may even ask.
+   * What the frame shows is exactly what is written (`AiScheduleGate.prepare`), and `commit` checks it again after the answer.
+   */
+  private async handleAddSchedule(request: GatewayRequest): Promise<unknown> {
+    const { host } = this
+    if (host.isStopped()) return { error: 'aios is shutting down' }
+    const threadId = host.threadIdForSession(request.sessionId)
+    if (threadId === undefined) throw new Error('unknown session')
+    const thread = host.getThread(threadId)
+    if (thread === null) throw new Error('unknown thread')
+    const toolName = `${GATEWAY_TOOL_PREFIX}${ADD_SCHEDULE_TOOL}`
+    // Taken back before any refusal, so the mark is not put on the next request's frame.
+    const sent = request.payload['toolUseId']
+    const toolUseId = this.takeDeferredToolUse(threadId, toolName, typeof sent === 'string' && sent !== '' ? sent : null)
+    if (this.unattendedTurn(threadId)) {
+      log.info('gateway.schedule.unattended-denied', { threadId })
+      return { error: SCHEDULE_UNATTENDED_MESSAGE }
+    }
+    const gate = host.aiSchedules?.() ?? null
+    const defaults = host.aiScheduleDefaults?.(thread)
+    if (gate === null || defaults === undefined) return { error: 'scheduled jobs are not available right now' }
+    const prepared = gate.prepare(request.payload, defaults)
+    if ('error' in prepared) return prepared
+    const { detail } = prepared
+    const result = await this.askInInbox(request, threadId, thread, {
+      toolName,
+      summary: `Register the scheduled job "${detail.name}"`,
+      input: {
+        name: detail.name,
+        prompt: detail.prompt,
+        schedule: detail.spec as unknown as JsonValue,
+        cwd: detail.cwdUri === null ? null : uriToPath(detail.cwdUri),
+        model: detail.modelId,
+        thinking: detail.thinking,
+        approvalStrict: detail.approvalStrict,
+        osSandbox: detail.osSandbox
+      },
+      toolUseId,
+      subtask: true,
+      ask: { scheduleAdd: detail }
+    })
+    if (host.isStopped()) return { error: 'aios is shutting down' }
+    // Only a person's answer counts (closing side: a pass by a rule or a default would be a bug in the Broker's order).
+    if (!result.allowed || result.by !== 'user') {
+      return { error: this.deniedMessage(thread, result, 'The user did not allow this. The job was NOT registered.') }
+    }
+    // The conversation may have been made stricter while the frame waited. What was shown is never changed silently, so nothing is written.
+    const current = host.getThread(threadId)
+    const after = current === null ? undefined : host.aiScheduleDefaults?.(current)
+    if (after === undefined || (after.approvalStrict && !detail.approvalStrict) || (after.osSandbox && !detail.osSandbox)) {
+      log.info('gateway.schedule.stricter-since', { threadId })
+      return { error: SCHEDULE_STRICTER_MESSAGE }
+    }
+    const committed = gate.commit(threadId, prepared)
+    log.info('gateway.schedule.add', { threadId, ok: 'ok' in committed })
+    return committed
   }
 
   /**
@@ -2066,6 +2160,8 @@ export class GatewayRequests {
         | { readonly egress: string }
         // TODO 1289: a gateway tool an unattended turn wants (the action name, `UNATTENDED_OPEN_URL_ACTION`). Asked every time, never delegated.
         | { readonly unattended: string }
+        // TODO 1497: a scheduled job the AI wants to register. Asked every time, never delegated.
+        | { readonly scheduleAdd: ApprovalScheduleDetail }
     }
   ): Promise<ApprovalResult> {
     const { host } = this
@@ -2275,48 +2371,16 @@ export class GatewayRequests {
     }
   }
 
-  /** One side's file of `openDiff`. Choke point -> regular file -> limit -> string (if it contains NUL it is refused as binary). */
+  /** One side's file of `openDiff`. The checks and the reading are `readDiffText` (`git/changed-diff.ts`). */
   private async readDiffFile(
     raw: unknown,
     cwd: string
   ): Promise<{ ok: true; path: string; name: string; text: string } | { ok: false; error: string }> {
     const path = resolveToolPath(raw, cwd)
     if (path === null) return { ok: false, error: 'invalid path' }
-    let allowed: string
-    try {
-      allowed = this.host.fs.assertAllowed(pathToUri(path), false, 'read')
-    } catch {
-      // The reason text (such as the name of an exclusion rule) is not passed to the model.
-      return { ok: false, error: 'this path is not allowed' }
-    }
-    // The same manner as ViewerBroker / protocol.ts: normalize with realpath -> pass the normalized path through the choke point again ->
-    // open with O_NOFOLLOW, fstat the opened fd -> read from that fd (leaving no check-then-use gap).
-    let real: string
-    try {
-      real = realpathSync.native(allowed)
-    } catch {
-      return { ok: false, error: 'file not found' }
-    }
-    try {
-      this.host.fs.assertAllowed(pathToUri(real), false, 'read')
-    } catch {
-      return { ok: false, error: 'this path is not allowed' }
-    }
-    let handle: FileHandle | null = null
-    try {
-      handle = await openNoFollow(real, constants.O_RDONLY, { nonBlock: false })
-      const stats = await handle.stat()
-      if (stats.isDirectory()) return { ok: false, error: 'this is a directory, not a file' }
-      if (!stats.isFile()) return { ok: false, error: 'not a regular file' }
-      if (stats.size > MAX_OPEN_DIFF_BYTES) return { ok: false, error: 'the file is too large to compare' }
-      const text = decodeText(await handle.readFile())
-      if (text === null) return { ok: false, error: 'binary files cannot be compared' }
-      return { ok: true, path: allowed, name: basename(allowed), text }
-    } catch {
-      return { ok: false, error: 'file not found' }
-    } finally {
-      await handle?.close().catch(() => undefined)
-    }
+    const read = await readDiffText(pathToUri(path), this.host.fs)
+    if (!read.ok) return { ok: false, error: DIFF_TEXT_ERRORS[read.reason] }
+    return { ok: true, path: read.path, name: basename(read.path), text: read.text }
   }
 
   /**

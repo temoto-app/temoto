@@ -1240,6 +1240,22 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE threads ADD COLUMN sandbox_missing INTEGER NOT NULL DEFAULT 0;
     `,
     skipIfColumn: { table: 'threads', column: 'sandbox_missing' }
+  },
+  {
+    version: 55,
+    name: 'thread-viewer-recents',
+    up: `
+      -- TODO 1485 (ARCHITECTURE 5.2): what a conversation showed in the viewer, for the "recent" section of the start screen. The list is
+      -- read per working folder through threads.cwd, so the folder is not stored here: a deleted conversation drops out, a restored one comes
+      -- back, and the rows go with the conversation. URIs and times only, at most 20 rows per conversation. Written only by main's ThreadStore.
+      CREATE TABLE IF NOT EXISTS thread_viewer_recents (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        uri       TEXT NOT NULL,
+        opened_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, uri)
+      );
+      CREATE INDEX IF NOT EXISTS thread_viewer_recents_opened ON thread_viewer_recents(opened_at);
+    `
   }
 ]
 

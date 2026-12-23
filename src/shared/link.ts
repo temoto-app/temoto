@@ -23,6 +23,11 @@ export interface LinkResolveInput {
    * is the first candidate and takes priority over the thread's cwd. If null, the thread's cwd.
    */
   readonly baseUri: string | null
+  /**
+   * TODO 1486: the only folder the answer names (absolute or `~/`). A further base for a relative link, tried after the cwd and auto memory.
+   * main checks its shape and applies the gate to every candidate.
+   */
+  readonly folder?: string
 }
 
 /**

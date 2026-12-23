@@ -343,6 +343,19 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
 .search-input:disabled { opacity: 0.45; cursor: not-allowed; background: var(--bg); }
 /* "N more characters" shown when the query is too short and no search is run (P8 / item 41). */
 .search-hint { font-size: 11px; color: var(--fg-dim); padding: 2px 4px 4px; }
+/* The search of the field above failed (TODO 1484). */
+.search-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 11px;
+}
+.search-failure button { font-size: 11px; padding: 0 6px; }
 
 /* TODO 437: the range badge on the Search screen "Range: ~/src/app/ x" and the unindexed count. Only existing variables for colors. */
 .search-range {
@@ -475,6 +488,37 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
   min-height: 0;
 }
 .viewer-pane.empty { position: relative; align-items: center; justify-content: center; color: var(--fg-dim); }
+/* The start screen (TODO 1485): one column, centred while it fits and scrolled from the top when it does not (`margin: auto`). */
+.viewer-pane.start { align-items: stretch; justify-content: flex-start; }
+.start-screen { box-sizing: border-box; width: 100%; max-width: 460px; margin: auto; padding: 24px; display: flex; flex-direction: column; gap: 22px; }
+.start-section h2 { margin: 0 0 6px; padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--fg-dim); }
+.start-section ul { list-style: none; margin: 0; padding: 0; }
+.start-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+}
+button.start-row { cursor: pointer; }
+button.start-row:hover,
+button.start-row:focus-visible { background: var(--hover); }
+.start-row.note { color: var(--fg-dim); }
+/* The name keeps its width as long as it can; the folder next to it gives way first. */
+.start-row-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.start-row-detail { flex: 1 1000 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
+.start-row-mark { flex: 0 0 auto; margin-left: auto; font-size: 11px; color: var(--fg-dim); }
+.start-row-mark.modified, .start-row-mark.renamed { color: var(--warn-fg); }
+.start-row-mark.added, .start-row-mark.untracked { color: var(--ok-fg); }
+.start-row-mark.deleted, .start-row-mark.conflict { color: var(--danger-fg); }
+.start-row.deleted .start-row-name { text-decoration: line-through; }
+.start-row kbd { flex: 0 0 auto; margin-left: auto; font-family: inherit; font-size: 12px; color: var(--fg-dim); }
 /* During a temporary view (item 104), the viewer of the file behind it is not drawn but kept alive (so a draft is not lost). */
 .viewer-transient + .viewer-pane { display: none; }
 .viewer-transient > .viewer-pane.empty { flex: 1 1 auto; min-width: 0; }

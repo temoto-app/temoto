@@ -177,7 +177,7 @@ td.key { white-space: nowrap; width: 1%; }
 CLI は同梱も改変もしません。スレッドごとの会話、承認の受け箱、Mac 全体のファイルの索引と検索、ファイルのビューアを 1 つの窓にまとめます。</p>
 <h3>画面の構成</h3>
 <ul>
-  <li><strong>左端のアイコンバー</strong>: 上から「新しいスレッド」、スレッド・ファイル・検索・定期実行・拡張機能などの切り替え、最下段にこのヘルプ (?) と設定 (歯車)。同じアイコンをもう一度押すとサイドバーを畳みます (<kbd>⌘B</kbd> でも)。 定期実行は「毎日」や曜日の指定で、1 日に複数の時刻 (例: 09:00 / 12:00 / 15:00) を「時刻を追加」で足せます (時刻どうしは 5 分以上あける)。</li>
+  <li><strong>左端のアイコンバー</strong>: 上から「新しいスレッド」、スレッド・ファイル・検索・定期実行・拡張機能などの切り替え、最下段にこのヘルプ (?) と設定 (歯車)。同じアイコンをもう一度押すとサイドバーを畳みます (<kbd>⌘B</kbd> でも)。 定期実行は「毎日」や曜日の指定で、1 日に複数の時刻 (例: 09:00 / 12:00 / 15:00) を「時刻を追加」で足せます (時刻どうしは 5 分以上あける)。会話で「毎朝 9 時にこれをやって」と頼んで AI に登録させることもできます。プロンプトの全文・時刻・フォルダを承認の枠で毎回確かめてから登録し、一覧には「AI が登録」の印が付きます (1 時間以上の間隔で、全部で 10 件まで。変更と停止は一覧で)。</li>
   <li><strong>サイドバー</strong>: スレッドの一覧 (作業フォルダごと)、ファイルのツリー、検索の結果など。</li>
   <li><strong>中央</strong>: 選んだスレッドの会話と、その下のプロンプト欄。</li>
   <li><strong>右のビューア</strong>: ファイル・差分・Web ページ・このヘルプを表示します。</li>
@@ -328,7 +328,8 @@ When a pane is shown, one side of its icon is filled; when it is hidden, only th
   <li>表示中のファイルは<strong>スレッドごとに覚えていて</strong>、スレッドを替えると戻ります。</li>
   <li>ファイルツリーの行にマウスを 0.5 秒載せる (キーボードでは行に移って少し待つ) と、サイズ・日付・種類と、画像・音声・動画の中身 (解像度・サンプルレート・fps・長さなど) が吹き出しで出ます。ファイルの先頭だけを {{app.name}} 自身が読み、外部のコマンドは使いません。読めない項目は出しません。外部ボリューム・ネットワーク・クラウドの同期フォルダ・端末に実体のない iCloud のファイルでは名前だけです。</li>
   <li>ビューアの <strong>← →</strong> (<kbd>⌃-</kbd> / <kbd>⌃⇧-</kbd>) で前に見ていたファイルへ戻れます。タイトルバーの ← → (<kbd>⌘[</kbd> / <kbd>⌘]</kbd>) は、前に見ていたスレッドへ戻ります (サイドバーのモードはそのまま)。ファイルの見出しの ← → は、そのスレッドでファイルのツリーで選んだ項目を戻ります (ビューアは替えません)。</li>
-  <li><kbd>⌘W</kbd> で前に出している表示を閉じると、その会話で直前に見ていたもの (まだ開いているもの) に戻ります。何も無ければビューアは空になります。Web のタブはサイドバーの Web の「開いているタブ」の ✕ でも閉じられます。ヘルプや差分のような<strong>一時的な表示</strong>は、見出しの ✕ (または ← / <kbd>⌘W</kbd>) で閉じると、その前に見ていたファイルに戻ります。</li>
+  <li>何も開いていないときは<strong>始める画面</strong>が出ます: ファイルを名前で開く・URL を開く・ここへファイルを落とす、と、スレッドの作業フォルダの git で<strong>変更のあるファイル</strong>。押すと最後のコミットとの差分が開きます (新しいファイルはそのまま開きます)。その下は同じ作業フォルダのスレッドで<strong>最近開いたもの</strong> (ファイルと Web ページ) です。</li>
+  <li><kbd>⌘W</kbd> で前に出している表示を閉じると、その会話で直前に見ていたもの (まだ開いているもの) に戻ります。何も無ければ始める画面に戻ります。Web のタブはサイドバーの Web の「開いているタブ」の ✕ でも閉じられます。ヘルプや差分のような<strong>一時的な表示</strong>は、見出しの ✕ (または ← / <kbd>⌘W</kbd>) で閉じると、その前に見ていたファイルに戻ります。</li>
   <li>Markdown と HTML は見出しで Preview / Source を切り替えます。編集したときだけ保存ボタンが出ます (<kbd>⌘S</kbd>)。自動保存は設定の「ファイルの表示」で選べます (既定は off)。</li>
   <li>Excel (<code>.xlsx</code> / <code>.xlsm</code>) は表で開き、セルの値と数式を直して保存できます (計算はしません — Excel で開くと計算し直します)。範囲はドラッグ・<kbd>⇧</kbd>+クリック・<kbd>⇧</kbd>+矢印・列 / 行の見出しのクリック・<kbd>⌘A</kbd> で選びます。<kbd>⌘C</kbd> は表示している値をタブ区切りでコピーし (Excel・Numbers・Google スプレッドシートに貼れます)、<kbd>⌘V</kbd> は選んだセルの左上から貼ります (<code>=</code> で始まるものは手で打ったときと同じく数式として入ります)。書けないセル (結合の内側・共有数式・保護されたシートなど) が 1 つでもあると何も貼らず、理由を出します。貼り付けは <kbd>⌘Z</kbd> 1 回で戻ります。範囲を選んで <kbd>Delete</kbd> で消せます。</li>
   <li>表の列の幅と行の高さは、見出しの境目をドラッグして変えます。Excel のファイルでは保存すると幅と高さもファイルに書き込みます (Excel で開いても同じ幅)。非表示・グループ化した列 / 行や保護されたシートは変えられません。CSV / TSV の表では表示だけで、ファイルには書きません。</li>
@@ -350,7 +351,8 @@ Extensions run isolated and reach files only through {{app.name}}’s permission
   <li>The file you were viewing is <strong>remembered per thread</strong> and comes back when you switch threads.</li>
   <li>Rest the pointer on a file tree row for half a second (with the keyboard, move to the row and wait a moment) to see its size, dates and kind, and for images, audio and video what the file says about itself (resolution, sample rate, frame rate, length and so on) in a bubble. {{app.name}} reads only the start of the file itself and runs no external command; anything it cannot read is left out. On external or network volumes, cloud sync folders and iCloud files that are not on this Mac, only the name is shown.</li>
   <li>The viewer’s <strong>← →</strong> (<kbd>⌃-</kbd> / <kbd>⌃⇧-</kbd>) go back to files you viewed before. The ← → in the title bar (<kbd>⌘[</kbd> / <kbd>⌘]</kbd>) go back to threads you viewed before (the sidebar mode stays). The ← → in the Files heading go back to items you picked in the Files tree for that thread (the viewer does not change).</li>
-  <li><kbd>⌘W</kbd> closes what the viewer shows and goes back to what you viewed just before in that thread (if it is still open); with nothing left the viewer is empty. Web tabs can also be closed with the ✕ in Open Tabs in the sidebar’s Web mode. Open tabs belong to the <strong>thread</strong>: Open Tabs lists only the current thread’s tabs and changes when you switch threads. <strong>Temporary views</strong> such as this Help or a diff go back to the file you were viewing when you close them with the ✕ in their header (or ← / <kbd>⌘W</kbd>).</li>
+  <li>With nothing open, the viewer shows a <strong>start screen</strong>: open a file by name, open a URL, drop a file, and the <strong>changed files</strong> in the git repository of the thread’s folder. Click one to see its changes since the last commit (a new file opens as it is). Below them is what was opened <strong>recently</strong> (files and Web pages) in threads of the same folder.</li>
+  <li><kbd>⌘W</kbd> closes what the viewer shows and goes back to what you viewed just before in that thread (if it is still open); with nothing left it shows the start screen. Web tabs can also be closed with the ✕ in Open Tabs in the sidebar’s Web mode. Open tabs belong to the <strong>thread</strong>: Open Tabs lists only the current thread’s tabs and changes when you switch threads. <strong>Temporary views</strong> such as this Help or a diff go back to the file you were viewing when you close them with the ✕ in their header (or ← / <kbd>⌘W</kbd>).</li>
   <li>Markdown and HTML switch between Preview and Source in the header. The Save button appears only when there are edits (<kbd>⌘S</kbd>). Auto save is under Settings &gt; File Viewer (off by default).</li>
   <li>Excel files (<code>.xlsx</code> / <code>.xlsm</code>) open as a table where you can edit cell values and formulas and save (nothing is recalculated here; Excel recalculates when it opens the file). Select a range by dragging, <kbd>⇧</kbd>-clicking, <kbd>⇧</kbd>+arrow keys, clicking a column or row heading, or <kbd>⌘A</kbd>. <kbd>⌘C</kbd> copies the shown values as tab-separated text (it pastes into Excel, Numbers or Google Sheets); <kbd>⌘V</kbd> pastes from the top-left selected cell (text starting with <code>=</code> goes in as a formula, as when you type it). If any cell cannot be written (inside a merge, a shared formula, a protected sheet, …) nothing is pasted and the reason is shown. One <kbd>⌘Z</kbd> undoes a paste. <kbd>Delete</kbd> clears a selected range.</li>
   <li>Drag the edge of a column or row heading to change the column width or row height. In an Excel file the widths and heights are written on save (Excel shows the same widths). Hidden or grouped columns and rows and protected sheets cannot be resized. In a CSV / TSV table the change is only on screen and is not written to the file.</li>
@@ -388,10 +390,10 @@ Extensions run isolated and reach files only through {{app.name}}’s permission
 <h3>設定 &gt; 承認</h3>
 <ul>
   <li><strong>できるだけ確認しない</strong> (既定 ON) / <strong>確認せずに通すツール</strong> / <strong>シェルの停止パターン</strong> / <strong>聞かない接続先</strong>。</li>
-  <li><strong>全委任モード</strong>: 上の設定でもまだ聞く承認 (外へ送る操作など) も聞かずに通します。OS サンドボックスと一緒に使うことを勧めます。</li>
+  <li><strong>全委任モード</strong>: 上の設定でもまだ聞く承認 (外へ送る操作など) も聞かずに通します (AI が定期実行を登録しようとしたときなど、一部は毎回聞きます)。OS サンドボックスと一緒に使うことを勧めます。</li>
   <li>CLI 自身の設定の許可リスト (<code>permissions.allow</code>) にあるものは CLI の中で通り、{{app.name}} の承認には届きません。</li>
 </ul>
-<p>スレッドの ⋯ メニューの「OS サンドボックス」で、そのスレッドのコマンドを OS のサンドボックスの中で動かせます (接続先と書ける場所の許可表は設定の「承認」)。定期実行の会話は既定で ON で始まります。その中では動かないジョブ (<code>gh</code> や ssh などキーチェーンの認証情報を使う、作業フォルダの外に書く) は、ジョブの編集画面のチェックボックス「OS サンドボックス」で OFF にできます。</p>
+<p>スレッドの ⋯ メニューの「OS サンドボックス」で、そのスレッドのコマンドを OS のサンドボックスの中で動かせます (接続先と書ける場所の許可表は設定の「承認」)。定期実行は既定ではサンドボックスなしで走ります。ジョブの編集画面のチェックボックス「OS サンドボックス」で、ジョブごとに ON にできます。キーチェーンの認証情報を使うジョブ (<code>gh</code> や ssh など) や、作業フォルダの外に書くジョブは、その中では動きません。</p>
 </div>
 
 <div data-lang="en">
@@ -414,7 +416,7 @@ They do not time out while you are away.</p>
   <li><strong>Full delegation</strong>: also allows, without asking, the approvals the settings above still ask for (such as sending things out). Using it together with the OS sandbox is recommended.</li>
   <li>Anything allowed by the CLI’s own settings (<code>permissions.allow</code>) passes inside the CLI and never reaches {{app.name}}’s approvals.</li>
 </ul>
-<p>“OS Sandbox” in the thread’s ⋯ menu runs that thread’s commands inside the OS sandbox (the allowed hosts and writable paths are under Settings &gt; Approvals). Scheduled runs start with it on; a job that cannot work inside it (it uses keychain credentials such as <code>gh</code> or ssh, or writes outside its working folder) can turn it off with the “OS sandbox” checkbox in the job’s editor.</p>
+<p>“OS Sandbox” in the thread’s ⋯ menu runs that thread’s commands inside the OS sandbox (the allowed hosts and writable paths are under Settings &gt; Approvals). Scheduled runs start without it; turn it on for a job with the “OS sandbox” checkbox in the job’s editor. A job that uses keychain credentials (such as <code>gh</code> or ssh), or writes outside its working folder, cannot work inside it.</p>
 </div>
 <p class="to-top"><a href="#top"><span data-lang="ja">↑ 目次へ</span><span data-lang="en">↑ Back to contents</span></a></p>
 </section>
@@ -532,6 +534,7 @@ Open the same folder and your existing memory keeps working. API keys for outsid
   <li><strong>まとめ起こし (まとめて 1 つの会話にする分数)</strong>: 0 なら出来事 1 件につき 1 スレッドです。5〜10080 分にすると、最初に待った出来事から数えてその分数のあいだに届いたものを 1 つのスレッドにまとめます。1 回に 10 件・約 12,000 字までで、残りは次の回になります。出来事ごとに別の「外から来た文」の枠に入り、無人・読み取り専用であることは変わりません。</li>
   <li><strong>1 日の上限</strong>: 1 日に受け付ける出来事の数です。超えた分は見送り (翌日へは持ち越しません) で、一覧に「上限で見送った n 件」と出ます。1 スレッドを起こすだけで約 2 万トークンを使うので、上限は控えめに。</li>
   <li><strong>持ち越し</strong>: 待ち行列が一杯 (1 規則 200 件。まとめる規則は 1 日の上限と 200 の大きい方) のときは、出来事を受け付けず、拡張機能が持ち越して後で知らせ直します。一覧の規則の行に「待ち行列の上限で持ち越し中」と出ます。</li>
+  <li><strong>作業フォルダが使えないとき</strong>: 規則の作業フォルダが使えない間 (外部ボリュームを外している、フォルダが無いなど) はスレッドを起こさず、出来事を待たせて規則の行に理由を出します。ボリュームをつなぎ直すと始まり、そのほかの理由のときは 30 分ごとに見直します。待たせるのは 1 日の上限の件数 (まとめる規則は待ち行列の上限)・約 7 日までで、超えた分は古いものから捨てます。許可した外部ボリュームの上のフォルダは、外している間も規則・定期実行・チームメイトの作業フォルダとして保存できます。</li>
   <li><strong>AI が案として出してよい操作</strong>: 同梱の拡張機能が副作用のある操作 (例: Gmail の返信の下書き) を持つとき、規則の編集でチェックした操作だけ、無人のターンの AI が呼んでも実行せず「案」として積みます。案はスレッドの中の「書き込みの案」の枠に出て、あなたが「下書きを作る」などで実行するか「やめる」で捨てます。承認するまで何も書かず、メールの返信は Gmail の下書きを作るだけで送信はしません。有効期間は 7 日で、過ぎると実行できません。実行に失敗したときは再実行できます。結果が分からないとき (答えが失われた) は、先に相手のサービスを確かめてください。規則や拡張機能が変わった後の案は実行できなくなります。既定は空です。</li>
 </ul>
 </div>
@@ -544,6 +547,7 @@ Open the same folder and your existing memory keeps working. API keys for outsid
   <li><strong>Combining into one conversation</strong> (the “Combine into one conversation (minutes)” field): 0 starts one thread per event. From 5 to 10080 minutes, events that arrive within that time of the first waiting one are combined into a single thread (at most 10 events or about 12,000 characters at a time; the rest wait for the next one). Each event stays in its own “text from outside” frame, and the thread is just as unattended and read-only.</li>
   <li><strong>Daily limit</strong>: how many events a rule accepts per day. Events beyond it are skipped (not carried over to the next day) and the list shows “n skipped by the daily limit”. Starting one thread costs about 20k tokens, so keep it modest.</li>
   <li><strong>Carried over</strong>: when the waiting queue is full (200 per rule; for a rule that combines events, the larger of 200 and its daily limit), new events are not accepted and the Extension carries them over and reports them again later. The rule’s row in the list shows “Carried over: the queue is full”.</li>
+  <li><strong>When the working folder cannot be used</strong>: while the rule’s working folder cannot be used (its external volume is not connected, the folder is gone, …), no thread is started. The events wait and the rule’s row shows why. They start when the volume is connected again; for other reasons the folder is checked every 30 minutes. As many events as the daily limit (for a rule that combines events, as many as its queue holds) are kept for about 7 days; beyond that the oldest are dropped. A folder on an external volume you allowed can be saved as the working folder of a rule, a scheduled run or a Teammate even while the volume is not connected.</li>
   <li><strong>Operations the AI may propose</strong>: when a bundled Extension has an operation with side effects (for example a Gmail reply draft), only the operations you tick in the rule are queued as <em>proposals</em> when the AI in the unattended turn calls them; they are not run. A proposal appears as a “Proposed write” panel in the thread, and you either run it (for example “Create the draft”) or dismiss it. Nothing is written until you approve, and a mail reply only creates a Gmail draft; it is never sent. A proposal is valid for 7 days. If a run fails you can run it again; if the result is unknown (the answer was lost), check the service first. A proposal can no longer be run after the rule or the Extension changes. Default: none.</li>
 </ul>
 </div>

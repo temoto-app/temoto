@@ -23,6 +23,7 @@ import type { ReasonCode } from './reason.js'
 import type { SshHostsPatch } from './ssh-hosts.js'
 import { DEFAULT_SANDBOX_ALLOWED_DOMAINS, DEFAULT_SANDBOX_ALLOW_WRITE, type SandboxListsPatch } from './os-sandbox.js'
 import type { SettingValueKey } from './settings.js'
+import type { ScheduleSpec } from './schedule.js'
 
 /** Per-thread policy for saving the conversation log (4.3.1). */
 export type ThreadRetention =
@@ -77,7 +78,7 @@ export interface Thread {
   readonly approvalStrict: boolean
   /**
    * The OS sandbox (TODO 1106, 4.2.4). If true, the backend is started with the sandbox enabled (shell tool writes go only to the cwd and
-   * the places in the allow table, and network access only to the destinations in the allow table). An unattended thread (a scheduled job) is true by default when created, and an interactive thread is false.
+   * the places in the allow table, and network access only to the destinations in the allow table). The default is false, also for a scheduled job (TODO 1496); a trigger's thread and one under a Teammate are true.
    * Toggled with the thread's ⋯, and restarted at the next send. Omitted means false (rows before migration 34, test values).
    */
   readonly osSandbox?: boolean
@@ -771,6 +772,24 @@ export interface ApprovalSiteConsentReason {
 }
 
 /**
+ * TODO 1497: the scheduled job the AI asks to register, as it will be written (main built it; nothing is shortened). The frame shows all of it: once
+ * allowed, the prompt runs unattended again and again without another question about the job itself.
+ */
+export interface ApprovalScheduleDetail {
+  readonly name: string
+  readonly prompt: string
+  readonly spec: ScheduleSpec
+  /** null = no folder (each run gets its own scratch folder). */
+  readonly cwdUri: string | null
+  /** null = the backend's default. */
+  readonly modelId: string | null
+  readonly thinking: ThinkingLevel | null
+  /** Both follow the conversation that asked (never looser than it). */
+  readonly approvalStrict: boolean
+  readonly osSandbox: boolean
+}
+
+/**
  * The reason an approval was queued (TODO 994). The same kinds as the Broker's judgment order (4.2.1). The log's reason code
  * (`reason` of `approval.queued`) is made by `approvalQueueReasonCode` (`strict` / `outbound:<match>` /
  * `deny-pattern:<pattern>` ..., the same strings as before wave 52).
@@ -782,6 +801,7 @@ export interface ApprovalSiteConsentReason {
  * - `secret-read` a route out of a conversation that read a secret (TODO 1043. `source` is the kind of secret read, `egress` is the name of the route out)
  * - `unattended` a gateway tool that an unattended turn (scheduled job, trigger, bundle started from one) wants to use (TODO 1289. `action` is its name, `open-url`)
  * - `site-consent` the first-time consent for a site in the AI's browser (TODO 1452 (3), `ApprovalSiteConsentReason`)
+ * - `schedule-add` the AI wants to register a scheduled job (TODO 1497, `ApprovalScheduleDetail`)
  */
 export type ApprovalQueueReason =
   | { readonly kind: 'question' }
@@ -792,6 +812,7 @@ export type ApprovalQueueReason =
   | { readonly kind: 'secret-read'; readonly source: string; readonly egress: string }
   | { readonly kind: 'unattended'; readonly action: string }
   | ApprovalSiteConsentReason
+  | { readonly kind: 'schedule-add'; readonly job: ApprovalScheduleDetail }
   | { readonly kind: 'strict' }
   | { readonly kind: 'not-default' }
   | { readonly kind: 'no-command' }
@@ -836,14 +857,15 @@ export function canAllowForThread(item: ApprovalItem): boolean {
 
 /**
  * Whether this is a request that is asked every time (outbound operation 959, a persistent-foothold write 1042, a route out of a conversation that read a secret 1043,
- * a gateway tool asked for by an unattended turn 1289). "Always allow" is not shown (main does not make a rule either).
+ * a gateway tool asked for by an unattended turn 1289, a scheduled job the AI registers 1497). "Always allow" is not shown (main does not make a rule either).
  */
 export function asksEveryTime(item: ApprovalItem): boolean {
   return (
     (item.outbound ?? null) !== null ||
     item.reason?.kind === 'persistence' ||
     item.reason?.kind === 'secret-read' ||
-    item.reason?.kind === 'unattended'
+    item.reason?.kind === 'unattended' ||
+    item.reason?.kind === 'schedule-add'
   )
 }
 

@@ -10,8 +10,8 @@ import { useT } from '../i18n/index.js'
 import { openExternalLink } from '../markdown-link.js'
 import { useSettingsEditor } from '../settingsEditorStore.js'
 
-/** The page the card opens (the repository's top page). */
-export const OFFICIAL_REPO_URL = `https://github.com/${PUBLIC_RELEASE_REPO}`
+/** The page the card opens (TODO 1483: the list of releases; the repository's top page is one tab away from there). */
+export const OFFICIAL_REPO_URL = `https://github.com/${PUBLIC_RELEASE_REPO}/releases`
 
 export function OfficialRepoCard(): React.JSX.Element {
   const t = useT()

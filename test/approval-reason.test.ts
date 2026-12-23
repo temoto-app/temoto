@@ -17,7 +17,8 @@ import {
   canAllowForThread,
   type ApprovalDecision,
   type ApprovalItem,
-  type ApprovalQueueReason
+  type ApprovalQueueReason,
+  type ApprovalScheduleDetail
 } from '../src/shared/thread.js'
 import { approvalReasonMessage, siteConsentSummary } from '../src/renderer/src/approval-reason.js'
 import { translate } from '../src/renderer/src/i18n/index.js'
@@ -41,11 +42,23 @@ const item = (over: Partial<ApprovalItem> = {}): ApprovalItem => ({
 
 const GRANT = { subjects: [{ kind: 'command-prefix' as const, value: 'ls -la' }] }
 
+const JOB: ApprovalScheduleDetail = {
+  name: 'n',
+  prompt: 'p',
+  spec: { kind: 'daily', times: ['09:00'] },
+  cwdUri: null,
+  modelId: null,
+  thinking: null,
+  approvalStrict: false,
+  osSandbox: false
+}
+
 const ALL_REASONS: readonly ApprovalQueueReason[] = [
   { kind: 'question' },
   { kind: 'plan' },
   { kind: 'side-effect' },
   { kind: 'site-consent', level: 'read', hasRead: false, inside: false, plainHttp: false },
+  { kind: 'schedule-add', job: JOB },
   { kind: 'outbound', match: 'mail' },
   { kind: 'strict' },
   { kind: 'not-default' },
@@ -61,6 +74,7 @@ describe('reason codes (shared)', () => {
       'plan',
       'side-effect',
       'site-consent',
+      'schedule-add',
       'outbound:mail',
       'strict',
       'not-default',
@@ -120,6 +134,7 @@ describe('approvalReasonMessage (renderer)', () => {
       'approval.reason.plan',
       'approval.reason.sideEffect',
       'approval.reason.siteConsent',
+      'approval.reason.scheduleAdd',
       'approval.reason.outbound',
       'approval.reason.strict',
       'approval.reason.notDefault',

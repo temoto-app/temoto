@@ -96,6 +96,10 @@ export const REASON_CODES = [
   'path-not-absolute',
   'path-excluded',
   'path-symlink-escape',
+  // TODO 1491: it lies on an external volume the user allowed, which is not connected now (or another disk is mounted under its name)
+  'path-volume-away',
+  // TODO 1491: the same, but the index process has not told yet which allowed volumes are there: right after launch, or because it does not start
+  'path-volume-unchecked',
   'path-outside-grant',
   'path-not-found',
   'path-changed',
@@ -316,6 +320,8 @@ export const REASON_CODES = [
   'backend-session-not-created',
   // TODO 1473: the second backend could not read the conversation to resume (not a 404), so it did not start a new one. params: { detail }
   'backend-session-not-resumed',
+  // TODO 1490: the second backend could not switch a resumed conversation to the chosen model, so it did not go on with the previous one. params: { detail }
+  'backend-model-not-switched',
   // The launch could not be confirmed by the probe (item 81) (`AgentDegradation.code`). params: { detail } is the CLI's diagnostic text (not translated)
   'agent-probe-failed',
   // TODO 1378 (review): the MCP gateway relay `aios-mcp-gateway` cannot be started (`AgentDegradation.code`). params: { path, problem } where

@@ -17,12 +17,16 @@
  *   event of that rule was accepted, up to `TRIGGER_BATCH_MAX_EVENTS` events (and `TRIGGER_BATCH_MAX_CHARS` characters) of that rule start **one** conversation
  *   (`composeTriggerBatchPrompt`: one frame per event). The excess stays in the queue for the next one (already past its window, so it starts as soon as the one-at-a-time rule allows).
  *   Nothing is stored for the window: the waiting events are already persisted rows (`pending`) with their acceptance time, so a restart restores the same wait. `batchMinutes` 0 is the old path.
+ * - **A working folder that cannot be used now (TODO 1491)**: the rule's folder is asked for (`workingFolderProblem`: the gate, then whether it is there) just before a start. If it cannot be
+ *   used, nothing starts (never in a scratch area) and no attempt is used: the events stay in the queue (the rows stay `queued`, so a restart keeps them) and the rule is **held** with
+ *   the reason. The folder is asked again when the allowed volumes change (`recheckFolders`), when the rule is saved, and otherwise only every `TRIGGER_HOLD_RECHECK_MS`, once per rule: not on
+ *   every look at the queue, because asking can touch a mounted network volume that has stopped. What is kept is bounded (`triggerHoldLimit`, `TRIGGER_HOLD_MAX_MS`), oldest dropped first.
  * - **Shutdown** (12.9): `stop()` accepts nothing after that, and returns after the result of the one item being started (creating a conversation and sending) has been written.
  *   Items in the queue are restored at the next startup from the contents written to the row when accepted (`pending`, fix V) (`start` -> `TriggerStore.recover`).
  */
 import { STALE_DEFAULT_INSTRUCTIONS } from './stale-defaults.js'
 import { realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { errorFields, log } from '../../common/logger.js'
 import {
   checkTriggerEvent,
@@ -43,8 +47,8 @@ import {
   type TriggerToolChoice
 } from '@shared/trigger.js'
 import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
-import { reasonError, parseReason } from '@shared/reason.js'
-import { hashTriggerKey, type PendingTriggerRow, type TriggerPayload, type TriggerStore } from './store.js'
+import { reasonError, parseReason, type ReasonCode } from '@shared/reason.js'
+import { hashTriggerKey, TRIGGER_FOLDER_DROPPED, type PendingTriggerRow, type StoredTriggerRule, type TriggerPayload, type TriggerStore } from './store.js'
 
 /** TODO 1404 (8): how long the "carried over" note stays after the last refusal for the queue limit. */
 export const TRIGGER_CARRIED_OVER_MS = 2 * 60 * 60_000
@@ -70,6 +74,18 @@ export const MAX_TRIGGER_QUEUE_TOTAL = 2_000
 /** The most waiting events one rule may hold (see `MAX_TRIGGER_QUEUE`). */
 export function triggerQueueLimit(rule: { readonly batchMinutes: number; readonly dailyCap: number }): number {
   return rule.batchMinutes > 0 ? Math.max(MAX_TRIGGER_QUEUE, rule.dailyCap) : MAX_TRIGGER_QUEUE
+}
+
+/** TODO 1491: how often the folder of a held rule is asked for again when nothing says it changed. */
+export const TRIGGER_HOLD_RECHECK_MS = 30 * 60_000
+/** TODO 1491: how long an event is kept for a folder that cannot be used (on top of the rule's own batch window). */
+export const TRIGGER_HOLD_MAX_MS = 7 * 24 * 60 * 60_000
+/**
+ * TODO 1491: how many events a held rule keeps. Without batching each becomes a conversation, so no more than one day's worth is kept (the events of
+ * the day it is back come on top of it, one conversation at a time); a batching rule keeps what it may collect anyway.
+ */
+export function triggerHoldLimit(rule: { readonly batchMinutes: number; readonly dailyCap: number }): number {
+  return rule.batchMinutes > 0 ? triggerQueueLimit(rule) : Math.min(rule.dailyCap, triggerQueueLimit(rule))
 }
 
 /** The part of one tool an extension declared that is needed for editing rules (TODO 1227). */
@@ -196,8 +212,13 @@ export interface TriggerRunner {
 export interface TriggerServiceOptions {
   /** Whether this instance starts conversations (the same value as `scheduleAutoRun`). If false, events are not accepted. */
   readonly autoRun: boolean
-  /** Whether the working folder (path) may be used (as a directory for `FsAccess.assertAllowed`). */
-  readonly cwdAllowed: (path: string) => boolean
+  /** Why a conversation cannot start in this folder now, null if it can (`FsAccess.workingFolderProblem`: the gate, then whether it is there). */
+  readonly workingFolderProblem: (path: string) => ReasonCode | null
+  /**
+   * TODO 1491: whether it is known which allowed volumes are there (`FsAccess.rulesReceived`). While false, a folder on a connected volume is refused too, so
+   * nothing is dropped for its age: it is judged at `recheckFolders`, once the answer has come. Omitted is true (tests).
+   */
+  readonly volumesKnown?: () => boolean
   /**
    * Fix X: the real path (an absolute path with symlinks resolved). null if missing or unresolvable. The default is `fs.realpathSync.native`.
    * Used to compare, real path against real path, whether an event's working folder is inside the rule's working folder (replaced in tests).
@@ -228,14 +249,23 @@ interface QueueItem {
   readonly event: TriggerPayload
   /** When the event was accepted (the row's `created_at`). The start of a batch's wait. */
   readonly createdAt: number
+  /** When it was last accepted or tried (`created_at` of a re-accepted row is its first acceptance). TODO 1491: the start of the time it may be held. */
+  readonly touchedAt: number
   /** The number of attempts (the same as the row's `attempts`). */
   attempts: number
   /** Do not start before this (the gap before a retry). */
   notBefore: number
 }
 
+/** Where to start a conversation (null = no working folder), or why that cannot be done now. */
+type Folder = { readonly cwd: string | null } | { readonly problem: ReasonCode }
+
+const scopeOf = (item: { readonly pluginId: string; readonly triggerId: string }): string => `${item.pluginId}:${item.triggerId}`
+
 export class TriggerService {
   private readonly queue: QueueItem[] = []
+  /** TODO 1491: rules whose folder could not be used at the last look -> why, and when to look again. Memory only: a restart looks again. */
+  private readonly held = new Map<string, { readonly problem: ReasonCode; readonly recheckAt: number }>()
   private launching: Promise<void> | null = null
   /** TODO 1392 review: started conversations whose rows could not be marked `started` yet (see `flushUnmarked`). */
   /** TODO 1404 (8): when each rule last refused an event for the queue limit (memory only; the extension reports it again). */
@@ -346,6 +376,7 @@ export class TriggerService {
         triggerId: row.triggerId,
         event,
         createdAt: row.createdAt,
+        touchedAt: row.updatedAt,
         attempts: row.attempts,
         // Rows that were waiting for a retry get a gap from the previous failure.
         notBefore: row.state === 'failed' ? row.updatedAt + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS) : now
@@ -397,6 +428,7 @@ export class TriggerService {
       this.queue.splice(i, 1)
       dropped += 1
     }
+    for (const scope of this.held.keys()) if (scope.startsWith(`${pluginId}:`)) this.held.delete(scope)
     log.info('trigger.plugin.dropped', { pluginId, dropped })
     this.options.onChanged?.()
   }
@@ -485,11 +517,13 @@ export class TriggerService {
     }
     // The queue limit is per rule (TODO 1392 review), so a rule that is collecting events never makes another rule's events be refused. Full = `unavailable`, which the extension
     // carries over and reports again (it is not today's cap, and `daily-cap` would be settled as skipped).
+    // TODO 1491: a held rule does not refuse for its own limit: its oldest events make room (below).
+    const held = this.held.has(scopeOf({ pluginId, triggerId }))
     const waiting = this.queue.filter((item) => item.pluginId === pluginId && item.triggerId === triggerId).length
-    if (waiting >= triggerQueueLimit(rule) || this.queue.length >= MAX_TRIGGER_QUEUE_TOTAL) {
+    if ((!held && waiting >= triggerQueueLimit(rule)) || this.queue.length >= MAX_TRIGGER_QUEUE_TOTAL) {
       log.info('trigger.queue.full', { pluginId, triggerId, waiting })
       // Only the rule's own limit is shown as "carried over" (a full whole queue is not this rule's doing).
-      if (waiting >= triggerQueueLimit(rule)) this.carriedOver.set(`${pluginId}\u0000${triggerId}`, now)
+      if (!held && waiting >= triggerQueueLimit(rule)) this.carriedOver.set(`${pluginId}\u0000${triggerId}`, now)
       this.options.onChanged?.()
       return { accepted: false, reason: 'unavailable' }
     }
@@ -505,7 +539,8 @@ export class TriggerService {
       this.store.requeue(rowId, now, payload)
     }
     // A re-accepted failed row keeps its first acceptance time in `created_at` (requeue does not rewrite it), but its wait starts again now.
-    this.queue.push({ rowId, pluginId, triggerId, event: payload, createdAt: now, attempts, notBefore: now })
+    this.queue.push({ rowId, pluginId, triggerId, event: payload, createdAt: now, touchedAt: now, attempts, notBefore: now })
+    if (held) this.trimHeld({ pluginId, triggerId }, rule, now)
     this.carriedOver.delete(`${pluginId}\u0000${triggerId}`)
     log.info('trigger.accepted', { pluginId, triggerId, queued: this.queue.length, retry: existing !== null })
     this.options.onChanged?.()
@@ -521,20 +556,72 @@ export class TriggerService {
     if (this.launching !== null) return
     if (this.activeThreadId !== null && this.runner.isUnattended(this.activeThreadId)) return
     const now = this.now()
-    const group = this.nextGroup(now)
-    if (group === null) return
-    if (!this.runner.hasRoom()) return
+    const next = this.nextStart(now)
+    if (next === null) return
+    const { group, cwd } = next
     for (const item of group) {
       const index = this.queue.indexOf(item)
       if (index >= 0) this.queue.splice(index, 1)
     }
-    const launching = this.launch(group).finally(() => {
+    const launching = this.launch(group, cwd).finally(() => {
       if (this.launching === launching) this.launching = null
       this.options.onChanged?.()
       // If there were items that could not be started, go on to the next (those that were started wait for the end of the first turn).
       queueMicrotask(() => this.pump())
     })
     this.launching = launching
+  }
+
+  /** The next events to start and where. Rules whose folder cannot be used now are held and passed over, so they never keep the other rules waiting (TODO 1491). */
+  private nextStart(now: number): { readonly group: readonly QueueItem[]; readonly cwd: string | null } | null {
+    for (;;) {
+      const group = this.nextGroup(now)
+      const first = group?.[0]
+      if (group === null || first === undefined || !this.runner.hasRoom()) return null
+      const rule = this.store.rule(first.pluginId, first.triggerId)
+      const found = this.declaration(first.pluginId, first.triggerId)
+      // `launch` drops these; the folder is not asked for.
+      if (!rule.enabled || found === null || !sameOwner(found.entry, rule.ownerIdentity)) return { group, cwd: null }
+      const folder = this.folderOf(group, rule)
+      if ('cwd' in folder) {
+        if (this.held.delete(scopeOf(first))) log.info('trigger.hold.released', { pluginId: first.pluginId, triggerId: first.triggerId })
+        return { group, cwd: folder.cwd }
+      }
+      this.hold(first, rule, folder.problem, now)
+    }
+  }
+
+  private hold(scope: { readonly pluginId: string; readonly triggerId: string }, rule: StoredTriggerRule, problem: ReasonCode, now: number): void {
+    const key = scopeOf(scope)
+    const before = this.held.get(key)
+    this.held.set(key, { problem, recheckAt: now + TRIGGER_HOLD_RECHECK_MS })
+    this.trimHeld(scope, rule, now)
+    if (before?.problem === problem) return
+    log.warn('trigger.held', { pluginId: scope.pluginId, triggerId: scope.triggerId, reason: problem })
+    this.options.onChanged?.()
+  }
+
+  /** Drops what a held rule may no longer keep, oldest first. An event dropped here may be reported again (`failed`), and the row of the list counts it. */
+  private trimHeld(scope: { readonly pluginId: string; readonly triggerId: string }, rule: StoredTriggerRule, now: number): void {
+    const mine = this.queue.filter((item) => scopeOf(item) === scopeOf(scope)).sort((a, b) => a.createdAt - b.createdAt || a.rowId - b.rowId)
+    const over = mine.length - triggerHoldLimit(rule)
+    const aged = this.options.volumesKnown?.() ?? true
+    const oldest = now - TRIGGER_HOLD_MAX_MS - rule.batchMinutes * 60_000
+    const dropped = mine.filter((item, index) => index < over || (aged && item.touchedAt < oldest))
+    if (dropped.length === 0) return
+    for (const item of dropped) {
+      this.queue.splice(this.queue.indexOf(item), 1)
+      this.store.mark(item.rowId, 'failed', { reason: TRIGGER_FOLDER_DROPPED, dropPending: true }, now)
+    }
+    log.warn('trigger.dropped', { pluginId: scope.pluginId, triggerId: scope.triggerId, reason: TRIGGER_FOLDER_DROPPED, events: dropped.length })
+    this.options.onChanged?.()
+  }
+
+  /** TODO 1491: the allowed volumes changed (one was connected, checked, removed or refused), so ask for the folders of the held rules again now. */
+  recheckFolders(): void {
+    if (this.stopped || this.held.size === 0) return
+    for (const [key, entry] of this.held) this.held.set(key, { ...entry, recheckAt: 0 })
+    this.pump()
   }
 
   /**
@@ -560,6 +647,7 @@ export class TriggerService {
       }
       if (runnable) continue
       this.queue.splice(i, 1)
+      this.held.delete(scope)
       this.store.mark(item.rowId, 'failed', { reason: 'disabled', dropPending: true }, now)
       dropped += 1
     }
@@ -596,8 +684,11 @@ export class TriggerService {
     const collecting = new Set<string>()
     for (const item of this.queue) {
       if (item.notBefore > now) continue
-      const scope = `${item.pluginId}:${item.triggerId}`
+      const scope = scopeOf(item)
       if (collecting.has(scope)) continue
+      // Held (TODO 1491). A clock set back does not lengthen the wait.
+      const recheckAt = this.held.get(scope)?.recheckAt ?? 0
+      if (recheckAt > now && recheckAt - now <= TRIGGER_HOLD_RECHECK_MS) continue
       let minutes = minutesByScope.get(scope)
       if (minutes === undefined) {
         const rule = this.store.rule(item.pluginId, item.triggerId)
@@ -634,8 +725,8 @@ export class TriggerService {
     return text === undefined ? null : resolveLocalizedText(text, this.locale())
   }
 
-  /** Start one conversation for `items` (one item = the plain path; several = a batch of one rule, TODO 1392). */
-  private async launch(items: readonly QueueItem[]): Promise<void> {
+  /** Start one conversation for `items` (one item = the plain path; several = a batch of one rule, TODO 1392) in `cwd` (null = no working folder). */
+  private async launch(items: readonly QueueItem[], cwd: string | null): Promise<void> {
     const first = items[0]
     if (first === undefined) return
     const found = this.declaration(first.pluginId, first.triggerId)
@@ -647,9 +738,6 @@ export class TriggerService {
       log.info('trigger.dropped', { pluginId: first.pluginId, triggerId: first.triggerId, reason: 'disabled', events: items.length })
       return
     }
-    // One event: the event's own working folder (if inside the rule's). Several: only when they all resolve to the same one; otherwise the rule's own.
-    const cwds = items.map((item) => this.pickCwd(item.event.cwd ?? null, rule.cwd))
-    const cwd = cwds.every((value) => value === cwds[0]) ? (cwds[0] ?? null) : this.pickCwd(null, rule.cwd)
     const common = {
       pluginName: found.entry.pluginName,
       triggerName: resolveLocalizedText(found.trigger.name, this.locale()),
@@ -723,22 +811,41 @@ export class TriggerService {
   }
 
   /**
+   * The folder for one start. One event: the event's own (if inside the rule's). Several: only when they all resolve to the same one; otherwise the rule's own.
+   * A rule without a folder starts without one; a rule whose folder cannot be used starts nothing (TODO 1491).
+   */
+  private folderOf(items: readonly QueueItem[], rule: StoredTriggerRule): Folder {
+    const base = rule.cwd
+    if (base === null) return { cwd: null }
+    const problem = this.options.workingFolderProblem(base)
+    if (problem !== null) return { problem }
+    const cwds = items.map((item) => this.pickCwd(item.event.cwd ?? null, base))
+    return { cwd: cwds.every((value) => value === cwds[0]) ? (cwds[0] ?? base) : base }
+  }
+
+  /**
    * Decide the working folder (fix X, security review). **The rule's working folder is authoritative** (the one the user chose). The working folder is
    * the execution context that selects that project's settings, `.mcp.json` and instruction files, so a value from outside (an extension's event) must not choose it:
-   *  - The rule has no working folder or it cannot be used -> no affiliation (the event's working folder is **not accepted**).
+   *  - The rule has no working folder -> no affiliation (the event's working folder is **not accepted**). `fromRule` has been checked by the caller.
    *  - The event's working folder is accepted only when its real path (realpath, symlinks resolved) is the same as or inside the rule's working folder's real path
    *    (the resolved path is what is accepted - so even if a symlink is swapped before starting, it does not get outside). Otherwise the rule's working folder.
-   *  - Both are re-checked with `cwdAllowed` (FsAccess).
+   *  - It goes through the gate (`workingFolderProblem`) twice: as the extension wrote it, **before** `realpath` touches anything on the way (TODO 1475 item 11: it may name a
+   *    volume that is not allowed or has stopped), and as resolved.
    */
-  private pickCwd(fromEvent: string | null, fromRule: string | null): string | null {
-    if (fromRule === null || !this.options.cwdAllowed(fromRule)) return null
+  private pickCwd(fromEvent: string | null, fromRule: string): string {
     if (fromEvent === null) return fromRule
     const realpath = this.options.realpath ?? defaultRealpath
-    const ruleReal = realpath(fromRule)
+    // Folded as a string first, the way the gate reads it: `realpath` would follow a link in front of a `..` that the gate never saw.
+    const ruleReal = realpath(resolve(fromRule))
     // A relative name (TODO 1218) is resolved under the rule's working folder. Whether absolute or relative, the same check sees whether the real path is inside the rule's.
     // Absolute vs relative is decided by `path.isAbsolute` (the event shape check `isPosixAbsoluteCwd` passes only names starting with `/` as absolute, so they do not disagree).
-    const eventReal = realpath(isAbsolute(fromEvent) ? fromEvent : join(fromRule, fromEvent))
-    if (ruleReal !== null && eventReal !== null && isWithin(eventReal, ruleReal) && this.options.cwdAllowed(eventReal)) {
+    const eventPath = resolve(fromRule, fromEvent)
+    if (this.options.workingFolderProblem(eventPath) !== null) {
+      log.info('trigger.cwd.ignored', { reason: 'refused' })
+      return fromRule
+    }
+    const eventReal = realpath(eventPath)
+    if (ruleReal !== null && eventReal !== null && isWithin(eventReal, ruleReal) && this.options.workingFolderProblem(eventReal) === null) {
       return eventReal
     }
     log.info('trigger.cwd.ignored', { reason: ruleReal === null || eventReal === null ? 'unresolved' : 'outside-rule' })
@@ -776,6 +883,7 @@ export class TriggerService {
           lastThreadId: stats.lastThreadId,
           ...(stats.lastThreadId !== null && this.runner.isSandboxMissing?.(stats.lastThreadId) === true ? { lastSandboxMissing: true } : {}),
           failedRecent: stats.failedRecent,
+          ...this.heldView(entry.pluginId, trigger.id, stats.folderDropped),
           carriedOver: this.isCarriedOver(entry, trigger.id, now)
         })
       }
@@ -800,6 +908,17 @@ export class TriggerService {
     const live = now - at < TRIGGER_CARRIED_OVER_MS && entry.enabled && rule.enabled && sameOwner(entry, rule.ownerIdentity) && waiting >= triggerQueueLimit(rule)
     if (!live) this.carriedOver.delete(key)
     return live
+  }
+
+  /** TODO 1491: why a rule's events wait, and how many were dropped while they did. Nothing when there is nothing to say. */
+  private heldView(pluginId: string, triggerId: string, dropped: number): Pick<TriggerRow, 'held' | 'heldDropped'> {
+    const scope = scopeOf({ pluginId, triggerId })
+    const waiting = this.queue.filter((item) => scopeOf(item) === scope).length
+    const held = this.held.get(scope)
+    return {
+      ...(held === undefined || waiting === 0 ? {} : { held: { reason: held.problem, waiting } }),
+      ...(dropped === 0 ? {} : { heldDropped: dropped })
+    }
   }
 
   private viewRule(entry: TriggerSourceEntry, triggerId: string): TriggerRule {
@@ -876,6 +995,8 @@ export class TriggerService {
       // Also keep the identity of the extension at the time of writing (if it becomes a different extension, it reverts to disabled).
       this.store.setRule(pluginId, triggerId, rule, this.now(), { fingerprints: choices, proposalFingerprints: proposable, ownerIdentity: found.entry.identity ?? null })
     }
+    // The folder may be another one now: ask at the next look at the queue (TODO 1491).
+    this.held.delete(scopeOf({ pluginId, triggerId }))
     log.info('trigger.rule.updated', {
       pluginId,
       triggerId,

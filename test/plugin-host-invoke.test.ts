@@ -77,19 +77,67 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-async function newHost(): Promise<InstanceType<typeof import('../src/main/plugin/host.js').PluginHost>> {
+async function newHost(broker: unknown = {}): Promise<InstanceType<typeof import('../src/main/plugin/host.js').PluginHost>> {
   const { PluginHost } = await import('../src/main/plugin/host.js')
   const host = new PluginHost({
     db,
     bundledDir: join(dir, 'bundled'),
     userDir: join(dir, 'user'),
     hostEntry: join(dir, 'host-entry', 'plugin-host.js'),
-    broker: () => ({}) as unknown as CapabilityBroker,
+    broker: () => broker as CapabilityBroker,
     onChanged: () => undefined
   })
   host.load()
   return host
 }
+
+describe('TODO 1492: which account a Broker request belongs to (PluginHost.accountSignedOut)', () => {
+  it('decided by the number main gave the call: before the sign-out is old, even when it timed out, was answered, or was asked for while the process started', async () => {
+    const seen: unknown[] = []
+    const host = await newHost({
+      handleUntrusted: async (_id: string, payload: unknown, origin: { signedOut: boolean }) => void seen.push([payload, origin.signedOut])
+    })
+    const ask = (payload: string, invoke?: number): boolean | undefined =>
+      children[0]?.emit('message', { id: 1, kind: 'broker', payload, ...(invoke === undefined ? {} : { invoke }) })
+    // 1: asked for before the sign-out, sent after it (the process is still starting).
+    void host.invoke('test.host', 'ping', null).catch(() => undefined)
+    host.accountSignedOut('test.host')
+    const sent = (n: number) => vi.waitFor(() => expect(children[0]?.posted.filter((m) => m.kind === 'invoke')).toHaveLength(n))
+    await sent(1)
+    // 2: a call of the next account.
+    void host.invoke('test.host', 'ping', null).catch(() => undefined)
+    await sent(2)
+    ask('born old', 1)
+    ask('new', 2)
+    ask('no call named', undefined)
+    ask('a call main never made', 99)
+    // Answered, but something it left running still asks.
+    children[0]?.emit('message', { id: 1, kind: 'result', payload: null })
+    ask('after the answer', 1)
+    ask('no old call open', undefined)
+    host.accountSignedOut('test.other')
+    ask('another extension signed out', 2)
+    host.accountSignedOut('test.host')
+    ask('signed out again', 2)
+    // 3: gave up waiting, but the handler is still running.
+    const late = host.invoke('test.host', 'ping', null, 'command', 20)
+    await expect(late).rejects.toThrow('plugin invoke timeout')
+    host.accountSignedOut('test.host')
+    ask('timed out', 3)
+    expect(seen).toEqual([
+      ['born old', true],
+      ['new', false],
+      ['no call named', true],
+      ['a call main never made', true],
+      ['after the answer', true],
+      ['no old call open', false],
+      ['another extension signed out', false],
+      ['signed out again', true],
+      ['timed out', true]
+    ])
+    await host.stop()
+  })
+})
 
 describe('PluginHost.invoke limit (TODO 573)', () => {
   it('rejects after the limit and drops a result that arrives late', async () => {

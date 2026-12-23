@@ -14,7 +14,9 @@
  *   resumed on return (12.2).
  * - **The limit on concurrency is memory.** Rate limits are not hit (spike 5).
  */
+import { RunNotStartedError } from '../schedule/not-started.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
+import type { AiScheduleGate } from '../schedule/ai-schedules.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, opendir, readFile, readdir, rm, rmdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -104,7 +106,7 @@ import {
   type OsSandboxPolicy
 } from '@shared/os-sandbox.js'
 import type { ViewerShownReport } from '@shared/viewer-shown.js'
-import { pathDenialReason } from '../../common/fs-policy.js'
+import { PathDenied, pathDenialCode, pathDenialReason } from '../../common/fs-policy.js'
 import { BUNDLE_MAX_CAP } from '../../common/settings-keys.js'
 import type { FsAccess } from '../fs/access.js'
 import { MAX_TEXT_BYTES } from '../capability/viewer.js'
@@ -205,7 +207,9 @@ import type { UnattendedLoginGuide } from '@shared/login-recovery.js'
 // TODO 578 (g): attachments (`resolveAttachment` / `composeText` / the actual sent images) were split out into this module.
 import { AttachmentService } from './attachments.js'
 import { ViewerHistoryService } from './viewer-history.js'
+import { ViewerRecents } from './viewer-recents.js'
 import type { ViewerHistorySnapshot } from '@shared/viewer-history.js'
+import type { ViewerRecent } from '@shared/viewer-recents.js'
 
 export { MAX_ATTACHMENT_BYTES } from './attachments.js'
 import { OutsideWriteTracker, type OutsideWriteHit } from './outside-writes.js'
@@ -412,8 +416,8 @@ export interface ScheduledRunRequest {
    * are used as before. Omitted means no role.
    */
   readonly roleId?: string
-  /** TODO 1431: `false` = the person switched the OS sandbox off for this job. Omitted means the unattended default (ON, TODO 1106). */
-  readonly osSandbox?: false
+  /** TODO 1496: whether the job asks for the OS sandbox (the checkbox in its editor). Omitted means OFF, also under a Teammate. */
+  readonly osSandbox?: boolean
 }
 
 /**
@@ -629,6 +633,8 @@ function roleGrantStoreOf(db: Database): RoleGrantStore | null {
  * with that check, so it is cut earlier than two ticks.
  */
 export const SCHEDULED_APPROVAL_MARGIN_MS = 60_000
+/** TODO 1491: how long a scheduled job waits, right after launch, for the index process to tell which allowed volumes are there. */
+export const JOB_VOLUME_WAIT_MS = 60_000
 
 /**
  * Deadline of an unattended turn's approval (epoch ms). `startedAt` is when the turn was started, `nextRunAt`
@@ -836,6 +842,8 @@ export class SessionManager {
    * is not stopped; that is the role of `stopped`. Once set, it is never reset.
    */
   private stopping = false
+  /** Aborted when `stopping` is set, for a wait that must not hold up the shutdown (TODO 1491). */
+  private readonly stopSignal = new AbortController()
   /** TODO 1337: told when reservations change (`onReservationsChanged`), until shutdown begins. */
   private reservationsListener: (() => void) | null = null
   /** TODO 1361: told when a window reports its viewer drafts (or closes), until shutdown begins. */
@@ -878,6 +886,8 @@ export class SessionManager {
   private proposals: ProposalService | null = null
   /** TODO 1265: the entry for the gateway's reminder tools (`setAiReminders`). Until connected, the three tools refuse. */
   private aiReminders: AiReminderGate | null = null
+  /** TODO 1497: the entry for the gateway's scheduled-job tools (`setAiSchedules`). Until connected, both refuse. */
+  private aiSchedules: AiScheduleGate | null = null
   /** Subscriptions to the adapter's model-list changes (item 91). Removed in `stop()`. */
   private readonly modelSubscriptions: (() => void)[] = []
   /**
@@ -900,6 +910,7 @@ export class SessionManager {
   /** The body of attachments (TODO 578 (g), attachments.ts). `resolveAttachment` / `composeText` delegate to it. */
   private readonly attachmentService: AttachmentService
   private readonly viewerHistoryService: ViewerHistoryService
+  private readonly viewerRecentsService: ViewerRecents
 
   constructor(private readonly deps: SessionManagerDeps) {
     const first = deps.adapters[0]
@@ -1072,6 +1083,17 @@ export class SessionManager {
       // TODO 1060: aios's own settings tools (7.6.8). The composition root connects it later with `setAppSettings`.
       appSettings: () => this.appSettings,
       aiReminders: () => this.aiReminders,
+      aiSchedules: () => this.aiSchedules,
+      // TODO 1497: the conversation's own folder (not a worktree it moved into, nor a scratch folder: both go away with the conversation), and the
+      // default Model / Thinking of the settings, as for a job added in the editor. Strict mode and the OS sandbox follow the conversation; the sandbox
+      // counts whether the running process has it or the switch was just turned on for the next one.
+      aiScheduleDefaults: (thread) => ({
+        cwdUri: this.scratchPathOf(thread) === null ? thread.cwdUri : null,
+        modelId: this.settings.defaultModelId,
+        thinking: this.settings.defaultThinking,
+        approvalStrict: thread.approvalStrict,
+        osSandbox: thread.osSandbox === true || this.live.get(thread.id)?.osSandbox === true
+      }),
       // TODO 1392 stage 3a: write proposals. Not the approval inbox (the broker never sees them); until the service is connected nothing can be proposed.
       proposals: {
         canPropose: (threadId, tool) => this.proposals?.canPropose(threadId, tool) === true,
@@ -1101,6 +1123,7 @@ export class SessionManager {
     })
     // TODO 772: persisting the viewer's back / forward history. Only the entry point sits in manager; validation and reads/writes are in viewer-history.ts.
     this.viewerHistoryService = new ViewerHistoryService({ store: this.store, fs: this.deps.fs })
+    this.viewerRecentsService = new ViewerRecents({ store: this.store, fs: this.deps.fs, home: this.deps.fs.homePath })
     // TODO 578 (g): attachments (`resolveAttachment` and its body) were split out into attachments.ts.
     this.attachmentService = new AttachmentService({
       store: this.store,
@@ -1402,10 +1425,12 @@ export class SessionManager {
    */
   beginStop(): void {
     this.stopping = true
+    this.stopSignal.abort()
   }
 
   async stop(): Promise<void> {
     this.stopping = true
+    this.stopSignal.abort()
     this.stopped = true
     // TODO 1338: a diff waiting for a window is dropped, not delivered (12.9).
     this.gatewayRequests.dispose()
@@ -2004,6 +2029,11 @@ export class SessionManager {
     this.aiReminders = gate
   }
 
+  /** TODO 1497 (7.6.9): connect the gateway's scheduled-job tools to the scheduler. */
+  setAiSchedules(gate: AiScheduleGate | null): void {
+    this.aiSchedules = gate
+  }
+
   /** Whether that thread is stopped by auth expiry (TODO 960, the check before a resend). */
   isAuthInterrupted(threadId: string): boolean {
     return (this.interruptedCache.get(threadId) ?? this.store.getThread(threadId)?.interrupted ?? null) === 'interrupt-auth'
@@ -2295,7 +2325,7 @@ export class SessionManager {
     scheduleJobId: string | null = null,
     /**
      * Specifications only inside main (they do not come from the renderer's create request). Omitting `osSandbox`
-     * means "ON for a scheduled job" (TODO 1106).
+     * means "ON under a Teammate, otherwise OFF" (TODO 1109); a scheduled job always passes its own value (TODO 1496).
      * `deferCwdHistory` (TODO 1118): delays adding to the working-folder history (`touchCwd`) until the first
      * send (`dispatchNow`). When a first-time folder (with the notice of item 123) is opened via `aios://new`,
      * adding it at creation time would suppress both the band above the conversation's Composer and the band
@@ -2326,7 +2356,12 @@ export class SessionManager {
       if (role.cwd === null) input = { ...input, scratch: true }
       else {
         const cwdUri = pathToUri(role.cwd)
-        this.deps.fs.assertAllowed(cwdUri, true)
+        try {
+          this.deps.fs.assertAllowed(cwdUri, true)
+        } catch (err) {
+          // A code, so a scheduled job under the role can say why it failed (TODO 1491).
+          throw err instanceof PathDenied ? reasonError(pathDenialCode(err.reason)) : err
+        }
         input = { ...input, cwdUri }
       }
     }
@@ -2378,11 +2413,12 @@ export class SessionManager {
     // The default reference range (the table in 4.4). **= the range readable without approval**, so cwd is always included.
     const allowed = new Set<string>(this.deps.fs.defaultReferenceDirs())
     allowed.add(cwd)
-    // TODO 1106 (owner decision 2026-11-03): an unattended thread (scheduled job) has the OS sandbox ON by default, an interactive thread OFF.
-    // TODO 1109 item 1 / 983 stage 4 (owner decision 2026-11-21): a conversation under a Teammate is ON by default too (by hand or from a job;
-    // it can still be switched off with the conversation's ellipsis menu). A bundle child / branch passes its parent's value explicitly.
+    // TODO 1106: an interactive thread has the OS sandbox OFF by default. TODO 1496 (owner decision 2026-12-23): a scheduled job follows its own
+    // checkbox (OFF unless ticked), which `runScheduledJob` passes explicitly - also under a Teammate.
+    // TODO 1109 item 1 / 983 stage 4 (owner decision 2026-11-21): a conversation started by hand under a Teammate is ON by default (it can
+    // still be switched off with the conversation's ellipsis menu). A bundle child / branch passes its parent's value explicitly.
     // If the backend lacks it (version, environment), create it with OFF; creating it ON would make that conversation refuse to start and be unable to send.
-    const wantSandbox = internal.osSandbox ?? (scheduleJobId !== null || role !== null)
+    const wantSandbox = internal.osSandbox ?? role !== null
     const osSandbox = wantSandbox && (await adapter.getStatus()).features['os-sandbox']
     // The title is cut at the same limit as rename (item 86). If empty it becomes the provisional title and is named at the first send.
     const title = input.title?.trim().slice(0, MAX_TITLE) ?? ''
@@ -2409,7 +2445,7 @@ export class SessionManager {
       ...(internal.triggerOrigin === undefined ? {} : { triggerOrigin: internal.triggerOrigin }),
       ...(role === null ? {} : { roleId: role.id })
     })
-    // TODO 1405 (3): the sandbox was wanted (default for a job / Teammate, or asked for by a trigger / drill / parent) and the backend could not
+    // TODO 1405 (3): the sandbox was wanted (the default under a Teammate, or asked for by a job / trigger / drill / parent) and the backend could not
     // use it: the conversation runs without. Remembered so the job / trigger list can say so. A conversation the user chose to create with
     // the sandbox OFF (`wantSandbox` false) is never marked.
     if (wantSandbox && !osSandbox) this.store.setSandboxMissing(id, true)
@@ -2631,12 +2667,23 @@ export class SessionManager {
    * empty thread is logically deleted and the error is thrown; the caller (`JobScheduler`) leaves the reason in the list.
    */
   async runScheduledJob(request: ScheduledRunRequest): Promise<string> {
-    if (this.stopped) throw new Error('aios is shutting down')
+    if (this.stopped || this.stopping) throw new RunNotStartedError()
     // Item 186: a verification copy does not even create threads (it could not send them anyway).
     if (this.deps.agentDisabled === true) throw reasonError('agent-disabled')
     // TODO 972: a job under a role that still exists starts the conversation from the role (folder, Model / Thinking come from the role in
     // `createThread`). A role that is gone falls back to the job's own values - the job keeps running as it did before roles existed.
-    const role = request.roleId === undefined ? null : (this.deps.roles?.get(request.roleId) ?? null)
+    const roleOf = (): StoredRole | null => (request.roleId === undefined ? null : (this.deps.roles?.get(request.roleId) ?? null))
+    const before = roleOf()
+    const folder = before === null ? request.cwd : before.cwd
+    if (folder !== null) await this.waitForVolumeRules(folder)
+    // Looked up again: it may have been edited or deleted during the wait.
+    const role = roleOf()
+    // TODO 1491: a job may be saved with a folder on an allowed volume that is not connected, so the gate is asked again before a run (a role's folder
+    // is asked for in `createThread`).
+    if (role === null && request.cwd !== null) {
+      const refused = this.folderDenial(request.cwd)
+      if (refused !== null) throw reasonError(pathDenialCode(refused.reason))
+    }
     const thread = await this.createThread(
       role !== null
         ? { roleId: role.id, title: request.name, approvalStrict: request.approvalStrict }
@@ -2648,8 +2695,8 @@ export class SessionManager {
             approvalStrict: request.approvalStrict
           },
       request.jobId,
-      // TODO 1431: only the job's explicit OFF is passed. Otherwise the default applies (ON for a scheduled job; ON under a Teammate).
-      request.osSandbox === false ? { osSandbox: false } : {}
+      // TODO 1496: always explicit, so the Teammate default (ON) never applies to a job whose checkbox is off.
+      { osSandbox: request.osSandbox === true }
     )
     this.scheduledTurns.set(thread.id, '')
     // TODO 959 (review): decide the unattended turn's approval deadline once, here (the scheduler has already advanced
@@ -2671,6 +2718,30 @@ export class SessionManager {
     }
     log.info('schedule.thread.started', { jobId: request.jobId, threadId: thread.id })
     return thread.id
+  }
+
+  /** Why the gate refuses this working folder now, or null. */
+  private folderDenial(cwd: string): PathDenied | null {
+    try {
+      this.deps.fs.assertAllowed(pathToUri(cwd), true)
+      return null
+    } catch (err) {
+      if (err instanceof PathDenied) return err
+      throw err
+    }
+  }
+
+  /**
+   * TODO 1491: right after launch the gate says `volume-unchecked` for every volume, until the index process has checked the mounts (path and UUID). A job that
+   * is caught up then waits for that answer, for a limited time, and the gate is asked again by the caller. **The folder itself is never looked at**: that
+   * it exists does not show which disk it is on, and touching a stopped network volume may never return.
+   * If the answer does not come (the index process does not start), the gate still says `volume-unchecked`, not that the volume is gone.
+   */
+  private async waitForVolumeRules(cwd: string): Promise<void> {
+    if (this.deps.fs.rulesReceived || this.folderDenial(cwd)?.reason !== 'volume-unchecked') return
+    log.info('schedule.volumes.waiting', {})
+    await this.deps.fs.whenRulesReceived(JOB_VOLUME_WAIT_MS, this.stopSignal.signal)
+    if (this.stopped || this.stopping) throw new RunNotStartedError()
   }
 
   // ---- Triggers (TODO 1216, ARCHITECTURE 6.2.6) ----
@@ -4637,6 +4708,16 @@ export class SessionManager {
   /** Saves the history (TODO 772). The renderer's value is re-validated in main. */
   setViewerHistory(threadId: string, snapshot: unknown): void {
     this.viewerHistoryService.set(threadId, snapshot)
+  }
+
+  /** "Clear Viewer History" (TODO 1442). */
+  clearViewerHistory(threadId: string): void {
+    this.viewerHistoryService.clear(threadId)
+  }
+
+  /** What was opened recently in this conversation's working folder (TODO 1485). The body is in `viewer-recents.ts`. */
+  viewerRecents(threadId: string): Promise<readonly ViewerRecent[]> {
+    return this.viewerRecentsService.list(threadId)
   }
 
   clearLog(threadId: string): void {
