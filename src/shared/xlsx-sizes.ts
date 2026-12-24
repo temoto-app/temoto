@@ -8,7 +8,8 @@
  *   runs a copy of that parser. A draft without sizes is byte-for-byte the `/1` draft it was before. `aios.xlsx-cells/2` (the first form of TODO 1396,
  *   which an older viewer read as "no edits" and cleared) is still read, never written.
  * - **Units** are the file's: a column width is in "characters" (the `width` of `<col>`, ECMA-376 18.3.1.13) and a row height in points (`ht` of `<row>`).
- *   The screen converts with a fixed maximum digit width of 7 px (Calibri 11 / Aptos Narrow 11, the defaults) and 96 dpi.
+ *   The screen converts with the maximum digit width of the workbook's default font (TODO 1502; 7 px for Calibri 11 / Aptos Narrow 11 when not given)
+ *   and 96 dpi. Only the viewer converts: the draft and main hold the file's units.
  * - **Refusal reasons** (`SizeLockReason`): hidden columns / rows, grouped (outline) columns / rows, a `<cols>` that cannot be rewritten safely, a protected sheet,
  *   a signed workbook. The viewer shows the reason before a drag ends; main re-checks before writing and refuses with `locked` without writing anything.
  */
@@ -55,13 +56,13 @@ export const EMPTY_CELL_DRAFT: CellDraft = { edits: [], sizes: [] }
 // ---- Units ----
 
 /** Stored column width (characters) -> pixels (ECMA-376 18.3.1.13: Truncate(((256 * width + Truncate(128 / MDW)) / 256) * MDW)). */
-export function columnWidthToPx(width: number): number {
-  return Math.trunc(((256 * width + Math.trunc(128 / MAX_DIGIT_WIDTH)) / 256) * MAX_DIGIT_WIDTH)
+export function columnWidthToPx(width: number, mdw = MAX_DIGIT_WIDTH): number {
+  return Math.trunc(((256 * width + Math.trunc(128 / mdw)) / 256) * mdw)
 }
 
 /** Pixels -> stored column width (a multiple of 1/256, clamped to the bounds). `columnWidthToPx(pxToColumnWidth(px)) === px` inside the bounds. */
-export function pxToColumnWidth(px: number): number {
-  const width = Math.trunc((Math.round(px) * 256) / MAX_DIGIT_WIDTH) / 256
+export function pxToColumnWidth(px: number, mdw = MAX_DIGIT_WIDTH): number {
+  const width = Math.trunc((Math.round(px) * 256) / mdw) / 256
   return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, width))
 }
 
@@ -249,7 +250,11 @@ export function colSpecAt(cols: readonly ColSpec[], col: number): ColSpec | unde
 
 /** The width the file gives a 0-based column (characters), or null (the sheet's default, shown with the automatic width). Hidden columns give null. */
 export function fileColumnWidth(layout: SheetLayout, col: number): number | null {
-  const spec = colSpecAt(layout.cols, col)
+  return columnSpecWidth(colSpecAt(layout.cols, col))
+}
+
+/** The width a `<col>` gives (characters), or null when there is none, it is hidden or it has no width. */
+export function columnSpecWidth(spec: ColSpec | undefined): number | null {
   if (spec === undefined || xmlFlag(attrOf(spec.attrs, 'hidden'))) return null
   const width = Number(attrOf(spec.attrs, 'width') ?? 'NaN')
   return Number.isFinite(width) && width > 0 ? width : null

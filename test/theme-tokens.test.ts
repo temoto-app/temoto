@@ -179,7 +179,12 @@ const STATE_PAIRS: readonly [string, string, number][] = [
   // TODO 1011: the red rectangle of Movies is 3:1 or higher on the surface, and the white triangle is 3:1 or higher on the red.
   ['--file-icon-movies-bg', '--bg', 3],
   ['--file-icon-movies-bg', '--bg-raised', 3],
-  ['--file-icon-movies-mark', '--file-icon-movies-bg', 3]
+  ['--file-icon-movies-mark', '--file-icon-movies-bg', 3],
+  // TODO 1502: the .xlsx sheet is white in both themes, so what this app draws on it must be readable there in both.
+  ['--sheet-fg', '--sheet-bg', 7],
+  ['--sheet-stale-fg', '--sheet-bg', 4.5],
+  ['--sheet-accent', '--sheet-bg', 3],
+  ['--sheet-freeze', '--sheet-bg', 3]
 ]
 
 /** A color made by layering `rgba(r, g, b, a)` on a `#rrggbb` ground (to measure contrast on a translucent surface). */

@@ -42,7 +42,7 @@ export interface PathContextMenuDeps {
   readonly openInEditor: (uri: string) => Promise<boolean>
   /** Open in the OS default app (TODO 1214). Shown only on rows of files whose extension is in the table. */
   readonly openInDefaultApp: (uri: string) => Promise<boolean>
-  readonly reveal: (uri: string, asDirectory: boolean) => Promise<boolean>
+  readonly reveal: (uri: string, asDirectory: boolean) => Promise<unknown>
   readonly createThreadInFolder: (uri: string | null) => Promise<boolean>
   /** The default is `navigator.clipboard.writeText` (`writeClipboard`). Only tests replace it. */
   readonly copy?: (text: string) => Promise<boolean>

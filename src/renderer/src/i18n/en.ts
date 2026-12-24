@@ -1463,6 +1463,13 @@ export const en: Messages = {
   'subtasks.worktreeOpen': 'click to open it in Files',
   // Wave 15, bundle E
   // Item 254: a relative link in a reply (`memory/x.md`) found neither under the thread's folder nor in auto memory.
+  'reason.reveal-denied': 'Cannot reveal {name}: it is in a location that is excluded',
+  'reason.reveal-symlink': 'Cannot reveal {name}: it is a symbolic link whose target is missing or in an excluded location',
+  'reason.reveal-not-a-file': 'This item is not a file on disk, so it cannot be revealed',
+  'reason.reveal-volume-away': 'Cannot reveal {name}: the external volume it is on is not connected',
+  'reason.reveal-volume-unchecked': 'Cannot reveal {name}: the external volume it is on has not been checked yet. Try again shortly',
+  'reason.reveal-missing': 'Cannot reveal {name}: it no longer exists (moved or deleted)',
+  'reason.reveal-failed': 'Could not reveal {name}',
   'reason.link-not-found': 'Linked file not found: {name}',
   // TODO 1155: a `thread://` link in a reply (a message of a past conversation).
   'reason.thread-link-deleted': 'This conversation has been deleted (it is under "Deleted" at the bottom of the thread list)',

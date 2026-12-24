@@ -6,7 +6,8 @@
  * and does not read the file. Before serving, the Broker checks allow rules, exclusions and realpath (A-4).
  *
  * - `.docx` -> draw `convertDocx` (mammoth -> DOMPurify) of `office.ts` into `.office-doc`.
- * - `.xlsx` / `.xlsm` -> read all sheets with `readWorkbook`, shown as sheet tabs + a table. A large table draws only the range from `sheet.ts`.
+ * - `.xlsx` / `.xlsm` -> read all sheets with `readWorkbook`, shown as sheet tabs + a table with the looks of the file (`sheet-table.ts`,
+ *   TODO 1502). A large table draws only the range from `sheet.ts`.
  *   If the host sets `editable` (TODO 1212 stage 1 / stage 2, `resource.cellEdits`), cell values and formulas can be edited (formulas are not calculated —
  *   the cell written and the cells that depend on it get a "stale value" mark): cell selection (arrows, Tab, Enter),
  *   input (start with F2 / double-click / typing, commit with Enter / Tab, cancel with Esc), the formula bar, and undo / redo. The edits are
@@ -17,11 +18,11 @@
 import '@pluginshared/viewer.css'
 import { connect } from '@pluginshared/bridge.js'
 import { createDomFind } from '@pluginshared/dom-find.js'
-import { vt } from '@pluginshared/i18n.js'
+import { viewerLocale, vt } from '@pluginshared/i18n.js'
 import { plainSelection } from '@pluginshared/selection.js'
 import { viewerLinkAction } from '@shared/link.js'
 import { MAX_OFFICE_BYTES, convertDocx, officeKindOf, readWorkbook, type Workbook } from './office.js'
-import { initialWindow, sheetExtent, type SheetWindow } from '@pluginshared/sheet.js'
+import { growColumns, initialWindow, moreColumns, sheetExtent, type SheetWindow } from '@pluginshared/sheet.js'
 import {
   createRestoreSlot,
   scrollPointOf,
@@ -29,13 +30,12 @@ import {
   sheetPositionOf,
   sheetViewOf
 } from '@pluginshared/view-position.js'
-import { renderSheetFooter, renderSheetTable, type SheetSizing } from '@pluginshared/sheet-view.js'
+import { renderSheetFooter, type SheetSizing } from '@pluginshared/sheet-view.js'
 import {
   clipRect,
   isSingleCell,
   parsePastedTsv,
   rangeToTsv,
-  rectCellCount,
   rectOf,
   reportedRangeText,
   type CellPoint,
@@ -47,6 +47,7 @@ import {
   MAX_ROWS,
   CELL_LOCK_REASONS,
   formatRef,
+  parseRef,
   type CellInputResult,
   type CellLockReason,
   type FormulaCell
@@ -54,9 +55,13 @@ import {
 import {
   MAX_SIZE_EDITS,
   collapseSizeEdits,
+  columnSpecWidth,
+  columnWidthToPx,
+  fileRowHeight,
   pxToColumnWidth,
   pxToRowHeight,
   serializeCellDraft,
+  rowHeightToPx,
   sizeLockOf,
   type SizeAxis,
   type SizeEdit,
@@ -71,8 +76,8 @@ import {
   checkCellInput,
   editCountAfter,
   planBlock,
+  type BatchEdit,
   type CellRefusal,
-  columnPx,
   displayRows,
   formulaCellsOf,
   formulaTextAt,
@@ -80,12 +85,26 @@ import {
   isStale,
   isUncomputed,
   redoEdit,
-  rowPx,
   staleKeys,
   restoreDraft,
   undoEdit,
   type EditState
 } from './cell-edit.js'
+import {
+  columnSpecs,
+  createMeasure,
+  displayCell,
+    freezeSheet,
+  growOverMerges,
+  hiddenColumns,
+  isRowHidden,
+  mergeAt,
+  nearestShown,
+  renderStyledTable,
+  rowsToShow,
+  type SheetTable
+} from './sheet-table.js'
+import { DEFAULT_FONT, maxDigitWidth } from './styles.js'
 import { cellLockOf } from './workbook.js'
 
 const bridge = connect('aios.office')
@@ -117,8 +136,7 @@ function applyView(raw: unknown): void {
     if (view === null) return
     if (view.sheet !== activeSheet) {
       activeSheet = view.sheet
-      selection = null
-      rangeEnd = null
+      select(null)
       editing = null
       notice = null
       renderWorkbook()
@@ -149,6 +167,28 @@ let generation = 0
 let workbook: Workbook | null = null
 let activeSheet = 0
 let sheetWindows: SheetWindow[] = []
+/** The table on screen and what its headings and frozen parts cover (null while no sheet is drawn). */
+let drawn: {
+  readonly sheet: SheetTable
+  covered: { top: number; left: number }
+  /** What the table was drawn from: while it is the same, a move of the selection does not need a new table (`redrawSelection`). */
+  readonly edits: EditState
+  readonly view: SheetWindow
+  readonly plain: boolean
+} | null = null
+const measure = createMeasure(document)
+/** A pane that changes size may gain or lose the room for the frozen rows / columns. */
+const paneSize =
+  typeof ResizeObserver === 'undefined'
+    ? null
+    : new ResizeObserver(() => {
+        const scroll = sheetScroll()
+        if (drawn !== null && scroll !== null) drawn.covered = freezeSheet(scroll, drawn.sheet)
+      })
+
+function sheetScroll(): HTMLElement | null {
+  return root?.querySelector<HTMLElement>('.office-sheet-scroll') ?? null
+}
 
 // ---- Editing cell values (TODO 1212 stage 1) ----
 /** Whether the host allowed editing (`resource.cellEdits` -> `editable`). */
@@ -156,7 +196,10 @@ let editable = false
 let editState: EditState = EMPTY_EDIT_STATE
 /** The formula cells of the workbook (material for the stale-value mark). Built only once when it is read. */
 let formulaCells: FormulaCell[] = []
-/** The selected cell (in the sheet being shown). */
+/**
+ * The selected cell (in the sheet being shown). **Always a cell that is seen**: only `select` sets it, and `settleSelection` holds it to that when the
+ * sheet changes under it. Every write starts from it or from a cell on screen, so nothing is written where the user does not see it.
+ */
 let selection: { row: number; col: number } | null = null
 /** The cell being typed into. */
 let editing: { row: number; col: number; initial: string } | null = null
@@ -169,6 +212,8 @@ let notice: string | null = null
  * The range is drawn as one rectangle over the cells (`.office-range`), not as a class on every cell.
  */
 let rangeEnd: CellPoint | null = null
+/** The corner the range starts at when that is not the active cell (a heading selects from the first row / column even when it is hidden). */
+let rangeStart: CellPoint | null = null
 /** A mouse drag over the cells in progress (the range follows the pointer without redrawing the table). */
 let drag: { moved: boolean; changed: boolean } | null = null
 /**
@@ -302,11 +347,36 @@ async function showDocx(bytes: ArrayBuffer, gen: number): Promise<void> {
   if (held !== null) applyView(held)
 }
 
-/** The size of the current sheet's display (when editable, one extra row and column is added at the right and bottom so empty cells can be written too). */
-function extentWithMargin(rows: Parameters<typeof sheetExtent>[0]): { rows: number; columns: number } {
-  const extent = sheetExtent(rows)
+/** How far empty cells with a fill or a border are drawn past the last value (a file may style whole pages of empty cells). */
+const STYLED_ROWS_PAST = 500
+const STYLED_COLUMNS_PAST = 50
+
+/** The size of a sheet: its values, then the styled empty cells and the merges around them (TODO 1502). */
+function contentExtent(sheet: Workbook['sheets'][number], rows: Parameters<typeof sheetExtent>[0]): { rows: number; columns: number } {
+  const values = sheetExtent(rows)
+  let { rows: lastRow, columns: lastColumn } = sheet.format.extent
+  for (const merge of sheet.facts.merges) {
+    if (merge.r1 >= values.rows || merge.c1 >= values.columns) continue
+    lastRow = Math.max(lastRow, merge.r2 + 1)
+    lastColumn = Math.max(lastColumn, merge.c2 + 1)
+  }
+  return {
+    rows: Math.max(values.rows, Math.min(lastRow, values.rows + STYLED_ROWS_PAST)),
+    columns: Math.max(values.columns, Math.min(lastColumn, values.columns + STYLED_COLUMNS_PAST))
+  }
+}
+
+/** The size of a sheet's display (when editable, one extra row and column is added at the right and bottom so empty cells can be written too). */
+function extentWithMargin(sheet: Workbook['sheets'][number], rows: Parameters<typeof sheetExtent>[0]): { rows: number; columns: number } {
+  const extent = contentExtent(sheet, rows)
   if (!editable) return extent
   return { rows: Math.min(MAX_ROWS, extent.rows + 1), columns: Math.min(MAX_COLUMNS, extent.columns + 1) }
+}
+
+/** The first drawn range of a sheet. Hidden rows do not count toward the number of rows drawn at first. */
+function firstWindow(sheet: Workbook['sheets'][number]): SheetWindow {
+  const view = initialWindow(contentExtent(sheet, sheet.rows))
+  return { ...view, shownRows: rowsToShow(sheet.format, 0, view.shownRows, view.extent.rows) }
 }
 
 /** Fit the range to the new size (if everything was visible, show what was added too). The selected cell is always shown. */
@@ -315,9 +385,11 @@ function fitWindow(view: SheetWindow, extent: { rows: number; columns: number })
   const allColumns = view.shownColumns >= view.extent.columns
   let shownRows = allRows ? view.shownRows + Math.max(0, extent.rows - view.extent.rows) : view.shownRows
   let shownColumns = allColumns ? view.shownColumns + Math.max(0, extent.columns - view.extent.columns) : view.shownColumns
-  if (selection !== null) {
-    shownRows = Math.max(shownRows, selection.row + 1)
-    shownColumns = Math.max(shownColumns, selection.col + 1)
+  const sheet = currentSheet()
+  const at = selection === null || sheet === null ? null : displayCell(sheet, selection.row, selection.col)
+  if (at !== null) {
+    shownRows = Math.max(shownRows, at.row + 1)
+    shownColumns = Math.max(shownColumns, at.col + 1)
   }
   return { extent, shownRows: Math.min(extent.rows, shownRows), shownColumns: Math.min(extent.columns, shownColumns) }
 }
@@ -344,10 +416,15 @@ function refusalMessage(reason: CellRefusal): string {
     : vt(INPUT_MESSAGES[reason as Exclude<CellRefusal, CellLockReason>])
 }
 
+/** Whether a cell is on screen (its `<td>` exists). The entries that write ask this last, whatever led to them. */
+function isDrawn(row: number, col: number): boolean {
+  return root?.querySelector(`td[data-row="${row}"][data-col="${col}"]`) != null
+}
+
 /** Validate the input and add it to the edit list (through the one cell gate, `checkCellInput`). If refused, show a notice and return false. */
 function commitInput(row: number, col: number, text: string): boolean {
   const sheet = currentSheet()
-  if (workbook === null || sheet === null || !editable) return false
+  if (workbook === null || sheet === null || !editable || !isDrawn(row, col)) return false
   const checked = checkCellInput(workbook, sheet, editState.edits, row, col, text, false)
   if (!checked.ok) {
     notice = refusalMessage(checked.reason)
@@ -365,29 +442,93 @@ function commitInput(row: number, col: number, text: string): boolean {
 /** The selected range (the active cell alone when there is no other corner). null without a selection. */
 function currentRect(): CellRect | null {
   if (selection === null) return null
-  return rectOf(selection, rangeEnd ?? selection)
+  // One selected cell is that cell, also when it is a merge. A range takes in the whole of every merge it touches, as Excel does.
+  if (rangeEnd === null) return rectOf(selection, selection)
+  return growOverMerges(currentSheet()?.facts.merges ?? [], rectOf(rangeStart ?? selection, rangeEnd))
+}
+
+/**
+ * **The one place the selection is set.** The active cell is the visible cell nearest to `at` (`nearestShown`); the range (from `start`, or from that cell, to
+ * `end`) is kept apart, so it may take in hidden rows and columns. null = nothing selected, also when no cell of the sheet is visible.
+ */
+function select(at: CellPoint | null, end: CellPoint | null = null, start: CellPoint | null = null): void {
+  const sheet = currentSheet()
+  // The extent of now, not of the last drawing: an edit just committed may have added a row.
+  selection =
+    at === null || sheet === null || workbook === null
+      ? null
+      : nearestShown(sheet, at.row, at.col, extentWithMargin(sheet, displayRows(sheet, editState.edits, workbook.date1904)))
+  rangeEnd = selection === null ? null : end
+  rangeStart = rangeEnd === null ? null : start
+}
+
+/** Hold the selection, the range and the cell being typed into to a sheet that may have changed (an undo that makes it smaller, a reread). Called by every drawing. */
+function settleSelection(sheet: Workbook['sheets'][number], extent: { rows: number; columns: number }): void {
+  const inside = (p: CellPoint | null): CellPoint | null =>
+    p === null ? null : { row: Math.max(0, Math.min(p.row, extent.rows - 1)), col: Math.max(0, Math.min(p.col, extent.columns - 1)) }
+  if (selection !== null) selection = nearestShown(sheet, selection.row, selection.col, extent)
+  rangeEnd = selection === null ? null : inside(rangeEnd)
+  rangeStart = rangeEnd === null ? null : inside(rangeStart)
+  if (rangeStart === null && rangeEnd !== null && rangeEnd.row === selection?.row && rangeEnd.col === selection.col) rangeEnd = null
+  if (editing !== null && displayCell(sheet, editing.row, editing.col) === null) editing = null
+}
+
+/** The visible rows of a range when the sheet has a filter (its hidden rows are then left out, as in Excel); null = the whole range counts. */
+function filteredRows(sheet: Workbook['sheets'][number], rect: CellRect): number[] | null {
+  if (!sheet.format.filtered) return null
+  const rows: number[] = []
+  for (let r = rect.r1; r <= rect.r2; r++) if (!isRowHidden(sheet.format, r)) rows.push(r)
+  return rows.length === rect.r2 - rect.r1 + 1 ? null : rows
+}
+
+/** The values of a range as they are copied and reported: without the rows a filter hides. */
+function rangeValues(sheet: Workbook['sheets'][number], rect: CellRect, date1904: boolean): { rows: ReturnType<typeof displayRows>; rect: CellRect } | null {
+  const rows = displayRows(sheet, editState.edits, date1904)
+  const kept = filteredRows(sheet, rect)
+  if (kept === null) return { rows, rect }
+  return kept.length === 0 ? null : { rows: kept.map((r) => rows[r] ?? []), rect: { ...rect, r1: 0, r2: kept.length - 1 } }
+}
+
+/**
+ * The cell one step from `from` (an arrow, Tab, Enter): over the whole merge it is in, past hidden rows / columns, and to the top-left of a merge it enters.
+ * Stays where it is when only hidden cells are left that way.
+ */
+function step(sheet: Workbook['sheets'][number], from: CellPoint, dRow: number, dCol: number, extent: { rows: number; columns: number }): CellPoint {
+  const merge = mergeAt(sheet.facts.merges, from.row, from.col)
+  // Along the other axis it goes on from where the cell is seen (a merge may begin in a hidden row).
+  const seen = displayCell(sheet, from.row, from.col) ?? from
+  let row = dRow === 0 ? seen.row : merge === null ? from.row : dRow > 0 ? merge.r2 : merge.r1
+  let col = dCol === 0 ? seen.col : merge === null ? from.col : dCol > 0 ? merge.c2 : merge.c1
+  const hiddenColumn = hiddenColumns(sheet)
+  do {
+    row += dRow
+    col += dCol
+    if (row < 0 || col < 0 || row >= extent.rows || col >= extent.columns) return from
+  } while ((dRow !== 0 && isRowHidden(sheet.format, row)) || (dCol !== 0 && hiddenColumn(col)))
+  return { row, col }
 }
 
 /**
  * Write a block of texts from `at` (paste, or clearing a range) **all or nothing** (`planBlock`: every cell through the same gate as typing). If one is
- * refused, nothing is written and the first refusal is shown with its cell. Otherwise the whole block is one undo step. Returns whether it was written.
+ * refused, nothing is written and the first refusal is shown with its cell. Otherwise the whole block is one undo step. Returns the edits, or null when refused.
+
  */
 function writeBlock(
   sheet: Workbook['sheets'][number],
   at: CellPoint,
   texts: readonly (readonly string[])[],
   refused: 'pasteRefused' | 'clearRefused'
-): boolean {
-  if (workbook === null) return false
+): readonly BatchEdit[] | null {
+  if (workbook === null) return null
   const plan = planBlock(workbook, sheet, editState.edits, at, texts)
   if (!plan.ok) {
     notice = vt(refused, { ref: formatRef(plan.row, plan.col), reason: refusalMessage(plan.reason) })
-    return false
+    return null
   }
   // Refused before the edits are merged (review of TODO 1396): the count is an upper bound taken in one pass.
   if (editCountAfter(editState.edits, plan.batch) > MAX_CELL_EDITS) {
     notice = vt('tooManyEdits', { limit: MAX_CELL_EDITS })
-    return false
+    return null
   }
   const next = applyEdits(editState, plan.batch, workbook.date1904)
   notice = null
@@ -395,40 +536,71 @@ function writeBlock(
     editState = next
     reportEdits()
   }
-  return true
+  return plan.batch
 }
 
 /** Paste TSV at the top-left of the selection (TODO 1396). The pasted block becomes the selection, as in Excel. */
 function pasteText(text: string): void {
   const sheet = currentSheet()
   const rect = currentRect()
-  if (!editable || workbook === null || sheet === null || rect === null) return
+  const extent = sheetWindows[activeSheet]?.extent
+  if (!editable || workbook === null || sheet === null || rect === null || extent === undefined) return
+  // The top-left of the selection, or the first cell from there that is seen (a heading may select from a hidden column).
+  const at = nearestShown(sheet, rect.r1, rect.c1, extent)
+  if (at === null) return
   const parsed = parsePastedTsv(text, MAX_RANGE_CELLS)
   if (!parsed.ok) {
     notice = vt('pasteTooLarge', { limit: MAX_RANGE_CELLS })
   } else if (parsed.rows.length === 0 || parsed.width === 0) {
     return
-  } else if (rect.r1 + parsed.rows.length > MAX_ROWS || rect.c1 + parsed.width > MAX_COLUMNS) {
-    notice = vt('pasteOutOfSheet')
-  } else if (writeBlock(sheet, { row: rect.r1, col: rect.c1 }, parsed.rows, 'pasteRefused')) {
-    selection = { row: rect.r1, col: rect.c1 }
-    const end = { row: rect.r1 + parsed.rows.length - 1, col: rect.c1 + parsed.width - 1 }
-    rangeEnd = end.row === rect.r1 && end.col === rect.c1 ? null : end
-    revealRange(end)
+  } else {
+    const end = { row: at.row + parsed.rows.length - 1, col: at.col + parsed.width - 1 }
+    if (end.row >= MAX_ROWS || end.col >= MAX_COLUMNS) {
+      notice = vt('pasteOutOfSheet')
+    } else if (filteredRows(sheet, rectOf(at, end)) !== null) {
+      // Which row of the text belongs to which row left by the filter is a guess: refuse instead of writing where it is not seen.
+      notice = vt('pasteFiltered')
+    } else if (isDrawn(at.row, at.col)) {
+      const written = writeBlock(sheet, at, parsed.rows, 'pasteRefused')
+      if (written !== null) {
+        select(at, end.row === at.row && end.col === at.col ? null : end)
+        // The table may have grown by the paste; the drawing holds the range to it.
+        revealRange(end)
+        const unseen = hiddenCount(sheet, written)
+        if (unseen > 0) notice = vt('pastedHidden', { count: unseen })
+      }
+    }
   }
   renderWorkbook()
   focusGrid()
 }
 
+/** How many of the cells just written are not seen (in a row or column hidden by hand). */
+function hiddenCount(sheet: Workbook['sheets'][number], written: ReturnType<typeof writeBlock>): number {
+  return (written ?? []).filter(({ edit }) => {
+    const at = parseRef(edit.ref)
+    return at !== null && displayCell(sheet, at.row, at.col) === null
+  }).length
+}
+
 /** Delete / Backspace over a range: empty every cell (all or nothing, one undo step). */
 function clearRange(rect: CellRect): void {
   const sheet = currentSheet()
-  if (!editable || sheet === null) return
-  if (rectCellCount(rect) > MAX_RANGE_CELLS) {
+  const extent = sheetWindows[activeSheet]?.extent
+  if (!editable || sheet === null || extent === undefined) return
+  const kept = filteredRows(sheet, rect)
+  const columns = rect.c2 - rect.c1 + 1
+  if ((kept?.length ?? rect.r2 - rect.r1 + 1) * columns > MAX_RANGE_CELLS) {
     notice = vt('clearTooLarge', { limit: MAX_RANGE_CELLS })
-  } else {
-    const texts = Array.from({ length: rect.r2 - rect.r1 + 1 }, () => new Array<string>(rect.c2 - rect.c1 + 1).fill(''))
-    writeBlock(sheet, { row: rect.r1, col: rect.c1 }, texts, 'clearRefused')
+  } else if (selection !== null && isDrawn(selection.row, selection.col)) {
+    // A row the filter hides is an empty line of the block: nothing in it is touched.
+    const visible = kept === null ? null : new Set(kept)
+    const line = new Array<string>(columns).fill('')
+    const texts = Array.from({ length: rect.r2 - rect.r1 + 1 }, (_, i) => (visible === null || visible.has(rect.r1 + i) ? line : []))
+    const cleared = writeBlock(sheet, { row: rect.r1, col: rect.c1 }, texts, 'clearRefused')
+    // Rows and columns hidden by hand are part of the range, as in Excel, but not silently.
+    const unseen = hiddenCount(sheet, cleared)
+    if (unseen > 0) notice = vt('clearedHidden', { count: unseen })
   }
   renderWorkbook()
   focusGrid()
@@ -449,19 +621,13 @@ function revealRange(point: CellPoint): void {
 function extendSelection(dRow: number, dCol: number): void {
   const sheet = currentSheet()
   if (sheet === null || workbook === null || selection === null) return
-  const extent = extentWithMargin(displayRows(sheet, editState.edits, workbook.date1904))
-  const from = rangeEnd ?? selection
-  const end = {
-    row: Math.max(0, Math.min(extent.rows - 1, from.row + dRow)),
-    col: Math.max(0, Math.min(extent.columns - 1, from.col + dCol))
-  }
-  rangeEnd = end.row === selection.row && end.col === selection.col ? null : end
+  const extent = extentWithMargin(sheet, displayRows(sheet, editState.edits, workbook.date1904))
+  const end = step(sheet, rangeEnd ?? selection, dRow, dCol, extent)
+  rangeEnd = rangeStart === null && end.row === selection.row && end.col === selection.col ? null : end
   notice = null
-  revealRange(end)
-  renderWorkbook()
-  root
-    ?.querySelector<HTMLElement>(`td[data-row="${end.row}"][data-col="${end.col}"]`)
-    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  if (drawn !== null && (end.row >= drawn.view.shownRows || end.col >= drawn.view.shownColumns)) revealRange(end)
+  redrawSelection()
+  scrollToCell(end)
   focusGrid()
 }
 
@@ -469,23 +635,21 @@ function extendSelection(dRow: number, dCol: number): void {
 function selectHeading(kind: 'col' | 'row' | 'all', index: number, extend: boolean): void {
   const sheet = currentSheet()
   if (sheet === null || workbook === null) return
-  const extent = extentWithMargin(displayRows(sheet, editState.edits, workbook.date1904))
+  const extent = extentWithMargin(sheet, displayRows(sheet, editState.edits, workbook.date1904))
   if (extent.rows === 0 || extent.columns === 0) return
   const lastRow = extent.rows - 1
   const lastCol = extent.columns - 1
-  if (kind === 'all') {
-    selection = { row: 0, col: 0 }
-    rangeEnd = { row: lastRow, col: lastCol }
-  } else if (kind === 'col') {
-    const from = extend && selection !== null ? selection.col : index
-    selection = { row: 0, col: from }
-    rangeEnd = { row: lastRow, col: index }
-  } else {
-    const from = extend && selection !== null ? selection.row : index
-    selection = { row: from, col: 0 }
-    rangeEnd = { row: index, col: lastCol }
+  // The range starts at the first row / column even when it is hidden; the active cell is the first one that is seen (`select`).
+  const from = { row: 0, col: 0 }
+  const end = { row: lastRow, col: lastCol }
+  if (kind === 'col') {
+    from.col = extend && selection !== null ? selection.col : index
+    end.col = index
+  } else if (kind === 'row') {
+    from.row = extend && selection !== null ? selection.row : index
+    end.row = index
   }
-  if (rangeEnd.row === selection.row && rangeEnd.col === selection.col) rangeEnd = null
+  select(from, end.row === from.row && end.col === from.col ? null : end, from)
   editing = null
   notice = null
   renderWorkbook()
@@ -500,7 +664,7 @@ function resize(axis: SizeAxis, index: number, px: number): void {
   const sheet = currentSheet()
   if (workbook === null || sheet === null) return
   redrawAfterResize = false
-  const size: SizeEdit = { sheet: sheet.path, axis, index, size: axis === 'col' ? pxToColumnWidth(px) : pxToRowHeight(px) }
+  const size: SizeEdit = { sheet: sheet.path, axis, index, size: axis === 'col' ? pxToColumnWidth(px, digitWidth()) : pxToRowHeight(px) }
   if (!editable) {
     displaySizes = collapseSizeEdits([...displaySizes, size])
   } else {
@@ -523,12 +687,27 @@ function resize(axis: SizeAxis, index: number, px: number): void {
   renderWorkbook()
 }
 
+/** The unit of the file's column widths in pixels (by the workbook's default font). */
+function digitWidth(): number {
+  return maxDigitWidth(workbook?.styles.looks[0]?.font ?? DEFAULT_FONT)
+}
+
 /** The widths / heights for drawing the current sheet (the draft's changes over the file's, or the shown-only ones of a read-only view). */
 function sheetSizing(sheet: Workbook['sheets'][number]): SheetSizing {
-  const sizes = editable ? editState.sizes : displaySizes
+  // The changes by index, and one table of the `<col>`s: the sizes are asked for every drawn row and column.
+  const changed = { col: new Map<number, number>(), row: new Map<number, number>() }
+  for (const size of editable ? editState.sizes : displaySizes) if (size.sheet === sheet.path) changed[size.axis].set(size.index, size.size)
+  const mdw = digitWidth()
+  const specAt = columnSpecs(sheet)
   return {
-    columnWidth: (col) => columnPx(sheet, sizes, col),
-    rowHeight: (row) => rowPx(sheet, sizes, row),
+    columnWidth: (col) => {
+      const width = changed.col.get(col) ?? columnSpecWidth(specAt(col))
+      return width === null ? null : columnWidthToPx(width, mdw)
+    },
+    rowHeight: (row) => {
+      const height = changed.row.get(row) ?? fileRowHeight(sheet.layout, row)
+      return height === null ? null : rowHeightToPx(height)
+    },
     onResize: resize,
     // The press on the handle prevents the default, so a cell being typed into never blurs: commit it first. A refused text cancels the drag (the
     // reason is shown). A committed one is not redrawn until the drag ends, so the drag keeps its table (`onResizeEnd` redraws if `resize` did not).
@@ -552,19 +731,35 @@ function sheetSizing(sheet: Workbook['sheets'][number]): SheetSizing {
   }
 }
 
-/** Draw the range rectangle over the drawn part of the range (hidden for a single cell). Also used while dragging, without redrawing the table. */
+/**
+ * Draw the range rectangle over the drawn part of the range (hidden for a single cell). Also used while dragging, without redrawing the table.
+ * Frozen cells lie above the rectangle, so they are tinted one by one.
+ */
 function drawRange(): void {
-  const scroll = root?.querySelector<HTMLElement>('.office-sheet-scroll')
-  const table = scroll?.querySelector<HTMLTableElement>('table.office-sheet')
-  if (scroll === null || scroll === undefined || table === null || table === undefined) return
+  const scroll = sheetScroll()
+  if (scroll === null || drawn === null) return
+  const { table, geometry, rows, frozenCells } = drawn.sheet
   let overlay = scroll.querySelector<HTMLElement>('.office-range')
   const rect = currentRect()
-  const body = table.tBodies[0]
-  const shownColumns = (table.tHead?.rows[0]?.cells.length ?? 1) - 1
-  const clipped = rect === null || isSingleCell(rect) || body === undefined ? null : clipRect(rect, body.rows.length, shownColumns)
-  const first = clipped === null ? undefined : body?.rows[clipped.r1]?.cells[clipped.c1 + 1]
-  const last = clipped === null ? undefined : body?.rows[clipped.r2]?.cells[clipped.c2 + 1]
-  if (first === undefined || last === undefined) {
+  const clipped = rect === null || isSingleCell(rect) ? null : clipRect(rect, drawn.view.shownRows, geometry.columnX.length - 1)
+  const rowsKept = table.classList.contains('office-frozen-rows') ? geometry.frozenRows : 0
+  const columnsKept = table.classList.contains('office-frozen-cols') ? geometry.frozenColumns : 0
+  for (const { td, row, col } of frozenCells) {
+    const inside = clipped !== null && row >= clipped.r1 && row <= clipped.r2 && col >= clipped.c1 && col <= clipped.c2
+    td.classList.toggle('office-in-range', inside && (row < rowsKept || col < columnsKept))
+  }
+  // Hidden rows have no place of their own: the rectangle runs between the visible ones.
+  const visible = (from: number, dir: 1 | -1): { tr: HTMLElement; row: number } | null => {
+    if (clipped === null) return null
+    for (let row = from; row >= clipped.r1 && row <= clipped.r2; row += dir) {
+      const tr = rows.get(row)
+      if (tr !== undefined) return { tr, row }
+    }
+    return null
+  }
+  const first = clipped === null ? null : visible(clipped.r1, 1)
+  const last = clipped === null ? null : visible(clipped.r2, -1)
+  if (clipped === null || first === null || last === null) {
     overlay?.remove()
     scroll.classList.remove('office-has-range')
     return
@@ -575,10 +770,12 @@ function drawRange(): void {
     scroll.append(overlay)
   }
   scroll.classList.add('office-has-range')
-  overlay.style.left = `${table.offsetLeft + first.offsetLeft}px`
-  overlay.style.top = `${table.offsetTop + first.offsetTop}px`
-  overlay.style.width = `${last.offsetLeft + last.offsetWidth - first.offsetLeft}px`
-  overlay.style.height = `${last.offsetTop + last.offsetHeight - first.offsetTop}px`
+  const top = rowTop(drawn.sheet, first.tr, first.row)
+  const left = geometry.columnX[clipped.c1] ?? 0
+  overlay.style.left = `${left}px`
+  overlay.style.top = `${top}px`
+  overlay.style.width = `${(geometry.columnX[clipped.c2 + 1] ?? left) - left}px`
+  overlay.style.height = `${rowTop(drawn.sheet, last.tr, last.row) + last.tr.offsetHeight - top}px`
   const ref = root?.querySelector('.office-cell-ref')
   if (ref !== null && ref !== undefined && rect !== null) ref.textContent = rangeLabel(rect)
 }
@@ -592,7 +789,8 @@ function rangeLabel(rect: CellRect): string {
 function rangeText(rect: CellRect): string {
   const sheet = currentSheet()
   if (sheet === null || workbook === null) return ''
-  return rangeToTsv(displayRows(sheet, editState.edits, workbook.date1904), rect)
+  const values = rangeValues(sheet, rect, workbook.date1904)
+  return values === null ? '' : rangeToTsv(values.rows, values.rect)
 }
 
 /**
@@ -607,11 +805,12 @@ function reportRange(): void {
   if (key === reportedRange.key && (range === null || editState.edits === reportedRange.edits)) return
   reportedRange = { key, edits: editState.edits }
   const sheet = currentSheet()
-  if (range === null || sheet === null || workbook === null) {
+  const values = range === null || sheet === null || workbook === null ? null : rangeValues(sheet, range, workbook.date1904)
+  if (range === null || values === null) {
     bridge.reportSelection(uri, null)
     return
   }
-  const reported = reportedRangeText(displayRows(sheet, editState.edits, workbook.date1904), range, rangeLabel(range))
+  const reported = reportedRangeText(values.rows, values.rect, rangeLabel(range))
   const selected = plainSelection(reported.text)
   bridge.reportSelection(uri, selected === null ? null : { ...selected, truncated: selected.truncated || reported.truncated })
 }
@@ -629,19 +828,82 @@ function changeEdits(next: EditState): void {
 function moveSelection(dRow: number, dCol: number): void {
   const sheet = currentSheet()
   if (sheet === null || workbook === null) return
-  const extent = extentWithMargin(displayRows(sheet, editState.edits, workbook.date1904))
-  const from = selection ?? { row: 0, col: 0 }
-  selection = {
-    row: Math.max(0, Math.min(extent.rows - 1, from.row + dRow)),
-    col: Math.max(0, Math.min(extent.columns - 1, from.col + dCol))
-  }
-  rangeEnd = null
+  const extent = extentWithMargin(sheet, displayRows(sheet, editState.edits, workbook.date1904))
+  const from = selection ?? nearestShown(sheet, 0, 0, extent)
+  if (from === null) return
+  select(step(sheet, from, dRow, dCol, extent))
   notice = null
-  renderWorkbook()
-  root
-    ?.querySelector<HTMLElement>('td.office-selected')
-    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  redrawSelection()
+  if (selection !== null) scrollToCell(selection)
   focusGrid()
+}
+
+/** Where a drawn row is in the scrolled content (a frozen row moves with the scroll, so its place is the one it keeps at the top). */
+function rowTop(table: SheetTable, tr: HTMLElement, row: number): number {
+  return row < table.geometry.frozenRows ? parseFloat(tr.style.top) || 0 : tr.offsetTop
+}
+
+/** Scroll just enough to see a cell beside the headings and the frozen parts. A frozen row / column is always in view, so that direction stays. */
+function scrollToCell(cell: CellPoint): void {
+  const scroll = sheetScroll()
+  const sheet = currentSheet()
+  const at = (sheet === null ? null : displayCell(sheet, cell.row, cell.col)) ?? cell
+  const tr = drawn?.sheet.rows.get(at.row)
+  if (scroll === null || drawn === null || tr === undefined) return
+  const { geometry, table } = drawn.sheet
+  const { top, left } = drawn.covered
+  if (at.row >= geometry.frozenRows || !table.classList.contains('office-frozen-rows')) {
+    const y = rowTop(drawn.sheet, tr, at.row)
+    if (y < scroll.scrollTop + top) scroll.scrollTop = y - top
+    else if (y + tr.offsetHeight > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = Math.min(y - top, y + tr.offsetHeight - scroll.clientHeight)
+  }
+  if (at.col >= geometry.frozenColumns || !table.classList.contains('office-frozen-cols')) {
+    const x = geometry.columnX[at.col] ?? 0
+    const right = geometry.columnX[at.col + 1] ?? x
+    if (x < scroll.scrollLeft + left) scroll.scrollLeft = x - left
+    else if (right > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = Math.min(x - left, right - scroll.clientWidth)
+  }
+}
+
+/**
+ * Show the current selection. Only the selected cell, the range and the formula bar change when nothing else did since the table was drawn; building the
+ * table again for every arrow key took most of a second on a big sheet (TODO 1502). Otherwise everything is drawn (`renderWorkbook`).
+ */
+function redrawSelection(): void {
+  const bar = root?.querySelector('.office-formula-bar')
+  const unchanged = drawn !== null && drawn.plain && editing === null && notice === null && drawn.edits === editState && drawn.view === sheetWindows[activeSheet]
+  const visible = selection === null || drawn === null || (selection.row < drawn.view.shownRows && selection.col < drawn.view.shownColumns)
+  if (drawn === null || !unchanged || !visible || bar === null || bar === undefined) {
+    renderWorkbook()
+    return
+  }
+  const { table } = drawn.sheet
+  table.querySelector('td.office-selected')?.classList.remove('office-selected')
+  if (selection !== null) table.querySelector(`td[data-row="${selection.row}"][data-col="${selection.col}"]`)?.classList.add('office-selected')
+  const typing = barTyping()
+  bar.replaceWith(renderFormulaBar())
+  keepBarTyping(typing)
+  drawRange()
+  reportRange()
+}
+
+/** Cells drawn at most when columns are added by scrolling (more than this and only the button below the table adds them). */
+const MAX_AUTO_CELLS = 40_000
+
+/** Scrolled to the right end while columns are left: draw the next ones, so that scrolling alone reaches every column (TODO 1502). */
+function growAtRightEdge(): void {
+  const scroll = sheetScroll()
+  const view = sheetWindows[activeSheet]
+  if (scroll === null || view === undefined || moreColumns(view) === 0 || editing !== null || drag !== null) return
+  // Not while the formula bar is being typed into (an IME composition would break off), nor during a search (its current match would change).
+  if (document.activeElement?.classList.contains('office-formula-input') === true || find.isOpen()) return
+  if (scroll.scrollLeft <= 0 || scroll.scrollLeft + scroll.clientWidth < scroll.scrollWidth - 1) return
+  const next = growColumns(view)
+  if (next.shownRows * next.shownColumns > MAX_AUTO_CELLS) return
+  const focused = document.activeElement === scroll
+  sheetWindows[activeSheet] = next
+  renderWorkbook()
+  if (focused) focusGrid()
 }
 
 function focusGrid(): void {
@@ -651,9 +913,8 @@ function focusGrid(): void {
 /** Start input into a cell. If there is a reason to refuse, only show a notice. */
 function startEditing(row: number, col: number, initial?: string): void {
   const sheet = currentSheet()
-  if (workbook === null || sheet === null || !editable) return
-  selection = { row, col }
-  rangeEnd = null
+  if (workbook === null || sheet === null || !editable || !isDrawn(row, col)) return
+  select({ row, col })
   const lock = lockAt(row, col)
   if (lock !== null) {
     notice = vt(LOCK_MESSAGES[lock])
@@ -674,7 +935,7 @@ function focusCellInput(): void {
   if (input !== null && input !== undefined) {
     input.focus()
     input.setSelectionRange(input.value.length, input.value.length)
-    input.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    if (editing !== null) scrollToCell(editing)
   }
 }
 
@@ -749,6 +1010,39 @@ function cellInput(initial: string): HTMLInputElement {
   return input
 }
 
+interface BarTyping {
+  readonly cell: string
+  /** The typed text, or null when nothing was typed (then only the focus is worth keeping). */
+  readonly value: string | null
+  /** What the bar was drawn with. */
+  readonly original: string | undefined
+  readonly focused: boolean
+  readonly caret: readonly [number | null, number | null]
+}
+
+/** What is typed into the formula bar and not committed yet (null when it is as it was drawn). */
+function barTyping(): BarTyping | null {
+  const input = root?.querySelector<HTMLInputElement>('.office-formula-input')
+  if (input === null || input === undefined || input.readOnly || input.dataset.cell === undefined) return null
+  const focused = document.activeElement === input
+  const original = input.dataset.original
+  const value = input.value === original ? null : input.value
+  if (!focused && value === null) return null
+  return { cell: input.dataset.cell, value, original, focused, caret: [input.selectionStart, input.selectionEnd] }
+}
+
+/** Puts it into the bar that was drawn anew, if that is still about the same cell. */
+function keepBarTyping(typing: BarTyping | null): void {
+  const input = root?.querySelector<HTMLInputElement>('.office-formula-input')
+  if (typing === null || editing !== null || input === null || input === undefined || input.readOnly || input.dataset.cell !== typing.cell) return
+  // Untouched, the bar shows the cell as it is now: an old value kept here would be written over a change made outside by the next Enter.
+  // Typed and left (Delete on the grid, undo), it is dropped once the cell has another value.
+  if (typing.value !== null && (typing.focused || input.dataset.original === typing.original)) input.value = typing.value
+  if (!typing.focused) return
+  input.focus()
+  input.setSelectionRange(typing.caret[0], typing.caret[1])
+}
+
 /** The top band: the cell's address and value (the formula bar). A formula cell is `=` + the formula. A cell with a reason to refuse is read-only. */
 function renderFormulaBar(): HTMLElement {
   const bar = document.createElement('div')
@@ -777,13 +1071,18 @@ function renderFormulaBar(): HTMLElement {
     input.readOnly = lock !== null
     if (lock !== null) input.title = vt(LOCK_MESSAGES[lock])
     const original = input.value
+    input.dataset.cell = `${sheet.path}\n${formatRef(at.row, at.col)}`
+    input.dataset.original = original
     input.addEventListener('keydown', (event) => {
       event.stopPropagation()
       if (event.isComposing) return
       if (event.key === 'Enter' && !input.readOnly) {
         event.preventDefault()
         if (commitInput(at.row, at.col, input.value)) moveSelection(1, 0)
-        else renderWorkbook()
+        else {
+          input.value = original
+          renderWorkbook()
+        }
       } else if (event.key === 'Escape') {
         event.preventDefault()
         input.value = original
@@ -801,7 +1100,10 @@ function renderWorkbook(): void {
   const book = workbook
   const scrollTop = root.querySelector('.office-sheet-scroll')?.scrollTop ?? 0
   const scrollLeft = root.querySelector('.office-sheet-scroll')?.scrollLeft ?? 0
+  const typing = barTyping()
   root.textContent = ''
+  drawn = null
+  paneSize?.disconnect()
 
   if (book.sheets.length > 1) {
     const tabs = document.createElement('div')
@@ -817,8 +1119,7 @@ function renderWorkbook(): void {
       tab.addEventListener('click', () => {
         if (activeSheet === index) return
         activeSheet = index
-        selection = null
-        rangeEnd = null
+        select(null)
         editing = null
         notice = null
         renderWorkbook()
@@ -835,10 +1136,15 @@ function renderWorkbook(): void {
   const saved = sheetWindows[activeSheet]
   if (sheet === undefined || saved === undefined) return
   const rows = displayRows(sheet, editState.edits, book.date1904)
-  const view = fitWindow(saved, extentWithMargin(rows))
+  const extent = extentWithMargin(sheet, rows)
+  settleSelection(sheet, extent)
+  const view = fitWindow(saved, extent)
   sheetWindows[activeSheet] = view
 
-  if (editable) root.append(renderFormulaBar())
+  if (editable) {
+    root.append(renderFormulaBar())
+    keepBarTyping(typing)
+  }
   if (notice !== null) {
     const line = document.createElement('div')
     line.className = 'office-notice'
@@ -868,10 +1174,10 @@ function renderWorkbook(): void {
   const uncomputedTitle = vt('cellNotComputed')
   const anyUncomputed = [...sheet.facts.formulas.values()].some((fact) => !fact.computed)
   const scroll = document.createElement('div')
-  scroll.className = 'office-sheet-scroll'
+  scroll.className = 'office-sheet-scroll office-xlsx-scroll'
   // To receive key operations for the selected cell (arrows, typing).
   if (editable) scroll.tabIndex = 0
-  const table = renderSheetTable(document, rows, view, undefined, (td, row, col) => {
+  const decorate = (td: HTMLTableCellElement, row: number, col: number): void => {
     if (!editable && stale.size === 0 && !anyUncomputed) return
     td.dataset.row = String(row)
     td.dataset.col = String(col)
@@ -885,12 +1191,28 @@ function renderWorkbook(): void {
     }
     if (editing !== null && editing.row === row && editing.col === col) {
       td.classList.add('office-editing')
+      // The looks of the value it had (`####` is transparent text, a cut hides the end of the input). The table is drawn again when the input ends.
+      td.classList.remove('office-hash', 'office-cut', 'office-wrap')
+      td.removeAttribute('title')
       td.textContent = ''
       td.append(cellInput(editing.initial))
     } else if (selection !== null && selection.row === row && selection.col === col) {
       td.classList.add('office-selected')
     }
-  }, sheetSizing(sheet))
+  }
+  const styled = renderStyledTable(document, {
+    rows,
+    view,
+    sheet,
+    styles: book.styles,
+    date1904: book.date1904,
+    ja: viewerLocale() === 'ja',
+    sizing: sheetSizing(sheet),
+    editing,
+    decorate,
+    measure
+  })
+  const table = styled.table
   if (editable) {
     table.classList.add('editable')
     // TODO 1396: a press selects the cell (Shift extends the range from the active cell), and moving with the button down drags a range.
@@ -917,7 +1239,7 @@ function renderWorkbook(): void {
       if (td === null || td === undefined || td.dataset.row === undefined) return
       if (td.classList.contains('office-editing')) return
       const at = { row: Number(td.dataset.row), col: Number(td.dataset.col) }
-      const before = JSON.stringify([selection, rangeEnd, notice])
+      const before = JSON.stringify([selection, rangeStart, rangeEnd, notice])
       let settled = false
       if (event.shiftKey && selection !== null) {
         event.preventDefault()
@@ -928,13 +1250,13 @@ function renderWorkbook(): void {
           focusGrid()
           return
         }
+        rangeStart = null
         rangeEnd = at.row === selection.row && at.col === selection.col ? null : at
       } else {
-        selection = at
-        rangeEnd = null
+        select(at)
       }
       notice = null
-      drag = { moved: false, changed: settled || JSON.stringify([selection, rangeEnd, notice]) !== before }
+      drag = { moved: false, changed: settled || JSON.stringify([selection, rangeStart, rangeEnd, notice]) !== before }
       drawRange()
     })
     table.addEventListener('dblclick', (event) => {
@@ -944,17 +1266,32 @@ function renderWorkbook(): void {
       startEditing(Number(td.dataset.row), Number(td.dataset.col))
     })
   }
-  scroll.append(table)
+  scroll.append(styled.style, table)
   root.append(scroll)
   root.append(
     renderSheetFooter(document, view, (next) => {
-      sheetWindows[activeSheet] = next
+      // Rows a filter hides do not use up the step.
+      const more = next.shownRows - view.shownRows
+      sheetWindows[activeSheet] = { ...next, shownRows: more > 0 ? rowsToShow(sheet.format, view.shownRows, more, next.extent.rows) : next.shownRows }
       renderWorkbook()
     })
   )
+  drawn = {
+    sheet: styled,
+    covered: freezeSheet(scroll, styled),
+    edits: editState,
+    view,
+    plain: editing === null && notice === null
+  }
+  paneSize?.observe(scroll)
   scroll.scrollTop = scrollTop
   scroll.scrollLeft = scrollLeft
+  // A text that runs out of a frozen column is cut there once the columns beside it have moved.
+  const scrolled = (): void => void scroll.classList.toggle('office-scrolled-x', scroll.scrollLeft > 0)
+  scrolled()
+  scroll.addEventListener('scroll', scrolled, { passive: true })
   scroll.addEventListener('scroll', reportView, { passive: true })
+  scroll.addEventListener('scroll', growAtRightEdge, { passive: true })
   drawRange()
   reportRange()
   find.refresh()
@@ -984,7 +1321,7 @@ function endDrag(): void {
   const changed = drag.changed
   drag = null
   // Redraw only when something changed (a second press on the same cell keeps the table, so a double-click lands on the same cells).
-  if (changed) renderWorkbook()
+  if (changed) redrawSelection()
   focusGrid()
 }
 
@@ -1061,7 +1398,7 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape' && rangeEnd !== null) {
     event.preventDefault()
-    rangeEnd = null
+    select(selection)
     renderWorkbook()
     focusGrid()
     return
@@ -1107,6 +1444,7 @@ interface KeepView {
   readonly selection: { row: number; col: number } | null
   /** The other corner of the selected range (TODO 1396: an autosave in the middle of work does not drop the range). */
   readonly rangeEnd: CellPoint | null
+  readonly rangeStart: CellPoint | null
   readonly window: SheetWindow
   /** The cell being typed into and the text typed so far (review of TODO 1396: a reread after an autosave dropped the typing). */
   readonly editing: { row: number; col: number; initial: string } | null
@@ -1119,18 +1457,19 @@ async function showXlsx(bytes: ArrayBuffer, gen: number, draft: string | null, k
   formulaCells = formulaCellsOf(book)
   const kept = keep === null ? -1 : book.sheets.findIndex((sheet) => sheet.path === keep.sheetPath)
   activeSheet = kept >= 0 ? kept : 0
-  selection = kept >= 0 ? (keep?.selection ?? null) : null
-  rangeEnd = kept >= 0 ? (keep?.rangeEnd ?? null) : null
   reportedRange = { key: null, edits: null }
   editing = null
   notice = null
   sheetWindows = book.sheets.map((sheet, index) =>
-    index === kept && keep !== null ? keep.window : initialWindow(sheetExtent(sheet.rows))
+    index === kept && keep !== null ? keep.window : firstWindow(sheet)
   )
   // Apply the restored draft (from the host's table). Edits this workbook cannot write are dropped, and if any were dropped, resend.
   // The draft may carry widths / heights too (TODO 1396); those this workbook cannot write are dropped the same way.
   const restored = restoreDraft(book, draft, editable)
   editState = restored.state
+  // After the draft: its edits may reach past the file's last row.
+  if (kept >= 0 && keep !== null) select(keep.selection, keep.rangeEnd, keep.rangeStart)
+  else select(null)
   // A draft this version cannot read is left as it is in the host (review of TODO 1396); editing here replaces it, and the notice says so.
   if (restored.unreadable && editable) notice = vt('draftUnreadable')
   if (restored.resend) reportEdits()
@@ -1177,7 +1516,7 @@ bridge.onResource((event) => {
   const windowNow = sheetWindows[activeSheet]
   const keep: KeepView | null =
     sameFile && activeSheetNow !== undefined && windowNow !== undefined
-      ? { sheetPath: activeSheetNow.path, selection, rangeEnd, window: windowNow, editing: typingNow }
+      ? { sheetPath: activeSheetNow.path, selection, rangeEnd, rangeStart, window: windowNow, editing: typingNow }
       : null
   uri = event.uri
   loadedKey = ''

@@ -12,6 +12,7 @@ import type { Platform } from '@shared/types.js'
 import { fullPath } from '@shared/uri.js'
 import { useStore } from '../store.js'
 import { useT } from '../i18n/index.js'
+import { revealInFinder } from '../reveal-in-finder.js'
 import { CheckIcon } from '../icons/CheckIcon.js'
 import { CopyPathIcon } from '../icons/CopyPathIcon.js'
 import { RevealIcon } from '../icons/RevealIcon.js'
@@ -80,7 +81,7 @@ export function PathActions({
           className={buttonClass}
           onClick={(event) => {
             event.stopPropagation()
-            void window.aios.editor.reveal(uri, asDirectory)
+            void revealInFinder(uri, asDirectory)
           }}
           aria-label={revealLabel}
         >

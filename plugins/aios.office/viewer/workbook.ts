@@ -10,11 +10,14 @@
  * Display needs only "sheet names, cell values and whether a cell is a date", so synchronous unzip (`unzipSync`) and DOMParser are enough.
  *
  * What is read: `[Content_Types]` is not looked at; `_rels/.rels` -> workbook -> `workbook.xml.rels` -> each sheet,
- * `sharedStrings.xml` (excluding phonetic guides `<rPh>`), and `styles.xml` (only to decide date formats).
- * Formats (%, currency, digit grouping) are not applied, and numbers are shown as they are. Formulas are not calculated; the stored value (`<v>`) is shown.
+ * `sharedStrings.xml` (excluding phonetic guides `<rPh>`), `styles.xml` and the theme (`styles.ts`), and each sheet's tables.
+ * `rows` holds the raw values (what editing, copying and the formula bar use); how a cell looks is `format` + `Workbook.styles` (TODO 1502), drawn by
+ * `sheet-table.ts`. A `styles.xml` or theme that cannot be read leaves the defaults. Formulas are not calculated; the stored value (`<v>`) is shown.
  */
 import { strFromU8, unzipSync } from 'fflate'
 import {
+  MAX_COLUMNS,
+  MAX_ROWS,
   displayFormula,
   formulaReferences,
   parseRange,
@@ -35,6 +38,9 @@ import {
   type SheetLayout
 } from '@shared/xlsx-sizes.js'
 import type { SheetCell } from '../../_shared/sheet.js'
+import { readConditions, type ConditionRule } from './cond-format.js'
+import { DEFAULT_STYLES, readStyles, readTheme, type BookStyles } from './styles.js'
+import { childElements, descendants, firstChild } from './xml.js'
 
 /** The facts about one formula cell. */
 export interface FormulaFact {
@@ -64,6 +70,46 @@ export interface SheetEditFacts {
   readonly pivots: readonly CellRange[]
 }
 
+/** One table (`xl/tables/*.xml`) with a style: its range, its heading / total rows, and which parts of the style are on. */
+export interface TableArea {
+  readonly range: CellRange
+  readonly headerRows: number
+  readonly totalRows: number
+  readonly style: string
+  readonly rowStripes: boolean
+  readonly columnStripes: boolean
+  readonly firstColumn: boolean
+  readonly lastColumn: boolean
+}
+
+/** How a sheet looks (TODO 1502). Only read for drawing: editing and saving never use it. */
+export interface SheetFormat {
+  /** Row -> column -> index into `BookStyles.looks` (holes = no style of its own). */
+  readonly cellStyles: readonly (readonly number[] | undefined)[]
+  /** Rows with a style for the cells the file does not list. */
+  readonly rowStyles: ReadonlyMap<number, number>
+  /** The height the file gives a row (`ht`, points), also when it is not marked as custom. */
+  readonly rowHeights: ReadonlyMap<number, number>
+  readonly hiddenRows: ReadonlySet<number>
+  /** Rows are hidden unless listed in the file (`zeroHeight`); `listedRows` are those that are listed. */
+  readonly zeroHeight: boolean
+  readonly listedRows: ReadonlySet<number>
+  /** `<sheetFormatPr>`: points and characters (null = Excel's own default). */
+  readonly defaultRowHeight: number | null
+  readonly defaultColumnWidth: number | null
+  readonly baseColumnWidth: number
+  readonly showGridLines: boolean
+  /** Rows / columns kept in view by a frozen pane (counted from the first row / column). */
+  readonly frozenRows: number
+  readonly frozenColumns: number
+  /** The rows / columns up to the last cell with a visible style (it may reach past the last value). */
+  readonly extent: { readonly rows: number; readonly columns: number }
+  readonly tables: readonly TableArea[]
+  /** The sheet or one of its tables has an `<autoFilter>`: its hidden rows are taken as filtered out. */
+  readonly filtered: boolean
+  readonly conditions: readonly ConditionRule[]
+}
+
 export interface WorkbookSheet {
   readonly name: string
   readonly rows: SheetCell[][]
@@ -72,10 +118,12 @@ export interface WorkbookSheet {
   readonly facts: SheetEditFacts
   /** Column widths / row heights and the facts that decide whether they can be changed (TODO 1396, `@shared/xlsx-sizes.ts`). */
   readonly layout: SheetLayout
+  readonly format: SheetFormat
 }
 
 export interface Workbook {
   readonly sheets: readonly WorkbookSheet[]
+  readonly styles: BookStyles
   /** A workbook with a 1904 epoch (for when a date input is turned into a serial number). */
   readonly date1904: boolean
   /** A workbook with a signature (a document signature or a macro signature) (editing is refused). */
@@ -122,26 +170,6 @@ export const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 export type XmlParser = (xml: string) => Document
 
 const defaultParser: XmlParser = (xml) => new DOMParser().parseFromString(xml, 'application/xml')
-
-/** Look up child elements by `localName` (some files use a namespace prefix such as `x:`). */
-function childElements(parent: Element, local: string): Element[] {
-  const out: Element[] = []
-  for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
-    if (child.localName === local) out.push(child)
-  }
-  return out
-}
-
-function firstChild(parent: Element, local: string): Element | null {
-  for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
-    if (child.localName === local) return child
-  }
-  return null
-}
-
-function descendants(parent: Element | Document, local: string): Element[] {
-  return Array.from(parent.getElementsByTagNameNS('*', local))
-}
 
 /** Look up an attribute with a namespace such as `r:id` regardless of the prefix. */
 function attrByLocal(el: Element, local: string): string | null {
@@ -219,29 +247,25 @@ export function excelSerialToDate(serial: number, date1904: boolean): Date {
   return new Date(seconds * 1000)
 }
 
-interface Styles {
+/** Excel serial number of a `Date` made by `excelSerialToDate` (the raw number behind a date cell). */
+export function dateToExcelSerial(date: Date, date1904: boolean): number {
+  return date.getTime() / 86_400_000 + 25_569 - (date1904 ? 1462 : 0)
+}
+
+interface Styles extends BookStyles {
   /** Index into cellXfs -> whether it is a date format. */
   readonly dateStyles: readonly boolean[]
 }
 
-function readStyles(doc: Document | null): Styles {
-  if (doc === null) return { dateStyles: [] }
-  const custom = new Map<number, string>()
-  for (const fmt of descendants(doc, 'numFmt')) {
-    const id = Number(fmt.getAttribute('numFmtId'))
-    const code = fmt.getAttribute('formatCode')
-    if (Number.isInteger(id) && code !== null) custom.set(id, code)
-  }
-  const cellXfs = descendants(doc, 'cellXfs')[0]
-  const dateStyles: boolean[] = []
-  if (cellXfs !== undefined) {
-    for (const xf of childElements(cellXfs, 'xf')) {
-      const id = Number(xf.getAttribute('numFmtId') ?? '0')
-      const code = custom.get(id)
-      dateStyles.push(code !== undefined ? isDateFormatCode(code) : BUILTIN_DATE_FORMATS.has(id))
-    }
-  }
-  return { dateStyles }
+function withDates(styles: BookStyles): Styles {
+  const known = new Map<string, boolean>()
+  const dateStyles = styles.looks.map(({ formatCode, formatId }) => {
+    if (formatCode === null) return BUILTIN_DATE_FORMATS.has(formatId)
+    const date = known.get(formatCode) ?? isDateFormatCode(formatCode)
+    known.set(formatCode, date)
+    return date
+  })
+  return { ...styles, dateStyles }
 }
 
 function readRelationships(doc: Document | null): Map<string, { type: string; target: string; external: boolean }> {
@@ -304,18 +328,37 @@ interface SheetRead {
   readonly formulas: Map<string, FormulaFact>
   readonly richCells: Set<string>
   readonly arrayFormulas: CellRange[]
+  readonly cellStyles: number[][]
+  readonly rowStyles: Map<number, number>
+  readonly rowHeights: Map<number, number>
+  readonly hiddenRows: Set<number>
+  readonly listedRows: Set<number>
+  /** The last row / column (1-based) with a style that can be seen on an empty cell. */
+  readonly styled: { rows: number; columns: number }
+}
+
+function emptyRead(): SheetRead {
+  return {
+    rows: [],
+    rowSpecs: new Map(),
+    formulas: new Map(),
+    richCells: new Set(),
+    arrayFormulas: [],
+    cellStyles: [],
+    rowStyles: new Map(),
+    rowHeights: new Map(),
+    hiddenRows: new Set(),
+    listedRows: new Set(),
+    styled: { rows: 0, columns: 0 }
+  }
 }
 
 function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styles, date1904: boolean): SheetRead {
-  const rows: SheetCell[][] = []
-  const formulas = new Map<string, FormulaFact>()
-  const richCells = new Set<string>()
-  const arrayFormulas: CellRange[] = []
+  const out = emptyRead()
+  const { rows, rowSpecs, formulas, richCells, arrayFormulas, cellStyles, styled } = out
   /** The parent of a shared formula (si -> position and references), and the children to resolve later. */
   const sharedParents = new Map<string, { row: number; col: number; refs: readonly FormulaRef[]; opaque: boolean }>()
   const sharedChildren: { key: string; si: string; row: number; col: number; computed: boolean }[] = []
-  const rowSpecs = new Map<number, RowSpec>()
-  const out: SheetRead = { rows, rowSpecs, formulas, richCells, arrayFormulas }
   const sheetData = descendants(doc, 'sheetData')[0]
   if (sheetData === undefined) return out
   let nextRow = 0
@@ -323,8 +366,16 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
     const rAttr = Number(row.getAttribute('r'))
     const rowIndex = Number.isSafeInteger(rAttr) && rAttr >= 1 ? rAttr - 1 : nextRow
     nextRow = rowIndex + 1
+    // Outside Excel's sheet (a broken or hostile file): a far row number would make the table grow without bound.
+    if (rowIndex >= MAX_ROWS) continue
     const spec = rowSpecOf(row)
     if (spec !== null) rowSpecs.set(rowIndex, spec)
+    out.listedRows.add(rowIndex)
+    const ht = parseFloat(row.getAttribute('ht') ?? '')
+    if (spec?.hidden === true || ht === 0) out.hiddenRows.add(rowIndex)
+    if (ht > 0 && ht <= 409.5) out.rowHeights.set(rowIndex, ht)
+    if (xmlFlag(row.getAttribute('customFormat'))) out.rowStyles.set(rowIndex, Number(row.getAttribute('s') ?? '0'))
+    const styleRow: number[] = []
     const cells: SheetCell[] = []
     let nextCol = 0
     for (const c of childElements(row, 'c')) {
@@ -332,6 +383,13 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
       const parsed = ref === null ? null : parseCellRef(ref)
       const col = parsed?.col ?? nextCol
       nextCol = col + 1
+      if (col >= MAX_COLUMNS) continue
+      const style = Number(c.getAttribute('s') ?? '0')
+      styleRow[col] = style
+      if (styles.visible[style] === true) {
+        styled.rows = Math.max(styled.rows, rowIndex + 1)
+        styled.columns = Math.max(styled.columns, col + 1)
+      }
       const key = cellPosKey(rowIndex, col)
       if (c.hasAttribute('cm') || c.hasAttribute('vm')) richCells.add(key)
       const f = firstChild(c, 'f')
@@ -362,6 +420,7 @@ function readSheet(doc: Document, sharedStrings: readonly string[], styles: Styl
       while (cells.length < col) cells.push(null)
       cells[col] = value
     }
+    if (styleRow.length > 0) cellStyles[rowIndex] = styleRow
     if (cells.length === 0) continue
     while (rows.length < rowIndex) rows.push([])
     rows[rowIndex] = cells
@@ -420,12 +479,62 @@ function sheetLayout(doc: Document | null, read: SheetRead, protectedSheet: bool
   }
 }
 
+interface SheetParts {
+  readonly tableHeaders: CellRange[]
+  readonly pivots: CellRange[]
+  readonly tables: TableArea[]
+  readonly tableFilter: boolean
+}
+
+/** Upper bound on the tables of a sheet that are drawn with their style (each one is looked at for every row). */
+const MAX_TABLES = 200
+
+/** Upper bound on the frozen rows / columns that are kept in view (each one is positioned by itself). */
+const MAX_FROZEN = 200
+
+/** How the sheet looks: `<sheetFormatPr>`, `<sheetView>` and the parts read above (TODO 1502). */
+function sheetFormat(doc: Document | null, read: SheetRead, parts: SheetParts, styles: BookStyles): SheetFormat {
+  const format = doc === null ? undefined : descendants(doc, 'sheetFormatPr')[0]
+  const view = doc === null ? undefined : descendants(doc, 'sheetView')[0]
+  const pane = view === undefined ? null : firstChild(view, 'pane')
+  const positive = (el: Element | null | undefined, name: string, limit: number): number | null => {
+    const value = Number(el?.getAttribute(name) ?? 'NaN')
+    return value > 0 && value <= limit ? value : null
+  }
+  const frozen = pane !== null && /^frozen(Split)?$/.test(pane.getAttribute('state') ?? '')
+  const topLeft = parseCellRef(view?.getAttribute('topLeftCell') ?? '') ?? { row: 0, col: 0 }
+  const kept = (split: string, first: number): number => {
+    const count = frozen ? positive(pane, split, MAX_ROWS) : null
+    return count === null || first + count > MAX_FROZEN ? 0 : first + Math.trunc(count)
+  }
+  return {
+    cellStyles: read.cellStyles,
+    rowStyles: read.rowStyles,
+    rowHeights: read.rowHeights,
+    hiddenRows: read.hiddenRows,
+    zeroHeight: xmlFlag(format?.getAttribute('zeroHeight')),
+    listedRows: read.listedRows,
+    defaultRowHeight: positive(format, 'defaultRowHeight', 409.5),
+    defaultColumnWidth: positive(format, 'defaultColWidth', 255),
+    baseColumnWidth: positive(format, 'baseColWidth', 255) ?? 8,
+    showGridLines: view === undefined || !['0', 'false'].includes(view.getAttribute('showGridLines') ?? ''),
+    frozenRows: kept('ySplit', topLeft.row),
+    frozenColumns: kept('xSplit', topLeft.col),
+    extent: read.styled,
+    tables: parts.tables,
+    filtered: parts.tableFilter || (doc !== null && firstChild(doc.documentElement, 'autoFilter') !== null),
+    conditions: doc === null ? [] : readConditions(doc, styles.dxfs)
+  }
+}
+
 /** From a sheet's relationships (tables, pivots), pick up the heading row and the pivot range. */
 function readSheetParts(
   xml: (path: string) => Document | null,
   sheetPath: string
-): { tableHeaders: CellRange[]; pivots: CellRange[] } {
+): SheetParts {
   const tableHeaders: CellRange[] = []
+  const tables: TableArea[] = []
+  let tableFilter = false
   const pivots: CellRange[] = []
   const rels = readRelationships(xml(resolvePart(sheetPath, `_rels/${sheetPath.split('/').pop() ?? ''}.rels`)))
   for (const rel of rels.values()) {
@@ -437,6 +546,23 @@ function readSheetParts(
       if (range !== null && headerRows > 0) {
         tableHeaders.push({ r1: range.r1, c1: range.c1, r2: range.r1 + headerRows - 1, c2: range.c2 })
       }
+      if (table !== null && firstChild(table, 'autoFilter') !== null) tableFilter = true
+      const info = table === null ? null : firstChild(table, 'tableStyleInfo')
+      const style = info?.getAttribute('name') ?? ''
+      if (range !== null && info !== null && style !== '' && tables.length < MAX_TABLES) {
+        const on = (name: string): boolean => xmlFlag(info.getAttribute(name))
+        const totals = Number(table?.getAttribute('totalsRowCount') ?? '0')
+        tables.push({
+          range,
+          headerRows: headerRows > 0 ? 1 : 0,
+          totalRows: totals > 0 ? 1 : 0,
+          style,
+          rowStripes: on('showRowStripes'),
+          columnStripes: on('showColumnStripes'),
+          firstColumn: on('showFirstColumn'),
+          lastColumn: on('showLastColumn')
+        })
+      }
     } else if (rel.type.endsWith('/pivotTable')) {
       const doc = xml(resolvePart(sheetPath, rel.target))
       const location = doc === null ? undefined : descendants(doc, 'location')[0]
@@ -444,10 +570,10 @@ function readSheetParts(
       if (range !== null) pivots.push(range)
     }
   }
-  return { tableHeaders, pivots }
+  return { tableHeaders, pivots, tables, tableFilter }
 }
 
-function sheetFacts(doc: Document | null, read: SheetRead, parts: { tableHeaders: CellRange[]; pivots: CellRange[] }): SheetEditFacts {
+function sheetFacts(doc: Document | null, read: SheetRead, parts: SheetParts): SheetEditFacts {
   const merges: CellRange[] = []
   let protectedSheet = false
   if (doc !== null) {
@@ -503,6 +629,15 @@ export function readWorkbook(input: ArrayBuffer | Uint8Array, parse: XmlParser =
     return doc
   }
 
+  /** A part only the look depends on: one that cannot be read is as if it were missing (the values are still shown). */
+  const optionalXml = (path: string): Document | null => {
+    try {
+      return xml(path)
+    } catch {
+      return null
+    }
+  }
+
   const rootRels = readRelationships(xml('_rels/.rels'))
   let workbookPath = 'xl/workbook.xml'
   for (const rel of rootRels.values()) {
@@ -519,16 +654,25 @@ export function readWorkbook(input: ArrayBuffer | Uint8Array, parse: XmlParser =
 
   let sharedStrings: string[] = []
   let stylesDoc: Document | null = null
+  let themeDoc: Document | null = null
   for (const rel of rels.values()) {
     if (rel.external) continue
     if (rel.type.endsWith('/sharedStrings')) {
       const doc = xml(resolvePart(workbookPath, rel.target))
       if (doc !== null) sharedStrings = descendants(doc, 'si').map(richText)
     } else if (rel.type.endsWith('/styles')) {
-      stylesDoc = xml(resolvePart(workbookPath, rel.target))
+      stylesDoc = optionalXml(resolvePart(workbookPath, rel.target))
+    } else if (rel.type.endsWith('/theme')) {
+      themeDoc = optionalXml(resolvePart(workbookPath, rel.target))
     }
   }
-  const styles = readStyles(stylesDoc)
+  let bookStyles: BookStyles = DEFAULT_STYLES
+  try {
+    bookStyles = readStyles(stylesDoc, readTheme(themeDoc))
+  } catch {
+    // An unexpected shape: the default look.
+  }
+  const styles = withDates(bookStyles)
 
   const sheets: WorkbookSheet[] = []
   const sheetNames: string[] = []
@@ -543,13 +687,18 @@ export function readWorkbook(input: ArrayBuffer | Uint8Array, parse: XmlParser =
     if (rel === undefined || rel.external || !rel.type.endsWith('/worksheet')) continue
     const path = resolvePart(workbookPath, rel.target)
     const doc = xml(path)
-    const read: SheetRead =
-      doc === null
-        ? { rows: [], rowSpecs: new Map(), formulas: new Map(), richCells: new Set(), arrayFormulas: [] }
-        : readSheet(doc, sharedStrings, styles, date1904)
-    const facts = sheetFacts(doc, read, readSheetParts(xml, path))
-    sheets.push({ name, rows: read.rows, path, facts, layout: sheetLayout(doc, read, facts.protectedSheet) })
+    const read = doc === null ? emptyRead() : readSheet(doc, sharedStrings, styles, date1904)
+    const parts = readSheetParts(xml, path)
+    const facts = sheetFacts(doc, read, parts)
+    sheets.push({
+      name,
+      rows: read.rows,
+      path,
+      facts,
+      layout: sheetLayout(doc, read, facts.protectedSheet),
+      format: sheetFormat(doc, read, parts, styles)
+    })
   }
   // If there is a signature (`_xmlsignatures/`, or a macro signature), refuse editing (ARCHITECTURE 7.4.9.1).
-  return { sheets, date1904, signature: workbookSignature(names), sheetNames }
+  return { sheets, styles, date1904, signature: workbookSignature(names), sheetNames }
 }

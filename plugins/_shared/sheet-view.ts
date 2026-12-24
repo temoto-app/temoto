@@ -32,6 +32,8 @@ export interface SheetSizing {
   readonly onResizeStart?: () => boolean
   /** Called when a drag ends (after `onResize` when the size changed), unless the drag was abandoned because the table was redrawn. */
   readonly onResizeEnd?: () => void
+  /** Restyles a column while its edge is dragged. Omitted = the width is set on every cell of the column (TODO 1502: the `.xlsx` table has a `<colgroup>`). */
+  readonly applyColumn?: (col: number, px: number) => void
 }
 
 /**
@@ -127,7 +129,7 @@ export function renderSheetTable(
   return table
 }
 
-function resizeHandle(doc: Document, axis: 'col' | 'row'): HTMLSpanElement {
+export function resizeHandle(doc: Document, axis: 'col' | 'row'): HTMLSpanElement {
   const handle = doc.createElement('span')
   handle.className = axis === 'col' ? 'office-col-resize' : 'office-row-resize'
   handle.dataset.resize = axis
@@ -140,7 +142,7 @@ function resizeHandle(doc: Document, axis: 'col' | 'row'): HTMLSpanElement {
  * Dragging a heading's edge. The column / row follows the pointer (only that column's cells or that row are restyled — the table is not rebuilt),
  * and `onResize` gets the final size once. The click that ends the drag does not reach the heading (no column / row selection by a resize).
  */
-function wireResize(table: HTMLTableElement, sizing: SheetSizing): void {
+export function wireResize(table: HTMLTableElement, sizing: SheetSizing): void {
   table.addEventListener('pointerdown', (event) => {
     const handle = (event.target as Element | null)?.closest<HTMLElement>('[data-resize]')
     if (handle === null || handle === undefined || event.button !== 0) return
@@ -160,7 +162,8 @@ function wireResize(table: HTMLTableElement, sizing: SheetSizing): void {
     const origin = axis === 'col' ? event.clientX : event.clientY
     let size = Math.round(start)
     const apply = (px: number): void => {
-      if (axis === 'col') {
+      if (axis === 'col' && sizing.applyColumn !== undefined) sizing.applyColumn(index, px)
+      else if (axis === 'col') {
         fixWidth(th, px)
         for (const tr of Array.from(table.tBodies[0]?.rows ?? [])) {
           const td = tr.cells[index + 1]

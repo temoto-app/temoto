@@ -15,6 +15,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useShallow } from 'zustand/react/shallow'
 import type { FileEntry } from '@shared/types.js'
+import { revealInFinder } from '../reveal-in-finder.js'
 import { useStore, selectRows, type TreeRow } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { workingCwdUri } from '@shared/thread.js'
@@ -630,7 +631,7 @@ export function FileMode({
     // TODO 562: a `.app` is not opened. Pressing a tree row only moves the position; a filter result (Enter / click) and
     // Enter in the tree mean "reveal in Finder" (the same as double-click. It is not launched; owner decision).
     if (isAppBundle(entry)) {
-      if (activate || searching) void window.aios.editor.reveal(entry.uri, true)
+      if (activate || searching) void revealInFinder(entry.uri, true)
       return
     }
     // TODO 436: folders also appear in filter results (the same entry point as file-name search). Expanding or collapsing in the result list
@@ -1176,7 +1177,7 @@ export function FileMode({
                 // TODO 562: double-clicking a `.app` is "reveal in Finder" (it is not launched).
                 onDoubleClick={
                   isAppBundle(row.entry) && !searching
-                    ? () => void window.aios.editor.reveal(row.entry.uri, true)
+                    ? () => void revealInFinder(row.entry.uri, true)
                     : undefined
                 }
                 // TODO 299: the right-click menu (open in editor / copy path / reveal in Finder / new chat here).
@@ -1204,7 +1205,7 @@ export function FileMode({
                     ...pathContextMenuItems(row.entry.uri, row.entry.isDirectory, t, platform, {
                       openInEditor,
                       openInDefaultApp: openDefault,
-                      reveal: (uri, dir) => window.aios.editor.reveal(uri, dir),
+                      reveal: revealInFinder,
                       createThreadInFolder
                     }).filter((item) => !readOnly || item.key !== 'new-chat'),
                     // TODO 1145: rename (only for tree rows. Not shown for shortcut roots or inside view-only shortcuts).

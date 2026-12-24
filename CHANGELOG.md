@@ -3,6 +3,24 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.137.1] - 2026-12-25
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.137.0 as a build; there are no other user-visible changes.
+
+## [0.137.0] - 2026-12-25
+
+### Changed
+
+- `.xlsx` files look much closer to Excel: fonts, colors, fills, borders, alignment, number and date formats, table styles, merged cells, hidden rows and columns, frozen panes and simple conditional formats are shown, and long text runs over the empty cells beside it. The sheet stays white in the dark theme so the file's own colors are right. Column widths now follow the workbook's default font (sheets using Yu Gothic or MS PGothic were drawn too narrow). Color scales, data bars, charts and text with mixed formatting are not drawn.
+- In `.xlsx` files, rows hidden by a filter are left out when you delete or copy a range, and scrolling to the right edge shows more columns.
+- When a reply names exactly one folder by its full path, file names written as plain text are now links too, not only those in code style. Relative folders in the same reply (`ref/`) no longer turn this off.
+
+### Fixed
+
+- "Reveal in Finder" no longer does nothing without a word: when a file cannot be shown (it was moved or deleted, its volume is not connected, or it is in an excluded location), the reason appears.
+
 ## [0.136.1] - 2026-12-24
 
 ### Changed

@@ -32,6 +32,7 @@ import {
   summarize,
   withLimit
 } from './full-lib.mjs'
+import { waitForLowLoad } from '../load-gate.mjs'
 import { POINTS, stopBusyConversations } from './full-points.mjs'
 import { ROOT, launch, preflight } from './harness.mjs'
 import { quitProblem, runDirName, screenshotName, sideEffectsIn } from './lib.mjs'
@@ -78,6 +79,7 @@ async function main() {
     console.error(`smoke:full: ${problem}`)
     process.exit(2)
   }
+  if (!(await waitForLowLoad({ label: 'smoke:full' }))) process.exit(1)
   const selected = opts.only === null ? POINTS : POINTS.filter((p) => opts.only.includes(p.id))
 
   const startedAt = new Date()

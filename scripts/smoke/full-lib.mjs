@@ -326,6 +326,87 @@ export function colWidthXlsx(rows) {
   })
 }
 
+/**
+ * TODO 1502: a list as people write it in Excel: a title and a note that run over the empty cells beside them, a small summary, a blue heading with white bold
+ * text, light blue alternate rows, a centered column, a date format, a pane frozen under the heading (sheet "List"), and a table style, merges,
+ * hidden columns / rows, number formats, a narrow number and conditional formats (sheet "Looks").
+ */
+export function styledXlsx(rows) {
+  const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  const text = (ref, value, s = 0) => `<c r="${ref}" s="${s}" t="inlineStr"><is><t>${esc(value)}</t></is></c>`
+  const num = (ref, value, s = 0) => `<c r="${ref}" s="${s}"><v>${value}</v></c>`
+  const row = (r, cells, attrs = '') => `<row r="${r}"${attrs}>${cells}</row>`
+  const LETTERS = 'ABCDEFGH'
+  const fonts = [
+    '<font><sz val="11"/><color theme="1"/><name val="游ゴシック"/></font>',
+    '<font><b/><sz val="14"/><color theme="1"/><name val="游ゴシック"/></font>',
+    '<font><sz val="10"/><color rgb="FF808080"/><name val="游ゴシック"/></font>',
+    '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="游ゴシック"/></font>',
+    '<font><b/><sz val="11"/><color theme="1"/><name val="游ゴシック"/></font>',
+    '<font><i/><u/><strike/><sz val="11"/><color rgb="FFC00000"/><name val="Times New Roman"/></font>'
+  ]
+  const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>', ...['FF0070C0', 'FFDDEBF7'].map((c) => `<fill><patternFill patternType="solid"><fgColor rgb="${c}"/></patternFill></fill>`)]
+  const line = (side) => `<${side} style="thin"><color rgb="FFBFBFBF"/></${side}>`
+  const borders = ['<border/>', `<border>${line('left')}${line('right')}${line('top')}${line('bottom')}</border>`, '<border><left style="thick"><color rgb="FFFF0000"/></left><right style="double"><color auto="1"/></right><top style="medium"><color theme="4"/></top><bottom style="dashed"><color auto="1"/></bottom></border>']
+  const align = (h, more = '') => `<alignment${h === '' ? '' : ` horizontal="${h}"`}${more}/>`
+  const xf = (font, fill, border, fmt, a = '') => `<xf numFmtId="${fmt}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0">${a}</xf>`
+  const xfs = [
+    xf(0, 0, 0, 0), xf(1, 0, 0, 0), xf(2, 0, 0, 0), xf(4, 3, 1, 0, align('center')), xf(0, 0, 1, 0), // 0-4
+    xf(4, 0, 1, 3), xf(3, 2, 1, 0, align('center', ' vertical="center"')), // 5-6
+    xf(0, 0, 1, 0, align('center')), xf(0, 3, 1, 0, align('center')), xf(0, 3, 1, 0), // 7-9
+    xf(0, 0, 1, 3), xf(0, 3, 1, 3), xf(0, 0, 1, 164), xf(0, 3, 1, 164), // 10-13
+    xf(4, 3, 2, 0, align('center', ' vertical="center"')), xf(0, 0, 0, 0, align('left', ' vertical="top" wrapText="1"')), // 14-15
+    xf(0, 0, 0, 165), xf(0, 0, 0, 10), xf(0, 0, 0, 11), xf(5, 0, 0, 0), xf(0, 0, 0, 0, align('right')), xf(0, 0, 0, 0, align('left', ' indent="2"')), // 16-21
+    xf(0, 0, 0, 0, align('centerContinuous')) // 22
+  ]
+  const styles = `${OOXML}<styleSheet xmlns="${S}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy/mm/dd\\ hh:mm"/><numFmt numFmtId="165" formatCode="&quot;¥&quot;#,##0;[Red]&quot;¥&quot;\\-#,##0"/></numFmts><fonts>${fonts.join('')}</fonts><fills>${fills.join('')}</fills><borders>${borders.join('')}</borders><cellXfs>${xfs.join('')}</cellXfs><dxfs><dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs></styleSheet>`
+  const cols = (widths) => `<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" ${typeof w === 'number' ? `width="${w}" customWidth="1"` : 'width="9" hidden="1"'}/>`).join('')}</cols>`
+  const heads = ['No.', '区分', 'フォルダ', 'ファイル名', '拡張子', 'サイズ (KB)', '更新日時', 'フルパス']
+  const list = [
+    row(1, text('A1', '共有フォルダのファイル一覧 (DUMMY-A / DUMMY-B)', 1), ' ht="24" customHeight="1"'),
+    row(2, text('A2', '対象: /Volumes/share/project の下の全部のファイル。更新日時は取得した時点の値です。', 2)),
+    row(4, text('A4', '区分', 3) + text('B4', '件数', 3) + text('C4', '合計 (KB)', 3)),
+    row(5, text('A5', 'DUMMY-A の資料', 4) + num('B5', 120, 10) + num('C5', 1234567, 10)),
+    row(6, text('A6', 'DUMMY-B', 4) + num('B6', 80, 10) + num('C6', 7654321, 10)),
+    row(7, text('A7', '合計', 5) + num('B7', 200, 5) + num('C7', 8888888, 5)),
+    row(10, heads.map((h, i) => text(`${LETTERS[i]}10`, h, 6)).join(''), ' ht="21" customHeight="1"')
+  ]
+  for (let i = 0; i < rows; i++) {
+    const r = 11 + i
+    const b = i % 2 === 0 ? 0 : 1
+    list.push(row(r, num(`A${r}`, i + 1, 7 + b) + text(`B${r}`, i % 3 === 0 ? 'DUMMY-A' : 'DUMMY-B', 7 + b) + text(`C${r}`, `folder-${i % 7}`, [4, 9][b]) + text(`D${r}`, `report_${String(i + 1).padStart(4, '0')}_final_version.xlsx`, [4, 9][b]) + text(`E${r}`, '.xlsx', 7 + b) + num(`F${r}`, (i + 1) * 1234, 10 + b) + num(`G${r}`, 46252 + i / 7 + 0.5653, 12 + b) + text(`H${r}`, `/Volumes/share/project/folder-${i % 7}/report_${String(i + 1).padStart(4, '0')}_final_version.xlsx`, [4, 9][b])))
+  }
+  const listSheet = `${OOXML}<worksheet xmlns="${S}"><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="10" topLeftCell="A11" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18.75"/>${cols([6, 11, 14, 34, 8, 13, 18, 70])}<sheetData>${list.join('')}</sheetData></worksheet>`
+  const looks = [
+    row(1, text('A1', 'Merged over A1:D2', 14)),
+    row(3, text('A3', 'Name') + text('B3', 'Q1') + text('C3', 'hidden') + text('D3', 'Q2')),
+    ...Array.from({ length: 6 }, (_, i) => row(4 + i, text(`A${4 + i}`, `Item ${i + 1}`) + num(`B${4 + i}`, (i - 2) * 1500, 16) + text(`C${4 + i}`, 'x') + num(`D${4 + i}`, i / 7, 17), i === 1 ? ' hidden="1"' : '')),
+    row(11, text('A11', 'wrapped text that needs several lines in this narrow cell', 15) + text('B11', 'long text cut by the next value') + num('D11', 1) + num('E11', 123456789.123, 10)),
+    row(12, text('A12', 'styled', 19) + num('B12', 0.000012345, 18) + num('D12', 3.14159265358979) + num('E12', 46252.5, 12)),
+    row(13, text('F13', 'right-aligned text that runs to the left', 20) + text('G13', 'indented', 21)),
+    row(14, text('A14', 'centered across A:F', 22) + ['B', 'C', 'D', 'E', 'F'].map((c) => `<c r="${c}14" s="22"/>`).join('')),
+    row(16, text('E16', 'done') + text('F16', 'open') + text('G16', 'done'))
+  ]
+  const looksSheet = `${OOXML}<worksheet xmlns="${S}"><sheetFormatPr defaultRowHeight="18.75"/>${cols([12, 12, null, 10, 6, 12, 12])}<sheetData>${looks.join('')}</sheetData><mergeCells count="1"><mergeCell ref="A1:D2"/></mergeCells><conditionalFormatting sqref="E16:G16"><cfRule type="cellIs" dxfId="0" priority="1" operator="equal"><formula>"done"</formula></cfRule></conditionalFormatting><tableParts count="1"><tablePart r:id="rId1" xmlns:r="${OOXML_REL}"/></tableParts></worksheet>`
+  const rels = (items) => `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}">${items.map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="${OOXML_REL}/${type}" Target="${target}"/>`).join('')}</Relationships>`
+  const scheme = [['dk1', '000000'], ['lt1', 'FFFFFF'], ['dk2', '44546A'], ['lt2', 'E7E6E6'], ['accent1', '4472C4'], ['accent2', 'ED7D31'], ['accent3', 'A5A5A5'], ['accent4', 'FFC000'], ['accent5', '5B9BD5'], ['accent6', '70AD47'], ['hlink', '0563C1'], ['folHlink', '954F72']]
+  const part = (type) => `application/vnd.openxmlformats-officedocument.spreadsheetml.${type}+xml`
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${part('sheet.main')}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${part('worksheet')}"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${part('worksheet')}"/><Override PartName="/xl/styles.xml" ContentType="${part('styles')}"/><Override PartName="/xl/tables/table1.xml" ContentType="${part('table')}"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>`,
+    '_rels/.rels': rels([['officeDocument', 'xl/workbook.xml']]),
+    'xl/_rels/workbook.xml.rels': rels([['worksheet', 'worksheets/sheet1.xml'], ['worksheet', 'worksheets/sheet2.xml'], ['styles', 'styles.xml'], ['theme', 'theme/theme1.xml']]),
+    'xl/workbook.xml': `${OOXML}<workbook xmlns="${S}" xmlns:r="${OOXML_REL}"><sheets><sheet name="List" sheetId="1" r:id="rId1"/><sheet name="Looks" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    'xl/styles.xml': styles,
+    'xl/theme/theme1.xml': `${OOXML}<a:theme xmlns:a="${A}" name="Office"><a:themeElements><a:clrScheme name="Office">${scheme.map(([n, c]) => `<a:${n}><a:srgbClr val="${c}"/></a:${n}>`).join('')}</a:clrScheme></a:themeElements></a:theme>`,
+    'xl/worksheets/sheet1.xml': listSheet,
+    'xl/worksheets/sheet2.xml': looksSheet,
+    'xl/worksheets/_rels/sheet2.xml.rels': rels([['table', '../tables/table1.xml']]),
+    'xl/tables/table1.xml': `${OOXML}<table xmlns="${S}" id="1" name="T" displayName="T" ref="A3:D9"><autoFilter ref="A3:D9"/><tableColumns count="4"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Q1"/><tableColumn id="3" name="hidden"/><tableColumn id="4" name="Q2"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>`
+  })
+}
+
 /** Wave 130 bundle 2 (TODO 1426 (4) / 1418): a unified diff of one file with `count` hunks of one changed line each (`@@ … @@ hunk N`). */
 export function manyHunkPatch(count) {
   const out = ['diff --git a/many.txt b/many.txt', '--- a/many.txt', '+++ b/many.txt']

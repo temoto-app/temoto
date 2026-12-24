@@ -21,6 +21,7 @@ import { isWebPaneUri } from '@shared/web-tabs.js'
 import { acceptWebViewOffer, type LocalHtmlRefusal } from '@shared/local-html.js'
 import { MAX_LINK_HREF } from '@shared/link.js'
 import { openExternalLink, openLinkHref } from '../markdown-link.js'
+import { revealInFinder } from '../reveal-in-finder.js'
 import { useStore } from '../store.js'
 import { useTheme } from '../themeStore.js'
 import { useLocale } from '../localeStore.js'
@@ -1454,7 +1455,7 @@ function FileViewerPane(): React.JSX.Element {
               pathContextMenuItems(uri, false, t, platform, {
                 openInEditor: (target) => openInEditor(target, { line: selectionFromLine }),
                 openInDefaultApp: openDefault,
-                reveal: (target, dir) => window.aios.editor.reveal(target, dir),
+                reveal: revealInFinder,
                 createThreadInFolder
               })
             )

@@ -68,7 +68,7 @@ import { readChangedDiff } from '../git/changed-diff.js'
 import { isEditorId } from '@shared/editor.js'
 import type { EditorLauncher } from '../editor/launcher.js'
 import { reportProblem } from '../problem-report.js'
-import { revealInFolder, revealLogFile, withHandoffFallback } from '../editor/reveal.js'
+import { isPathMissing, revealInFolder, revealLogFile, withHandoffFallback } from '../editor/reveal.js'
 import { openTerminalWithCli } from '../editor/terminal.js'
 import { getSmokeSeams } from '../smoke-seams.js'
 import { openInDefaultAppForHost, openWithDefaultApp } from '../editor/open-default.js'
@@ -680,6 +680,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     revealInFolder(
       {
         assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read'),
+        isMissing: isPathMissing,
         show: (path) => shell.showItemInFolder(path)
       },
       uri,

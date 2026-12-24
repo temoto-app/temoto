@@ -1464,6 +1464,13 @@ export const ja = {
   'subtasks.worktreeOpen': '押すと Files で開く',
   // Wave 15 bundle E
   // Item 254: a relative link in the answer text (`memory/x.md`) exists neither in the thread's folder nor in auto memory.
+  'reason.reveal-denied': '{name} の場所を表示できません (除外の対象の場所です)',
+  'reason.reveal-symlink': '{name} の場所を表示できません (シンボリックリンクの先が無いか、除外の対象の場所です)',
+  'reason.reveal-not-a-file': 'これはディスク上のファイルではないため、場所を表示できません',
+  'reason.reveal-volume-away': '{name} の場所を表示できません (外部ボリュームが接続されていません)',
+  'reason.reveal-volume-unchecked': '{name} の場所を表示できません (外部ボリュームをまだ確認できていません。少し待って試してください)',
+  'reason.reveal-missing': '{name} の場所を表示できません (移動または削除されて、もうありません)',
+  'reason.reveal-failed': '{name} の場所を表示できませんでした',
   'reason.link-not-found': 'リンク先のファイルが見つかりません: {name}',
   // TODO 1155: a `thread://` link in an answer (a message from a past conversation).
   'reason.thread-link-deleted': 'この会話は削除済みです (スレッド一覧の最下部の「削除済み」にあります)',

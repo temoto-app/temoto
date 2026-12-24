@@ -7,12 +7,17 @@
  *   The button (jsdom): copy uses the real path, a press does not bubble, Finder calls IPC. The wording keys.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { droppedUris } from '../src/renderer/src/drop-uris.js'
 import { isDraggableHit, startHitDrag } from '../src/renderer/src/search-drag.js'
-import { revealInFolder } from '../src/main/editor/reveal.js'
+import { isPathMissing, revealInFolder } from '../src/main/editor/reveal.js'
+import { PathDenied } from '../src/common/fs-policy.js'
+import { parseReason } from '../src/shared/reason.js'
+import type { RevealResult } from '../src/shared/editor.js'
 import { revealLabelKey } from '../src/renderer/src/components/PathActions.js'
 import { fullPath } from '../src/shared/uri.js'
 import { en } from '../src/renderer/src/i18n/en.js'
@@ -48,45 +53,94 @@ describe('TODO 288: dragging a search result row', () => {
 
 describe('TODO 289: main entry (revealInFolder)', () => {
   const allow = (uri: string): string => uri.replace('file://', '')
+  const there = async (): Promise<boolean> => false
+  const reason = (result: RevealResult): string | undefined => (result.ok ? 'ok' : parseReason(result.reason)?.code)
 
-  it('passes the real path of an allowed URI to the shell', () => {
+  it('passes the real path of an allowed URI to the shell', async () => {
     const show = vi.fn()
-    expect(revealInFolder({ assertAllowed: allow, show }, 'file:///work/a.ts', false)).toBe(true)
+    expect(await revealInFolder({ assertAllowed: allow, isMissing: there, show }, 'file:///work/a.ts', false)).toEqual({ ok: true })
     expect(show).toHaveBeenCalledWith('/work/a.ts')
   })
 
-  it('returns false without calling the shell when the gate threw (excluded place, non-file:, etc.)', () => {
-    const show = vi.fn()
+  it('names the refused file readably, and a broken escape does not throw', async () => {
     const deny = (): string => {
-      throw new Error('denied')
+      throw new PathDenied('excluded')
     }
-    expect(revealInFolder({ assertAllowed: deny, show }, 'file:///Users/x/.claude/a', false)).toBe(
-      false
-    )
-    expect(revealInFolder({ assertAllowed: deny, show }, 'https://example.com/', false)).toBe(false)
+    const name = async (uri: string): Promise<unknown> => {
+      const result = await revealInFolder({ assertAllowed: deny, isMissing: there, show: vi.fn() }, uri, false)
+      return result.ok ? null : parseReason(result.reason)?.params['name']
+    }
+    expect(await name(`file:///work/${encodeURIComponent('議事録')}.md`)).toBe('議事録.md')
+    expect(await name('file:///work/a%zz.md')).toBe('a%zz.md')
+  })
+
+  it('answers with a reason without calling the shell when the gate threw (excluded place, non-file:, etc.)', async () => {
+    const show = vi.fn()
+    for (const [why, code] of [
+      ['excluded', 'reveal-denied'],
+      ['symlink-escape', 'reveal-symlink'],
+      ['not-a-file-uri', 'reveal-not-a-file'],
+      ['volume-away', 'reveal-volume-away'],
+      ['volume-unchecked', 'reveal-volume-unchecked']
+    ] as const) {
+      const deny = (): string => {
+        throw new PathDenied(why)
+      }
+      expect(reason(await revealInFolder({ assertAllowed: deny, isMissing: there, show }, 'file:///Users/x/a', false))).toBe(code)
+    }
     expect(show).not.toHaveBeenCalled()
   })
 
-  it('does not pass non-strings or empty strings even to the gate (the manner of item 86)', () => {
+  it('TODO 1500: says that nothing is there any more, and does not call the shell', async () => {
+    const show = vi.fn()
+    const result = await revealInFolder({ assertAllowed: allow, isMissing: isPathMissing, show }, 'file:///no-such-dir-1500/a.md', false)
+    expect(reason(result)).toBe('reveal-missing')
+    expect(result.ok ? '' : parseReason(result.reason)?.params).toEqual({ name: 'a.md' })
+    expect(show).not.toHaveBeenCalled()
+  })
+
+  it('TODO 1500: a dangling symlink and a decomposed spelling of a name are not "missing"', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aios-1500-'))
+    try {
+      symlinkSync(join(dir, 'gone'), join(dir, 'link'))
+      writeFileSync(join(dir, '\u304c.md'), '')
+      expect(await isPathMissing(join(dir, 'link'))).toBe(false)
+      expect(await isPathMissing(join(dir, '\u304c.md'.normalize('NFD')))).toBe(process.platform !== 'darwin')
+      expect(await isPathMissing(join(dir, '\u304c.md', 'below-a-file'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('TODO 1500: a disk that does not answer gives a reason, and a NUL never reaches the shell', async () => {
+    const show = vi.fn()
+    const hung = (path: string): Promise<boolean> => isPathMissing(path, 10, () => new Promise(() => {}))
+    expect(reason(await revealInFolder({ assertAllowed: allow, isMissing: hung, show }, 'file:///a', false))).toBe('reveal-failed')
+    const nul = (): string => '/tmp/a\0b'
+    expect(reason(await revealInFolder({ assertAllowed: nul, isMissing: there, show }, 'file:///tmp/a%00b', false))).toBe('reveal-not-a-file')
+    expect(show).not.toHaveBeenCalled()
+  })
+
+  it('does not pass non-strings or empty strings even to the gate (the manner of item 86)', async () => {
     const assertAllowed = vi.fn(allow)
     const show = vi.fn()
     for (const bad of [undefined, null, 42, {}, ['file:///a'], '']) {
-      expect(revealInFolder({ assertAllowed, show }, bad, false)).toBe(false)
+      expect((await revealInFolder({ assertAllowed, isMissing: there, show }, bad, false)).ok).toBe(false)
     }
     expect(assertAllowed).not.toHaveBeenCalled()
     expect(show).not.toHaveBeenCalled()
   })
 
-  it('returns false without rethrowing even if the shell throws', () => {
+  it('returns a reason without rethrowing even if the shell throws', async () => {
     const show = vi.fn(() => {
       throw new Error('boom')
     })
-    expect(revealInFolder({ assertAllowed: allow, show }, 'file:///a', true)).toBe(false)
+    expect(reason(await revealInFolder({ assertAllowed: allow, isMissing: there, show }, 'file:///a', true))).toBe('reveal-failed')
   })
 
-  it('asDirectory is passed to the gate as is', () => {
+  it('asDirectory is passed to the gate as is', async () => {
     const assertAllowed = vi.fn(allow)
-    revealInFolder({ assertAllowed, show: vi.fn() }, 'file:///a', true)
+    await revealInFolder({ assertAllowed, isMissing: there, show: vi.fn() }, 'file:///a', true)
     expect(assertAllowed).toHaveBeenCalledWith('file:///a', true)
   })
 })
@@ -114,7 +168,7 @@ describe('TODO 289: wording and real path', () => {
 describe('TODO 289: PathActions buttons', () => {
   let root: Root
   let host: HTMLDivElement
-  const reveal = vi.fn(async () => true)
+  const reveal = vi.fn(async () => ({ ok: true }))
   const writeText = vi.fn(async () => undefined)
 
   beforeEach(() => {

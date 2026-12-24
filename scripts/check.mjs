@@ -18,6 +18,8 @@
  * - When it finishes, it checks that no vitest process is left over (the pitfall of wave 34). This run waits for its own `spawnSync` to
  *   finish before going on, so it should leave nothing behind, but it also reports whether remnants of other runs exist.
  *
+ * **It waits for a low machine load before it starts** (TODO 1499 item 23, `load-gate.mjs`), and does not start if the load stays high.
+ *
  * It stops at the stage that failed. (Running everything and summarizing at the end was not adopted: when typecheck fails, the time
  * would be wasted on running the heavy build too.)
  */
@@ -25,6 +27,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { waitForLowLoad } from './load-gate.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const OUT_DIR = join(ROOT, 'out', 'check')
@@ -261,6 +264,8 @@ async function step(name, fn) {
 // TODO 761 (fix of 745): so that `classifyRetry` can be imported and checked from `test/check-script.test.ts`, the main body runs only
 // when this file is run directly (importing it alone does not run it).
 if (import.meta.url === `file://${process.argv[1]}`) {
+  // Before anything is touched: a run that is refused leaves the stamp of the last one as it was.
+  if (!(await waitForLowLoad({ label: 'check' }))) process.exit(1)
   const before = treeState()
   rmSync(PASSED_STAMP, { force: true })
   await step('typecheck', () => run('npm', ['run', 'typecheck']))

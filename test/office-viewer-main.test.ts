@@ -65,8 +65,8 @@ function resourceEvent(draft: string | null, theme = 'light'): never {
   } as never
 }
 
-async function open(rows: number, cols: number, draft: string | null = null): Promise<void> {
-  bytes = bookBytes(rows, cols)
+async function open(rows: number, cols: number, draft: string | null = null, book: Uint8Array | null = null): Promise<void> {
+  bytes = book ?? bookBytes(rows, cols)
   revision++
   handlers.onResource?.(resourceEvent(draft))
   await vi.waitFor(() => expect(root.querySelector('table.office-sheet.editable')).not.toBeNull())
@@ -278,5 +278,339 @@ describe('the range reported as the selection', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
     expect(selections().length).toBe(count + 1)
     expect(selections().at(-1)).toBeNull()
+  })
+})
+
+const press = (key: string, init: KeyboardEventInit = {}): void =>
+  void document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
+
+describe('moving over merges and hidden rows / columns (TODO 1502)', () => {
+  /** A..E x 1..5 with B2:C3 merged, column D and row 4 hidden. */
+  const book = (): Uint8Array => {
+    const rows = Array.from({ length: 5 }, (_, r) => `<row r="${r + 1}"${r === 3 ? ' hidden="1"' : ''}>${['A', 'B', 'C', 'D', 'E'].map((c) => `<c r="${c}${r + 1}"><v>${r + 1}</v></c>`).join('')}</row>`)
+    return makeXlsx({
+      sheets: [
+        {
+          name: 'S',
+          body: `<cols><col min="4" max="4" width="9" hidden="1"/></cols><sheetData>${rows.join('')}</sheetData><mergeCells><mergeCell ref="B2:C3"/></mergeCells>`
+        }
+      ]
+    })
+  }
+
+  it('an arrow enters a merge at its top-left, leaves past its far side, and skips what is hidden', async () => {
+    await open(0, 0, null, book())
+    mouse(td(2, 0), 'mousedown')
+    mouse(td(2, 0), 'mouseup')
+    press('ArrowRight')
+    expect(ref()).toBe('B2')
+    press('ArrowRight')
+    expect(ref()).toBe('E2')
+    press('ArrowLeft')
+    press('ArrowDown')
+    expect(ref()).toBe('B5')
+    press('ArrowUp')
+    expect(ref()).toBe('B2')
+  })
+
+  it('a range takes in the whole merge, and one selected merge is one cell', async () => {
+    await open(0, 0, null, book())
+    mouse(td(0, 0), 'mousedown')
+    mouse(td(1, 1), 'mousemove')
+    mouse(td(1, 1), 'mouseup')
+    expect(ref()).toBe('A1:C3')
+    mouse(td(1, 1), 'mousedown')
+    mouse(td(1, 1), 'mouseup')
+    expect(ref()).toBe('B2')
+    expect(selections().at(-1)).toBeNull()
+  })
+
+  it('a move of the selection keeps the table that is drawn; an edit draws it again', async () => {
+    await open(3, 3)
+    const table = root.querySelector('table')
+    mouse(td(0, 0), 'mousedown')
+    mouse(td(0, 0), 'mouseup')
+    press('ArrowDown')
+    press('ArrowRight', { shiftKey: true })
+    expect(root.querySelector('table')).toBe(table)
+    expect(root.querySelectorAll('td.office-selected')).toHaveLength(1)
+    expect(td(1, 0).classList.contains('office-selected')).toBe(true)
+    expect(ref()).toBe('A2:B2')
+    press('Delete')
+    expect(root.querySelector('table')).not.toBe(table)
+    expect(td(1, 1).textContent).toBe('')
+  })
+})
+
+describe('the formats are for the screen only (TODO 1502)', () => {
+  it('the formula bar, the copy and the draft have the raw value; the cell shows it formatted', async () => {
+    const styles = '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf/><xf numFmtId="3"/></cellXfs></styleSheet>'
+    await open(0, 0, null, makeXlsx({ sheets: [{ name: 'S', body: '<sheetData><row r="1"><c r="A1" s="1"><v>1234567</v></c></row></sheetData>' }], parts: { 'xl/styles.xml': styles } }))
+    expect(td(0, 0).textContent).toBe('1,234,567')
+    mouse(td(0, 0), 'mousedown')
+    mouse(td(0, 0), 'mouseup')
+    expect(root.querySelector<HTMLInputElement>('.office-formula-input')?.value).toBe('1234567')
+    const copied: string[] = []
+    const event = new Event('copy', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { setData: (_type: string, text: string) => copied.push(text) } })
+    document.body.dispatchEvent(event)
+    expect(copied).toEqual(['1234567'])
+    typeInto(0, 0, '7654321')
+    cellInput()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(td(0, 0).textContent).toBe('7,654,321')
+    expect(drafts().at(-1)).toContain('"value":{"t":"n","v":7654321}')
+  })
+})
+
+/** Review before the merge of TODO 1502. */
+const click = (el: Element, init: MouseEventInit = {}): void => {
+  mouse(el, 'mousedown', init)
+  mouse(el, 'mouseup', init)
+}
+const oneSheet = (body: string, extra: Partial<Parameters<typeof makeXlsx>[0]> = {}, rels?: string): Uint8Array =>
+  makeXlsx({ ...extra, sheets: [{ name: 'S', body, ...(rels === undefined ? {} : { rels }) }] })
+const num = (ref: string, v: number): string => `<c r="${ref}"><v>${v}</v></c>`
+const line = (r: number, cells: string, attrs = ''): string => `<row r="${r}" ${attrs}>${cells}</row>`
+const lastEdits = (): { ref: string }[] => (JSON.parse(drafts().at(-1) || '{"edits":[]}') as { edits: { ref: string }[] }).edits
+const bar = (): HTMLInputElement => root.querySelector<HTMLInputElement>('.office-formula-input') as HTMLInputElement
+function copyText(): string | undefined {
+  let copied: string | undefined
+  const event = new Event('copy', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: { setData: (_t: string, text: string) => (copied = text) } })
+  document.body.dispatchEvent(event)
+  return copied
+}
+
+describe('nothing is written into a cell that is not shown', () => {
+  /** A1:C3 = 11..33 with column A and row 1 hidden (`by`: how the file hides them). */
+  const hiddenFirst = (by: 'hidden' | 'zero'): Uint8Array =>
+    oneSheet(
+      `<cols><col min="1" max="1" ${by === 'hidden' ? 'width="9" hidden="1"' : 'width="0" customWidth="1"'}/></cols><sheetData>${[1, 2, 3]
+        .map((r) => line(r, ['A', 'B', 'C'].map((c, i) => num(`${c}${r}`, r * 10 + i + 1)).join(''), r === 1 ? (by === 'hidden' ? 'hidden="1"' : 'ht="0" customHeight="1"') : ''))
+        .join('')}</sheetData>`
+    )
+
+  for (const by of ['hidden', 'zero'] as const) {
+    it(`a heading, the corner, an arrow from nothing and a paste start at a visible cell (${by})`, async () => {
+      await open(0, 0, null, hiddenFirst(by))
+      expect(root.querySelector('thead th[data-col="0"]')).toBeNull()
+      click(root.querySelector('tbody th[data-row="1"]')!)
+      expect(td(1, 1).classList.contains('office-selected')).toBe(true)
+      expect(bar().value).toBe('22')
+      press('9')
+      expect(cellInput()).not.toBeNull()
+      cellInput()!.value = '9'
+      click(root.querySelector('thead th[data-col="2"]')!)
+      expect(lastEdits().map((e) => e.ref)).toEqual(['B2'])
+      expect(td(1, 2).classList.contains('office-selected')).toBe(true)
+      press('a', { metaKey: true })
+      expect(td(1, 1).classList.contains('office-selected')).toBe(true)
+      paste('5')
+      expect(lastEdits().map((e) => e.ref)).toEqual(['B2'])
+    })
+  }
+
+  it('an arrow from nothing, then Delete', async () => {
+    await open(0, 0, null, hiddenFirst('hidden'))
+    press('ArrowDown')
+    expect(ref()).toBe('B3')
+    press('Delete')
+    expect(lastEdits().map((e) => e.ref)).toEqual(['B3'])
+  })
+
+  it('a row heading still takes in the whole row, and says so when hidden cells were cleared', async () => {
+    await open(0, 0, null, hiddenFirst('hidden'))
+    click(root.querySelector('tbody th[data-row="1"]')!)
+    expect(ref()).toMatch(/^A2:D2$/)
+    press('Delete')
+    expect(lastEdits().map((e) => e.ref)).toEqual(['A2', 'B2', 'C2'])
+    expect(notice()).toContain('1')
+  })
+
+  it('a merge that begins in a hidden row is one visible cell: its neighbors are reached from where it is seen', async () => {
+    await open(0, 0, null, oneSheet(`<sheetData>${line(1, num('A1', 1) + num('B1', 2), 'hidden="1"')}${line(2, num('B2', 3))}${line(3, num('A3', 4) + num('B3', 5))}</sheetData><mergeCells><mergeCell ref="A1:A2"/></mergeCells>`))
+    click(td(0, 0))
+    press('ArrowRight')
+    expect(ref()).toBe('B2')
+    press('ArrowLeft')
+    expect(ref()).toBe('A1')
+    press('7')
+    expect(cellInput()).not.toBeNull()
+  })
+
+  it('a sheet with everything hidden has no selected cell to write', async () => {
+    await open(0, 0, null, oneSheet(`<sheetFormatPr zeroHeight="1"/><sheetData>${line(1, num('A1', 1), 'hidden="1"')}</sheetData>`))
+    for (const key of ['ArrowDown', 'Delete', '5', 'Enter']) press(key)
+    press('a', { metaKey: true })
+    press('Delete')
+    press('6')
+    paste('8')
+    expect(drafts()).toEqual([])
+  })
+})
+
+describe('the cell being typed into', () => {
+  it('drops the looks of an overlong value while it is edited, and has them back after', async () => {
+    const styles = '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs><xf/><xf numFmtId="22"/></cellXfs></styleSheet>'
+    await open(0, 0, null, oneSheet('<cols><col min="1" max="1" width="5"/></cols><sheetData><row r="1"><c r="A1" s="1"><v>46252.5</v></c></row></sheetData>', { parts: { 'xl/styles.xml': styles } }))
+    expect(td(0, 0).classList.contains('office-hash')).toBe(true)
+    click(td(0, 0))
+    press('F2')
+    expect(td(0, 0).className).not.toMatch(/office-(hash|cut|wrap)/)
+    expect(td(0, 0).title).toBe('')
+    cellInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(td(0, 0).classList.contains('office-hash')).toBe(true)
+  })
+})
+
+describe('rows hidden by a filter', () => {
+  const rows = `<sheetData>${line(1, num('A1', 1))}${line(2, num('A2', 2), 'hidden="1"')}${line(3, num('A3', 3))}${line(4, num('A4', 4))}</sheetData>`
+  const TABLE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/table'
+  const books: Record<string, () => Uint8Array> = {
+    sheet: () => oneSheet(`${rows}<autoFilter ref="A1:A4"/>`),
+    table: () =>
+      oneSheet(
+        rows,
+        { parts: { 'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ref="A1:A4" headerRowCount="0"><autoFilter ref="A1:A4"/></table>' } },
+        `<Relationship Id="rId1" Type="${TABLE}" Target="../tables/table1.xml"/>`
+      )
+  }
+  for (const [where, book] of Object.entries(books)) {
+    it(`are left out of Delete, the copy and the reported range, and refuse a paste over them (${where})`, async () => {
+      await open(0, 0, null, book())
+      click(td(0, 0))
+      click(td(2, 0), { shiftKey: true })
+      expect(copyText()).toBe('1\n3')
+      expect((selections().at(-1) as { text: string }).text).toBe('1\n3')
+      paste('7\n8\n9')
+      expect(drafts()).toEqual([])
+      expect(notice()).not.toBeNull()
+      press('Delete')
+      expect(lastEdits().map((e) => e.ref)).toEqual(['A1', 'A3'])
+      click(td(2, 0))
+      paste('7\n8')
+      expect(lastEdits().map((e) => e.ref).sort()).toEqual(['A1', 'A3', 'A4'])
+    })
+  }
+
+  it('rows hidden by hand are still part of the range, as in Excel, and the notice says so', async () => {
+    await open(0, 0, null, oneSheet(rows))
+    click(td(0, 0))
+    click(td(2, 0), { shiftKey: true })
+    expect(copyText()).toBe('1\n2\n3')
+    press('Delete')
+    expect(lastEdits().map((e) => e.ref)).toEqual(['A1', 'A2', 'A3'])
+    expect(notice()).not.toBeNull()
+  })
+})
+
+describe('what is typed into the formula bar and not committed', () => {
+  const name = (c: number): string => (c < 26 ? '' : String.fromCharCode(64 + Math.floor(c / 26))) + String.fromCharCode(65 + (c % 26))
+  const wide = (): Uint8Array => oneSheet(`<sheetData>${line(1, Array.from({ length: 120 }, (_, c) => num(`${name(c)}1`, c)).join(''))}</sheetData>`)
+  const headings = (): number => root.querySelectorAll('thead th[data-col]').length
+
+  it('scrolling to the right end does not add columns under it', async () => {
+    await open(0, 0, null, wide())
+    click(td(0, 0))
+    bar().focus()
+    bar().value = '=SUM(B1'
+    const scroll = root.querySelector<HTMLElement>('.office-sheet-scroll')!
+    Object.defineProperty(scroll, 'scrollWidth', { value: 1000 })
+    Object.defineProperty(scroll, 'clientWidth', { value: 300 })
+    scroll.scrollLeft = 700
+    scroll.dispatchEvent(new Event('scroll'))
+    expect(headings()).toBe(50)
+    expect(bar().value).toBe('=SUM(B1')
+    bar().blur()
+    scroll.dispatchEvent(new Event('scroll'))
+    expect(headings()).toBe(100)
+    expect(bar().value).toBe('=SUM(B1')
+  })
+
+  it('survives "more columns", a new theme and a reread of the same file, and is still committed by Enter', async () => {
+    await open(0, 0, null, wide())
+    click(td(0, 0))
+    bar().focus()
+    bar().value = '77'
+    root.querySelector<HTMLElement>('.office-sheet-more-columns')!.click()
+    expect(bar().value).toBe('77')
+    bar().focus()
+    handlers.onResource?.(resourceEvent(null, 'dark'))
+    expect(bar().value).toBe('77')
+    expect(document.activeElement).toBe(bar())
+    const before = root.querySelector('table')
+    revision++
+    handlers.onResource?.(resourceEvent(null))
+    await vi.waitFor(() => expect(root.querySelector('table')).not.toBe(before))
+    expect(bar().value).toBe('77')
+    bar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(lastEdits().map((e) => e.ref)).toEqual(['A1'])
+    expect(bar().value).not.toBe('77')
+  })
+
+  const one = (value: number, cols = ''): Uint8Array => oneSheet(`${cols}<sheetData>${line(1, num('A1', value) + num('B1', 2) + num('C1', 3))}</sheetData>`)
+
+  it('an untouched bar follows a change made outside, so Enter does not write the old value back', async () => {
+    await open(0, 0, null, one(5))
+    click(td(0, 0))
+    bar().focus()
+    const before = root.querySelector('table')
+    bytes = one(8)
+    revision++
+    handlers.onResource?.(resourceEvent(null))
+    await vi.waitFor(() => expect(root.querySelector('table')).not.toBe(before))
+    expect(bar().value).toBe('8')
+    expect(document.activeElement).toBe(bar())
+    const sent = drafts().length
+    bar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    expect(drafts().slice(sent).join('')).not.toContain('A1')
+  })
+
+  it('text left in the bar goes away when the cell is cleared from the grid', async () => {
+    await open(0, 0, null, one(5))
+    click(td(0, 0))
+    bar().focus()
+    bar().value = '99'
+    bar().blur()
+    press('Delete')
+    expect(td(0, 0).textContent).toBe('')
+    expect(bar().value).toBe('')
+  })
+
+  it('a paste over a column hidden by hand says so', async () => {
+    await open(0, 0, null, one(5, '<cols><col min="2" max="2" width="9" hidden="1"/></cols>'))
+    click(td(0, 0))
+    paste('x\ty')
+    expect(lastEdits().map((e) => e.ref)).toEqual(['A1', 'B1'])
+    expect(notice()).not.toBeNull()
+    paste('z')
+    expect(notice()).toBeNull()
+  })
+})
+
+describe('the table gets smaller', () => {
+  it('undo brings the selection back inside, and the arrows work', async () => {
+    await open(3, 1)
+    for (const [row, text] of [[3, '1'], [4, '2'], [5, '3']] as const) {
+      typeInto(row, 0, text).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    }
+    expect(ref()).toBe('A7')
+    for (let i = 0; i < 3; i++) press('z', { metaKey: true })
+    expect(ref()).toBe('A4')
+    expect(td(3, 0).classList.contains('office-selected')).toBe(true)
+    press('ArrowUp')
+    expect(ref()).toBe('A3')
+    press('7')
+    expect(cellInput()).not.toBeNull()
+  })
+
+  it('a range is cut to the table too', async () => {
+    await open(3, 1)
+    for (const row of [3, 4, 5]) typeInto(row, 0, '1').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    click(td(1, 0))
+    click(td(5, 0), { shiftKey: true })
+    expect(ref()).toBe('A2:A6')
+    for (let i = 0; i < 3; i++) press('z', { metaKey: true })
+    expect(ref()).toBe('A2:A4')
   })
 })

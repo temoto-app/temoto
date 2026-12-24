@@ -174,6 +174,16 @@ export const REASON_CODES = [
   // Wave 44 bundle B (TODO 808): the link target exists but is in an excluded place (not put into the index or the viewer). params: { name }.
   // The band adds "open in external editor / show in Finder"
   'link-excluded',
+  // TODO 1500: "reveal in Finder" did nothing. params: { name }. Refused by the gate / not `file:` / the volume is not there /
+  // the volume is not checked yet / nothing at the path any more / the OS call threw or the disk did not answer.
+  // `reveal-symlink`: a link whose target is gone or excluded
+  'reveal-denied',
+  'reveal-symlink',
+  'reveal-not-a-file',
+  'reveal-volume-away',
+  'reveal-volume-unchecked',
+  'reveal-missing',
+  'reveal-failed',
   // Likewise TODO 816: several candidates for a partial path (file-name search results). params: { name, count }. Pick from the band's list
   'link-ambiguous',
   // TODO 1470: the link is a folder, but the Files tree has no way to it (an excluded folder on the way). params: { name }. Only the renderer

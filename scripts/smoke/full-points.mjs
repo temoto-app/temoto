@@ -2188,6 +2188,32 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'reveal-missing-file-says-so',
+    ref: 'TODO 1500: "Reveal in Finder" that cannot show anything says why',
+    title: 'after the shown file is deleted, the heading\'s reveal button puts "Cannot reveal" in the error band (Finder is not asked)',
+    async run(d) {
+      const file = join(d.work, 'full-reveal-gone.txt')
+      writeFileSync(file, 'gone soon\n')
+      await d.newThread('full-reveal-gone')
+      await openThroughLink(d, file)
+      const press = `(() => {
+        const b = [...document.querySelectorAll('.viewer-header button')].find((e) => /Reveal in Finder|Finder で表示/.test(e.getAttribute('aria-label') || ''))
+        if (!b) return false
+        b.click()
+        return true
+      })()`
+      // Delete first, so pressing never reaches the OS.
+      rmSync(file)
+      await eventually('the heading has the reveal button', async () => ((await d.evaluate(press)) ? true : undefined))
+      const text = await eventually('the band says why', async () => (await d.evaluate(`(() => {
+        const t = document.querySelector('.app-error-summary')?.innerText ?? ''
+        return /Cannot reveal full-reveal-gone|full-reveal-gone\\S* の場所を表示できません/.test(t) ? t : null
+      })()`)) ?? undefined, 10_000)
+      await d.evaluate(clickSelector('.app-error button[aria-label]'))
+      return `"${text}"`
+    }
+  },
+  {
     id: 'files-tree-more-row',
     ref: 'TODO 904 (911 / 7): a folder with more than 10 subfolders shows "... N more" and the row opens the rest',
     title: 'in a fresh window a conversation folder with 12 subfolders lists 10 and a "... 2 more" row; pressing the row lists the other two',
@@ -3256,6 +3282,53 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'xlsx-looks',
+    ref: 'TODO 1502: a workbook is drawn with the looks of the file (overflowing text, colors, formats, merges, hidden columns, the frozen heading), on white in the dark theme too',
+    title: 'the title runs past column A, the heading row is blue and stays in view, a date has its format, a merge and a hidden column are drawn as in Excel, and the last column can be scrolled to',
+    async run(d) {
+      const file = join(d.work, 'full-looks.xlsx')
+      writeFileSync(file, styledXlsx(80))
+      await d.newThread('full-xlsx-looks')
+      await openThroughLink(d, file)
+      await d.untilViewer('the sheet is drawn', 'aios.office', `(() => !!document.querySelector('.office-xlsx td') && document.body.innerText.includes('report_0001'))()`, (v) => v === true, 20_000)
+      const got = await d.inViewer('aios.office', `(async () => {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+        const scroll = document.querySelector('.office-sheet-scroll')
+        const cell = (r, c) => document.querySelector('.office-xlsx td[data-row="' + r + '"][data-col="' + c + '"]')
+        const title = cell(0, 0)
+        const range = document.createRange()
+        range.selectNodeContents(title)
+        const heading = getComputedStyle(cell(9, 0))
+        const root = document.documentElement
+        const theme = root.dataset.theme
+        const surface = ['light', 'dark'].map((t) => { root.dataset.theme = t; return getComputedStyle(cell(10, 3)).backgroundColor })
+        root.dataset.theme = theme
+        const out = { over: range.getBoundingClientRect().right > title.getBoundingClientRect().right + 20, fill: heading.backgroundColor, color: heading.color, stripe: getComputedStyle(cell(11, 3)).backgroundColor, date: cell(10, 6).textContent, surface }
+        scroll.scrollTop = 600
+        scroll.scrollLeft = 1e7
+        await sleep(300)
+        const area = scroll.getBoundingClientRect()
+        out.frozen = document.querySelector('.office-xlsx').classList.contains('office-frozen-rows')
+        const top = cell(9, 0).getBoundingClientRect().top
+        out.heading = !out.frozen || (top >= area.top && top < area.bottom)
+        out.lastColumn = document.querySelector('.office-xlsx thead th:last-child').getBoundingClientRect().right <= area.right + 1
+        document.querySelectorAll('.office-tabs [role=tab]')[1].click()
+        await sleep(300)
+        out.merge = [cell(0, 0).colSpan, cell(0, 0).rowSpan]
+        out.hidden = document.querySelector('.office-xlsx thead th[data-col="2"]') === null
+        out.table = getComputedStyle(cell(2, 0)).backgroundColor
+        out.money = cell(3, 1).textContent
+        return out
+      })()`)
+      if (!got.ok) throw new Error(`the sheet could not be read: ${JSON.stringify(got)}`)
+      const want = { over: true, fill: 'rgb(0, 112, 192)', color: 'rgb(255, 255, 255)', stripe: 'rgb(221, 235, 247)', date: '2026/08/18 13:34', surface: ['rgb(255, 255, 255)', 'rgb(255, 255, 255)'], heading: true, lastColumn: true, merge: [3, 2], hidden: true, table: 'rgb(68, 114, 196)', money: '¥-3,000' }
+      for (const [key, value] of Object.entries(want)) {
+        if (JSON.stringify(got.value?.[key]) !== JSON.stringify(value)) throw new Error(`${key} is ${JSON.stringify(got.value?.[key])}, not ${JSON.stringify(value)}`)
+      }
+      return `frozen heading ${got.value.frozen ? 'on' : 'off (small pane)'}, date ${got.value.date}`
+    }
+  },
+  {
     id: 'composer-model-menu-by-keys',
     ref: 'TODO 1434 (1438 2): the prompt box\'s bottom row is reachable with Tab, and the model menu opens with Enter and moves with the arrows',
     title: 'Tab from the prompt reaches the model button; Enter opens its menu with a row focused; ArrowDown moves the focus; Esc closes it unchanged',
@@ -3462,6 +3535,29 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 137 bundle B (TODO 1501) ----
+  {
+    id: 'reply-body-file-name-next-to-a-relative-folder',
+    ref: 'TODO 1501: a file name in the body links into the only absolute folder, also with a relative folder beside it',
+    title: 'pressing a name written as plain text, in a reply that also names a relative folder, opens that file in the viewer',
+    async run(d) {
+      const base = join(dirname(d.work), 'full-body-name')
+      mkdirSync(join(base, 'full-ref'), { recursive: true })
+      const file = join(base, 'full-body.txt')
+      writeFileSync(file, 'body\n')
+      try {
+        await showThreadsSidebar(d)
+        await d.newThread('full-body-name')
+        await d.typeAndSend(`hello 保存先：${base}/\nファイル名：full-body.txt\n同じ場所にあるフォルダ：full-ref/`)
+        const href = encodeURI(file)
+        await eventually(`the link to ${href} is pressed`, async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined))
+        await eventually('the viewer heading names the file', async () => (await d.evaluate(`(() => (document.querySelector('.viewer-header input.viewer-address')?.title ?? '').endsWith('/full-body-name/full-body.txt') && !document.querySelector('.link-notice') ? true : null)()`)) ?? undefined, 10_000)
+        return `${href} opened`
+      } finally {
+        rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
   // ---- Wave 136 bundle F (TODO 1485) ----
   {
     id: 'start-screen-changed-file-diff',
@@ -3636,4 +3732,4 @@ export const POINTS = Object.freeze([
 ])
 
 // Wave 130 bundle 2: the file builders of its checks (kept apart from the import line at the top, which other bundles extend).
-import { colWidthXlsx, manyHunkPatch } from './full-lib.mjs'
+import { colWidthXlsx, manyHunkPatch, styledXlsx } from './full-lib.mjs'

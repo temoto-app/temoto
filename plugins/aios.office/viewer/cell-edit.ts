@@ -234,10 +234,10 @@ export function applySize(state: EditState, sheet: WorkbookSheet, size: SizeEdit
   return pushStep(state, { edits: state.edits, sizes: next })
 }
 
-/** The displayed width of a column in pixels (the change, else the file's width), or null for the automatic width. */
-export function columnPx(sheet: WorkbookSheet, sizes: readonly SizeEdit[], col: number): number | null {
+/** The width of a column in pixels (the change, else the file's `<col>`), or null for the sheet's default. `mdw` = `maxDigitWidth` of the workbook. */
+export function columnPx(sheet: WorkbookSheet, sizes: readonly SizeEdit[], col: number, mdw?: number): number | null {
   const width = sizeAt(sizes, sheet.path, 'col', col)?.size ?? fileColumnWidth(sheet.layout, col)
-  return width === null ? null : columnWidthToPx(width)
+  return width === null ? null : columnWidthToPx(width, mdw)
 }
 
 /** The displayed height of a row in pixels (the change, else the file's custom height), or null for the natural height. */

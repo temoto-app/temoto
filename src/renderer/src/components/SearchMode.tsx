@@ -27,6 +27,7 @@ import { displayPath } from '@shared/uri.js'
 import { NewChatButton } from './NewChatButton.js'
 import { conversationSnippet } from '../search-snippet.js'
 import { NO_HITS, isConversationLocked, useSearch, type SearchFailure, type SearchRange } from '../searchStore.js'
+import { revealInFinder } from '../reveal-in-finder.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { selectActiveCwd } from '../active-cwd.js'
@@ -693,7 +694,7 @@ export function SearchMode(): React.JSX.Element {
       pathContextMenuItems(row.hit.uri, asDirectory, t, platform, {
         openInEditor,
         openInDefaultApp: openDefault,
-        reveal: (uri, dir) => window.aios.editor.reveal(uri, dir),
+        reveal: revealInFinder,
         createThreadInFolder
       })
     )

@@ -79,7 +79,7 @@ import type {
   ThreadSearchResponse
 } from './search.js'
 import type { GitChangedDiff, GitDiffRequest, GitStatus } from './git.js'
-import type { EditorId, EditorOpenOptions } from './editor.js'
+import type { EditorId, EditorOpenOptions, RevealResult } from './editor.js'
 import type { VoiceTranscribeResult } from './voice.js'
 import type { DataExportResult, DataImportResult } from './data-transfer.js'
 import type { VoiceLocalePreference } from './voice-locale.js'
@@ -1646,8 +1646,11 @@ export interface AiosApi {
      * other users' homes and volumes not allowed) are also handed to the external editor. **It does not throw**, only a boolean.
      */
     openHandoff(uri: string): Promise<boolean>
-    /** Shows that file selected in Finder / Explorer (TODO 289). **It does not throw**, only a boolean. */
-    reveal(uri: string, asDirectory?: boolean): Promise<boolean>
+    /**
+     * Shows that file selected in Finder / Explorer (TODO 289). **It does not throw**: `ok: false` carries a reason code to show
+     * (TODO 1500). `ok: true` means the OS was asked; it does not report back.
+     */
+    reveal(uri: string, asDirectory?: boolean): Promise<RevealResult>
     /** Shows the log file currently being written, selected in Finder (TODO 376). **It does not throw**, only a boolean. */
     revealLogs(): Promise<boolean>
     /** Writes the problem report (masked logs + version) to a file and shows it in Finder (TODO 1308). **It does not throw**, only a boolean. */

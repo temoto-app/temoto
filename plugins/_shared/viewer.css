@@ -51,6 +51,14 @@
      The hue is kept away from the selected-word highlight (--selection-match-bg, blue) and the selection (--selected-bg, blue). */
   --code-ref-read-bg: rgba(87, 87, 87, 0.14);
   --code-ref-write-bg: rgba(214, 120, 0, 0.22);
+  /* TODO 1502: the surface of an .xlsx sheet. White in both themes (owner decision 2026-12-24: the file's own colors are shown as they are). */
+  --sheet-bg: #ffffff;
+  --sheet-fg: #000000;
+  --sheet-grid: #d9d9d9;
+  --sheet-freeze: #8a8a8a;
+  --sheet-accent: #1f6fce;
+  --sheet-edited: rgba(31, 111, 206, 0.16);
+  --sheet-stale-fg: #7a4f00;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -90,6 +98,14 @@
   --picker-shadow: rgba(0, 0, 0, 0.55);
   --code-ref-read-bg: rgba(200, 200, 200, 0.16);
   --code-ref-write-bg: rgba(230, 150, 40, 0.3);
+  /* TODO 1502: the surface of an .xlsx sheet. The same values as in light, on purpose (see above). */
+  --sheet-bg: #ffffff;
+  --sheet-fg: #000000;
+  --sheet-grid: #d9d9d9;
+  --sheet-freeze: #8a8a8a;
+  --sheet-accent: #1f6fce;
+  --sheet-edited: rgba(31, 111, 206, 0.16);
+  --sheet-stale-fg: #7a4f00;
 }
 
 /* The background stays transparent (the host's --bg shows through. The theme arrives with the same values as the host). */
@@ -367,6 +383,45 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .office-sheet-scroll.office-has-range { position: relative; }
 .office-range { position: absolute; z-index: 0; pointer-events: none; border: 1px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent); }
+/* TODO 1502: the .xlsx sheet drawn with the looks of the file (`sheet-table.ts`). `.office-xlsx` is not on the .csv table, which follows the theme.
+ * The surface is white in both themes; the headings, the bars and the notices stay with the theme. The layout is fixed (a <colgroup> has the widths), and the
+ * looks of a cell are inline styles. Stacking: cells < frozen columns (1, their overflowing text 2) < row numbers (3) < frozen rows (4) < column headings (5)
+ * < headings of frozen columns (6) < the corner (7). */
+.office-sheet-scroll.office-xlsx-scroll { background: var(--sheet-bg); }
+.office-sheet.office-xlsx { table-layout: fixed; line-height: 1.2; color: var(--sheet-fg); }
+.office-sheet.office-xlsx th { max-width: none; padding: 0 4px; font: 11px/1.4 -apple-system, "Hiragino Sans", sans-serif; vertical-align: middle; }
+.office-sheet.office-xlsx thead th { z-index: 5; height: 20px; font-weight: 600; box-sizing: border-box; }
+.office-sheet.office-xlsx tbody th { z-index: 3; text-align: center; box-sizing: border-box; }
+.office-sheet.office-xlsx thead th.office-corner { z-index: 7; }
+.office-sheet.office-xlsx td { box-sizing: border-box; max-width: none; padding: 0 2px; overflow: visible; text-overflow: clip; vertical-align: bottom;
+  background-color: var(--sheet-bg); border-right: 1px solid var(--sheet-grid); border-bottom: 1px solid var(--sheet-grid); }
+.office-sheet.office-xlsx.office-no-grid td { border-right-color: transparent; border-bottom-color: transparent; }
+.office-sheet.office-xlsx td.office-center { text-align: center; }
+.office-sheet.office-xlsx td.office-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.office-sheet.office-xlsx td.office-cut, .office-cut, .office-clip { overflow: hidden; }
+.office-spill { text-align: left; }
+/* A number that does not fit: `####` over the real text (kept for the search and the tooltip). */
+.office-sheet.office-xlsx td.office-hash { position: relative; overflow: hidden; -webkit-text-fill-color: transparent; }
+.office-hash .cm-searchHit { -webkit-text-fill-color: currentcolor; }
+.office-hash::after { content: "################################"; position: absolute; left: 2px; right: 2px; bottom: 0; overflow: hidden; pointer-events: none;
+  -webkit-text-fill-color: currentcolor; }
+.office-hash:has(.cm-searchHit)::after { content: none; }
+.office-xlsx.office-frozen-rows .office-freeze-row { position: sticky; z-index: 4; }
+.office-xlsx.office-frozen-rows .office-freeze-last { box-shadow: 0 1px 0 var(--sheet-freeze); }
+.office-sheet.office-xlsx.office-frozen-cols .office-freeze-col { position: sticky; z-index: 1; }
+.office-sheet.office-xlsx.office-frozen-cols .office-freeze-col:has(> .office-spill) { z-index: 2; }
+.office-sheet.office-xlsx.office-frozen-cols thead .office-freeze-col { z-index: 6; }
+.office-sheet.office-xlsx.office-frozen-cols .office-freeze-edge { box-shadow: 1px 0 0 var(--sheet-freeze); }
+.office-scrolled-x .office-xlsx.office-frozen-cols td.office-freeze-col { overflow: hidden; }
+/* The marks of editing sit over the fill of the cell. */
+.office-sheet.office-xlsx td.office-edited { background-image: linear-gradient(var(--sheet-edited), var(--sheet-edited)); }
+.office-sheet.office-xlsx td.office-in-range { background-image: linear-gradient(color-mix(in srgb, var(--sheet-accent) 12%, transparent) 0 0); }
+.office-sheet.office-xlsx td.office-selected { outline-color: var(--sheet-accent); }
+.office-sheet.office-xlsx td.office-stale { color: var(--sheet-stale-fg) !important; font-style: italic !important; text-decoration: underline dotted !important; }
+.office-sheet.office-xlsx td.office-editing { position: relative; z-index: 1; overflow: visible; padding: 0; vertical-align: middle; }
+.office-sheet.office-xlsx.office-frozen-cols td.office-editing.office-freeze-col { position: sticky; z-index: 2; }
+.office-xlsx .office-cell-input { color-scheme: light; color: var(--sheet-fg); background: var(--sheet-bg); outline-color: var(--sheet-accent); padding: 0 2px; }
+.office-xlsx-scroll .office-range { box-sizing: border-box; border-color: var(--sheet-accent); background: color-mix(in srgb, var(--sheet-accent) 12%, transparent); }
 /* The table of .csv / .tsv in aios.text (TODO 1215). A frame stacking the table, the band below and the find box vertically (relative, as the home of the find box and the hit box). */
 .sheet-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 

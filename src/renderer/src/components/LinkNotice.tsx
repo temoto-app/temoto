@@ -23,6 +23,7 @@ import { useThreads } from '../threadStore.js'
 import { searchFileName } from '../shortcut-actions.js'
 import { CloseIcon } from '../icons/CloseIcon.js'
 import { revealLabelKey } from './PathActions.js'
+import { revealInFinder } from '../reveal-in-finder.js'
 import { Tooltip } from './Tooltip.js'
 import { claimEscape } from '../escape-claim.js'
 
@@ -153,7 +154,7 @@ export function LinkNotice(): React.JSX.Element | null {
               className="link-notice-action"
               onClick={() => {
                 clear()
-                void window.aios.editor.reveal(handoff, asDirectory)
+                void revealInFinder(handoff, asDirectory)
               }}
             >
               {t(revealLabelKey(platform))}

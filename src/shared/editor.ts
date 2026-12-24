@@ -37,3 +37,6 @@ export interface EditorOpenOptions {
   readonly line?: number | null
   readonly asDirectory?: boolean
 }
+
+/** The answer of "reveal in Finder" (TODO 1500). `reason` is a `formatReason` string. */
+export type RevealResult = { readonly ok: true } | { readonly ok: false; readonly reason: string }

@@ -100,7 +100,7 @@ describe("TODO 808: the hand-off-only choke point ('handoff')", () => {
     expect(() => fsAccess.assertAllowed(uri, false, 'handoff')).toThrow()
   })
 
-  it('reveal in Finder: even if read refuses, handoff shows it; credentials are not shown', () => {
+  it('reveal in Finder: even if read refuses, handoff shows it; credentials are not shown', async () => {
     const shown: string[] = []
     const deps = {
       assertAllowed: (value: string, isDirectory: boolean): string => {
@@ -110,11 +110,12 @@ describe("TODO 808: the hand-off-only choke point ('handoff')", () => {
           return fsAccess.assertAllowed(value, isDirectory, 'handoff')
         }
       },
+      isMissing: async () => false,
       show: (path: string) => shown.push(path)
     }
     const library = join(home, 'Library', 'Application Support', 'Code', 'User', 'settings.json')
-    expect(revealInFolder(deps, pathToUri(library), false)).toBe(true)
-    expect(revealInFolder(deps, pathToUri(join(home, '.ssh', 'config')), false)).toBe(false)
+    expect((await revealInFolder(deps, pathToUri(library), false)).ok).toBe(true)
+    expect((await revealInFolder(deps, pathToUri(join(home, '.ssh', 'config')), false)).ok).toBe(false)
     expect(shown).toEqual([library])
   })
 })
