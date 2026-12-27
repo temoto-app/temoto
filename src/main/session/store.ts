@@ -50,7 +50,7 @@ import { foldPath, isSameOrUnderPath, pathToUri } from '../../common/uri.js'
 import { isScratchChild } from './scratch.js'
 import { persistableSentAttachments } from './sent-attachments.js'
 import { MAX_ARG_CHARS, MAX_ARG_ITEMS, clipPermissionInput } from '../../common/clip-json.js'
-import { redactJson, redactText } from '../../common/redact.js'
+import { redactBeforeCut, redactJson, redactText } from '../../common/redact.js'
 import { log } from '../../common/logger.js'
 import { AppSettingsStore } from '../../common/settings.js'
 import { RainbowRegistry } from './rainbow.js'
@@ -3599,10 +3599,10 @@ function asJson(value: unknown): JsonValue {
 
 /** Turns the record of an automatically chosen event (TODO 1230) into the saved form. */
 function persistableAutoPick(record: AutoPickRecord): AutoPickRecord {
-  const options = record.options.slice(0, MAX_ARG_ITEMS).map((label) => redactText(label.slice(0, MAX_ARG_CHARS)).text)
+  const options = record.options.slice(0, MAX_ARG_ITEMS).map((label) => redactText(redactBeforeCut(label, MAX_ARG_CHARS)).text.slice(0, MAX_ARG_CHARS))
   const clamp = (n: number): number => Math.min(Math.max(0, Math.trunc(Number.isFinite(n) ? n : 0)), Math.max(0, options.length - 1))
   return {
-    question: redactText(record.question.slice(0, MAX_ARG_CHARS)).text,
+    question: redactText(redactBeforeCut(record.question, MAX_ARG_CHARS)).text.slice(0, MAX_ARG_CHARS),
     options,
     recommended: clamp(record.recommended),
     chosen: clamp(record.chosen),

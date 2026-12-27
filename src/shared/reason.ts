@@ -385,7 +385,21 @@ export const REASON_CODES = [
   'update-wait-shell',
   // Composer text that cannot be carried over a restart (an attachment, too large, a window that did not answer, or two windows holding different text for the same thread)
   'update-wait-draft',
-  // The swap to the installed version failed during this launch, so no automatic restart is tried again until the next launch (the failure itself is shown separately)
+  // TODO 1416: a video or sound is playing (a silent video only counts in the page in front)
+  'update-wait-media',
+  // TODO 1416: a page that was allowed to use the microphone or the camera is open
+  'update-wait-call',
+  // TODO 1416: an export, an import, a backup or saving a conversation is running
+  'update-wait-export',
+  // TODO 1416: the agent CLI is being updated, or an extension / a CLI plugin is being installed or removed
+  'update-wait-install',
+  // TODO 1416: a scheduled run or a trigger is about to start its conversation
+  'update-wait-starting-run',
+  // TODO 1416: the first launch of the installed version may bring up macOS's keychain prompt (the signer changes), so it is not switched to while nobody is there
+  'update-wait-keychain',
+  // TODO 1416: whether that prompt may come up could not be told (a signature could not be read); it is looked at again by itself
+  'update-wait-keychain-unknown',
+  // The switch to the installed version failed (in this launch, or a restart came back on the old version, TODO 1416), so no automatic restart is tried for it (the failure itself is shown separately)
   'update-wait-apply-failed',
   // TODO 1337 item 3: a viewer's unsaved edits cannot be carried over the restart (over the limits, one file edited differently in two windows, a window that
   // did not answer); the restart waits until they are saved or discarded (edits that can be carried no longer hold it)
@@ -398,6 +412,8 @@ export const REASON_CODES = [
   'update-restart-cancelled-quit',
   // TODO 1374: the app came back after "Restart to Update" (or an idle restart) still on the old version, and the install location still holds it: the swap at quit did not happen
   'update-restart-not-swapped',
+  // TODO 1416: the shutdown of a restart for an update ran out of time (30 seconds): the app ended without switching and without coming back
+  'update-restart-timeout',
   // TODO 1374: the app came back on the old version although the install location holds the new one: another (older) copy was started
   'update-restart-other-copy',
   // Wave 73 bundle C: per-extension update (TODO 1144 stage 2, `PluginUpdateInfo.failure`, ARCHITECTURE 8.5.1)

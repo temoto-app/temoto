@@ -7,7 +7,7 @@
  *
  * - **Duplicates inside build are removed**: `npm run build` also runs typecheck and `test:bundle` internally, so once typecheck has
  *   been run on its own first, only `npm run build:app` (the rest of `build`, without typecheck) is called. `test:bundle` (the vitest run
- *   of the two files that use `out/`) is excluded from the `test` stage before the build (`BUNDLE_TESTS`). If the previous build's `out/`
+ *   of the files that use `out/`) is excluded from the `test` stage before the build (`BUNDLE_TESTS`). If the previous build's `out/`
  *   remains, it inspects the stale artifacts and fails (this was hit at the merge right after a version bump). It runs at the end of
  *   `build:app` against the new `out/`, so excluding it here loses no check.
  * - **If test fails, only the failed files are re-run once.** If they pass, they are reported as "flaky"; if they fail again, as "failed".
@@ -20,13 +20,19 @@
  *
  * **It waits for a low machine load before it starts** (TODO 1499 item 23, `load-gate.mjs`), and does not start if the load stays high.
  *
+ * **`npm run check:quick -- --since <commit>`** is the short form for the merges in the middle of a wave: the same stages, but only the tests the
+ * change since that commit (uncommitted work included) can reach (`check-related.mjs`), with typecheck and lint side by side. It neither writes nor removes the
+ * stamp of a full run, so publishing still needs `npm run check`.
+ *
  * It stops at the stage that failed. (Running everything and summarizing at the end was not adopted: when typecheck fails, the time
  * would be wasted on running the heavy build too.)
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { Buffer } from 'node:buffer'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runsEverything, testsByImport, testsByText } from './check-related.mjs'
 import { waitForLowLoad } from './load-gate.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -39,7 +45,13 @@ const FLAKY_LOG = join(OUT_DIR, 'flaky.jsonl')
  */
 const PASSED_STAMP = join(OUT_DIR, 'passed.json')
 /** The tests that check the built artifacts in `out/` (`npm run test:bundle`). They run against the new `out/` in the build stage. */
-const BUNDLE_TESTS = ['test/index-bundle.test.ts', 'test/build-stamp-bundle.test.ts']
+const BUNDLE_TESTS = [
+  'test/index-bundle.test.ts',
+  'test/build-stamp-bundle.test.ts',
+  'test/renderer-csp.test.ts',
+  'test/local-provider-bundle.test.ts',
+  'test/no-print-bundle.test.ts'
+]
 const EXCLUDE_BUNDLE = BUNDLE_TESTS.flatMap((f) => ['--exclude', f])
 
 function run(cmd, args) {
@@ -159,15 +171,16 @@ export function nextAfterFirstRun({ report, stderr, attempt }) {
  * Runs the whole suite with vitest's json reporter. Failed files are rerun once on their own (flaky vs real failure). If every test passed and
  * the only error is vitest's `Timeout calling "onTaskUpdate"` (TODO 1365 item 16, a load symptom), the whole suite is run once more through
  * this same path (`attempt` 2); a pass is recorded as flaky, and a second unhandled-only run fails.
+ * `files` narrows the run (check:quick); empty means every test.
  */
-async function runTests(attempt = 1) {
+async function runTests(attempt = 1, files = []) {
   mkdirSync(OUT_DIR, { recursive: true })
   const jsonPath = join(OUT_DIR, 'test-result.json')
   if (existsSync(jsonPath)) rmSync(jsonPath)
   // stdout stays live; stderr is forwarded live and also collected (spawnTee).
   const first = await spawnTee(
     'npx',
-    ['vitest', 'run', '--reporter=default', '--reporter=json', `--outputFile=${jsonPath}`, ...EXCLUDE_BUNDLE],
+    ['vitest', 'run', '--reporter=default', '--reporter=json', `--outputFile=${jsonPath}`, ...EXCLUDE_BUNDLE, ...files],
     { stdio: ['inherit', 'inherit', 'pipe'], cwd: ROOT }
   )
   if (first.status === 0) return 0
@@ -186,7 +199,7 @@ async function runTests(attempt = 1) {
     console.log(
       `\ncheck: all tests passed, but vitest reported ${next.count} unhandled error(s), all \`Timeout calling "onTaskUpdate"\` (machine load). Rerunning the whole suite once.`
     )
-    const code = await runTests(2)
+    const code = await runTests(2, files)
     if (code === 0) {
       appendFileSync(FLAKY_LOG, `${JSON.stringify({ ts: new Date().toISOString(), kind: 'unhandled-onTaskUpdate', count: next.count })}\n`)
       console.log('check: recorded as flaky (the unhandled `Timeout calling "onTaskUpdate"` did not come back on the rerun)')
@@ -249,6 +262,64 @@ function treeState() {
   return { commit: head.stdout.trim(), clean: status.stdout.trim() === '' }
 }
 
+function git(args) {
+  const res = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (res.status !== 0) throw new Error(`git ${args[0]} failed: ${res.stderr.trim()}`)
+  return res.stdout
+}
+
+/** The options, or a string with what is wrong. */
+export function parseCheckArgs(argv) {
+  if (argv.length === 0) return { quick: false, since: null }
+  if (argv[0] !== '--quick') return `unknown argument: ${argv[0]}`
+  if (argv.length !== 3 || argv[1] !== '--since' || argv[2] === '' || argv[2].startsWith('-')) {
+    return 'usage: npm run check:quick -- --since <commit> (the commit before the merge; in a bundle, main)'
+  }
+  return { quick: true, since: argv[2] }
+}
+
+/** The tests for the change since `since`; an empty `files` with `all` true means every test. */
+async function selectTests(since) {
+  const base = git(['rev-parse', '--verify', `${since}^{commit}`]).trim()
+  const names = [...git(['diff', '--name-only', '--no-renames', '-z', base]).split('\0'), ...git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')]
+  const changed = [...new Set(names.filter((f) => f !== ''))]
+  const everything = runsEverything(changed, git(['diff', '-U0', base, '--', 'package.json', 'package-lock.json']))
+  if (everything !== null) return { all: true, files: [], why: everything }
+  const picked = new Set([...(await testsByImport(ROOT, changed)), ...testsByText(ROOT, changed)])
+  for (const file of BUNDLE_TESTS) picked.delete(file)
+  return { all: false, files: [...picked].sort(), why: `${changed.length} changed file(s) since ${base.slice(0, 12)}` }
+}
+
+/** Runs a command with its output held back, so that two can run side by side; prints it when the command ends. */
+function runHeld(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
+    const chunks = []
+    child.stdout.on('data', (c) => chunks.push(c))
+    child.stderr.on('data', (c) => chunks.push(c))
+    child.on('error', reject)
+    child.on('close', (status) => {
+      process.stdout.write(Buffer.concat(chunks))
+      resolve(status ?? 1)
+    })
+  })
+}
+
+async function runQuick(since) {
+  await step('typecheck + lint', async () => {
+    const codes = await Promise.all([runHeld('npm', ['run', 'typecheck']), runHeld('npm', ['run', 'lint'])])
+    return codes.find((c) => c !== 0) ?? 0
+  })
+  let picked = { all: true, files: [], why: '' }
+  await step('test (related)', async () => {
+    picked = await selectTests(since)
+    console.log(`check: ${picked.all ? 'every test' : `${picked.files.length} test file(s)`} - ${picked.why}`)
+    return picked.all || picked.files.length > 0 ? runTests(1, picked.files) : 0
+  })
+  await step('build', () => run('npm', ['run', 'build:app']))
+  console.log('\ncheck: quick check passed. It is not the full check: run `npm run check` at the end of the wave and before a release')
+}
+
 async function step(name, fn) {
   console.log(`\n=== check: ${name} ===`)
   const start = Date.now()
@@ -265,7 +336,17 @@ async function step(name, fn) {
 // when this file is run directly (importing it alone does not run it).
 if (import.meta.url === `file://${process.argv[1]}`) {
   // Before anything is touched: a run that is refused leaves the stamp of the last one as it was.
+  const opts = parseCheckArgs(process.argv.slice(2))
+  if (typeof opts === 'string') {
+    console.error(`check: ${opts}`)
+    process.exit(2)
+  }
   if (!(await waitForLowLoad({ label: 'check' }))) process.exit(1)
+  if (opts.quick) {
+    await runQuick(opts.since)
+    reportLeftoverVitest()
+    process.exit(0)
+  }
   const before = treeState()
   rmSync(PASSED_STAMP, { force: true })
   await step('typecheck', () => run('npm', ['run', 'typecheck']))

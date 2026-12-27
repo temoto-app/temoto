@@ -15,7 +15,6 @@ import {
   closeWebTab,
   releaseAgentWebTab,
   initWeb,
-  openBlankTab,
   openSavedWebUrl,
   openWebUrl,
   runChromeImport,
@@ -23,6 +22,7 @@ import {
   showWebTab,
   useWeb
 } from '../webStore.js'
+import { openStartPage } from '../shortcut-actions.js'
 import { useStore } from '../store.js'
 import {
   SECTION_HEADER_PX,
@@ -139,7 +139,7 @@ export function WebMode(): React.JSX.Element {
               type="button"
               className="icon-button web-section-action"
               aria-label={t('web.tabs.new')}
-              onClick={openBlankTab}
+              onClick={openStartPage}
             >
               <NewTabIcon />
             </button>

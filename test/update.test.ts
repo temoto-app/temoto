@@ -968,7 +968,7 @@ describe('UpdateService', () => {
     h.setBlocker(null)
     h.tick()
     expect(h.swap).toHaveBeenCalledWith('0.29.0')
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
     expect(h.ticking).toBe(false)
   })
 
@@ -978,7 +978,7 @@ describe('UpdateService', () => {
     await h.service.check()
     h.setIdle(IDLE_RESTART_SECONDS)
     h.tick()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
     expect(h.swap).not.toHaveBeenCalled()
     h.service.applyAtQuit()
     expect(h.swap).toHaveBeenCalledWith('0.29.0')
@@ -999,7 +999,7 @@ describe('UpdateService', () => {
     answer = true
     await h.service.restartNow()
     expect(h.swap).toHaveBeenCalledWith('0.29.0')
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
     expect(restartAborted).not.toHaveBeenCalled()
   })
 
@@ -1011,7 +1011,7 @@ describe('UpdateService', () => {
     await h.service.check()
     expect(h.service.relaunchIntoStaged()).toBe(true)
     expect(h.swap).toHaveBeenCalledWith('0.29.0')
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'relaunch')
     // A second run does not happen (during the restart)
     expect(h.service.relaunchIntoStaged()).toBe(false)
     expect(h.relaunch).toHaveBeenCalledTimes(1)
@@ -1282,7 +1282,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     h.setIdle(IDLE_RESTART_SECONDS)
     h.tick()
     expect(h.service.status().waiting).toBeNull()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('no waiting reason when auto-update is OFF or nothing is installed', async () => {
@@ -1349,7 +1349,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     expect(h.relaunch).not.toHaveBeenCalled()
     await h.settle()
     expect(order).toEqual(['carry'])
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('a viewer\'s unsaved draft holds the restart before anything is collected or written, with its own reason', async () => {
@@ -1384,7 +1384,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     expect(h.service.status().waiting).toBe('update-wait-input')
     h.setIdle(IDLE_RESTART_SECONDS)
     h.tick()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('TODO 1361: a draft that goes away while nobody touches the machine (a window closed by itself) switches at the very next tick', async () => {
@@ -1397,7 +1397,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     expect(h.relaunch).not.toHaveBeenCalled()
     h.setBlocker(null)
     h.tick()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('TODO 1361: names the files with viewer drafts (the first 3 and the total), follows a report at once through refreshWaiting, and never restarts from it', async () => {
@@ -1431,7 +1431,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     expect(h.service.status()).toMatchObject({ waiting: null, viewerDrafts: null })
     expect(h.relaunch).not.toHaveBeenCalled()
     h.tick()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('TODO 1361: names viewer drafts even while another reason comes first, and not when auto-update is OFF', async () => {
@@ -1548,7 +1548,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     h.tick()
     await h.settle()
     expect(carryDrafts).toHaveBeenCalledTimes(2)
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('if the user comes back while the drafts were being carried, the stored copy is discarded and nothing restarts', async () => {
@@ -1594,7 +1594,7 @@ describe('TODO 1333: why an installed version waits, the background-shell grace,
     h.setBlocker('session')
     await h.service.restartNow()
     expect(carryDrafts).not.toHaveBeenCalled()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
   })
 })
 
@@ -1739,7 +1739,7 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
     h.setIdle(IDLE_RESTART_SECONDS)
     h.tick()
     expect(carryReservations).toHaveBeenCalledTimes(1)
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('if the reservations cannot be written after the drafts were, nothing restarts and both copies are removed (never one without the other)', async () => {
@@ -1760,7 +1760,7 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
     h.tick()
     await h.settle()
     expect(carryReservations).toHaveBeenCalledTimes(2)
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
   })
 
   it('TODO 1361 (review 2): reservations that keep failing to be written hold one stable reason, logged once, not "no reason" every minute', async () => {
@@ -1789,7 +1789,7 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
       // Not stuck: once the reservations can be written, the next idle tick restarts.
       reservationsOk = true
       h.tick()
-      expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+      expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
     } finally {
       info.mockRestore()
     }
@@ -1881,7 +1881,7 @@ describe('TODO 1337: stopped reservations are carried over the idle restart', ()
     await h.service.check()
     await h.service.restartNow()
     expect(carryReservations).not.toHaveBeenCalled()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
   })
 
   it('wave 106 review Z2: the carrying cannot be left unwired (required in the deps and the wiring, checked by the compiler)', () => {
@@ -1912,7 +1912,7 @@ describe('TODO 1374: a restart that comes back on the old version is never silen
     h.service.start()
     await h.service.check()
     await h.service.restartNow()
-    expect(h.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
     expect(settings.readTyped(UPDATE_RESTART_REQUESTED)).toMatchObject({ version: '0.29.0', from: '0.28.0', trigger: 'manual' })
     const next = harness({ currentVersion: '0.29.0' }, settings)
     next.service.start()
@@ -2031,7 +2031,7 @@ describe('TODO 1374: a restart that comes back on the old version is never silen
     symlinkForm.service.start()
     await symlinkForm.service.check()
     await symlinkForm.service.restartNow()
-    expect(symlinkForm.relaunch).toHaveBeenCalledWith('0.29.0')
+    expect(symlinkForm.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
   })
 
   it('review: the preflight skips what applyLink skips (the install location already holds the version or a newer one), even with no version folder', async () => {
@@ -2059,14 +2059,14 @@ describe('TODO 1374: a restart that comes back on the old version is never silen
       // The same version: restarts (as before 1374), and the shutdown's swap is the no-op of applyLink.
       const same = await run('0.29.0')
       expect(preflight).not.toHaveBeenCalled()
-      expect(same.relaunch).toHaveBeenCalledWith('0.29.0')
+      expect(same.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
       expect(same.service.status().phase).toBe('staged')
       same.service.applyAtQuit()
       expect(same.swap).not.toHaveBeenCalled()
       // A newer version at the install location: restarts too, nothing to swap.
       const newer = await run('0.30.0')
       expect(preflight).not.toHaveBeenCalled()
-      expect(newer.relaunch).toHaveBeenCalledWith('0.29.0')
+      expect(newer.relaunch).toHaveBeenCalledWith('0.29.0', 'manual')
       // An older version and no version folder: the preflight runs and stops the restart before quitting.
       const older = await run('0.28.0')
       expect(preflight).toHaveBeenCalledWith('0.29.0')

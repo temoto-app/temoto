@@ -19,7 +19,6 @@ import {
   DEFAULT_WEB_SECTIONS,
   EMPTY_WEB_TABS,
   MAX_WEB_FAVORITES,
-  WEB_BLANK_URL,
   isWebPaneUri,
   isWebPageUrl,
   persistableWebUrl,
@@ -93,9 +92,12 @@ function shownThread(): string | null {
 
 /**
  * Takes a row from main (a notice or a reply). Only the row of the conversation shown now reaches the screen; any other is kept in the
- * cache (a notice that left main before it learned of the switch). A state without `threadId` (older callers, tests) is taken as is.
+ * cache (a notice that left main before it learned of the switch). A state without `threadId` (older callers, tests) is taken as is,
+ * and no state at all is ignored.
  */
-export function acceptWebTabs(next: WebTabsState): void {
+export function acceptWebTabs(next: WebTabsState | undefined): void {
+  // A bridge that answers with nothing (tests' stand-ins): the start page starts this store on every mount, so every viewer test gets here.
+  if (next === undefined) return
   cacheRow(next)
   if (next.threadId !== undefined && rowKey(next.threadId) !== rowKey(shownThread())) return
   const previous = useWeb.getState().tabs
@@ -397,13 +399,6 @@ export async function openLocalHtmlInWebView(fileUri: string, pluginId: string):
     show(url)
   } else showWebTab(existing)
   return null
-}
-
-/** A blank new tab (the + in the heading). Puts focus in the URL field. */
-export function openBlankTab(): void {
-  void window.aios.web.newTab(null)
-  useStore.getState().select(WEB_BLANK_URL)
-  focusWebAddress()
 }
 
 /**

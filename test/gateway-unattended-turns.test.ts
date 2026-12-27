@@ -57,6 +57,7 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   getOpenUrlText: {},
   getViewerScreenshot: {},
   openDiff: { path: '/tmp/a.txt' },
+  htmlToPdf: { path: '/tmp/a.html', output: '/tmp/a.pdf' },
   closeFile: {},
   listOpenFiles: {},
   startBundles: { bundles: [{ name: 'a', title: 'A', prompt: 'do a' }] },
@@ -97,6 +98,8 @@ const UNATTENDED_TURN: Readonly<Record<string, Outcome>> = {
   getOpenUrlText: 'passes',
   getViewerScreenshot: 'passes',
   openDiff: 'passes',
+  // TODO 1523 (owner decision): the same as the backend's own file write, which runs in such a turn.
+  htmlToPdf: 'passes',
   closeFile: 'passes',
   listOpenFiles: 'passes',
   startBundles: 'asks',
@@ -290,7 +293,7 @@ describe('every gateway kind in an unattended turn (TODO 1289)', () => {
 
   it('(a) the read-only turn of a trigger still refuses all of the decided tools (not weakened)', async () => {
     const readOnly = await table({ readOnly: true, unattendedTurn: true })
-    for (const kind of ['openUrl', 'setSetting', 'openSettings', 'startBundles', 'addReminder', 'cancelReminder', 'addSchedule', 'openFile', 'openDiff', 'closeFile', 'browserSnapshot', 'browserNavigate']) {
+    for (const kind of ['openUrl', 'setSetting', 'openSettings', 'startBundles', 'addReminder', 'cancelReminder', 'addSchedule', 'openFile', 'openDiff', 'htmlToPdf', 'closeFile', 'browserSnapshot', 'browserNavigate']) {
       expect([kind, readOnly[kind]]).toEqual([kind, 'refused'])
     }
     expect(readOnly['listSchedules']).toBe('passes')

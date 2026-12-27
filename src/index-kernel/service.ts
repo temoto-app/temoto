@@ -39,7 +39,7 @@ import { yieldToEventLoop } from '../common/batch.js'
 import { log, errorFields } from '../common/logger.js'
 import { pathToUri } from '../common/uri.js'
 import { classify, type ExclusionRules } from '../common/exclusions.js'
-import { redactSlice, redactText, type RedactionContext } from '../common/redact.js'
+import { redactHead, redactSlice, redactText, type RedactionContext } from '../common/redact.js'
 import { chunkImageText, chunkText, type Chunk } from './chunk.js'
 import { directoryTreeOf } from './cwd-scope.js'
 import { CaseFilter } from './smart-case.js'
@@ -3099,14 +3099,18 @@ function parentFolderName(store: IndexStore, parentId: number | null): string {
   return path === null ? '' : basename(path)
 }
 
+/** How much of a message is masked before its name is cut from it. `redactHead` reads on when this is not enough. */
+const NAME_REDACT_CHARS = 20 * 1024
+
 /**
  * Name of a transcript document = the first 80 characters of the body. **Redaction is applied before cutting** (TODO 1123, constraint 10): a key the user pasted
  * at the start of a message stayed in plaintext in `documents.name` and appeared in the `title` of gateway search results.
  * Headings already stored are rewritten by the next ingestion's upsert, which overwrites `name` (the name is overwritten even if the version is the same).
- * So that a key split at the cut boundary does not slip past the redaction mask, redaction is applied to a start longer than 80 characters and then cut.
+ * So that a key split at the cut boundary does not slip past the redaction mask, redaction is applied to a much longer start and then cut
+ * (TODO 1530: 400 characters did not reach the END of a PEM key, and without it nothing is masked).
  */
 function transcriptName(message: TranscriptMessageInput): string {
-  const head = redactText(message.text.slice(0, 400)).text
+  const head = redactHead(message.text, 80, NAME_REDACT_CHARS)
   return head.slice(0, 80).replace(/\s+/g, ' ').trim() || message.role
 }
 

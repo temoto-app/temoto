@@ -29,6 +29,7 @@ import type {
   AgentFeatureMap,
   AgentStatus,
   AiosEvent,
+  JsonValue,
   McpServerReport,
   McpServerState,
   ModelChoice,
@@ -93,7 +94,8 @@ import {
 } from './auth-diagnostics.js'
 import { WorktreeWatch, startsParallelCommand } from './worktree.js'
 import { adjustCommands } from './builtins.js'
-import { writeToolTargetPath as writeToolTargetPathFor } from './progress.js'
+import { PATH_KEYS, writeToolTargetPath as writeToolTargetPathFor } from './progress.js'
+import { gatewayWriteTarget } from '../gateway-writes.js'
 import { memoryDirsFor } from './memory.js'
 import { shellDirsOf, type StoredToolUse } from './shell-dirs.js'
 import { planProposalOf, writePreviewOf } from './write-preview.js'
@@ -480,7 +482,20 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Second half of item 97 (the draft conflict notice). Only looks up the table (`toolKinds.map[*].write`). */
   writeToolTargetPath(toolName: string, input: unknown): string | null {
-    return writeToolTargetPathFor(this.table, toolName, input)
+    return writeToolTargetPathFor(this.table, toolName, input) ?? gatewayWriteTarget(toolName, input)
+  }
+
+  /** TODO 1523: the CLI's whole-file write (the table's `toolKinds.map[*].preview` = `write`). */
+  fileWriteCall(path: string): { readonly toolName: string; readonly input: JsonValue } | null {
+    const name = Object.entries(this.table.toolKinds.map).find(([, entry]) => entry?.write === true && entry.preview === 'write')?.[0]
+    return name === undefined ? null : { toolName: name, input: { [PATH_KEYS[0]]: path, content: '' } }
+  }
+
+  /** TODO 1523: the reading tool of the table's `secrets` (1043) with its first path key. */
+  fileReadCall(path: string): { readonly toolName: string; readonly input: JsonValue } | null {
+    const toolName = this.table.secrets?.readTools[0]
+    const key = this.table.secrets?.pathKeys[0]
+    return toolName === undefined || key === undefined ? null : { toolName, input: { [key]: path } }
   }
 
   /** Item 97 (the approval frame diff). Only reads the table (`toolKinds.map[*].preview`) and the argument keys. */

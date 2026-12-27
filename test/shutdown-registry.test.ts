@@ -204,6 +204,8 @@ const EXPECTED_ORDER = [
   'gitStatus.dispose',
   'recentFiles.dispose',
   'voice.dispose',
+  // TODO 1523: a hidden window drawing a PDF is a child process like the ones above.
+  'htmlPdf.stop',
   'sessions.beginStop',
   'backups.stop',
   'credentials.stop',

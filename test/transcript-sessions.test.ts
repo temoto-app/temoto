@@ -82,6 +82,15 @@ const CWD = '/Users/tester/work/app'
 const SID = '11111111-1111-4111-8111-111111111111'
 
 describe('transcript list (item 111)', () => {
+  it('a secret across the cut of the first message is masked before the cut, because the message becomes a title (TODO 1530)', async () => {
+    writeTranscript('-Users-tester-work-app', SID, [
+      userLine(SID, CWD, 'u1', `${'x'.repeat(120)} postgres://user:${'S3cretSeed'.repeat(10)}@db/app`),
+      assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'Yes' }])
+    ], Date.now())
+    const [found] = await new TranscriptReader(home).listSessions()
+    expect(found!.firstPrompt).toBe(`${'x'.repeat(120)} postgres://user:[redacted]@db/app`)
+  })
+
   it('reads session id, cwd, title, first message, the model of the last response, and size, most recent first', async () => {
     writeTranscript('-Users-tester-work-app', SID, [
       JSON.stringify({ type: 'queue-operation', operation: 'enqueue', sessionId: SID }),

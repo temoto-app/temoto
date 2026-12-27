@@ -13,6 +13,7 @@
 import { MAX_SENT_ATTACHMENTS, MAX_THUMBNAIL_BYTES, MAX_THUMBNAIL_DATA_URL_CHARS, THUMBNAIL_EDGE } from '@shared/attachment-thumbnail.js'
 import type { SentAttachment } from '@shared/agent.js'
 import type { Attachment } from '@shared/thread.js'
+import { redactBeforeCut } from '../../common/redact.js'
 
 // TODO 1325: the long side (1600 px) and the byte cap (600 KB) live in `shared/attachment-thumbnail.ts`, shared with the renderer.
 // Old rows keep their 256 px copies, which are far under the cap and still validate.
@@ -65,7 +66,7 @@ export function sentAttachmentsOf(
   for (const attachment of attachments ?? []) {
     if (attachment.kind !== 'image') continue
     if (out.length >= MAX_SENT_ATTACHMENTS) break
-    const name = String(attachment.name ?? '').slice(0, MAX_NAME)
+    const name = redactBeforeCut(String(attachment.name ?? ''), MAX_NAME).slice(0, MAX_NAME)
     const uri = typeof attachment.uri === 'string' ? attachment.uri : ''
     if (uri.startsWith('file:') && isViewable(uri)) {
       out.push({ name, uri })
@@ -92,7 +93,7 @@ export function persistableSentAttachments(
     if (typeof raw !== 'object' || raw === null) continue
     const record = raw as Record<string, unknown>
     if (typeof record['name'] !== 'string') continue
-    const name = redactName(record['name'].slice(0, MAX_NAME))
+    const name = redactName(record['name']).slice(0, MAX_NAME)
     const uri = record['uri']
     const thumbnail = record['thumbnail']
     if (typeof uri === 'string' && uri.startsWith('file:')) out.push({ name, uri })

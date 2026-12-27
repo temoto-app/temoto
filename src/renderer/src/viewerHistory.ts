@@ -7,6 +7,8 @@
  *   Only the up/down keys (item 356) mark it with `select(uri, { byKeys: true })` so that consecutive opens within 1 second merge into one step.
  * - **The history is per thread** (`useStore.viewerHistories`, keyed by thread id). The record goes to the `activeThreadId` at the time of `select`.
  *   The restore on a thread switch (`viewerMemory.ts`) is recorded on the new thread's side.
+ * - **The start page (TODO 1521)** is `selectedUri === null`. Emptying the viewer records nothing; only `showStartPage` (Cmd+T) pushes
+ *   its step. The one under every history is implied (`viewer-history.ts`).
  * - A `select` opened by back / forward is not recorded (the `navigating` marker. `select` and the subscription are both synchronous, so setting it before and clearing it after is enough).
  * - **Kept in main per conversation (TODO 772, the latest 50 steps).** When a thread is opened, `hydrate` reads it back from main
  *   (`adoptStored`), and changes are written throttled at 300 ms (`ViewerHistoryWriter`). Nothing is written until the read-back finishes.
@@ -41,6 +43,7 @@ import {
 import { keyPlatformOf } from './composer-keys.js'
 import { isNavigating, withNavigating } from './navigating.js'
 import type { ViewerScrollPosition } from '@shared/plugin.js'
+import { START_PAGE_URI } from '@shared/viewer-history.js'
 import { closeViewerUri } from './webStore.js'
 
 const writer = new ViewerHistoryWriter({
@@ -74,6 +77,22 @@ function recordCurrent(threadId: string): void {
     replace: selectReplace
   })
   if (next !== history) setViewerHistory(threadId, next)
+}
+
+/**
+ * TODO 1521: Cmd+T shows the start page as a new step (like a browser's new tab): the file on screen stays behind it for "back".
+ * On the start page already, nothing is pushed.
+ */
+export function showStartPage(): void {
+  const threadId = useThreads.getState().activeThreadId
+  if (threadId !== null && useStore.getState().selectedUri !== null) {
+    recordCurrent(threadId)
+    const history = historyOf(threadId)
+    const next = recordVisit(history, { uri: START_PAGE_URI, highlight: null, now: Date.now(), byKeys: false })
+    useStore.getState().setViewerHistory(threadId, next)
+  }
+  // Also closes a temporary view. A null selection is not recorded by the subscription.
+  useStore.getState().select(null)
 }
 
 /**
@@ -167,6 +186,7 @@ export async function foldClearedHistory(threadId: string): Promise<void> {
   const isActive = useThreads.getState().activeThreadId === threadId
   const before = historyOf(threadId)
   const current = before.entries[before.index]
+  // A start step folds to nothing (`recordVisit`): the bottom of the empty list is the start page.
   const shown = isActive ? store.selectedUri : (current?.uri ?? null)
   const next =
     shown === null
@@ -187,7 +207,8 @@ export async function foldClearedHistory(threadId: string): Promise<void> {
  * (the kept file's own position is reported again by scrolling, so it does not make the list "clearable" right after a clear).
  */
 export function hasHistoryToClear(history: ViewerHistory, keptUri: string | null): boolean {
-  if (history.entries.length > 1) return true
+  // Nothing is kept on the start page (TODO 1521), so one step is already something to clear.
+  if (history.entries.length > (keptUri === null || keptUri === START_PAGE_URI ? 0 : 1)) return true
   return Object.keys(history.positions ?? {}).some((uri) => uri !== keptUri)
 }
 
@@ -207,7 +228,7 @@ export function navigateViewer(direction: HistoryDirection): boolean {
   // Changes during the `select` of back / forward are not pushed to the history (the marker is shared with the global back / forward, TODO 801).
   // If there is a previously viewed position, it is returned as a one-shot instruction (TODO 1146).
   withNavigating(() =>
-    store.select(step.entry.uri, {
+    store.select(step.entry.uri === START_PAGE_URI ? null : step.entry.uri, {
       ...(step.entry.highlight === null ? {} : { highlight: step.entry.highlight }),
       ...(step.position === null ? {} : { restore: step.position })
     })
@@ -224,6 +245,19 @@ export function closeShownView(): void {
   const uri = useStore.getState().selectedUri
   if (uri === null) return
   closeViewerUri(uri)
+}
+
+/**
+ * Cmd+W on a start page Cmd+T opened (TODO 1521, owner decision 2026-12-27): back to the view before it, so that "open and close"
+ * does not lose the window. false (nothing done) when the start page on screen is not such a step - then the window closes as before.
+ */
+export function closeStartStep(): boolean {
+  const threadId = useThreads.getState().activeThreadId
+  if (threadId === null || useStore.getState().selectedUri !== null) return false
+  const history = historyOf(threadId)
+  if (history.entries[history.index]?.uri !== START_PAGE_URI) return false
+  closeViewerUri(START_PAGE_URI)
+  return true
 }
 
 /**
@@ -307,12 +341,12 @@ export function useViewerNavState(): { readonly back: boolean; readonly forward:
   // Select only booleans: with the position reports (TODO 1146) the history value changes on every scroll, but the buttons are not redrawn.
   const historyIn = (state: ReturnType<typeof useStore.getState>): ViewerHistory =>
     threadId === null ? EMPTY_HISTORY : (state.viewerHistories[threadId] ?? EMPTY_HISTORY)
-  const back = useStore((state) => canStep(historyIn(state), state.selectedUri, 'back'))
-  const forward = useStore((state) => canStep(historyIn(state), state.selectedUri, 'forward'))
+  const back = useStore((state) => threadId !== null && canStep(historyIn(state), state.selectedUri, 'back'))
+  const forward = useStore((state) => threadId !== null && canStep(historyIn(state), state.selectedUri, 'forward'))
   // TODO 1442: anything to clear = more than one step or a remembered position.
   const clearable = useStore((state) => {
     const history = historyIn(state)
-    return hasHistoryToClear(history, history.entries[history.index]?.uri ?? null)
+    return hasHistoryToClear(history, state.selectedUri === null ? null : (history.entries[history.index]?.uri ?? null))
   })
   return { back, forward, clearable }
 }

@@ -1,6 +1,7 @@
 /**
- * What the viewer shows with nothing open (TODO 1485, ARCHITECTURE.md 5.2): how to open something, the changed files of the
- * conversation's working folder, and what was opened there recently. Drawn by the host itself, no extension takes part. A section with nothing in it is not drawn.
+ * What the viewer shows with nothing open (TODO 1485 / 1520, ARCHITECTURE.md 5.2): one input for a URL, words or a file name
+ * (`StartInput.tsx`), what was opened recently in the conversation's working folder, and its changed files. While something is typed the
+ * candidates take the place of the lists. Drawn by the host itself, no extension takes part. A section with nothing in it is not drawn.
  *
  * It holds no state of its own beyond the screen: the changed files come with the BottomBar's git summary (`useGitStatus`), which
  * carries them only while this screen asks for them. For the AI the viewer still has nothing open (`listOpenFiles` / `getViewerScreenshot`).
@@ -9,21 +10,19 @@ import { useEffect, useState } from 'react'
 import type { GitChangedFile, GitFileChange } from '@shared/git.js'
 import { uriBasename } from '@shared/uri.js'
 import type { ViewerRecent } from '@shared/viewer-recents.js'
-import { keyPlatformOf } from '../composer-keys.js'
+import { webHostOf } from '@shared/web-view.js'
 import { useGitStatus } from '../gitStatusStore.js'
 import { useT } from '../i18n/index.js'
-import { useKeybindings } from '../keybindingStore.js'
-import { openSearch } from '../shortcut-actions.js'
-import { newWebTabKeyLabel, searchKeyLabel, UNBOUND_LABEL } from '../shortcuts.js'
+import { FileIcon } from '../icons/file-icons/FileIcon.js'
 import { showInFiles } from '../show-in-files.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
-import { openBlankTab, openSavedWebUrl } from '../webStore.js'
+import { initWeb, openSavedWebUrl } from '../webStore.js'
 import { useViewerNavState } from '../viewerHistory.js'
 import { useClearViewerHistoryMenu } from './clearViewerHistoryMenu.js'
 import { ContextMenu } from './ContextMenu.js'
-
-const PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
+import { SiteIcon } from './SiteIcon.js'
+import { StartInput } from './StartInput.js'
 
 /** The letters VS Code's Source Control uses. */
 const CHANGE_MARK: Readonly<Record<GitFileChange, string>> = {
@@ -65,10 +64,6 @@ export async function openChangedFile(file: GitChangedFile): Promise<boolean> {
   return true
 }
 
-function KeyHint({ label }: { readonly label: string }): React.JSX.Element | null {
-  return label === UNBOUND_LABEL ? null : <kbd>{label}</kbd>
-}
-
 function ChangedFiles(): React.JSX.Element | null {
   const t = useT()
   const status = useGitStatus((state) => state.status)
@@ -95,6 +90,9 @@ function ChangedFiles(): React.JSX.Element | null {
                   void openChangedFile(file).then((shown) => (shown ? undefined : setFailed(uriBasename(file.uri))))
                 }}
               >
+                <span className="start-row-icon">
+                  <FileIcon name={uriBasename(file.uri)} isDirectory={file.isDirectory} />
+                </span>
                 <span className="start-row-name">
                   {file.path.slice(slash + 1)}
                   {file.isDirectory ? '/' : ''}
@@ -166,6 +164,7 @@ function RecentlyOpened(): React.JSX.Element | null {
                 title={isFile && detail !== '' ? `${detail}/${name}` : isFile ? name : uri}
                 onClick={() => (isFile ? useStore.getState().select(uri) : openSavedWebUrl(uri, false, true))}
               >
+                <span className="start-row-icon">{isFile ? <FileIcon name={name} isDirectory={false} /> : <SiteIcon host={webHostOf(uri)} />}</span>
                 <span className="start-row-name">{name}</span>
                 <span className="start-row-detail">{detail}</span>
               </button>
@@ -179,25 +178,20 @@ function RecentlyOpened(): React.JSX.Element | null {
 }
 
 export function StartScreen(): React.JSX.Element {
-  const t = useT()
-  // The key labels are read from the current assignments; this redraws them when the user changes one.
-  useKeybindings((state) => state.overrides)
+  const threadId = useThreads((state) => state.activeThreadId)
+  /** What is typed, for the conversation it was typed in: another conversation starts empty. */
+  const [typed, setTyped] = useState<{ readonly threadId: string | null; readonly text: string }>({ threadId: null, text: '' })
+  const text = typed.threadId === threadId ? typed.text : ''
+  // The favicons (once per window; the Sidebar usually has done it already).
+  useEffect(() => initWeb(), [])
   return (
     <div className="start-screen">
-      <section className="start-section" aria-labelledby="start-heading">
-        <h2 id="start-heading">{t('start.heading')}</h2>
-        <button type="button" className="start-row" onClick={() => openSearch('names')}>
-          <span className="start-row-name">{t('start.openByName')}</span>
-          <KeyHint label={searchKeyLabel('names', PLATFORM)} />
-        </button>
-        <button type="button" className="start-row" onClick={openBlankTab}>
-          <span className="start-row-name">{t('start.openUrl')}</span>
-          <KeyHint label={newWebTabKeyLabel(PLATFORM)} />
-        </button>
-        <div className="start-row note">{t('start.drop')}</div>
-      </section>
-      <ChangedFiles />
-      <RecentlyOpened />
+      <StartInput text={text} onText={(next) => setTyped({ threadId, text: next })} />
+      {/* Hidden, not removed: clearing the field shows them at once, without asking main and git again. */}
+      <div className="start-lists" hidden={text.trim() !== ''}>
+        <RecentlyOpened />
+        <ChangedFiles />
+      </div>
     </div>
   )
 }

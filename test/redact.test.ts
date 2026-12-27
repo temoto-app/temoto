@@ -6,7 +6,11 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  PRE_REDACT_CHARS,
   REDACTION_MAX_GROWTH,
+  REDACTION_PATTERN_NAMES,
+  redactBeforeCut,
+  redactHead,
   redactJson,
   redactSlice,
   redactText,
@@ -224,5 +228,256 @@ describe('redactSlice: matching by window (wave 42 code-review bundle X)', () =>
     const masked = redactionRanges(doc).map((r) => doc.slice(r.start, r.end))
     expect(masked.join(' ')).toContain('ghp_A1b2C3d4E5')
     expect(masked).toContain('pw1234')
+  })
+})
+
+describe('TODO 1516: long inputs stay linear', () => {
+  // 400,000 characters. Quadratic patterns took about 1 s for 60,000 (so about 40 s here); linear ones take milliseconds. The limit is loose for a loaded machine.
+  const SIZE = 400_000
+  const LIMIT_MS = 5_000
+  const UNITS = [
+    'a-', 'a.', 'a+', 'A', 'eyJ', 'eyJ-', 'eyJaaaaaaaa.', 'eyJ-aaaaaaa.aaaaaaaa.', 'a://', 'a://b:', 'a-://b', '-----BEGIN PRIVATE KEY-----', '-----BEGIN ', '-----END PRIVATE KEY-----',
+    'password=', 'password=(', 'password ', 'mysql ', 'mysql -p(', 'mysql \\\n', 'mysql \\\n ', 'mysql \\\r\n  -p', 'mysql \\\n -p(', `mysql \\\n${' '.repeat(5000)}`, 'mysql\\', '\\\n', '\\\n ', ' ',
+    '\nmysql \\\n', '| mysql \\\n', 'sudo ', 'sudo mysql ', 'sudo -u mysql ', 'A=b mysql ', 'a/mysql ', '/mysql', 'docker exec a mysql ', 'docker mysql ', 'exec -- mysql ', 'ssh -p mysql ', 'sh -c "mysql ', '\n + $ mysql ',
+    'docker run -e mysql ', 'docker run --a mysql ', 'xargs -n mysql ', '\n> - run: # mysql ', '\nRUN --a mysql ',
+    '\nmysql "', "\nmysql '", '\nmysql " \\" \\" ', `;mysql ${'" '.repeat(81)}`, `;mysql "${"'".repeat(399)}`, `;mysql '${'"\\'.repeat(200)}`, `\\\n${' '.repeat(3000)}mysql `, 'token=', 'token ', 'api_key=a(', 'authorization: ', 'bearer ', 'sk--', 'xoxb-', '?sig=', 'process.env.'
+  ]
+  for (const head of ['', 'https://u:', '-----BEGIN PRIVATE KEY-----', 'mysql \\\n']) {
+    it(`after ${JSON.stringify(head)}`, () => {
+      for (const unit of UNITS) {
+        const text = head + unit.repeat(Math.ceil(SIZE / unit.length))
+        const start = performance.now()
+        redactText(text)
+        expect(performance.now() - start, unit).toBeLessThan(LIMIT_MS)
+      }
+    }, 120_000)
+  }
+
+  it('what is masked is as before', () => {
+    const jwt = 'eyJhbGciOiJI.eyJzdWIiOiIx.dozjgNryP4J3'
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----'
+    const cases: [string, string][] = [
+      ['x-http://u:p4ss@h', 'x-http://u:[redacted]@h'],
+      ['mongodb+srv://admin:p4ss@h, 2.a://u:p4ss@h', 'mongodb+srv://admin:[redacted]@h, 2.a://u:[redacted]@h'],
+      ['a://b:c@d://e:f@', 'a://b:[redacted]@d://e:[redacted]@'],
+      ['1http://u:p4ss@h ://u:p4ss@h', '1http://u:p4ss@h ://u:p4ss@h'],
+      [`a-${jwt}-- ${jwt}`, 'a-[redacted]-- [redacted]'],
+      [`eyJaaaaaaaa.${jwt}`, '[redacted].dozjgNryP4J3'],
+      [`eyJaaaaaaaa.b ${jwt}`, 'eyJaaaaaaaa.b [redacted]'],
+      [`${pem} x ${pem} -----BEGIN PRIVATE KEY-----\nabc`, '-----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY----- x -----BEGIN PRIVATE KEY----- [redacted] -----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----\nabc']
+    ]
+    for (const [input, expected] of cases) expect(redactText(input).text).toBe(expected)
+    // Matching without masking anything is not a hit.
+    expect(redactText('eyJaaaaaaaa -----BEGIN PRIVATE KEY-----').hits).toEqual([])
+  })
+})
+
+describe('TODO 1530: -p after a line continuation', () => {
+  /** What the ranges mask, written like `redactText` writes it. */
+  const byRanges = (input: string): string => {
+    let out = ''
+    let at = 0
+    for (const range of redactionRanges(input)) {
+      out += `${input.slice(at, range.start)}[redacted]`
+      at = range.end
+    }
+    return out + input.slice(at)
+  }
+
+  const hidden: [string, string][] = [
+    ['mysql \\\n  -phunter2 db', 'mysql \\\n  -p[redacted] db'],
+    ['mysql \\\r\n\t-phunter2 db', 'mysql \\\r\n\t-p[redacted] db'],
+    ['mysqldump\\\n -phunter2', 'mysqldump\\\n -p[redacted]'],
+    ['mysql -p \\\n -phunter2', 'mysql -p \\\n -p[redacted]'],
+    // The indentation does not use up the reach: the folded line of the same command is masked too.
+    [`mariadb${' \\\n                -h host'.repeat(6)} \\\n                -phunter2 db`, `mariadb${' \\\n                -h host'.repeat(6)} \\\n                -p[redacted] db`]
+  ]
+  for (const [input, expected] of hidden) {
+    it(`redacts: ${JSON.stringify(input.slice(0, 40))}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(byRanges(input)).toBe(expected)
+    })
+  }
+
+  const kept = [
+    'mysql -u root\n  git log -pfoo',
+    'mysql\n  -pfoo',
+    'mysql -u root \\\n  db\ngit log -pfoo',
+    'mysql \\\\\n  -pfoo',
+    'mysql \\\n  \n  -pfoo',
+    'mysql \\\n  --port 3306 --protocol=tcp',
+    'mkdir mysql \\\n  -p dir',
+    'git log \\\n  -pfoo'
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(input)
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+
+  // What runs `mysql` as the command (review): the reach over a continuation is for these only.
+  const commands = [
+    'sudo mysql -u root \\\n -p', 'sudo -u postgres -E mysql \\\n -p', 'cat x | mysql \\\n -p', 'cd a && \\\n  mysql \\\n -p', 'a; mysql \\\n -p', 'a || mysql \\\n -p',
+    'x=$(mysql \\\n -p', 'x=`mysql \\\n -p', 'env A=b mysql \\\n -p', 'LANG=C mysql \\\n -p', 'time mysql \\\n -p', 'exec mysql \\\n -p', 'timeout 30 mysqldump \\\n -p',
+    '+mysql \\\n+  -p', '-  mysql \\\n-  -p', '$ mysql \\\n -p', '/usr/local/bin/mysql \\\n -p', 'echo hi\nmysql \\\n -p', 'ls /var/lib/mysql && mysql \\\n -p', 'mysql -e "a" 2>&1 \\\n -p',
+    'docker exec db mysql \\\n -p', 'docker exec -it --user root db \\\n mysql \\\n -p', 'docker compose -f x.yml exec -T db mysql \\\n -p', 'docker exec mysql mysql \\\n -p',
+    'kubectl exec -it pod -c c \\\n  -- mysql \\\n -p', 'ssh -p 22 me@host mysql \\\n -p', 'ssh host "mysql \\\n -p', "docker exec db sh -c 'mysql \\\n -p",
+    // Words that only start another command, marks before a command, a new container (security review).
+    'cat l | xargs -0 -n 1 -I {} mysql \\\n -p', 'nice -n 5 mysqldump \\\n -p', 'sudo ionice -c3 nice mysqldump \\\n -p', 'watch -n 5 mysql \\\n -p', 'stdbuf -oL mysql \\\n -p',
+    'RUN mysql \\\n -p', 'RUN --mount=type=cache mysql \\\n -p', '      - run: mysql \\\n -p', 'command: "mysql \\\n -p', '  - mysql \\\n -p', '# mysql \\\n -p', '> mysql \\\n>  -p', '> $ mysql \\\n -p',
+    'docker run --rm mysql:8 mysql \\\n -p', 'docker run --rm -it mysql mysql \\\n -p', 'docker run -it --network n -e A=b --name db \\\n mysql:8 \\\n mysqldump \\\n -p', 'docker compose run --rm -T db mysql \\\n -p',
+    'kubectl run c --rm -it --image=mysql:8 -- mysql \\\n -p',
+    // A separator inside a string is not one.
+    'mysql -e "a; b" \\\n -p', "mysql -e 'a | b && c' \\\n -p", 'mysql -e "a \\"x\\"; it\'s" \\\n -p', "mysql don't \\\n -p"
+  ]
+  for (const head of commands) {
+    it(`redacts: ${JSON.stringify(head)}`, () => {
+      expect(redactText(`${head}hunter2 db`).text).toBe(`${head}[redacted] db`)
+      expect(byRanges(`${head}hunter2 db`)).toBe(`${head}[redacted] db`)
+    })
+  }
+
+  const others = [
+    'docker run -d --name mysql \\\n  -p3306:3306 \\\n  mysql:8',
+    '+docker run -d --name mysql \\\n+  -p3306:3306 \\\n+  mysql:8',
+    'find /var/lib/mysql \\\n  -name "*.ibd" \\\n  -print',
+    'find /var/lib/mysql \\\n  -prune',
+    'gcc -I/usr/include/mysql \\\n  -pthread a.c',
+    'brew install mysql \\\n  postgresql && \\\n  cp -pr a b',
+    'brew install \\\n  mysql \\\n  -pfoo',
+    'mysqldump db \\\n  | git log -p1',
+    'mysql db \\\n  && cp -pr a b',
+    'mysql db \\\n  || cp -pr a b',
+    'mysql db \\\n  ; cp -pr a b',
+    'docker exec mysql \\\n  psql -p5432',
+    'sudo -u mysql \\\n  psql -p5432',
+    'mkdir mysql \\\n  -parents',
+    'mysql \\\n  -p3306:3306',
+    'docker run -d mysql \\\n  --name x \\\n  -pfoo',
+    'docker run -d --name db mysql \\\n  -pfoo',
+    'docker run -d --name db bitnami/mysql \\\n  -pfoo',
+    'docker run -dp 80:80 -e MYSQL_X=1 mysql \\\n  -pfoo',
+    'docker run --network mysql \\\n  -pfoo img',
+    'docker run --unknown mysql \\\n  -pfoo',
+    'docker run -d mysql:8 \\\n  -p3306:3306',
+    'docker compose run --rm mysql \\\n  -pfoo',
+    'kubectl run mysql --image=mysql \\\n  -pfoo',
+    'xargs grep mysql \\\n  -print',
+    'xargs -I mysql \\\n  -pfoo',
+    'RUN apt install mysql \\\n  -pfoo',
+    '- name: mysql \\\n  -pfoo',
+    '> brew install mysql \\\n>  -pfoo',
+    'mysql -e "a; b" \\\n  | git log -p1',
+    'mysql "a \\\n  ; git log -p1',
+    'ssh host "mysql -e x" \\\n  && cp "a" -pr b'
+  ]
+  for (const input of others) {
+    it(`does not redact the option of another command: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(input)
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+
+  it('only adds: whatever is masked without the new pattern is still masked (random)', () => {
+    // Last, so the other patterns see the text they saw before it existed.
+    expect(REDACTION_PATTERN_NAMES.at(-1)).toBe('cli-password-flag-continued')
+    let seed = 1530
+    const int = (max: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+      return (seed >>> 8) % max
+    }
+    const PIECES = [
+      'secret: ', 'token=', 'password=', 'x-secret= ', 'authorization: ', 'bearer ', 'mysql ', 'mysql', '\nmysql \\\n', '| mysql ', ' \\\n', '\\\r\n', ' -p', ' -p', '\n -p', 'postgres://u:', '@h ',
+      '-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', 'eyJ', '.', '\n', ' ', '\t', '"', "'", '(', ')', '[', ']', ';', ',', 'git log'
+    ]
+    let before = 0
+    let added = 0
+    for (let i = 0; i < 20_000; i += 1) {
+      const values: string[] = []
+      let command = ''
+      for (let n = 2 + int(9); n > 0; n -= 1) {
+        command += PIECES[int(PIECES.length)]!
+        if (int(2) === 0) {
+          values.push(`V${i}q${n}Zz0123456789`.slice(0, 16))
+          command += values.at(-1)!
+        }
+      }
+      const now = redactText(command).text
+      // The same text with every continuation escaped (`\\\\` + newline): only the new pattern reads the two differently.
+      const without = redactText(command.replace(/\\(?=\r?\n)/g, '\\\\')).text
+      for (const value of values) {
+        if (!without.includes(value)) {
+          before += 1
+          if (now.includes(value)) throw new Error(JSON.stringify([command, without, now]))
+        } else if (!now.includes(value)) added += 1
+      }
+    }
+    expect(before).toBeGreaterThan(5_000)
+    expect(added).toBeGreaterThan(50)
+  })
+})
+
+describe('TODO 1530: masking only the beginning of a long text', () => {
+  const pem = (length: number): string => {
+    const begin = '-----BEGIN PRIVATE KEY-----\n'
+    const end = '\n-----END PRIVATE KEY-----'
+    return `${begin}${'A'.repeat(length - begin.length - end.length)}${end}`
+  }
+  const MAX = 300
+  /** Where the first reading of `redactBeforeCut` ends. */
+  const EDGE = MAX + PRE_REDACT_CHARS
+  const secrets: [string, string][] = [
+    ['a PEM key', `-----BEGIN PRIVATE KEY-----\n${'S3cretSeed'.repeat(300)}\n-----END PRIVATE KEY-----`],
+    ['a password in a URL', `postgres://user:${'S3cretSeed'.repeat(12)}@db.example/app`]
+  ]
+  for (const [name, secret] of secrets) {
+    it(`much is masked before the end of the first reading, and ${name} crosses it`, () => {
+      // Three keys that fill the reading but for 60 characters: masked, they take 200, so what follows them moves into the kept part.
+      const third = Math.floor((EDGE - 63) / 3)
+      const text = `${pem(third)} ${pem(third)} ${pem(third)} ${secret} ${'tail '.repeat(20_000)}`
+      expect(redactText(text.slice(0, EDGE)).text.slice(0, MAX)).toContain('S3cret')
+      const head = redactBeforeCut(text, MAX).slice(0, MAX)
+      expect(head).not.toContain('S3cret')
+      expect(head).toBe(redactText(text).text.slice(0, MAX))
+    })
+  }
+
+  it('a long text with nothing to mask is what it was', () => {
+    const text = 'word '.repeat(100_000)
+    expect(redactBeforeCut(text, MAX).slice(0, MAX)).toBe(text.slice(0, MAX))
+    // The last 16 KB of what was read is not handed out (it may end inside a secret).
+    expect(redactBeforeCut(text, MAX).length).toBe(EDGE - 16 * 1024)
+  })
+
+  it('stays linear when everything is masked and the reading has to go on', () => {
+    for (const unit of [`${pem(3_000)}\n`, `token=${'a'.repeat(3_000)} `, 'password=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ', '-----BEGIN PRIVATE KEY-----']) {
+      const text = unit.repeat(Math.ceil(800_000 / unit.length))
+      const start = performance.now()
+      const head = redactHead(text, MAX, 1_024)
+      expect(performance.now() - start, unit.slice(0, 20)).toBeLessThan(5_000)
+      expect(head.slice(0, MAX)).toBe(redactText(text).text.slice(0, MAX))
+    }
+  })
+})
+
+describe('redactHead does not hand out the end of what it read (TODO 1530, security review)', () => {
+  it('leaves out the front of a secret that crosses the end of the reading, also for a caller that does not cut', async () => {
+    const { redactHead, redactText } = await import('../src/shared/redact.js')
+    const secret = 'postgres://user:S3CRETPASSWORDVALUE0123456789@db.example.com/app'
+    // The reading doubles from 1,000 and stops at 32,000 (the first size whose masked text is 10 + 16 KB long): the secret starts 20 characters before that.
+    const text = 'word '.repeat(6396) + secret + ' tail'.repeat(20_000)
+    expect(text.indexOf(secret)).toBe(31_980)
+    const head = redactHead(text, 10, 1000)
+    expect(head).not.toContain('S3CRET')
+    expect(head).not.toContain('postgres://user:')
+    expect(head.length).toBeGreaterThanOrEqual(10)
+    expect(redactText(text).text.startsWith(head)).toBe(true)
+  })
+
+  it('returns the whole masked text when the text ends within the reading', async () => {
+    const { redactHead, redactText } = await import('../src/shared/redact.js')
+    const text = 'a postgres://user:S3CRETPASSWORDVALUE@h/db b'
+    expect(redactHead(text, 10, 1000)).toBe(redactText(text).text)
   })
 })

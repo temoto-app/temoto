@@ -6,6 +6,7 @@
  * - `file:` is `isReferenceable || isViewable` (if it hits an exclusion rule, the whole step is dropped).
  * - A web one passes `isWebViewerUrl`, and `persistableWebUrl` drops anything where a secret is visible (re-checked with the query and fragment dropped).
  * - The Source Control view of a folder (`aios-git:`, TODO 1508) is kept when the folder is `isReferenceable`.
+ * - The start page step (`START_PAGE_URI`, TODO 1521) is kept, exactly that string. `index: -1` (the start page at the bottom) is kept too.
  * - `about:blank` (a blank tab, 522) and other schemes are not saved.
  * - A search term is cut at 200 characters and dropped if it hits the redaction table (a web step has no search term).
  * - The limit is `VIEWER_HISTORY_STORE_LIMIT` (50). The oldest steps are dropped first, and `index` is kept within the steps that remain.
@@ -15,6 +16,7 @@
  */
 import { isAbsolute } from 'node:path'
 import {
+  START_PAGE_URI,
   VIEWER_HISTORY_STORE_LIMIT,
   renameHistoryUrisIn,
   type ViewerHistorySnapshot,
@@ -63,6 +65,7 @@ export function sanitizeStep(input: unknown, fs: FsGate): ViewerHistoryStep | nu
   if (typeof input !== 'object' || input === null) return null
   const { uri, highlight } = input as { uri?: unknown; highlight?: unknown }
   if (typeof uri !== 'string' || uri.length === 0 || uri.length > MAX_URI_LENGTH) return null
+  if (uri === START_PAGE_URI) return { uri, highlight: null }
   if (isWebViewerUrl(uri)) {
     const persistable = persistableWebUrl(uri)
     return persistable === null ? null : { uri: persistable, highlight: null }
@@ -103,15 +106,16 @@ export function sanitizeViewerHistory(input: unknown, fs: FsGate): ViewerHistory
     // Positions of file steps follow the re-validated URI. A web step keeps its position (its scroll, TODO 1427 item 10) only when the URL is
     // kept as sent: a URL main had to shorten (`persistableWebUrl`) is another page, and a position never goes to another page.
     const sent = (entry as { uri: string }).uri
-    if (step.uri.startsWith('file:') || step.uri === sent) renames.set(step.uri, sent)
+    if (step.uri !== START_PAGE_URI && (step.uri.startsWith('file:') || step.uri === sent)) renames.set(step.uri, sent)
     if (position <= wanted) keptIndex = kept.length - 1
   })
-  if (kept.length === 0) return null
-  // If the first step was dropped and the current step is before the start, use the first remaining step.
-  const current = Math.max(0, keptIndex)
+  // Start steps alone are no history: the start page is under every list.
+  if (kept.every((step) => step.uri === START_PAGE_URI)) return null
+  // If the first step was dropped and the current step is before the start, use the first remaining step (-1 as sent = the start page).
+  const current = wanted === -1 ? -1 : Math.max(0, keptIndex)
   const overflow = Math.max(0, kept.length - VIEWER_HISTORY_STORE_LIMIT)
   const steps = overflow === 0 ? kept : kept.slice(overflow)
-  const snapshot: ViewerHistorySnapshot = { entries: steps, index: Math.max(0, current - overflow) }
+  const snapshot: ViewerHistorySnapshot = { entries: steps, index: current === -1 ? -1 : Math.max(0, current - overflow) }
   const table = sanitizePositions(positions, steps, renames)
   return table === undefined ? snapshot : { ...snapshot, positions: table }
 }

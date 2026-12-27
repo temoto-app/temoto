@@ -6,6 +6,7 @@
  * corrected, in the same shape as item 68) and the neutral work list (`TodoItem[]`).
  */
 import type { TodoItem, TodoStatus } from '@shared/agent.js'
+import { foldLine, redactBeforeCut } from '../../../common/redact.js'
 import type { CompatTable } from './compat.js'
 
 /** Upper bound on the number of work-list rows. Keeps IPC and storage from ballooning even if the model writes an abnormally long list. */
@@ -39,7 +40,8 @@ export function adjustCommands(
 }
 
 function clip(value: string): string {
-  const flat = value.replace(/\s+/g, ' ').trim()
+  // Masked first when it will be cut (TODO 1530): the store cannot recognise a secret without its end.
+  const flat = redactBeforeCut(foldLine(value), MAX_TODO_TEXT_CHARS)
   return flat.length <= MAX_TODO_TEXT_CHARS ? flat : `${flat.slice(0, MAX_TODO_TEXT_CHARS)}…`
 }
 

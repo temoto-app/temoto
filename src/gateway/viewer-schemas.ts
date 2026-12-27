@@ -54,6 +54,14 @@ export const openDiffShape = {
 
 export const openDiffInput = z.object(openDiffShape)
 
+/** `htmlToPdf` (TODO 1523, 7.6.11): the HTML file to draw and the PDF file to write. Everything else is the document's own CSS. */
+export const htmlToPdfShape = {
+  path: z.string().min(1).max(4096),
+  output: z.string().min(1).max(4096)
+}
+
+export const htmlToPdfInput = z.object(htmlToPdfShape)
+
 /**
  * `getOpenUrlText` (TODO 1052): the body of a web tab (one the user opened) in this conversation's window. Select by `tabId` (`webTabs` of
  * `listOpenFiles`) or `url` (the URL of an open tab); with neither, the tab in front. The length is in UTF-8 bytes,

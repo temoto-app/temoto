@@ -274,6 +274,11 @@ export class BackupService {
     return { now, futureMs: this.interval }
   }
 
+  /** TODO 1416: a backup or the import of a restore is running (an idle restart for an update waits for it). */
+  get busy(): boolean {
+    return this.active !== null || this.importing
+  }
+
   get supported(): boolean {
     return this.deps.unsupportedReason === null
   }

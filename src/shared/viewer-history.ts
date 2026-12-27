@@ -7,6 +7,13 @@
 import { replaceUriPrefix } from './uri.js'
 import type { ViewerPositionTable } from './viewer-position.js'
 
+/**
+ * The step of the start page (TODO 1521). Not a file: it is only a marker inside a conversation's history, never `selectedUri` (the start
+ * page is `selectedUri === null`). Only the steps Cmd+T pushed are listed; the start page at the bottom of every history is implied
+ * (`index: -1`), so the step limit cannot drop it and histories saved before this have it too.
+ */
+export const START_PAGE_URI = 'aios-start:'
+
 export interface ViewerHistoryStep {
   readonly uri: string
   /** The in-File search term (item 56). null if none. */
@@ -15,7 +22,7 @@ export interface ViewerHistoryStep {
 
 export interface ViewerHistorySnapshot {
   readonly entries: readonly ViewerHistoryStep[]
-  /** The current step. -1 if entries is empty. */
+  /** The current step. -1 = the start page at the bottom (or entries is empty). */
   readonly index: number
   /**
    * Per-document view position (TODO 1146, owner decision 2026-11-06: per URI). The keys are only the URIs in `entries`, and the same URI

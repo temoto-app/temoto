@@ -610,6 +610,9 @@ export function parseSpctl(text) {
 /** The repo that holds the Release (the public repo; the same as the default in install-temoto.sh). TODO 1254: `temoto-app/temoto` (`src/shared/product.json`). */
 export const RELEASE_REPO = product.releaseRepo
 
+/** The GitHub account shown as the author of the public Releases (the same one that authors the public commits). */
+export const RELEASE_ACCOUNT = 'beep8'
+
 /**
  * TODO 1144 stage 1: the name of the asset of the extension version table (the same as `PLUGIN_VERSIONS_ASSET` in src/shared/plugin-update.ts; a test checks that they match).
  * The app's auto-update (src/main/update/plugin-versions.ts) takes this from the latest Release, and shows "latest / update available" for each extension.
@@ -790,12 +793,19 @@ export function writeReleaseNotes(repoRoot, version) {
  * TODO 1144 stage 2: it also attaches `pluginAssets` (the name of each extension's zip).
  * TODO 1185: if `commit` is null, `--verify-tag` is used instead of `--target` (the tag was put on the public commit beforehand and pushed; if not, gh stops).
  * If `assets` is passed, those names are attached (if null, only a mark of where the assets are). `notesFile` is the notes file (`writeReleaseNotes`).
+ *
+ * The author of a Release is the account whose token creates it, so for `RELEASE_REPO` the command takes the token of
+ * `RELEASE_ACCOUNT`. The `&&` makes it stop when that account is not logged in (an empty GH_TOKEN would fall back to the active account).
  * @param {{ version: string, commit: string | null, repo?: string, pluginAssets?: string[], assets?: string[] | null, notesFile?: string | null, signed?: boolean }} options
  */
 export function ghReleaseCommand({ version, commit, repo = RELEASE_REPO, pluginAssets = [], assets, notesFile = null, signed = false }) {
   const names = assets === undefined ? releaseAssets(version, pluginAssets, signed) : assets
+  const create =
+    repo === RELEASE_REPO
+      ? `RELEASE_TOKEN="$(gh auth token --hostname github.com --user ${RELEASE_ACCOUNT})" && GH_TOKEN="$RELEASE_TOKEN" gh release create`
+      : 'gh release create'
   return [
-    'gh release create',
+    create,
     `v${version}`,
     `-R ${repo}`,
     commit === null ? '--verify-tag' : `--target ${commit}`,

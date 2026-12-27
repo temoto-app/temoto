@@ -3,6 +3,54 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.144.1] - 2026-12-28
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.144.0 as a build; there are no other user-visible changes.
+
+## [0.144.0] - 2026-12-27
+
+### Fixed
+
+- Secrets in tool calls are now masked in more places before a conversation is saved: when a long command, heading or title is shortened in the middle of a secret, and when the password of a `mysql` command is on a continued line. Conversations saved by earlier versions are not changed.
+
+## [0.143.0] - 2026-12-27
+
+### Added
+
+- Settings → Agent CLI now shows whether Python and ffmpeg are available on your Mac, with a command to copy if one is missing. The assistant uses them when it makes Word, Excel or video files.
+
+### Fixed
+
+- A secret inside a long command or in a tool's arguments (a password in a database URL, a private key, a token) could be left readable in the saved record of an approval request. The record is now masked before it is shortened. The approval prompt itself still shows the full text so you can see what you are approving. Records saved by earlier versions are not changed.
+
+## [0.142.0] - 2026-12-27
+
+### Added
+
+- The assistant can now make a PDF without Python or anything else installed: it writes an HTML file and Temoto turns it into a PDF with its built-in browser engine. The page is drawn with scripts off and no access to the network; it can use images, style sheets and fonts in the same folder as the HTML file. Page size and margins come from the CSS `@page` rule.
+
+### Changed
+
+- The "New tab" buttons (in the conversation header and in the Web list of the sidebar) now open the start page, the same as ⌘T.
+
+### Fixed
+
+- Updates now switch over by themselves while you are away. Until this version an update that had been downloaded only took effect when you quit or pressed "Restart to update". Temoto waits while a conversation is working, while something is playing or a call is open in a web tab, during an export or a backup, and when the update would ask for your keychain password; Settings → Updates says what it is waiting for. The window comes back without taking the keyboard focus. This starts with the update after this one.
+- On the start page, when the file name search fails, Enter no longer sends what you typed to a web search. Pick the web search row yourself if that is what you want.
+
+## [0.141.0] - 2026-12-27
+
+### Changed
+
+- The start page of the viewer now has one input that is always there. Type a URL, words to search for, or part of a file name: it offers matching files (by name and by content) and a web search, and Enter opens the first one. ⌘P and ⌘T put the cursor in it. Recent items show the site's icon or an icon for the kind of file.
+- The start page is now the first step of the viewer's Back / Forward history in every conversation: keep pressing Back and you arrive there, and Forward takes you back. ⌘T opens the start page as a step of its own, and ⌘W on it returns to what you were looking at.
+
+### Fixed
+
+- The approval prompt for a tool that sends something out (an email, for example) now shows every body it carries (a plain one and an HTML one), recipients in a shape it does not recognise, and any other argument, instead of leaving them out. When a long body is cut, the prompt says how much was cut.
+
 ## [0.140.1] - 2026-12-27
 
 ### Changed

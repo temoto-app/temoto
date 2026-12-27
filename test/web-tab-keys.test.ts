@@ -145,14 +145,14 @@ describe('keys for Web tabs (TODO 531)', () => {
     expect(calls.at(-1)).toBe('activate:t1')
   })
 
-  it('⌘T is a blank new tab (with the signal to focus the URL field), and ⌘L is only the signal', () => {
+  it('⌘T shows the start page without making a tab (TODO 1521), and ⌘L is only the signal', () => {
     actions.runViewerShortcut('webNewTab')
-    expect(calls).toEqual(['newTab:blank'])
-    expect(store.useStore.getState().selectedUri).toBe(WEB_BLANK_URL)
-    expect(web.useWeb.getState().focusAddress).toBe(1)
+    expect(calls).toEqual([])
+    expect(store.useStore.getState().selectedUri).toBeNull()
+    expect(web.useWeb.getState().focusAddress).toBe(0)
     actions.runWebTabShortcut('webFocusAddress')
-    expect(web.useWeb.getState().focusAddress).toBe(2)
-    expect(calls).toEqual(['newTab:blank'])
+    expect(web.useWeb.getState().focusAddress).toBe(1)
+    expect(calls).toEqual([])
   })
 
   it('⌘W: closes the tab if the Web pane is in front, otherwise closes the window', async () => {

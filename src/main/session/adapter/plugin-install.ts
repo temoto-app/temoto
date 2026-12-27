@@ -252,6 +252,11 @@ export class CliPluginManager {
   private readonly home: string
   private busy = false
 
+  /** TODO 1416: whether an install or a removal is running (an idle restart for an update of the app waits for it). */
+  get running(): boolean {
+    return this.busy
+  }
+
   constructor(private readonly deps: CliPluginManagerDeps) {
     this.table = deps.table ?? loadCompatTable()
     this.spec = this.table.plugins

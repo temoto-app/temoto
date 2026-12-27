@@ -323,6 +323,16 @@ describe('gateway getSettings / setSetting (GatewayRequests)', () => {
     expect(applied).toEqual([['bashDenyPatterns', ['rm -rf']]])
   })
 
+  it('the line for the record is masked before the value is cut; the frame keeps the value (TODO 1516)', () => {
+    const { settings } = fakeSettings()
+    const value = [`${'x'.repeat(40)} postgres://user:${'S3cretSeed'.repeat(6)}@db.example/app`]
+    const prepared = settings.prepare('bashDenyPatterns', value)
+    if (!prepared.ok) throw new Error(prepared.error)
+    expect(prepared.value.summary).toContain('S3cretSeed')
+    expect(prepared.value.recordedSummary).toContain('postgres://user:[redacted]')
+    expect(prepared.value.recordedSummary).not.toContain('S3cret')
+  })
+
   it('does not change when refused', async () => {
     const { settings, applied, values } = fakeSettings()
     const { requests, approvals } = gateway(DENY, settings)

@@ -9,6 +9,10 @@
  * - **Consecutive opens by the up/down keys (item 356) within 1 second are merged into one step.** If the previous step was also by the keys and within 1 second,
  *   it is replaced (holding the key does not fill the history with intermediate files). The first step (the file before pressing) stays.
  * - Opening something new from a position reached by going back drops the later steps (same as a browser).
+ * - **The start page is the step under every history (TODO 1521).** It is not stored: `index === -1` is that bottom, so back from the first
+ *   entry shows it and the step limit cannot drop it. Cmd+T pushes a stored step (`START_PAGE_URI`); no other way of emptying the viewer
+ *   does. `normalizeHistory` keeps a stored start step from being first or doubled. With nothing shown (`currentUri === null`) the position
+ *   is the nearest stored start step at or before `index`, else the bottom.
  * - Closing is not a step. Closing (⌘W, a Web tab's close - TODO 1297 / 1326) drops the closed URI's steps and moves the index to
  *   the view seen just before (`viewer-close.ts`). The temporary diff view (item 104, has no URI) is not recorded either -
  *   the caller looks only at `selectedUri`, so it structurally cannot get in.
@@ -22,7 +26,7 @@
  *   The page's own `navigationHistory` is not used (the default of TODO 411).
  */
 
-import type { ViewerHistorySnapshot } from '@shared/viewer-history.js'
+import { START_PAGE_URI, type ViewerHistorySnapshot } from '@shared/viewer-history.js'
 import type { ViewerScrollPosition } from '@shared/plugin.js'
 import {
   positionOf,
@@ -43,7 +47,7 @@ export interface HistoryEntry {
 
 export interface ViewerHistory {
   readonly entries: readonly HistoryEntry[]
-  /** The current step. -1 if empty. */
+  /** The current step. -1 = the start page at the bottom (TODO 1521), also when empty. */
   readonly index: number
   /**
    * The display position per document (TODO 1146). The key is the URI. Omitted if none. Even when steps are dropped it stays in memory
@@ -79,6 +83,21 @@ function carryPositions(from: ViewerHistory, next: ViewerHistory): ViewerHistory
   return { ...next, positions: from.positions }
 }
 
+/**
+ * Drops stored start steps that are first (the bottom already is the start page) or follow another, and re-points `index`
+ * (TODO 1521: steps trimmed by the limit or dropped by a close can leave them, and so can a damaged stored list). Same value if nothing goes.
+ */
+export function normalizeHistory(history: ViewerHistory): ViewerHistory {
+  const entries: HistoryEntry[] = []
+  let index = -1
+  history.entries.forEach((entry, i) => {
+    const previous = entries[entries.length - 1]
+    if (entry.uri !== START_PAGE_URI || (previous !== undefined && previous.uri !== START_PAGE_URI)) entries.push(entry)
+    if (i === history.index) index = entries.length - 1
+  })
+  return entries.length === history.entries.length ? history : { ...history, entries, index }
+}
+
 /** A file was opened (= one step). Returns the same value if nothing changed (so a store write can be skipped). */
 export function recordVisit(history: ViewerHistory, visit: VisitInput): ViewerHistory {
   return carryPositions(history, recordStep(history, visit))
@@ -86,6 +105,8 @@ export function recordVisit(history: ViewerHistory, visit: VisitInput): ViewerHi
 
 function recordStep(history: ViewerHistory, visit: VisitInput): ViewerHistory {
   const current = history.entries[history.index]
+  // The bottom is the start page already: nothing to push, and the later steps stay.
+  if (visit.uri === START_PAGE_URI && current === undefined) return history
   const entry: HistoryEntry = {
     uri: visit.uri,
     highlight: visit.highlight,
@@ -122,8 +143,9 @@ function recordStep(history: ViewerHistory, visit: VisitInput): ViewerHistory {
   const kept = history.entries.slice(0, history.index + 1)
   const entries = [...kept, entry]
   const overflow = Math.max(0, entries.length - HISTORY_LIMIT)
-  const trimmed = overflow === 0 ? entries : entries.slice(overflow)
-  return { entries: trimmed, index: trimmed.length - 1 }
+  if (overflow === 0) return { entries, index: entries.length - 1 }
+  const trimmed = entries.slice(overflow)
+  return normalizeHistory({ entries: trimmed, index: trimmed.length - 1 })
 }
 
 function replaceAt(history: ViewerHistory, index: number, entry: HistoryEntry): ViewerHistory {
@@ -141,10 +163,20 @@ export interface HistoryStep {
   readonly position: ViewerScrollPosition | null
 }
 
+const BOTTOM_STEP: HistoryEntry = { uri: START_PAGE_URI, highlight: null, at: 0, byKeys: false }
+
+/** The index of the start page on screen: the nearest stored start step at or before the current one, else the bottom (-1). */
+function startPosition(history: ViewerHistory): number {
+  for (let i = history.index; i >= 0; i -= 1) {
+    if (history.entries[i]?.uri === START_PAGE_URI) return i
+  }
+  return -1
+}
+
 /**
- * The destination of back / forward. null if it cannot go.
+ * The destination of back / forward. null if it cannot go. The destination can be the start page (`entry.uri === START_PAGE_URI`).
  *
- * `currentUri` is the file being shown. **When the viewer is closed (null) it does not move** (there is no heading button either).
+ * `currentUri` is the file being shown, or null for the start page.
  * If the file being shown differs from the history's current step (a recording mismatch), it first pushes that as a step and then moves -
  * so "back" does not skip the file being shown.
  */
@@ -153,13 +185,15 @@ export function stepHistory(
   currentUri: string | null,
   direction: HistoryDirection
 ): HistoryStep | null {
-  if (currentUri === null) return null
-  const synced =
-    history.entries[history.index]?.uri === currentUri
-      ? history
-      : recordVisit(history, { uri: currentUri, highlight: null, now: 0, byKeys: false })
-  const target = synced.index + (direction === 'back' ? -1 : 1)
-  const entry = synced.entries[target]
+  let synced = history
+  let from = history.index
+  if (currentUri === null) from = startPosition(history)
+  else if (history.entries[history.index]?.uri !== currentUri) {
+    synced = recordVisit(history, { uri: currentUri, highlight: null, now: 0, byKeys: false })
+    from = synced.index
+  }
+  const target = from + (direction === 'back' ? -1 : 1)
+  const entry = target === -1 ? BOTTOM_STEP : synced.entries[target]
   if (entry === undefined) return null
   return {
     history: carryPositions(synced, { entries: synced.entries, index: target }),
@@ -173,7 +207,7 @@ export function stepHistory(
  * destination, and a value from an untrusted viewer must not bloat the table). Returns the same value if nothing changed.
  */
 export function setPosition(history: ViewerHistory, uri: string, position: ViewerScrollPosition): ViewerHistory {
-  if (!history.entries.some((entry) => entry.uri === uri)) return history
+  if (uri === START_PAGE_URI || !history.entries.some((entry) => entry.uri === uri)) return history
   if (samePosition(positionOf(history.positions, uri), position)) return history
   return { ...history, positions: { ...history.positions, [uri]: position } }
 }
@@ -220,9 +254,11 @@ export function fromSnapshot(snapshot: ViewerHistorySnapshot): ViewerHistory {
     at: 0,
     byKeys: false
   }))
-  const index = Math.min(Math.max(snapshot.index, entries.length === 0 ? -1 : 0), entries.length - 1)
+  // -1 is the start page at the bottom; any other index out of range is clamped.
+  const index =
+    snapshot.index === -1 ? -1 : Math.min(Math.max(snapshot.index, entries.length === 0 ? -1 : 0), entries.length - 1)
   const positions = prunePositions(snapshot.positions, entries.map((entry) => entry.uri))
-  return positions === undefined ? { entries, index } : { entries, index, positions }
+  return normalizeHistory(positions === undefined ? { entries, index } : { entries, index, positions })
 }
 
 /**

@@ -1098,6 +1098,18 @@ export const UPDATE_RESTART_REQUESTED = defineKey<UpdateRestartRequest | null>(
 )
 
 /**
+ * TODO 1416: the version a restart was asked for that came back on the old version (the swap at quit failed, another copy started, or the shutdown ran out
+ * of time). The idle restart is not tried for it again, over launches; a newer version is. Removed once that version (or a newer one) runs. A plain
+ * string (`0.29.0`). The owner is main (`UpdateService`).
+ */
+export const UPDATE_IDLE_RESTART_FAILED = defineKey<string | null>(
+  'update.idleRestartFailed',
+  'main',
+  (raw) => (raw !== null && PLAIN_VERSION_RE.test(raw) ? raw : null),
+  (v) => v ?? ''
+)
+
+/**
  * TODO 1333: unsaved text carried over an idle restart for an update (`CarriedDrafts` in `@shared/update.js`, wrapped with the time it was saved).
  * **Held only between the moment right before the restart and the first window that asks for it on the next launch**, then removed (it is also removed
  * when the restart is called off). It stays inside the encrypted DB and is never logged. The raw value is `''` when absent. The owner is main (`CarriedDraftsService`).

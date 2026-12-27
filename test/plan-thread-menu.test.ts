@@ -165,17 +165,17 @@ describe('ja "Open viewer" in the heading (TODO 771, moved from ⋯ to a heading
     expect(host.querySelector('button.thread-settings-export-pdf')).toBeNull()
   })
 
-  it('pressing it shows a blank tab (about:blank) in ViewerPane', async () => {
+  it('pressing it shows the start page in ViewerPane and makes no Web tab, as Cmd+T does (TODO 1525)', async () => {
     await seed({ planMode: false, planAvailable: false })
     const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
     act(() => root.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
     await settle()
     const { useStore } = await import('../src/renderer/src/store.js')
-    useStore.getState().select(null)
+    useStore.getState().select('file:///w/a.ts')
     const item = host.querySelector('button.thread-action-viewer') as HTMLButtonElement
     expect(item).not.toBeNull()
     act(() => item.click())
-    expect(useStore.getState().selectedUri).toBe('about:blank')
-    expect((window as unknown as { aios: { web: { newTab: ReturnType<typeof vi.fn> } } }).aios.web.newTab).toHaveBeenCalledWith(null)
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect((window as unknown as { aios: { web: { newTab: ReturnType<typeof vi.fn> } } }).aios.web.newTab).not.toHaveBeenCalled()
   })
 })

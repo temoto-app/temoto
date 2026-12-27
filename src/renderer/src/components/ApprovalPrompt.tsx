@@ -602,28 +602,43 @@ function PermissionBody({ item, details }: { item: ApprovalItem; details: boolea
 }
 
 /**
- * The body of an outbound operation (TODO 959). For a shell, the whole command; for a tool, the destination, subject and body. Fields that could not be extracted are not shown,
- * and if there are none, a note says to look at "Details" (the raw arguments). Nothing is masked (TODO 1512).
+ * The body of an outbound operation (TODO 959). For a shell, the whole command; for a tool, the destination, subject, every body and the other arguments
+ * (TODO 1517). If main cut something off, a note says so above the values. Nothing is masked (TODO 1512).
  */
 function OutboundBody({ outbound, command }: { outbound: OutboundDetail; command: string | null }): React.JSX.Element {
   const t = useT()
+  const cut = outbound.omitted === undefined ? null : <p className="approval-outbound-cut">{t('approval.outboundCut', { count: outbound.omitted })}</p>
   if (outbound.channel === 'shell') {
-    return <pre className="approval-outbound-command">{command ?? commandForDisplay(outbound.command ?? '')}</pre>
+    // `command` is the request's own, whole; only main's copy can be cut.
+    return (
+      <>
+        {command === null ? cut : null}
+        <pre className="approval-outbound-command">{command ?? commandForDisplay(outbound.command ?? '')}</pre>
+      </>
+    )
   }
-  const rows: { key: string; label: string; value: string }[] = []
+  const rows: { key: string; kind?: string; label: string; value: string }[] = []
   if (outbound.to !== null) rows.push({ key: 'to', label: t('approval.outboundTo'), value: valueForDisplay(outbound.to) })
   if (outbound.subject !== null) rows.push({ key: 'subject', label: t('approval.outboundSubject'), value: proseForDisplay(outbound.subject) })
-  if (outbound.body !== null) rows.push({ key: 'body', label: t('approval.outboundBody'), value: proseForDisplay(outbound.body) })
+  if (outbound.bodies !== undefined) {
+    for (const body of outbound.bodies) {
+      rows.push({ key: `body-${body.key}`, kind: 'body', label: t('approval.outboundBodyNamed', { key: body.key }), value: proseForDisplay(body.text) })
+    }
+  } else if (outbound.body !== null) rows.push({ key: 'body', label: t('approval.outboundBody'), value: proseForDisplay(outbound.body) })
+  if (outbound.rest !== undefined) rows.push({ key: 'rest', label: t('approval.outboundRest'), value: proseForDisplay(outbound.rest) })
   if (rows.length === 0) return <p className="approval-outbound-empty">{t('approval.outboundNoFields')}</p>
   return (
-    <dl className="approval-outbound">
-      {rows.map((row) => (
-        <div key={row.key} className={`approval-outbound-row approval-outbound-${row.key}`}>
-          <dt>{row.label}</dt>
-          <dd>{row.value}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      {cut}
+      <dl className="approval-outbound">
+        {rows.map((row) => (
+          <div key={row.key} className={`approval-outbound-row approval-outbound-${row.kind ?? row.key}`}>
+            <dt>{row.label}</dt>
+            <dd>{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
   )
 }
 

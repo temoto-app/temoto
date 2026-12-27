@@ -201,10 +201,12 @@ describe('what the real Broker passes after a press (TODO 1513)', () => {
     const s = setup()
     await s.press('terraform plan\n  terraform apply', { kind: 'allow-always' })
     await s.press(`foo --password=${secret}\nbar`, { kind: 'allow-always' })
-    // Found only on one line: then the one-line form is what is kept.
+    // Found across the line continuation (TODO 1530), so the lines stay here too.
     await s.press(`mysql -u root \\\n    -p${secret} db`, { kind: 'allow-always' })
+    // Found only on one line (a plain line break ends the command): then the one-line form is what is kept.
+    await s.press(`mysql -u root\n    -p${secret} db`, { kind: 'allow-always' })
     s.restart()
-    expect(s.list().map((rule) => rule.command)).toEqual(['terraform plan\n  terraform apply', 'foo --password=[redacted]\nbar', 'mysql -u root \\ -p[redacted] db'])
+    expect(s.list().map((rule) => rule.command)).toEqual(['terraform plan\n  terraform apply', 'foo --password=[redacted]\nbar', 'mysql -u root \\\n    -p[redacted] db', 'mysql -u root -p[redacted] db'])
     expect(JSON.stringify(s.store.rules)).not.toContain(secret)
     expect(await s.passes(`mysql -u root \\\n    -p${secret} db`)).toBe(true)
 

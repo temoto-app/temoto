@@ -28,6 +28,7 @@ import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { log, errorFields } from '../../../common/logger.js'
+import { foldLine, redactBeforeCut } from '../../../common/redact.js'
 import type { AiosEvent } from '@shared/agent.js'
 import { TRANSCRIPT_EVENT_ID_PREFIX } from '@shared/thread.js'
 import type {
@@ -99,7 +100,8 @@ function promptTextOf(line: RawLine): string | null {
 
 /** The head for display, clipped to one line. */
 function headline(text: string, max: number): string {
-  const first = text.replace(/\s+/g, ' ').trim()
+  // Masked first when it will be cut (TODO 1530): it becomes a title, which is masked only after this.
+  const first = redactBeforeCut(foldLine(text), max)
   return first.length > max ? `${first.slice(0, max)}…` : first
 }
 

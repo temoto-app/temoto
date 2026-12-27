@@ -628,6 +628,11 @@ export class TriggerService {
     return { accepted: true }
   }
 
+  /** TODO 1416: whether a trigger is starting its conversation now (an idle restart for an update waits for it). */
+  get startingRun(): boolean {
+    return this.launching !== null
+  }
+
   /** Look at the queue and start one item (or one batch, TODO 1392) if possible. May be called any number of times (tick, event, end of a turn). */
   pump(): void {
     if (this.stopped) return

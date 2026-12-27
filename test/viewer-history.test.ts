@@ -21,6 +21,7 @@ import {
   stepHistory,
   type ViewerHistory
 } from '../src/renderer/src/viewer-history.js'
+import { START_PAGE_URI } from '../src/shared/viewer-history.js'
 import { useStore } from '../src/renderer/src/store.js'
 import { useThreads } from '../src/renderer/src/threadStore.js'
 import { useLocale } from '../src/renderer/src/localeStore.js'
@@ -152,12 +153,17 @@ describe('stepHistory / canStep (back / forward)', () => {
     expect(forward?.entry.uri).toBe(C)
   })
 
-  it('cannot move at the ends; does not move when the viewer is closed (null) either', () => {
+  it('cannot move past the ends: the newest step, and the start page under the first one (TODO 1521)', () => {
     expect(canStep(h, C, 'forward')).toBe(false)
-    expect(canStep(EMPTY_HISTORY, A, 'back')).toBe(false)
-    expect(stepHistory(h, null, 'back')).toBeNull()
+    expect(canStep(EMPTY_HISTORY, null, 'back')).toBe(false)
+    expect(canStep(EMPTY_HISTORY, null, 'forward')).toBe(false)
     const first = stepHistory(stepHistory(h, C, 'back')!.history, B, 'back')!
-    expect(canStep(first.history, A, 'back')).toBe(false)
+    const bottom = stepHistory(first.history, A, 'back')!
+    expect(bottom.entry.uri).toBe(START_PAGE_URI)
+    expect(bottom.history).toMatchObject({ index: -1 })
+    expect(uris(bottom.history)).toEqual([A, B, C])
+    expect(canStep(bottom.history, null, 'back')).toBe(false)
+    expect(stepHistory(bottom.history, null, 'forward')?.entry.uri).toBe(A)
   })
 
   it('when the shown file is not in the history (out of step), pushes it as a step and then goes back', () => {
@@ -340,7 +346,8 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
   })
 
   it('both are disabled at first; after opening, "Back" is enabled, and pressing it goes back and enables "Forward"', async () => {
-    expect(backButton()?.disabled).toBe(true)
+    // The file on screen has the start page under it (TODO 1521).
+    expect(backButton()?.disabled).toBe(false)
     expect(forwardButton()?.disabled).toBe(true)
     await open(B)
     expect(backButton()?.disabled).toBe(false)
@@ -349,10 +356,21 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
     await act(async () => backButton()?.click())
     await flush()
     expect(selected()).toBe(A)
-    expect(backButton()?.disabled).toBe(true)
+    expect(backButton()?.disabled).toBe(false)
     expect(forwardButton()?.disabled).toBe(false)
     // Opened by going back, so nothing is pushed (stays A, B)
     expect(useStore.getState().viewerHistories['t1']?.entries.map((e) => e.uri)).toEqual([A, B])
+
+    // Back once more: the start page, with only the way forward.
+    await act(async () => backButton()?.click())
+    await flush()
+    expect(selected()).toBeNull()
+    expect(container.querySelector('.start-screen')).not.toBeNull()
+    expect(backButton()?.disabled).toBe(true)
+    expect(forwardButton()?.disabled).toBe(false)
+    await act(async () => forwardButton()?.click())
+    await flush()
+    expect(selected()).toBe(A)
 
     await act(async () => forwardButton()?.click())
     await flush()
@@ -460,7 +478,6 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
     await act(async () => useThreads.setState({ activeThreadId: 't2' }))
     await open(C)
     expect(useStore.getState().viewerHistories['t2']?.entries.map((e) => e.uri)).toEqual([C])
-    expect(backButton()?.disabled).toBe(true)
     expect(useStore.getState().viewerHistories['t1']?.entries.map((e) => e.uri)).toEqual([A, B])
 
     // Back to t1. t1's memory is 'closed', so restoring memory (`viewerMemory.ts`) calls select(null).
@@ -477,8 +494,8 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
   })
 
   it('even a disabled button shows a tooltip via the outer span (with the key notation)', async () => {
-    const slot = backButton()?.parentElement as HTMLElement
-    expect(backButton()?.disabled).toBe(true)
+    const slot = forwardButton()?.parentElement as HTMLElement
+    expect(forwardButton()?.disabled).toBe(true)
     expect(slot.classList.contains('viewer-nav-slot')).toBe(true)
     await act(async () => {
       slot.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
@@ -487,6 +504,6 @@ describe('ViewerPane: back / forward (TODO 369)', () => {
       await new Promise((resolve) => setTimeout(resolve, 450))
     })
     const tip = document.querySelector('[role="tooltip"]')
-    expect(tip?.textContent).toBe(`${en['viewer.back']} (⌃-)`)
+    expect(tip?.textContent).toBe(`${en['viewer.forward']} (⌃⇧-)`)
   })
 })

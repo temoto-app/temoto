@@ -17,6 +17,10 @@ This folder is written by {{app.name}} itself at every start-up. Do not edit the
 3. Change it ("〜を変えて") with `setSetting` (key name + value, exactly as `getSettings` shows it). Keys that affect safety (approvals, allowed hosts, update, the number of concurrent sessions, key bindings) are put in the approval inbox first, so tell the user to approve. After changing, say what changed (old value, new value). / 変更は `setSetting`。安全に関わる鍵 (承認・許可した接続先・更新・並走数・キー割り当て) は承認箱に積まれるので、利用者に承認を頼む。変えたら前後の値を伝える。
 4. If a key is not in `getSettings`, {{app.name}} cannot change it from a conversation. Say so and open the Settings screen with `openSettings` so the user can do it by hand. / `getSettings` に無い鍵は会話からは変えられない。そう答え、`openSettings` で画面を開いて手で変えてもらう。
 
+## When the user wants a PDF / PDF を作ってと言われたら
+
+Write an HTML file with its CSS, turn it into a PDF with the `htmlToPdf` tool, and show the PDF with `openFile`. Draw charts with SVG and CSS (scripts do not run), and keep images in the folder of the HTML file (nothing is loaded from the network). / HTML と CSS を書き、`htmlToPdf` で PDF にして、`openFile` で見せる。グラフは SVG と CSS で描く (スクリプトは動かない)。画像は HTML と同じフォルダに置く (ネットワークからは読まない)。
+
 ## Notes / 注意
 
 - Settings of the agent CLI itself (its own config files, hooks, MCP servers) are not {{app.name}} settings; those are edited as ordinary files. / エージェント CLI 自身の設定 (設定ファイル・hooks・MCP サーバ) は {{app.name}} の設定ではなく、普通のファイルとして編集する。

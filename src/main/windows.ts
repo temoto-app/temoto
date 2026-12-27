@@ -366,16 +366,69 @@ export function earlyWindowTarget(
 
 // ---- Showing a window without taking focus (TODO 1307) ----
 
-/** The environment variable a verification launch sets so its windows appear without taking focus (`npm run smoke`). */
+/** The environment variable a verification launch sets so its windows appear without taking focus (`npm run smoke`). `0` forces the opposite. */
 export const SHOW_INACTIVE_ENV = 'AIOS_SHOW_INACTIVE'
 
 /**
  * Whether a new window is shown with `showInactive()` instead of `show()` (TODO 1307). The smoke test runs on the owner's
  * Mac while they work, and `show()` activates the app (it would steal the keyboard focus from whatever they are typing into).
  * **Honoured only off the default userData** (a disposable `--user-data-dir`): the real instance always comes to the front.
+ *
+ * A launch with a DevTools endpoint (`debugEndpoint`: `--remote-debugging-port` / `-pipe` survived the distributed-build guard) is
+ * driven by a script, not looked at by a person, so it is inactive without the variable too: a hand-made proxy-verification launch
+ * does not depend on remembering it. `AIOS_SHOW_INACTIVE=0` brings such a launch to the front for someone who wants to watch it.
  */
-export function showsInactive(env: Readonly<Record<string, string | undefined>>, defaultUserData: boolean): boolean {
-  return !defaultUserData && env[SHOW_INACTIVE_ENV] === '1'
+export function showsInactive(
+  env: Readonly<Record<string, string | undefined>>,
+  defaultUserData: boolean,
+  debugEndpoint = false
+): boolean {
+  if (defaultUserData) return false
+  const value = env[SHOW_INACTIVE_ENV]
+  if (value === '1') return true
+  return debugEndpoint && value !== '0'
+}
+
+/** The part of electron's `BrowserWindow` used by `WindowReveal`. */
+export interface RevealableWindow {
+  isVisible(): boolean
+  show(): void
+  showInactive(): void
+  focus(): void
+}
+
+/**
+ * How a window appears once it can paint, and how it is brought to the front (TODO 1416). The windows an idle restart for an update brings back are "quiet":
+ * they appear without taking the focus. That is undone per window as soon as the person asks for it (the Dock, the hotkey, a notification, a second launch):
+ * `focus()` does nothing on a window that is not visible yet, so without that a click before the first paint would be lost and the window would still
+ * appear inactive.
+ */
+export class WindowReveal<W extends RevealableWindow> {
+  private readonly quiet = new WeakSet<W>()
+
+  /** `verification`: a verification launch, whose windows never take the foreground (`showsInactive`). */
+  constructor(private readonly verification: () => boolean) {}
+
+  /** This window comes back by itself: nobody asked for it. */
+  markQuiet(window: W): void {
+    this.quiet.add(window)
+  }
+
+  /** The window can paint: show it (once). */
+  reveal(window: W): void {
+    if (window.isVisible()) return
+    if (this.verification() || this.quiet.has(window)) window.showInactive()
+    else {
+      window.show()
+      window.focus()
+    }
+  }
+
+  /** The person asked for this window. If it is not visible yet, `reveal` gives it the focus. */
+  bringForward(window: W): void {
+    this.quiet.delete(window)
+    if (!this.verification()) window.focus()
+  }
 }
 
 // ---- Reclaiming SingletonLock ("a restart right after killing can fail") ----

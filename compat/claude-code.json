@@ -648,6 +648,7 @@
       "One sentence: when asked about what is shown on the right (ViewerPane), check what is shown via listOpenFiles's inView, and verify the Web with getOpenUrlText and the appearance with getViewerScreenshot (TODO 1061, wave 58).",
       "One sentence: when asked about aios's own settings use getSettings, when asked to change them use setSetting, and to show that item in the settings screen use openSettings (TODO 1060 stage 2, wave 60).",
       "One sentence: when asked to notify later, register with addReminder (a notification-only reminder, with a limit) (TODO 1265, wave 96).",
+      "One sentence: when a PDF is wanted, write HTML and use htmlToPdf, then openFile (TODO 1523, wave 142): MCP tools are deferred, so the tool's own description is not seen at first.",
       "One sentence: when asked how to use aios or where settings are, first read ~/aios/help/ai-guide.md (user-facing material that aios writes out at startup) (the rest of TODO 1060, wave 87). {helpDir} is replaced with ~/<name>/help, using that machine's data name (TODO 1263: ~/Temoto/help on a new machine, ~/aios/help on a machine that has a userData under the former name).",
       "introduction (TODO 1296, wave 98): the next sentence is included even on launches that do not pass the gateway (owner decision 2026-11-22). The product name {app} (src/shared/product.json) and {helpDir} are filled in.",
       "The AI does not know the product, so only \"this thread goes through Temoto\" and \"read the material when asked about Temoto\" are placed in the arguments of every launch; the body is not sent.",
@@ -663,7 +664,8 @@
       "When the user asks about email, calendar, chat or another external service, do not answer that it is unavailable before checking: external connector tools (for example Gmail) are deferred, so search for them with ToolSearch first and use them if found.",
       "When the user refers to what is shown on the right, in the viewer or open now (a web page, a file, a diff), call {tool:listOpenFiles} and use its inView to find it, then read a web page with {tool:getOpenUrlText} or look at it with {tool:getViewerScreenshot} before answering.",
       "When the user asks about a setting of {app} itself (this app) or where something is configured in {app}, read it with {tool:getSettings}; when asked to change one, use {tool:setSetting}; to show the user that setting in the {app} settings screen, use {tool:openSettings}.",
-      "When the user asks to be reminded or notified later (for example in 10 minutes), register it with {tool:addReminder} (a one-time desktop notification; use {tool:listReminders} / {tool:cancelReminder} to review or remove)."
+      "When the user asks to be reminded or notified later (for example in 10 minutes), register it with {tool:addReminder} (a one-time desktop notification; use {tool:listReminders} / {tool:cancelReminder} to review or remove).",
+      "When the user wants a PDF, write an HTML file with its CSS, turn it into a PDF with {tool:htmlToPdf} (no Python or other program is needed), and show the PDF with {tool:openFile}."
     ],
     "serverName": "aios",
     "toolTimeoutMs": 604800000,

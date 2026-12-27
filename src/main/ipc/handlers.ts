@@ -83,6 +83,7 @@ import { settingsSnapshot } from '../settings-snapshot.js'
 import { log, errorFields } from '../../common/logger.js'
 import { openExternalChecked } from '../open-external.js'
 import { openSystemSettings } from '../os/system-settings.js'
+import { generationTools } from '../os/generation-tools.js'
 import { createThreadFromDrop, kindOfPath, type OpenRequests } from '../drop.js'
 import type { WindowLayouts } from '../windows.js'
 import { parseWindowLayout, type WindowLayout } from '@shared/window-layout.js'
@@ -1474,6 +1475,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   ipcMain.handle(IpcChannel.agentStatus, () => sessions.agentStatus(false))
   ipcMain.handle(IpcChannel.agentRecheck, () => sessions.agentStatus(true))
   ipcMain.handle(IpcChannel.agentBackends, (_event, force: unknown) => sessions.backendStatuses(force === true))
+  ipcMain.handle(IpcChannel.agentGenerationTools, (_event, force: unknown) => generationTools(force === true))
   // TODO 1066: the renderer's values are type-checked; the adapter re-validates the model name against the recommendations.
   ipcMain.handle(IpcChannel.agentLocalAdvice, (_event, backendId: unknown, force: unknown) =>
     sessions.localModelAdvice(asString(backendId, 'backendId'), force === true)

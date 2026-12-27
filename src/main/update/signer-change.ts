@@ -5,7 +5,7 @@
  * (`docs/notes/app-shell.md`, "Keychain and launch pitfalls"). This check is used only to decide whether to show an explanation — it does not stop the update.
  *
  * The pure comparison (`keychainPromptExpected`) is separated from the read that calls `codesign` (`readBundleSigner`).
- * Unreadable, ad-hoc, and other signers fall to the "show" side.
+ * Ad-hoc and other signers fall to the "show" side. "Could not be read" is its own answer (null, TODO 1416): it may be a passing failure, so the caller asks again.
  */
 import { OS_TOOLS } from '../../common/os/tools.js'
 import type { CommandRunner } from './release-source.js'
@@ -19,9 +19,9 @@ export function sameSigner(a: BundleSigner, b: BundleSigner): boolean {
   return false
 }
 
-/** Whether updating from the running version `current` to `next` may bring up a prompt. True if either is unreadable (null). */
-export function keychainPromptExpected(current: BundleSigner | null, next: BundleSigner | null): boolean {
-  if (current === null || next === null) return true
+/** Whether updating from the running version `current` to `next` may bring up a prompt. Null if either is unreadable (null). */
+export function keychainPromptExpected(current: BundleSigner | null, next: BundleSigner | null): boolean | null {
+  if (current === null || next === null) return null
   return !sameSigner(current, next)
 }
 
@@ -34,6 +34,21 @@ export async function readBundleSigner(bundle: string, run: CommandRunner): Prom
   } catch {
     return null
   }
+}
+
+/**
+ * TODO 1416: the signer of the running copy, read from its path. In the real-copy form that path is the install location, so a reinstall by hand while the app
+ * runs puts another build there: if the .app no longer has the running version after the read, the answer is not about this process and is null.
+ */
+export async function readRunningSigner(
+  bundle: string,
+  runningVersion: string,
+  versionAt: (bundle: string) => string | null,
+  run: CommandRunner
+): Promise<BundleSigner | null> {
+  const signer = await readBundleSigner(bundle, run)
+  const found = versionAt(bundle)
+  return found !== null && found !== runningVersion ? null : signer
 }
 
 /**
@@ -63,8 +78,15 @@ export async function withRunningSignerPolicy<T>(
   return job(signerPolicyFor(signer))
 }
 
-/** Read and compare the signers of two .app bundles. */
-export async function detectKeychainPrompt(currentBundle: string, nextBundle: string, run: CommandRunner): Promise<boolean> {
-  const [current, next] = await Promise.all([readBundleSigner(currentBundle, run), readBundleSigner(nextBundle, run)])
+/**
+ * Compare the signer of the running build (`rememberRunningSigner`) with the .app that will run next. Not with what the install location holds: that may already
+ * be the next version (TODO 1416). Null if either cannot be read.
+ */
+export async function detectKeychainPrompt(
+  running: () => Promise<BundleSigner | null>,
+  nextBundle: string,
+  run: CommandRunner
+): Promise<boolean | null> {
+  const [current, next] = await Promise.all([running(), readBundleSigner(nextBundle, run)])
   return keychainPromptExpected(current, next)
 }

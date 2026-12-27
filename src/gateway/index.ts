@@ -45,6 +45,7 @@ import {
   browserSnapshotShape,
   browserTypeShape,
   getOpenUrlTextShape,
+  htmlToPdfShape,
   openDiffShape,
   openFileShape,
   openUrlShape,
@@ -681,6 +682,24 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
       inputSchema: {}
     },
     async () => respond(await forward('listOpenFiles', {}))
+  )
+
+  // TODO 1523 (7.6.11): one operation, not a way to run anything. main judges both paths, confines the drawing and writes the file; approval is that of a file write.
+  server.registerTool(
+    'htmlToPdf',
+    {
+      title: 'aios HTML to PDF',
+      description:
+        'Turn an HTML file into a PDF file. Use this whenever the user wants a PDF: write an .html file (with its CSS), call this tool, then show the PDF with openFile. ' +
+        'It works on every machine; no Python, library or other program is needed. ' +
+        'path is the .html file and output the .pdf file to write (absolute paths, file:// URIs, or relative to the working directory; the folder must exist, an existing PDF is replaced). ' +
+        'Paper size, direction and margins come from the CSS @page rule (for example @page { size: A4 landscape; margin: 15mm }); the default is A4 portrait. ' +
+        'JavaScript does not run: draw charts and formulas with SVG and CSS, not with a script library. ' +
+        'Nothing is loaded from the network: images, stylesheets and fonts must be files under the folder of the HTML file (use relative URLs) or data: URLs. iframes are not drawn. ' +
+        'The result lists what was not loaded.',
+      inputSchema: htmlToPdfShape
+    },
+    async (args) => respondOrError(await forward('htmlToPdf', { path: args.path, output: args.output }))
   )
 
   // ---- Bundle conversations (7.6.6, TODO 633 stage 3). The AI splits work into independent bundles and calls this. One approval (a question showing the list of bundles) ----

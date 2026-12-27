@@ -880,7 +880,7 @@ export interface PersistenceDetail {
 /**
  * The contents of an outbound operation (TODO 959). main (the Adapter's `outboundAction`) extracts it from the arguments.
  * Passed **for display only** and not saved (saving is done with the arguments of `permission_request`, which go through `toPersistable`).
- * A field that could not be extracted is null - the renderer shows everything with "content" (the raw arguments).
+ * An argument that could not be sorted into a field is shown in `rest`; "Details" has the raw arguments.
  */
 export interface OutboundDetail {
   /** `shell` = a shell command, `tool` = a tool such as MCP. */
@@ -890,9 +890,16 @@ export interface OutboundDetail {
   /** The destination (an email recipient, a channel, an issue number, etc.). Several are joined with `, `. */
   readonly to: string | null
   readonly subject: string | null
+  /** The first body argument. */
   readonly body: string | null
   /** The whole command for a shell. */
   readonly command: string | null
+  /** Only when there is more than one body argument (a plain text beside an HTML one): all of them, `body` first (TODO 1517). */
+  readonly bodies?: readonly { readonly key: string; readonly text: string }[]
+  /** The arguments that are none of the above, as JSON, so nothing that would be sent is missing from the frame (TODO 1517). */
+  readonly rest?: string
+  /** Characters cut off from the values above. Absent when everything is there. */
+  readonly omitted?: number
 }
 
 /**

@@ -9,7 +9,7 @@
  *      **the title is built from a value main holds** (the renderer's string is not used as a file name).
  *   2. Renders the HTML in a hidden window and calls `printToPDF`. The window is sandboxed, JS-disabled, with no preload and a throwaway session, and
  *      every request other than the loaded temporary file and embedded `data:image/` is blocked (external URLs). The renderer's HTML went through DOMPurify,
- *      but it is confined here on the assumption that it is not trusted.
+ *      but it is confined here on the assumption that it is not trusted (the confinement itself is `confined-window.ts`, shared with TODO 1523).
  *   3. Writes to the chosen path. The path was chosen by the user in a native dialog (treated like "Choose another folder...").
  *
  * Markdown (TODO 1014) writes the string the renderer built as is, after applying redaction again (`.md`).
@@ -38,6 +38,7 @@ import type { AppSettingsStore } from '../../common/settings.js'
 import { EXPORT_LAST_DIR } from '../../common/settings-keys.js'
 import { pathToUri } from '../../common/uri.js'
 import { log, errorFields } from '../../common/logger.js'
+import { confineSession, createConfinedWindow } from './confined-window.js'
 
 /** Chunks to which redaction is not applied: the contents of `<style>` (the inline styles.css), and `data:image/…;base64,…` in `src` (image bytes). */
 const REDACT_SKIP = /<style\b[\s\S]*?<\/style\s*>|(?<=\bsrc=["'])data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]*/gi
@@ -89,10 +90,17 @@ export interface ConversationExportDeps<Owner> {
 export class ConversationExporter<Owner = unknown> {
   private readonly write: (path: string, data: Uint8Array) => Promise<void>
   private readonly now: () => Date
+  /** TODO 1416: saves in progress, the save dialog included. */
+  private saving = 0
 
   constructor(private readonly deps: ConversationExportDeps<Owner>) {
     this.write = deps.writeFile ?? ((path, data) => writeFile(path, data))
     this.now = deps.now ?? (() => new Date())
+  }
+
+  /** TODO 1416: whether a save is in progress (an idle restart for an update waits for it). */
+  get busy(): boolean {
+    return this.saving > 0
   }
 
   async save(
@@ -101,6 +109,21 @@ export class ConversationExporter<Owner = unknown> {
     html: string,
     owner: Owner,
     format: ExportFormat = 'pdf'
+  ): Promise<SavePdfResult> {
+    this.saving += 1
+    try {
+      return await this.saveOne(threadId, scope, html, owner, format)
+    } finally {
+      this.saving -= 1
+    }
+  }
+
+  private async saveOne(
+    threadId: string,
+    scope: ExportScope,
+    html: string,
+    owner: Owner,
+    format: ExportFormat
   ): Promise<SavePdfResult> {
     const title = this.deps.threadTitle(threadId)
     if (title === null) throw reasonError('invalid-value', { field: 'threadId' })
@@ -166,34 +189,18 @@ export function electronPdfRenderer(tempDir: () => string): (html: string) => Pr
     const ses = session.fromPartition(EXPORT_PARTITION)
     // Only the loaded temporary file and embedded `data:image/` pass. Link targets and external URLs are not read.
     if (!filterInstalled) {
-      ses.webRequest.onBeforeRequest((details, callback) => {
-        // `data:image/` is allowed: main has already embedded the images it checked and read (TODO 1273).
-        // `data:font/woff2` is allowed too: the export document embeds KaTeX's fonts that way (TODO 1342). Nothing else loads fonts.
-        callback({
-          cancel: !allowedUrls.has(details.url) && !details.url.startsWith('data:image/') && !details.url.startsWith('data:font/woff2')
-        })
-      })
+      // `data:image/` is allowed: main has already embedded the images it checked and read (TODO 1273).
+      // `data:font/woff2` is allowed too: the export document embeds KaTeX's fonts that way (TODO 1342). Nothing else loads fonts.
+      confineSession(
+        ses,
+        ({ url }) => allowedUrls.has(url) || url.startsWith('data:image/') || url.startsWith('data:font/woff2')
+      )
       filterInstalled = true
     }
     allowedUrls.add(fileUrl)
     let win: InstanceType<typeof BrowserWindow> | null = null
     try {
-      win = new BrowserWindow({
-        show: false,
-        width: 900,
-        height: 1200,
-        webPreferences: {
-          session: ses,
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          javascript: false,
-          webgl: false,
-          spellcheck: false
-        }
-      })
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      win.webContents.on('will-navigate', (event) => event.preventDefault())
+      win = createConfinedWindow(BrowserWindow, ses)
       await win.loadURL(fileUrl)
       const data = await win.webContents.printToPDF({
         pageSize: 'A4',

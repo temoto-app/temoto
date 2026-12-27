@@ -11,7 +11,8 @@
  * `window.aios` is a fake. Neither the model nor main is used.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EMPTY_HISTORY, canStep, recordVisit, setPosition, type ViewerHistory } from '../src/renderer/src/viewer-history.js'
+import { EMPTY_HISTORY, canStep,
+  stepHistory, recordVisit, setPosition, type ViewerHistory } from '../src/renderer/src/viewer-history.js'
 import type { ViewerHistorySnapshot } from '../src/shared/viewer-history.js'
 
 const A = 'file:///work/a.ts'
@@ -65,12 +66,13 @@ describe('clearViewerHistory', () => {
 
   const of = (id: string): ViewerHistory => store.useStore.getState().viewerHistories[id] as ViewerHistory
 
-  it('leaves only the open file, so back and forward cannot be pressed, and drops the positions', async () => {
+  it('leaves only the open file over the start page, and drops the positions', async () => {
     expect(canStep(of('one'), C, 'back')).toBe(true)
     await history.clearViewerHistory('one')
     expect(of('one').entries.map((entry) => entry.uri)).toEqual([C])
     expect(of('one').positions).toBeUndefined()
-    expect(canStep(of('one'), C, 'back')).toBe(false)
+    // Only the start page is left behind the file (TODO 1521).
+    expect(stepHistory(of('one'), C, 'back')?.history.index).toBe(-1)
     expect(canStep(of('one'), C, 'forward')).toBe(false)
     expect(store.useStore.getState().selectedUri).toBe(C)
   })

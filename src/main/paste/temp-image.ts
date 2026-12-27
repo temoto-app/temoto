@@ -99,8 +99,52 @@ export function sniffEmbeddableImage(data: Uint8Array): string | null {
   if (latin(0, 2) === 'BM' && data.byteLength >= 26) return 'image/bmp'
   if (latin(4, 8) === 'ftyp' && ['avif', 'avis'].includes(latin(8, 12))) return 'image/avif'
   const head = Buffer.from(data.subarray(0, EMBEDDABLE_SNIFF_BYTES)).toString('utf8').replace(/^\uFEFF/, '').trimStart()
-  if (/^(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>[]*(?:\[[\s\S]*?\]\s*)?>\s*)?<svg[\s>]/i.test(head)) return 'image/svg+xml'
-  return null
+  return isSvgHead(head) ? 'image/svg+xml' : null
+}
+
+const SPACE = /\s*/y
+const SVG_START = /<svg[\s>]/iy
+const DOCTYPE_START = /<!DOCTYPE/iy
+/** The end of a DOCTYPE's internal subset with `<svg` behind it. */
+const SUBSET_THEN_SVG = /\]\s*>\s*<svg[\s>]/gi
+
+function matchesAt(pattern: RegExp, text: string, at: number): boolean {
+  pattern.lastIndex = at
+  return pattern.test(text)
+}
+
+function skipSpace(text: string, at: number): number {
+  SPACE.lastIndex = at
+  SPACE.test(text)
+  return SPACE.lastIndex
+}
+
+/**
+ * Whether the text is `<svg` after an optional `<?xml ...?>`, comments and an optional DOCTYPE. **Linear in the length** (TODO 1523 review): the file is
+ * not trusted, and one regular expression for all of it went back over every split of `<!---->` repeated (30 of them held the main thread for seconds).
+ */
+function isSvgHead(head: string): boolean {
+  let at = 0
+  if (head.slice(0, 5).toLowerCase() === '<?xml') {
+    const end = head.indexOf('>')
+    if (end < 6 || head[end - 1] !== '?') return false
+    at = skipSpace(head, end + 1)
+  }
+  let lastSubset = -1
+  for (const match of head.matchAll(SUBSET_THEN_SVG)) lastSubset = match.index
+  const svgFrom = (from: number): boolean => {
+    if (matchesAt(SVG_START, head, from)) return true
+    if (!matchesAt(DOCTYPE_START, head, from)) return false
+    let stop = from + '<!DOCTYPE'.length
+    while (stop < head.length && head[stop] !== '>' && head[stop] !== '[') stop += 1
+    return head[stop] === '[' ? lastSubset > stop : head[stop] === '>' && matchesAt(SVG_START, head, skipSpace(head, stop + 1))
+  }
+  if (svgFrom(at)) return true
+  if (!head.startsWith('<!--', at)) return false
+  for (let end = head.indexOf('-->', at + 4); end !== -1; end = head.indexOf('-->', end + 1)) {
+    if (svgFrom(skipSpace(head, end + 3))) return true
+  }
+  return false
 }
 
 /** The result of `readTemporaryImage`. For `not-temporary`, the caller returns the original refusal as is. */

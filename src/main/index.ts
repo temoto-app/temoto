@@ -52,6 +52,8 @@ import { QuitGate } from './quit-gate.js'
 import { RelaunchIntent } from './relaunch-intent.js'
 import { ConversationExporter, electronPdfRenderer } from './export/conversation-pdf.js'
 import { embedImages } from './export/embed-images.js'
+import { HtmlToPdf } from './export/html-to-pdf.js'
+import { drawPdfInWindow } from './export/html-pdf-window.js'
 import { AppSettingsStore } from '../common/settings.js'
 import { runConversationBackfill } from './index/conversation-backfill.js'
 import { ThemeController } from './theme.js'
@@ -125,6 +127,7 @@ import {
   earlyWindowTarget,
   isOnScreen,
   planLaunchWindows,
+  WindowReveal,
   planRestore,
   reclaimStaleSingletonLock,
   rememberBounds,
@@ -199,7 +202,10 @@ import {
   type ReloadKind
 } from './viewer-drafts-close.js'
 import { registerKeybindingsHandlers } from './keybindings-ipc.js'
-import { registerUpdateHandlers, UPDATE_RELAUNCH_ARG } from './update/ipc.js'
+import { registerUpdateHandlers } from './update/ipc.js'
+import { isIdleRelaunch, relaunchArgs, UPDATE_RELAUNCH_ARG } from './update/relaunch-args.js'
+import { IdleRestartGuard, idleRestartSources } from './update/blocker.js'
+import { MediaActivity } from './update/media-activity.js'
 import { CarriedDraftsService } from './update/carried-drafts.js'
 import { CarriedReservationsService } from './update/carried-reservations.js'
 import { CarriedViewerDraftsStore } from './update/carried-viewer-drafts.js'
@@ -207,6 +213,7 @@ import { PluginReleaseCatalog } from './update/plugin-versions.js'
 import { UpdatedPluginStore } from './plugin/updated-store.js'
 import { registerAgentUpdateHandlers } from './agent-update/ipc.js'
 import { registerCliPluginHandlers } from './ipc/cli-plugins.js'
+import type { CliPluginManager } from './session/adapter/plugin-install.js'
 import { detectAgentUpdateUnsupported, type AgentUpdateService } from './agent-update/service.js'
 import type { UpdateService } from './update/service.js'
 import { currentBuildInfo, currentRuntimeInfo } from './build-info.js'
@@ -572,7 +579,7 @@ function runTrayAction(action: TrayAction): void {
     return
   }
   if (typeof action === 'object') {
-    if (isMac()) app.focus({ steal: true })
+    stealFocusUnlessVerification()
     if (action.kind === 'newInFolder') {
       // TODO 1301: the same entry as `aios://new?cwd=` (the choke point and the first-folder band apply). A folder is never reused from an earlier empty conversation.
       void handleAppUrl(`${APP_URL_SCHEME}://new?cwd=${encodeURIComponent(action.path)}`)
@@ -598,13 +605,13 @@ function runTrayAction(action: TrayAction): void {
     void pickFolderForNewThread()
     return
   }
-  if (isMac()) app.focus({ steal: true })
+  stealFocusUnlessVerification()
   frontWindow()
 }
 
 /** TODO 1301: "Choose Folder…" in the menu bar menu. The OS dialog (no owner window: the app may have none), then a new conversation in the chosen folder. */
 async function pickFolderForNewThread(): Promise<void> {
-  if (isMac()) app.focus({ steal: true })
+  stealFocusUnlessVerification()
   const uiLocale = localeController?.locale ?? localeFromTag(app.getLocale())
   const result = await dialog.showOpenDialog({
     title: nativeText(uiLocale, 'dialog.pickDirectory.title'),
@@ -690,6 +697,15 @@ let carriedReservations: CarriedReservationsService | null = null
 let carriedViewerDrafts: CarriedViewerDraftsStore | null = null
 /** Update of the backend itself (TODO 774). Stopped on `before-quit` (nothing runs afterwards, and settings are not written). */
 let agentUpdates: AgentUpdateService | null = null
+/** TODO 1416: the windows being opened now come back from an idle restart for an update: shown without taking the focus. */
+let restoringInBack = false
+/** TODO 1416: how windows appear and are brought to the front. */
+const windowReveal = new WindowReveal<BrowserWindow>(() => inactiveLaunch())
+/** TODO 1416: read only by `idleRestartGuard` (saving a conversation as a file, extension updates, CLI plugin installs). */
+let conversationExporter: ConversationExporter<BrowserWindow | null> | null = null
+let htmlToPdf: HtmlToPdf | null = null
+let pluginReleases: PluginReleaseCatalog | null = null
+let cliPlugins: CliPluginManager | null = null
 let db: Database | null = null
 /** Viewer autosave setting (TODO 555). The handling of drafts before closing a window or quitting (TODO 606) looks at the mode. */
 let autoSavePreference: AutoSavePreference | null = null
@@ -762,8 +778,9 @@ let systemShuttingDown = false
  */
 const relaunchIntent = new RelaunchIntent({
   register: (spec) => {
-    if (spec.execPath === undefined && spec.args === undefined) app.relaunch()
-    else app.relaunch({ ...(spec.execPath === undefined ? {} : { execPath: spec.execPath }), ...(spec.args === undefined ? {} : { args: [...spec.args] }) })
+    const args = relaunchArgs(spec.args, process.argv)
+    if (spec.execPath === undefined && args === undefined) app.relaunch()
+    else app.relaunch({ ...(spec.execPath === undefined ? {} : { execPath: spec.execPath }), ...(args === undefined ? {} : { args }) })
   }
 })
 
@@ -777,13 +794,36 @@ function takeBackQuitApproval(): void {
   quitConfirm.reset()
 }
 
+/** TODO 1416: what plays in any `webContents` of the app. Follows them from their creation, so it is registered before the first window. */
+const mediaActivity = new MediaActivity()
+app.on('web-contents-created', (_event, contents) => mediaActivity.track(contents))
+
+/** TODO 1416: the one judgment of an idle restart for an update (the update service asks it, and the quit confirmation below asks the service). */
+const idleRestartGuard = new IdleRestartGuard(
+  idleRestartSources({
+    sessions: () => sessions,
+    dataTransfer: () => dataTransfer,
+    backups: () => backups,
+    conversationExporter: () => conversationExporter,
+    htmlToPdf: () => htmlToPdf,
+    agentUpdates: () => agentUpdates,
+    pluginReleases: () => pluginReleases,
+    cliPlugins: () => cliPlugins,
+    jobScheduler: () => jobScheduler,
+    triggerService: () => triggerService,
+    mediaActivity,
+    webViews: () => webViews,
+    windows: () => windows.list(),
+    viewerShown: (viewId) => windowLayouts.viewerShown(viewId)
+  })
+)
+
 /** Cmd+Q confirmation (TODO 1004): once, and only while a conversation is running. `before-quit` looks at it. */
 const quitConfirm = new QuitConfirm({
   blocker: () => (sessions === null ? null : sessions.activityBlocker()),
   // Wave 105 review: the quit of an idle restart for an update (`armIdleRestart`) skips the confirmation only while nothing real is running (background shells past the
-  // update's grace excepted); otherwise the normal confirmation follows and the update service is made live again.
-  idleRestartStillOk: () =>
-    sessions?.restartBlocker(Date.now(), { ignoreBackgroundShells: updates?.backgroundShellsIgnorable() === true }) === null,
+  // update's grace excepted) and nobody has come back to the machine (TODO 1416); otherwise it is called off and the update service is made live again.
+  idleRestartStillOk: () => updates !== null && updates.idleRestartHeld() === null,
   // TODO 1337 item 5: the restart intent goes with the mark (its cancel makes the update service live again; `cancelRestart` is idempotent).
   idleRestartLost: () => {
     relaunchIntent.cancel('idle-restart-lost')
@@ -1039,7 +1079,7 @@ function openWindow(placement?: WindowBounds, maximized = false, look?: { readon
       void window.loadURL(recoveryPageUrl(html)).catch((err: unknown) => log.error('window.renderer.failurePageLoadFailed', errorFields(err)))
     }
   }))
-  if (windows.size === 1) window.focus()
+  if (windows.size === 1 && !restoringInBack) focusUnlessVerification(window)
   log.info('window.opened', { count: windows.size, restored: bounds !== null })
   return window
 }
@@ -1231,9 +1271,7 @@ function openFirstWindow(userDataDir: string): BrowserWindow {
 
 /** TODO 807: show the first window if its boot entry painted before `ready-to-show` came (same inactive rule as `createWindow`). */
 function showFirstWindow(window: BrowserWindow): void {
-  if (window.isDestroyed() || window.isVisible()) return
-  if (showsInactive(process.env, isDefaultUserData(app.getPath('userData')))) window.showInactive()
-  else window.show()
+  if (!window.isDestroyed()) windowReveal.reveal(window)
 }
 
 /**
@@ -1286,15 +1324,13 @@ function createWindow(
     }
   })
 
-  // TODO 1307: a verification launch (`npm run smoke`) shows its windows without activating the app.
-  const inactive = showsInactive(process.env, isDefaultUserData(app.getPath('userData')))
+  // TODO 1307 / 1416: a verification launch, and the windows an idle restart for an update brings back, appear without activating the app (`WindowReveal`).
+  if (restoringInBack) windowReveal.markQuiet(window)
   // TODO 807: the first window may already have been shown on its boot entry's `boot.painted` (`showFirstWindow`); do not
   // activate it a second time. A first paint is also what the launch waits for before reading the DB key.
   window.on('ready-to-show', () => {
     bootGate.notePainted()
-    if (window.isVisible()) return
-    if (inactive) window.showInactive()
-    else window.show()
+    windowReveal.reveal(window)
   })
 
   // TODO 1119: the CSP does not stop WebRTC (ICE STUN / TURN). So that a viewer frame cannot send the contents of the opened file out through
@@ -1734,6 +1770,7 @@ async function bootstrap(): Promise<void> {
   const pluginRelease = new PluginReleaseCatalog(() => {
     if (!closingDown) pusher.pluginsChanged(pluginHost.summaries())
   })
+  pluginReleases = pluginRelease
   // TODO 1144 stage 2: the location of versions fetched by per-extension updates (`<userData>/plugin-updates/<id>/<version>/`). The trust anchor is `plugins.updated` in the
   // encrypted DB (8.5.1). PluginHost reads only versions larger than the bundled one.
   const updatedPlugins = new UpdatedPluginStore(join(userDataDir, 'plugin-updates'), {
@@ -1914,6 +1951,9 @@ async function bootstrap(): Promise<void> {
   const connection = registerConnectionHandlers(() => windows.list().map((window) => window.webContents))
   // TODO 972: roles (Teammates). The manager reads a role's defaults and standing instructions from here.
   const roleStore = new RoleStore(opened.db)
+  // TODO 1523 (7.6.11): the AI's `htmlToPdf`. Stopped in the shutdown before the sessions (a hidden window must not outlive the app).
+  const pdfMaker = (htmlToPdf = new HtmlToPdf({ access, draw: drawPdfInWindow }))
+  shutdownSteps.add('htmlPdf.stop', 'no-db', () => pdfMaker.stop())
   sessions = new SessionManager({
     agentDisabled,
     // TODO 1314: a non-default profile keeps its scratch areas under its own userData, so it never shares the real root.
@@ -1992,6 +2032,7 @@ async function bootstrap(): Promise<void> {
       web: (viewId, tabId) => webViews?.captureTab(viewId, tabId) ?? Promise.resolve({ ok: false, reason: 'closed' }),
       pane: (viewId) => captureViewerPane(viewId)
     },
+    htmlToPdf: pdfMaker,
     webTabReadConsent: {
       granted: () => {
         try {
@@ -2197,7 +2238,8 @@ async function bootstrap(): Promise<void> {
     mode: () => autoSavePreference?.get().mode ?? 'off',
     hasDrafts: (viewId) => sessions?.hasViewerDrafts(viewId) ?? false,
     locale: () => localeController?.locale ?? localeFromTag(app.getLocale()),
-    windowOf: (viewId) => windows.list().find((window) => window.webContents.id === viewId) ?? null
+    windowOf: (viewId) => windows.list().find((window) => window.webContents.id === viewId) ?? null,
+    staysInBack: inactiveLaunch
   })
   // Wave 28 bundle G: auto-update (stage 1 of TODO 103, ARCHITECTURE 8.5). Only the distributed build that runs on install-temoto.sh's per-version directory
   // (`supported: false` for the development shell, npm run dev and copies). The symlink is switched at quit or at an idle restart.
@@ -2246,14 +2288,11 @@ async function bootstrap(): Promise<void> {
     viewerDrafts: () => sessions?.viewerDraftUris() ?? [],
     defaultUserData: userDataLabel === null,
     getTargets: () => windows.list().map((window) => window.webContents),
-    requestRelaunch: (spec, onCancel) => {
-      relaunchIntent.request('update', spec, { onCancel })
+    requestRelaunch: (spec, hooks) => {
+      relaunchIntent.request('update', spec, hooks)
     },
-    // TODO 1416: `??` also turns the `null` that means "nothing blocks" into 'session', so the idle restart
-    // never happens. Left as is on purpose: fixing it exposes a restart loop when the swap fails at quit and
-    // restarts during playback, exports and agent updates. Fix those first (see todo/1416.md).
-    restartBlocker: (options) => sessions?.restartBlocker(Date.now(), options) ?? 'session',
-    restartBlockerDetail: (options) => (sessions === null ? null : { ...sessions.restartBlockerDetail(Date.now(), options) }),
+    restartBlocker: (options) => idleRestartGuard.blocker(options),
+    restartBlockerDetail: (options) => idleRestartGuard.detail(options),
     systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
     closing: () => closingDown,
     // TODO 1004 / 933: confirm a running conversation before "restart to update" (not while a window's close settling - a sheet - is in progress).
@@ -2304,7 +2343,7 @@ async function bootstrap(): Promise<void> {
   agentUpdateService.start()
   // Wave 65 bundle A: install / remove CLI plugins from Settings Skills (TODO 1099, 4.5.3.3). In forms where it does not run (copy, dev, fake
   // backend) the decision is the same as 774: only the list is shown and install / remove return a reason. While a conversation is running, "after it finishes".
-  registerCliPluginHandlers({
+  cliPlugins = registerCliPluginHandlers({
     opsDisabled: detectAgentUpdateUnsupported({ defaultUserData: userDataLabel === null, env: process.env }),
     blocker: () => (sessions === null ? 'session' : sessions.activityBlocker())
   })
@@ -2477,7 +2516,7 @@ async function bootstrap(): Promise<void> {
     menuBar: () => osSettings.menuBar.get(),
     // TODO 818: save a conversation as PDF. The destination is a dialog each time (a sheet on the calling window), starting at the previous folder.
     // TODO 866: single-file HTML goes through the same entry point (main reads the images and embeds them as `data:`).
-    conversationExport: new ConversationExporter<BrowserWindow | null>({
+    conversationExport: (conversationExporter = new ConversationExporter<BrowserWindow | null>({
       settings,
       askSavePath: async ({ defaultPath, owner, format }) => {
         const options = {
@@ -2509,7 +2548,7 @@ async function bootstrap(): Promise<void> {
       threadTitle: (threadId) => sessions?.threadTitle(threadId) ?? null,
       defaultDir: () => app.getPath('downloads'),
       fallbackName: () => nativeText(locale.locale, 'dialog.exportPdf.fallbackName')
-    })
+    }))
   })
   // Wave 59 bundle C: the AI of a conversation reads and changes aios's own settings (TODO 1060, 7.6.8). Values are the same snapshot as the settings editor,
   // and changes use the same setters as the settings screen (the owner and the notification to windows are unchanged). The approval of the choke point's key is asked by gateway-requests through the approval inbox.
@@ -2983,7 +3022,14 @@ async function bootstrap(): Promise<void> {
   // **Do not wait for the index process to be ready** (3.3). The window comes first, and the status bar shows
   // `IndexStatus.state = 'starting'`. Calls such as `fsList` that arrive before it is ready are
   // made to wait by IndexClient. Restore all windows that were open at the previous quit (item 36).
-  restoreWindows((threadId) => threadStore.getThread(threadId) !== null)
+  // TODO 1416: after an idle restart for an update nobody asked for these windows, so they do not take the focus. Only the windows opened in this call:
+  // a click in the Dock, the hotkey or a notification brings the app forward as always, also during the launch.
+  restoringInBack = isIdleRelaunch(process.argv)
+  try {
+    restoreWindows((threadId) => threadStore.getThread(threadId) !== null)
+  } finally {
+    restoringInBack = false
+  }
   // TODO 807: every handler is registered above; the waiting renderers (the first window and any restored one) load the app now.
   bootGate.markReady(() => ({ theme: theme.theme, locale: locale.locale, threadCollapseDays: threadCollapse.get() }))
   log.info('app.boot.timing', { windowFirst, paint, shownMs, databaseMs, readyMs: Date.now() - bootStarted })
@@ -3152,12 +3198,25 @@ function frontWindow(): BrowserWindow {
 }
 
 /**
- * `window.focus()` activates the whole app on macOS. A verification launch (`AIOS_SHOW_INACTIVE`, a disposable userData) must never do
+ * Whether this is a verification launch whose windows must not take the foreground (`showsInactive`: a disposable userData with
+ * `AIOS_SHOW_INACTIVE=1`, or with a DevTools endpoint). The debug switches are read after the distributed-build guard removed them.
+ */
+function inactiveLaunch(): boolean {
+  const debugEndpoint = app.commandLine.hasSwitch('remote-debugging-port') || app.commandLine.hasSwitch('remote-debugging-pipe')
+  return showsInactive(process.env, isDefaultUserData(app.getPath('userData')), debugEndpoint)
+}
+
+/**
+ * `window.focus()` activates the whole app on macOS. A verification launch (`inactiveLaunch`) must never do
  * that: the smoke test runs while the owner types elsewhere, and the launch-time `activate` event goes through here.
  */
 function focusUnlessVerification(window: BrowserWindow): void {
-  if (showsInactive(process.env, isDefaultUserData(app.getPath('userData')))) return
-  window.focus()
+  windowReveal.bringForward(window)
+}
+
+/** `app.focus({ steal: true })` for the tray and the hotkey, with the same exception as `focusUnlessVerification`. */
+function stealFocusUnlessVerification(): void {
+  if (isMac() && !inactiveLaunch()) app.focus({ steal: true })
 }
 
 /**
@@ -3228,7 +3287,7 @@ function applySummonHotkey(overrides: KeybindingOverrides): void {
  */
 function summonFromHotkey(dictate: boolean): void {
   if (closingDown) return
-  if (isMac()) app.focus({ steal: true })
+  stealFocusUnlessVerification()
   // TODO 976 review Y-3: if the conversation created last time by this is still empty (nothing sent and not deleted), just open it and
   // focus the Composer (so empty conversations do not pile up with every press). Create one only when there is none.
   if (summonedThreadId !== null && sessions?.isUnsentThread(summonedThreadId) === true) {

@@ -41,7 +41,17 @@ export const OS_TOOLS = {
    * The NVIDIA GPU's name and VRAM (`src/main/os/hardware.ts`, TODO 1066). A tool installed by Windows / Linux drivers whose
    * location is not fixed, so it is looked up via PATH. If absent it is treated as "no NVIDIA".
    */
-  nvidiaSmi: 'nvidia-smi'
+  nvidiaSmi: 'nvidia-smi',
+  /** Prints the developer directory without ever opening the install dialog (`src/main/os/generation-tools.ts`, TODO 1522). */
+  xcodeSelect: '/usr/bin/xcode-select',
+  /** The system's `python3` is a stub that opens the OS install dialog when the command line tools are absent (TODO 1522). */
+  systemPython3: '/usr/bin/python3'
+} as const
+
+/** Commands shown to the person to copy (TODO 1522). The app never runs them. */
+export const OS_INSTALL_COMMANDS = {
+  python: 'xcode-select --install',
+  ffmpeg: 'brew install ffmpeg'
 } as const
 
 /** The minimal `PATH` passed to child processes (used where the caller's PATH and DYLD_* must not be passed). */

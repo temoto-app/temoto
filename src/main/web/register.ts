@@ -580,6 +580,10 @@ export interface WebViewHandle {
    * view of that window is muted (`WebViewHost.setViewerShown`). A window with no host yet reads it when one is made (`viewerShown`).
    */
   setViewerShown(viewId: number, shown: boolean): void
+  /** TODO 1416: the window that shows this page now (its current tab, not covered), or null. Any kind of tab (a local page, the AI's tab). */
+  windowShowing(contentsId: number): BrowserWindow | null
+  /** TODO 1416: whether the page's current document was allowed to use the microphone or the camera (`WebMediaState.granted`). */
+  mediaGranted(contentsId: number): boolean
 }
 
 /**
@@ -1090,6 +1094,8 @@ export function registerWebViewHandlers(
         const contentsId = contents.id
         pageOwners.set(contentsId, { windowId, contents })
         contents.on('did-navigate', () => media.navigated(contentsId))
+        // TODO 1416: a crashed page records nothing any more (its mark would hold the idle restart for an update).
+        contents.on('render-process-gone', () => media.navigated(contentsId))
         contents.once('destroyed', () => {
           media.destroyed(contentsId)
           pageOwners.delete(contentsId)
@@ -1617,6 +1623,11 @@ export function registerWebViewHandlers(
       const window = windowOfView(viewId)
       if (window !== null) hostForWindow(window, false)?.setViewerShown(shown)
     },
+    windowShowing: (contentsId) => {
+      for (const [windowId, host] of hosts) if (host.isPageVisible(contentsId)) return windowsById.get(windowId) ?? null
+      return null
+    },
+    mediaGranted: (contentsId) => media.state(contentsId).granted.length > 0,
     shutdown: async () => {
       // Before closing the DB (12.9). From here on neither history nor the tab memory is written (including the `closed` of windows that `app.quit()` closes).
       memory?.shutdown()

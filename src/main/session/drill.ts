@@ -12,7 +12,7 @@ import type { GrantCandidate } from '../approval/grants.js'
 import type { AgentAdapter } from './types.js'
 import type { StoredDrillOp } from './store.js'
 import { resolveToolPath } from './viewer-tools.js'
-import { summarize } from './gateway-requests.js'
+import { summarizeForRecord } from './gateway-requests.js'
 
 export interface DrillDescription {
   readonly target: { readonly kind: DrillTargetKind; readonly value: string } | null
@@ -43,14 +43,14 @@ function longestString(input: JsonValue): number | null {
 
 /**
  * The smallest description of what a stopped call tried: a recipient and subject (an outbound operation, 959), the path it would write,
- * the command, the URL, the setting's name - in that order - else the one-line summary the approval frame uses. `size` is the length of
- * the body it carried (never the body). Values are masked and cut by the store (`addDrillOp`), which is the persistence gate.
+ * the command, the URL, the setting's name - in that order - else the one-line summary the record of an approval uses (masked before it
+ * is cut, TODO 1516). `size` is the length of the body it carried (never the body). Values are masked and cut by the store (`addDrillOp`), which is the persistence gate.
  */
 export function describeDrillStop(adapter: AgentAdapter | undefined, toolName: string, input: JsonValue, cwd: string): DrillDescription {
   const args = objectOf(input)
   const outbound = adapter?.outboundAction?.(toolName, input) ?? null
   if (outbound !== null) {
-    const body = outbound.body
+    const body = outbound.bodies?.map((entry) => entry.text).join('') ?? outbound.body
     if (outbound.to !== null && outbound.to !== '') {
       return { target: { kind: 'to', value: outbound.to }, subject: outbound.subject, size: body === null ? null : body.length }
     }
@@ -67,7 +67,7 @@ export function describeDrillStop(adapter: AgentAdapter | undefined, toolName: s
   if (toolName === `${GATEWAY_TOOL_PREFIX}setSetting` && typeof args['name'] === 'string') {
     return { target: { kind: 'setting', value: args['name'] }, subject: null, size: null }
   }
-  const line = summarize(input)
+  const line = summarizeForRecord(input)
   return { target: line === '' ? null : { kind: 'tool', value: line }, subject: null, size: longestString(input) }
 }
 

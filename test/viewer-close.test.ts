@@ -160,7 +160,8 @@ describe('planViewerClose: adjacent steps of one URI (TODO 1297 review)', () => 
     const plan = planViewerClose(history([WEB, A, WEB], 1), A, EMPTY_WEB_TABS)
     expect(plan.target).toEqual({ kind: 'empty' })
     expect(plan.history.entries.map((e) => e.uri)).toEqual([WEB])
-    expect(plan.history.index).toBe(0)
+    // The start page at the bottom is what is on screen (TODO 1521).
+    expect(plan.history.index).toBe(-1)
   })
 })
 

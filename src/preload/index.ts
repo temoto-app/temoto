@@ -351,6 +351,7 @@ const api: AiosApi = {
     status: () => ipcRenderer.invoke(IpcChannel.agentStatus),
     recheck: () => ipcRenderer.invoke(IpcChannel.agentRecheck),
     backends: (force) => ipcRenderer.invoke(IpcChannel.agentBackends, force),
+    generationTools: (force) => ipcRenderer.invoke(IpcChannel.agentGenerationTools, force),
     localAdvice: (backendId, force) => ipcRenderer.invoke(IpcChannel.agentLocalAdvice, backendId, force),
     localAction: (backendId, action, model) => ipcRenderer.invoke(IpcChannel.agentLocalAction, backendId, action, model),
     localActivity: (backendId) => ipcRenderer.invoke(IpcChannel.agentLocalActivity, backendId),

@@ -666,6 +666,18 @@ export interface AgentAdapter {
    */
   writePreview?(toolName: string, input: unknown): WritePreview | null
   /**
+   * The call with which this backend writes a whole file to `path`, under the name its approval requests carry (TODO 1523). The gateway's own writing
+   * tool is judged as this call (`gateway-writes.ts`). Tool names and argument keys are backend-specific (constraint 6). null / omitted = none known.
+   */
+  fileWriteCall?(path: string): { readonly toolName: string; readonly input: JsonValue } | null
+  /** The call with which this backend reads the file `path` (TODO 1523): the other half of a gateway tool that reads one file and writes another. */
+  fileReadCall?(path: string): { readonly toolName: string; readonly input: JsonValue } | null
+  /**
+   * The separate request this backend makes before it touches a folder outside the working one, whatever it does there (TODO 1523). null / omitted = it
+   * makes none: a write is asked about as a write wherever it goes.
+   */
+  outsideFolderCall?(folder: string): { readonly toolName: string; readonly input: JsonValue } | null
+  /**
    * If this approval request is a "plan proposal", returns the plan's body (Markdown) (item 112 / 4.2.3). Even if the plan field
    * cannot be read, the empty string if it is a proposal tool (= the side that stops). null otherwise. Optional (= Plan cannot be used).
    */

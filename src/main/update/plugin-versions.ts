@@ -114,6 +114,11 @@ export class PluginReleaseCatalog {
   private inFlight: { readonly tag: string; readonly done: Promise<void> } | null = null
   /** Stage 2: extensions being updated (id -> the version being installed and the completion — a reason code on failure, null on success). A repeat request for the same id waits for it. */
   private readonly installing = new Map<string, { readonly latest: string; readonly done: Promise<ReasonCode | null> }>()
+  /** TODO 1416: whether an extension is being updated (an idle restart for an update waits for it). */
+  get updating(): boolean {
+    return this.installing.size > 0 || this.updatingAll !== null
+  }
+
   /** Stage 3: the "update all" in progress. If pressed again, it waits for the same completion. */
   private updatingAll: Promise<readonly PluginUpdateAllResult[]> | null = null
   /** Stage 2: extensions whose last update failed (id -> that version and the reason). "Failed" is shown only while the same version is still "update available". */

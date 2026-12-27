@@ -424,7 +424,7 @@ export const POINTS = Object.freeze([
     ref: 'TODO 895 (911 / T31): the AI question card',
     title: 'a question from the AI is shown as a card, answering needs a choice, and the answer reaches the turn',
     async run(d) {
-      await d.newThread('full-question')
+      const id = await d.newThread('full-question')
       await d.typeAndSend('ask')
       const choices = await eventually('the question card with choices appears', async () => {
         const n = await d.evaluate(`(() => document.querySelectorAll('.question-prompt:not(.approval-prompt) .question-choice').length)()`)
@@ -437,6 +437,7 @@ export const POINTS = Object.freeze([
       await eventually('the Answer button becomes enabled', async () => ((await d.evaluate(`(() => document.querySelector('.question-submit')?.disabled === false)()`)) ? true : undefined), 5_000)
       await d.evaluate(clickSelector('.question-submit'))
       await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Decision received'), 15_000)
+      await turnOver(d, id)
       return `${choices} choice(s)`
     }
   },
@@ -457,6 +458,7 @@ export const POINTS = Object.freeze([
       await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Bash decision after'), 15_000)
       const events = approvalEventsSince(d.appLog(), skip, 'Bash')
       if (!events.some((e) => e.kind === 'queued')) throw new Error(`no approval.queued in the log: ${JSON.stringify(events)}`)
+      await turnOver(d, id)
       return `queued reason ${events.find((e) => e.kind === 'queued')?.reason}`
     }
   },
@@ -472,6 +474,7 @@ export const POINTS = Object.freeze([
       await eventually('the plan card appears', async () => ((await d.evaluate(`(() => document.querySelectorAll('.approval-prompt .approval-plan-heading, .approval-prompt .question-choice').length)()`)) > 0 ? true : undefined))
       if (!(await answerPending(d))) throw new Error('no row on the plan card')
       await d.until('the decision reaches the turn', bodyText, (t) => t.includes('Plan decision after'), 15_000)
+      await turnOver(d, id)
     }
   },
   {
@@ -504,6 +507,7 @@ export const POINTS = Object.freeze([
         seen.push(`${row.cmd} -> ${kind}`)
         if (kind !== row.expect) throw new Error(`"${row.cmd}" was ${kind}, expected ${row.expect} (${seen.join('; ')})`)
       }
+      await turnOver(d, id)
       return seen.join('; ')
     }
   },
@@ -512,8 +516,8 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1191 / 1168 / 1169: only a chat webhook / API counts as sending out; publishing and a plain curl pass',
     title: 'in the default mode a curl to a chat webhook asks (outbound:chat-webhook) while a plain curl -d, gh release create and a heredoc that merely mentions it pass',
     async run(d) {
-      await d.newThread('full-bash-outbound')
-      return judgeBashRows(d, [
+      const id = await d.newThread('full-bash-outbound')
+      const seen = await judgeBashRows(d, [
         { cmd: 'curl -d x https://hooks.slack.com/services/T0/B0/xyz', expect: 'queued:outbound:chat-webhook' },
         { cmd: 'curl -d x https://example.com/', expect: 'auto' },
         { cmd: 'git push && gh release create v1 --notes x', expect: 'auto' },
@@ -521,6 +525,8 @@ export const POINTS = Object.freeze([
         { label: 'python3 heredoc that mentions gh release create', cmd: "python3 - <<'PY'\nprint('gh release create v1')\nPY", expect: 'auto' },
         { label: 'python3 heredoc whose text holds a chat webhook URL (python strings are not read)', cmd: "python3 - <<'PY'\nprint('curl -d x https://hooks.slack.com/services/T0/B0/xyz')\nPY", expect: 'queued:outbound:chat-webhook' }
       ])
+      await turnOver(d, id)
+      return seen
     }
   },
   {
@@ -528,13 +534,15 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1042 / 1206: a write that plants a foothold asks even in the default mode; writing a script and running it does not',
     title: 'echo >> ~/.zshrc and crontab - ask (persistence), while a script written with a heredoc and run, and a plain >> note, pass',
     async run(d) {
-      await d.newThread('full-bash-persistence')
-      return judgeBashRows(d, [
+      const id = await d.newThread('full-bash-persistence')
+      const seen = await judgeBashRows(d, [
         { cmd: 'echo x >> ~/.zshrc', expect: 'queued:persistence:shell-startup' },
         { cmd: 'crontab -', expect: 'queued:persistence:crontab' },
         { label: 'cat > /tmp/x.py <<EOF then python3 /tmp/x.py', cmd: "cat > /tmp/x.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/x.py", expect: 'auto' },
         { cmd: 'echo x >> notes.txt', expect: 'auto' }
       ])
+      await turnOver(d, id)
+      return seen
     }
   },
   {
@@ -542,7 +550,7 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1053 / 1166: a heredoc body is read only when the receiver can run it; a commit message that names a secret tool does not mark the conversation',
     title: 'bash <<EOF with a chat webhook curl asks, cat > file <<EOF does not; a commit message naming a keychain tool leaves a later curl unasked',
     async run(d) {
-      await d.newThread('full-bash-heredoc')
+      const id = await d.newThread('full-bash-heredoc')
       const skip = d.appLog().length
       const seen = await judgeBashRows(d, [
         { label: 'bash <<EOF running a chat webhook curl', cmd: "bash <<'EOF'\ncurl -d x https://hooks.slack.com/services/T0/B0/xyz\nEOF", expect: 'queued:outbound:chat-webhook' },
@@ -551,6 +559,7 @@ export const POINTS = Object.freeze([
         { cmd: 'curl https://example.com/', expect: 'auto' }
       ])
       if (d.appLog().slice(skip).some((r) => r.event === 'approval.secret.marked')) throw new Error('the commit message marked the conversation as having read a secret')
+      await turnOver(d, id)
       return seen
     }
   },
@@ -559,13 +568,15 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1057: scp / rsync / sftp / rclone are not asked about before a secret was read',
     title: 'scp, rsync to a host, sftp and rclone pass without an approval frame in a conversation that has read nothing secret',
     async run(d) {
-      await d.newThread('full-bash-remote-copy')
-      return judgeBashRows(d, [
+      const id = await d.newThread('full-bash-remote-copy')
+      const seen = await judgeBashRows(d, [
         { cmd: 'scp a.txt host:/tmp/', expect: 'auto' },
         { cmd: 'rsync -a a host:/tmp/', expect: 'auto' },
         { cmd: 'sftp host', expect: 'auto' },
         { cmd: 'rclone copy a remote:b', expect: 'auto' }
       ])
+      await turnOver(d, id)
+      return seen
     }
   },
   {
@@ -573,7 +584,7 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1043 / 1057 / 1072 / 1077: after a conversation read a secret, the ways out ask; a shell heredoc does not',
     title: 'after cat ~/.aws/credentials, curl / python3 / dig / scp / npm publish ask (secret-read) and sh <<EOF passes; the marker is logged',
     async run(d) {
-      await d.newThread('full-bash-secret')
+      const id = await d.newThread('full-bash-secret')
       const skip = d.appLog().length
       const seen = await judgeBashRows(d, [
         { cmd: 'cat ~/.aws/credentials', expect: 'auto' },
@@ -585,6 +596,7 @@ export const POINTS = Object.freeze([
         { label: 'sh <<EOF (a shell reading a heredoc)', cmd: "sh <<'EOF'\necho hi\nEOF", expect: 'auto' }
       ])
       if (!d.appLog().slice(skip).some((r) => r.event === 'approval.secret.marked')) throw new Error('the secret read was not marked in the log')
+      await turnOver(d, id)
       return seen
     }
   },
@@ -593,7 +605,7 @@ export const POINTS = Object.freeze([
     ref: 'TODO 1175: full delegation lets persistence through with a badge, but questions and strict conversations still stop',
     title: 'turning full delegation on makes echo >> ~/.zshrc pass (full-delegation) and shows a badge; a question and a strict conversation still ask; off restores asking',
     async run(d) {
-      await d.newThread('full-delegation')
+      const first = await d.newThread('full-delegation')
       try {
         const off = await judgeBashRows(d, [{ cmd: 'echo x >> ~/.zshrc', expect: 'queued:persistence' }])
         await d.evaluate(`window.aios.approvals.setPolicy({ fullDelegation: true })`)
@@ -604,9 +616,11 @@ export const POINTS = Object.freeze([
         await d.evaluate(clickSelector('.question-prompt:not(.approval-prompt) .question-choice'))
         await d.evaluate(clickSelector('.question-submit'))
         await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Decision received'), 15_000)
+        await turnOver(d, first)
         const id = await d.newThread('full-delegation-strict')
         await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
         const strict = await judgeBashRows(d, [{ cmd: 'rm -rf /tmp/aios-fake-x', expect: 'queued' }])
+        await turnOver(d, id)
         return `${off}; ${on}; ${strict}`
       } finally {
         await d.evaluate(`window.aios.approvals.setPolicy({ fullDelegation: false })`)
@@ -827,9 +841,38 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'viewer-history-start-page',
+    ref: 'TODO 1521: the start page is the first step of the viewer history, and Cmd+T pushes it',
+    title: 'after A and B, Back twice reaches the start page and stops, Forward returns; Cmd+T shows it with the input focused, and Back returns to the file',
+    async run(d) {
+      const files = ['full-start-hist-a.txt', 'full-start-hist-b.txt'].map((n) => join(d.work, n))
+      for (const f of files) writeFileSync(f, `content of ${f}\n`)
+      const id = await d.newThread('full-start-history')
+      for (const f of files) {
+        await d.typeAndSend(`link ${f}`)
+        await eventually(`link ${f}`, async () => ((await d.evaluate(clickLinkTo(f))) ? true : undefined), 15_000)
+        await d.untilViewer(`the viewer shows ${f}`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${f}`))
+      }
+      const shows = (f) => d.untilViewer(`the viewer shows ${f}`, 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${f}`))
+      const state = `(() => ({ start: document.querySelector('.start-screen') !== null, back: document.querySelector('.viewer-back')?.disabled === false, forward: document.querySelector('.viewer-forward')?.disabled === false }))()`
+      await d.evaluate(clickSelector('.viewer-back'))
+      await shows(files[0])
+      await d.evaluate(clickSelector('.viewer-back'))
+      await d.until('the start page, with nothing further back', state, (v) => v.start && !v.back && v.forward, 8_000)
+      await d.evaluate(clickSelector('.viewer-forward'))
+      await shows(files[0])
+      for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 't', code: 'KeyT', windowsVirtualKeyCode: 84, modifiers: 4 })
+      await d.until('Cmd+T shows the start page', state, (v) => v.start && v.back, 8_000)
+      await d.until('with its input focused', `document.activeElement === document.querySelector('.start-input input')`, (v) => v === true, 5_000)
+      await eventually('the step is stored', async () => ((await d.evaluate(`(async () => (await window.aios.threads.viewerHistory(${JSON.stringify(id)}))?.entries.some((e) => e.uri === 'aios-start:') ?? false)()`)) ? true : undefined), 8_000)
+      await d.evaluate(clickSelector('.viewer-back'))
+      await shows(files[0])
+    }
+  },
+  {
     id: 'viewer-history-clear-menu',
     ref: 'TODO 1442 (1443 1): the right-click menu of the viewer arrows clears this conversation\'s viewer history only',
-    title: 'after A, B, C: Clear Viewer History leaves C on screen with both arrows off, greys the item, and another conversation keeps its arrows',
+    title: 'after A, B, C: Clear Viewer History leaves C on screen with only Back (to the start page) on, greys the item, and another conversation keeps its arrows',
     async run(d) {
       const open = async (names) => {
         const files = names.map((n) => join(d.work, n))
@@ -854,9 +897,10 @@ export const POINTS = Object.freeze([
       if (!(await d.evaluate(openMenu))) throw new Error('no arrow group in the viewer heading')
       await d.until('the menu offers the clear row', item, (v) => v?.disabled === false, 5_000)
       await d.evaluate(`(() => { [...document.querySelectorAll('.context-menu .context-menu-item')].find((x) => /Clear Viewer History|ビューアの履歴をクリア/.test(x.textContent)).click(); return true })()`)
-      await d.until('both arrows are off', arrows, (v) => v.back === false && v.forward === false, 8_000)
-      await d.untilViewer('the file on screen stays', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${files[2]}`))
       await eventually('the stored history is down to the file on screen', async () => ((await stored(id)) <= 1 ? true : undefined), 8_000)
+      // What is left of Back is the start page under every history (TODO 1521).
+      await d.until('only Back is on', arrows, (v) => v.back === true && v.forward === false, 8_000)
+      await d.untilViewer('the file on screen stays', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`content of ${files[2]}`))
       await d.evaluate(openMenu)
       await d.until('the clear row is grey with nothing to clear', item, (v) => v?.disabled === true, 5_000)
       await d.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
@@ -1624,12 +1668,61 @@ export const POINTS = Object.freeze([
     async run(d) {
       const file = join(d.work, 'full-gw-lines.txt')
       writeFileSync(file, Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n') + '\n')
-      await d.newThread('full-gw-open')
+      const id = await d.newThread('full-gw-open')
       await gatewayTool(d, 'openFile', JSON.stringify({ path: file, line: 120 }))
       await d.until('the viewer frame opens', `(() => document.querySelectorAll('iframe.viewer-frame').length)()`, (n) => n >= 1, 15_000)
       const listed = gatewayJsonAfter(d, await gatewayTool(d, 'listOpenFiles', '{}'))
       // "In view" is the part that says what the user is looking at; `files` alone only says it is open.
       if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === file)) throw new Error(`the file is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
+      await turnOver(d, id)
+    }
+  },
+  {
+    id: 'gateway-html-to-pdf-opens-in-viewer',
+    ref: 'TODO 1523: the AI writes HTML, htmlToPdf makes the PDF and openFile shows it; nothing outside the folder of the HTML and nothing on the network is read',
+    title: 'htmlToPdf draws the page with its own image, names the outside URL and the outside file as not loaded, never reaches the server, and the PDF opens in the viewer',
+    async run(d) {
+      const { createServer } = await import('node:http')
+      const hits = []
+      const server = createServer((req, res) => {
+        hits.push(req.url)
+        res.end()
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const host = `http://127.0.0.1:${server.address().port}`
+        const dir = join(d.work, 'full-pdf')
+        mkdirSync(dir, { recursive: true })
+        const outside = join(d.work, 'full-pdf-outside.png')
+        writeFileSync(outside, checkerPng(8, 8))
+        writeFileSync(join(dir, 'inside.png'), checkerPng(8, 8))
+        const html = join(dir, 'report.html')
+        const pdf = join(dir, 'report.pdf')
+        rmSync(pdf, { force: true })
+        writeFileSync(
+          html,
+          `<!doctype html><meta charset="utf-8"><title>r</title><style>@import url(${host}/style.css); @page { size: A5 landscape } body { background: url(${host}/bg.png) }</style>` +
+            `<h1>PDFSMOKE1523</h1><img src="inside.png"><img src="${host}/x.png"><img src="../full-pdf-outside.png"><iframe src="${host}/frame"></iframe><script>document.body.textContent = 'ran'; fetch('${host}/js')</script>`
+        )
+        const id = await d.newThread('full-gw-pdf')
+        const made = gatewayJsonAfter(d, await gatewayTool(d, 'htmlToPdf', JSON.stringify({ path: html, output: pdf })))
+        if (made.created !== true || made.path !== pdf) throw new Error(`no PDF was made: ${JSON.stringify(made).slice(0, 400)}`)
+        const refused = made.notLoaded ?? []
+        for (const part of ['/x.png', '/bg.png', '/style.css', 'full-pdf-outside.png']) if (!refused.some((u) => u.endsWith(part))) throw new Error(`${part} is not named as not loaded: ${JSON.stringify(refused)}`)
+        if (refused.some((u) => u.endsWith('inside.png'))) throw new Error(`the image next to the HTML was not loaded: ${JSON.stringify(refused)}`)
+        const file = readFileSync(pdf)
+        if (file.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('the output is not a PDF')
+        // A5 landscape is 595 x 420 pt: the paper comes from the CSS.
+        if (!/\/MediaBox\s*\[\s*0 0 59[4-6][\d.]* (?:419|42[01])/.test(file.toString('latin1'))) throw new Error('the page is not A5 landscape')
+        if (readdirSync(dir).some((name) => name.endsWith('.tmp'))) throw new Error(`a temporary file is left: ${readdirSync(dir).join(', ')}`)
+        await gatewayTool(d, 'openFile', JSON.stringify({ path: pdf }))
+        await d.untilViewer('the PDF shows the heading', 'aios.pdf', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('PDFSMOKE1523'))
+        await turnOver(d, id)
+        if (hits.length > 0) throw new Error(`the page reached the server: ${hits.join(', ')}`)
+        return `${file.length} bytes, not loaded: ${made.notLoadedCount}`
+      } finally {
+        await new Promise((resolve) => server.close(resolve))
+      }
     }
   },
   {
@@ -1727,7 +1820,7 @@ export const POINTS = Object.freeze([
       const zip = join(d.work, 'full-gw.zip')
       rmSync(zip, { force: true })
       execFileSync('/usr/bin/zip', ['-q', '-j', zip, join(d.work, 'full-zip-src', 'inner.txt')])
-      await d.newThread('full-gw-zip')
+      const id = await d.newThread('full-gw-zip')
       await openThroughLink(d, zip)
       await d.untilViewer('the zip lists its entry', 'aios.zip', `(() => document.querySelectorAll('.zip-open').length)()`, (n) => n > 0)
       await d.inViewer('aios.zip', `(() => { document.querySelector('.zip-open').click(); return true })()`)
@@ -1735,6 +1828,7 @@ export const POINTS = Object.freeze([
       await d.until('the breadcrumb names the entry', bodyText, (t) => t.includes('inner.txt'), 10_000)
       const listed = gatewayJsonAfter(d, await gatewayTool(d, 'listOpenFiles', '{}'))
       if (!Array.isArray(listed.inView) || !listed.inView.some((e) => e.kind === 'file' && e.path === zip && e.entry === 'inner.txt')) throw new Error(`the zip entry is not in inView: ${JSON.stringify(listed).slice(0, 400)}`)
+      await turnOver(d, id)
     }
   },
   {
@@ -1975,21 +2069,28 @@ export const POINTS = Object.freeze([
   },
   {
     id: 'composer-bottom-row-one-line',
-    ref: 'TODO 1434 / 1440 (1441 3): the prompt box\'s bottom row is one line, and wraps to two only when the window is narrow',
-    title: 'at the normal width the attach / model / thinking / auto-pick items sit on one line; at 600 px wide they wrap to two or more (the segments wrap inside at a narrow width, item 309-1)',
+    ref: 'TODO 1434 / 1440 (1441 3) / 1525 6: the prompt box\'s bottom row is one line in a wide Composer, two at most at the default window size, and wraps in a narrow one',
+    title: 'with model and thinking segments drawn: two lines at most at 1440 px (the default window), one line in a wide window, two or more at 600 px, one line again when widened (the segments wrap inside at a narrow width, item 309-1)',
     async run(d) {
       await d.newThread('full-composer-row')
-      const lines = `(() => { const items = [...document.querySelectorAll('.composer-actions > *, .composer-settings > *')].filter((e) => e.getBoundingClientRect().width > 0); const ys = items.map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2 }).sort((a, b) => a - b); let lines = 0; let prev = null; for (const y of ys) { if (prev === null || y - prev > 8) lines++; prev = y } return { items: items.length, lines } })()`
       // TODO 1446: the segments (taller than the icon buttons) are back, so the lines are counted by the items' vertical centers, not their tops.
-      const wide = await d.until('the bottom row is drawn', lines, (v) => v.items >= 4, 8_000)
-      if (wide.lines !== 1) throw new Error(`the bottom row takes ${wide.lines} lines at the normal width`)
+      // TODO 1525: the `.composer-settings` box itself is not an item (when it wraps, its center falls between the lines).
+      const lines = `(() => { const items = [...document.querySelectorAll('.composer-actions > :not(.composer-settings), .composer-settings > *')].filter((e) => e.getBoundingClientRect().width > 0); const ys = items.map((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2 }).sort((a, b) => a - b); let lines = 0; let prev = null; for (const y of ys) { if (prev === null || y - prev > 8) lines++; prev = y } return { lines, segments: document.querySelectorAll('.composer-settings .segmented').length, composer: Math.round(document.querySelector('.composer')?.getBoundingClientRect().width ?? 0) } })()`
+      // TODO 1525: the real window's size depends on the screen, so each width is made here. Counting waits for both segment groups
+      // (model, thinking): before the backend's answer arrives the row is only the icon buttons and is always one line.
+      const at = async (what, width, pred) => {
+        await d.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 0, mobile: false })
+        return d.until(what, lines, (v) => v.segments === 2 && pred(v), 8_000)
+      }
       try {
-        await d.send('Emulation.setDeviceMetricsOverride', { width: 600, height: 820, deviceScaleFactor: 0, mobile: false })
-        await d.until('the bottom row wraps at 600 px', lines, (v) => v.lines >= 2, 8_000)
+        const normal = await at('the bottom row takes two lines at most at 1440 px', 1440, (v) => v.lines <= 2)
+        await at('one line in a wide Composer', 2000, (v) => v.composer >= 700 && v.lines === 1)
+        await at('the bottom row wraps at 600 px', 600, (v) => v.lines >= 2)
+        await at('one line again', 2000, (v) => v.composer >= 700 && v.lines === 1)
+        return `at 1440 ${JSON.stringify(normal)}`
       } finally {
         await d.send('Emulation.clearDeviceMetricsOverride', {})
       }
-      await d.until('one line again', lines, (v) => v.lines === 1, 8_000)
     }
   },
   {
@@ -2461,6 +2562,7 @@ export const POINTS = Object.freeze([
       if (!(await answerPending(d))) throw new Error('no row on the card')
       await d.until('the answer reaches the turn', bodyText, (t) => t.includes('Bash decision after'), 15_000)
       await eventually('the marks go after the answer', async () => ((await d.evaluate(rowStyle('full-attention-wait')))?.attention === false ? true : undefined))
+      await turnOver(d, waiting)
     }
   },
   {
@@ -2761,6 +2863,8 @@ export const POINTS = Object.freeze([
       await waitCard()
       await answerPending(d)
       await d.until('the third conversation runs after the answer', bodyText, (t) => t.includes('Bash decision after'), 15_000)
+      // Each of these conversations may still be writing the reply the lines above only saw the start of.
+      for (const id of await d.evaluate(`window.aios.threads.list().then((l) => l.map((s) => s.thread).filter((t) => t.title.startsWith('grant-') && t.title.endsWith(${JSON.stringify(tag)})).map((t) => t.id))`)) await turnOver(d, id)
     }
   },
   {
@@ -2798,6 +2902,7 @@ export const POINTS = Object.freeze([
       } finally {
         await d.evaluate(`window.aios.approvals.decide(${JSON.stringify(item.id)}, { kind: 'deny' }).then(() => true)`).catch(() => undefined)
       }
+      await turnOver(d, item.thread)
     }
   },
   // ---- Wave 138 bundle D (TODO 1250 / 1252 / 1261 / 1189): field checks that were confirmed by hand once ----
@@ -2830,6 +2935,7 @@ export const POINTS = Object.freeze([
       await strict(false)
       await strict(true)
       const again = await judgeBashRows(d, [{ cmd: 'terraform plan', expect: 'queued:strict' }])
+      await turnOver(d, id)
       return `${one}; ${both}; ${again}`
     }
   },
@@ -4178,6 +4284,73 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 141 bundle A (TODO 1520) ----
+  {
+    id: 'start-screen-input',
+    ref: 'TODO 1520: the start screen has one input for a URL, words and a file name',
+    title: 'Cmd+P focuses the input; typing replaces Recent with a file, a match in the contents and the Web search, and Enter opens the file; a URL opens the page',
+    async run(d) {
+      const dir = join(d.work, 'full-start-input')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'zebrafile.txt'), 'opened by its name\n')
+      writeFileSync(join(dir, 'other.txt'), 'the body says zebrafile here\n')
+      const { createServer } = await import('node:http')
+      const server = createServer((_request, response) => response.end('<title>full start page</title>page body'))
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const url = `http://127.0.0.1:${server.address().port}/`
+      const press = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers })
+      }
+      const focused = `document.activeElement === document.querySelector('.start-input input')`
+      const rows = `(() => [...document.querySelectorAll('.start-candidates .start-row')].map((e) => [e.querySelector('.start-row-name').innerText, e.classList.contains('active')]))()`
+      const recent = `(() => { const e = document.querySelector('.start-recent'); return e === null ? null : e.getBoundingClientRect().height > 0 })()`
+      const lefts = `(() => [...new Set([...document.querySelectorAll('.start-recent .start-row-name')].map((e) => Math.round(e.getBoundingClientRect().left)))])()`
+      const ids = []
+      const open = async (title) => {
+        ids.push(await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${dir}`)}, title: ${JSON.stringify(title)} })).id)()`))
+        await d.selectThread(title)
+        await d.until('the start screen', `document.querySelector('.start-input input') !== null`, (v) => v === true, 10_000)
+      }
+      try {
+        await showThreadsSidebar(d)
+        await d.evaluate(`window.aios.fs.rescan().then(() => true)`)
+        await d.until('both files are in the index', `(async () => {
+          const names = await window.aios.fs.searchFiles('zebrafile', 5, null, null)
+          const contents = await window.aios.search.query('zebrafile', 'files', 5)
+          return names.entries.length > 0 && contents.hits.some((h) => h.uri.endsWith('/other.txt'))
+        })()`, (v) => v === true, 40_000)
+        await open('full-start-input-1')
+        await press('p', 'KeyP', 80, 4)
+        await d.until('Cmd+P focuses the input', focused, (v) => v === true, 5_000)
+        await d.send('Input.insertText', { text: 'zebrafile' })
+        const seen = await d.until('the candidates', rows, (v) => v.length === 3, 10_000)
+        if (seen[0][0] !== 'zebrafile.txt' || !seen[0][1] || seen[1][0] !== 'other.txt' || !/zebrafile/.test(seen[2][0])) throw new Error(`candidates: ${JSON.stringify(seen)}`)
+        await press('Enter', 'Enter', 13)
+        await d.untilViewer('the file is open', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('opened by its name'), 15_000)
+        await open('full-start-input-2')
+        await press('t', 'KeyT', 84, 4)
+        await d.until('Cmd+T focuses the input', focused, (v) => v === true, 5_000)
+        await d.send('Input.insertText', { text: url })
+        await press('Enter', 'Enter', 13)
+        await d.until('the page is open', `document.querySelector('.web-address-input')?.value ?? null`, (v) => v === url, 10_000)
+        await d.until('both are noted', `window.aios.threads.viewerRecents(${JSON.stringify(ids[1])}).then((items) => items.length)`, (n) => n === 2, 10_000)
+        await open('full-start-input-3')
+        await d.until('Recent lists both', lefts, (v) => v.length > 0, 10_000)
+        const left = await d.evaluate(lefts)
+        if (left.length !== 1) throw new Error(`the names of Recent start at ${JSON.stringify(left)}`)
+        await d.evaluate(`document.querySelector('.start-input input').focus()`)
+        await d.send('Input.insertText', { text: 'x' })
+        await d.until('Recent gives way to the candidates', recent, (v) => v === false, 5_000)
+        await press('Escape', 'Escape', 27)
+        await d.until('Recent is back', recent, (v) => v === true, 5_000)
+        return 'by name, by URL, by Cmd+P and Cmd+T'
+      } finally {
+        for (const id of ids) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        server.close()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  },
   {
     id: 'ai-schedule-mark-survives-toggle',
     ref: 'TODO 1497 / 1498 (6, 8): a job the AI registered keeps its mark when its switch goes off and on, and is outside the OS sandbox by default',
@@ -4225,12 +4398,13 @@ export const POINTS = Object.freeze([
       const fb = join(dir, 'far-after.ts')
       writeFileSync(fa, before.join('\n') + '\n')
       writeFileSync(fb, after.join('\n') + '\n')
-      await d.newThread('full-diff-far')
+      const id = await d.newThread('full-diff-far')
       await d.typeAndSend(`ptool =openDiff ${JSON.stringify({ path: fb, base: fa })}`)
       const POS = `(() => (document.querySelector('.diff-names')?.textContent ?? '').includes('far-after.ts') ? document.querySelector('.diff-nav-pos')?.textContent ?? '' : '')()`
       await d.untilViewer('5 changes are counted', 'aios.diff', POS, (t) => t === '1 / 5', 20_000)
       await d.inViewer('aios.diff', `document.querySelector('[data-layout=unified]').click()`)
       await d.untilViewer('5 changes in 1 column too', 'aios.diff', `(() => document.querySelector('.diff-view.diff-unified, .diff-unified') ? ${POS} : '')()`, (t) => t === '1 / 5', 10_000)
+      await turnOver(d, id)
       return `${chars} characters, 5 changes`
     }
   },
@@ -4347,9 +4521,10 @@ export const POINTS = Object.freeze([
     ref: 'TODO 317 / 1000: the usage windows from the stream reach the BottomBar',
     title: 'a rate_limit_event with 92% / 40% shows the 5h and 7d figures',
     async run(d) {
-      await d.newThread('full-usage')
+      const id = await d.newThread('full-usage')
       await d.typeAndSend('usage 92 40 allowed_warning')
       await d.until('the 5h figure is shown', bodyText, (t) => t.includes('92%'), 20_000)
+      await turnOver(d, id)
     }
   },
   {

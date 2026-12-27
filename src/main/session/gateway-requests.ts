@@ -53,6 +53,8 @@ import {
   type StartBundlesResult
 } from './bundles.js'
 import type { AgentAdapter } from './types.js'
+import { HTML_TO_PDF_TOOL, gatewayWriteTarget, judgeGatewayWrite } from './gateway-writes.js'
+import { HtmlPdfError, type HtmlPdfFailure, type HtmlToPdf } from '../export/html-to-pdf.js'
 import { checkPreview, type ProposeResult } from '../proposal/service.js'
 import { sanitizeLine } from '@shared/proposal.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
@@ -61,7 +63,7 @@ import { checkSettingName, isGatedSettingName, type AgentSettings } from '../age
 import { consentSummary, type PluginToolRelay, type ResolvedPluginTool } from '../plugin/tools.js'
 import { webHostOf } from '@shared/web-view.js'
 import type { ViewerShownReport, ViewerShownSelection } from '@shared/viewer-shown.js'
-import { redactText } from '../../common/redact.js'
+import { foldLine, redactLine, redactText } from '../../common/redact.js'
 import type { ScreenshotFailure, ScreenshotOutcome } from './viewer-screenshot.js'
 import {
   DEFAULT_PAGE_TEXT_SLICE_BYTES,
@@ -159,20 +161,54 @@ function isIntegerIn(value: unknown, min: number, max: number): value is number 
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
 }
 
-/** A one-line summary of an approval request. Picks the main values of the tool arguments. */
-export function summarize(input: JsonValue): string {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return ''
-  for (const key of ['command', 'file_path', 'path', 'url', 'pattern', 'query']) {
-    const value = (input as Record<string, JsonValue>)[key]
-    if (typeof value === 'string' && value.trim() !== '') {
-      return value.replace(/\s+/g, ' ').trim().slice(0, 200)
-    }
+/** The longest one-line summary (characters). */
+const SUMMARY_MAX = 200
+
+/** The argument a summary is made from: the first of the main keys, else the first string. Null if there is none. */
+function summaryArgument(input: JsonValue): { readonly key: string; readonly value: string } | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null
+  const args = input as Record<string, JsonValue>
+  for (const key of ['command', 'file_path', 'path', 'url', 'pattern', 'query', ...Object.keys(args)]) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim() !== '') return { key, value }
   }
-  const first = Object.values(input as Record<string, JsonValue>).find(
-    (v) => typeof v === 'string' && v.trim() !== ''
-  )
-  return typeof first === 'string' ? first.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  return null
 }
+
+/**
+ * A one-line summary of an approval request. Picks the main values of the tool arguments. **As it is, for the approval frame only** (owner
+ * decision 2026-12-26, TODO 1512): anything that is kept or shown elsewhere uses `summarizeForRecord`.
+ */
+export function summarize(input: JsonValue): string {
+  const picked = summaryArgument(input)
+  return picked === null ? '' : foldLine(picked.value).slice(0, SUMMARY_MAX)
+}
+
+/**
+ * The same summary for the record (TODO 1516): masked **before** it is cut, and together with its key. The store masks what it is given, but
+ * from a cut line it can no longer recognise a secret that crossed the cut, nor from a bare value that its key was `password`.
+ * `redactLine` does the masking (the order is explained there).
+ */
+export function summarizeForRecord(input: JsonValue): string {
+  const picked = summaryArgument(input)
+  return picked === null ? '' : redactLine(picked.key, picked.value).slice(0, SUMMARY_MAX)
+}
+
+/** The two forms of one request's summary (TODO 1516). The frame gets `shown`; the `permission_request` event (DB, conversation) only `recorded`. */
+interface RequestSummary {
+  readonly shown: string
+  readonly recorded: string
+}
+
+const summaryOfInput = (input: JsonValue): RequestSummary => ({ shown: summarize(input), recorded: summarizeForRecord(input) })
+
+/** A text that is whole (not cut from arguments): masking it as it is suffices. */
+const summaryOfText = (text: string): RequestSummary => ({ shown: text, recorded: redactText(text).text })
+
+const mapSummary = (summary: RequestSummary, change: (text: string) => string): RequestSummary => ({
+  shown: change(summary.shown),
+  recorded: change(summary.recorded)
+})
 
 /**
  * Only the fields of one `SessionManager.live` entry that this entry point reads and writes. It is passed as a
@@ -279,6 +315,10 @@ export interface GatewayRequestHost {
   readonly webTabReadConsent?: { granted(): boolean; grant(): void }
   /** TODO 1061 (1): the entry point that captures the ViewerPane's rendering. If omitted, `getViewerScreenshot` refuses (tests). */
   readonly viewerCapture?: GatewayViewerCapture
+  /** TODO 1523: the folders beside the working one that this conversation's backend reads without asking (absolute paths). Omitted = none. */
+  referenceDirsOf?(thread: Thread): readonly string[]
+  /** TODO 1523 (7.6.11): turns an HTML file into a PDF. If omitted, `htmlToPdf` refuses (tests). */
+  readonly htmlToPdf?: Pick<HtmlToPdf, 'convert'>
   /** TODO 1052: the wait for a tab to appear right after `openUrl`. If omitted, `setTimeout`. Tests resolve it immediately. */
   sleep?(ms: number): Promise<void>
   /**
@@ -449,6 +489,31 @@ export const SET_SETTING_TOOL = 'setSetting'
 export const ADD_SCHEDULE_TOOL = 'addSchedule'
 /** TODO 1265 (7.6.9): the reminder tools. Not in the unattended allowlist, so an unattended read-only turn is refused before it reaches the handler. */
 export const AI_REMINDER_KINDS: ReadonlySet<string> = new Set(['addReminder', 'listReminders', 'cancelReminder'])
+
+/** TODO 1523: how often a running `htmlToPdf` checks that its call is still wanted. */
+const HTML_TO_PDF_WATCH_MS = 500
+
+/** TODO 1523: why no PDF was made -> a fixed English sentence returned to the model. The reason behind a refused path (the name of a rule) is not told. */
+const HTML_TO_PDF_ERRORS: Readonly<Record<HtmlPdfFailure, string>> = {
+  'input-not-html': 'path must be an .html or .htm file.',
+  'input-not-allowed': 'The HTML file is in a place that is not allowed.',
+  'input-not-found': 'The HTML file was not found.',
+  'input-not-file': 'path is not a readable regular file.',
+  'input-too-large': 'The HTML file is too large (at most 20 MB). Put images in separate files next to it.',
+  'input-not-text': 'The HTML file is not readable text. Save it as UTF-8.',
+  'output-not-pdf': 'output must end in .pdf.',
+  'output-not-allowed': 'The output path is in a place that is not allowed.',
+  'output-no-folder': 'The folder of the output path does not exist. Create it first.',
+  'output-not-file': 'The output path exists and is not a regular file.',
+  'output-link': 'The output path is a symbolic link. Give the path of the real file.',
+  'output-not-writable': 'The output path cannot be written (no permission).',
+  'output-too-large': 'The PDF would be too large (at most 200 MB). Nothing was written.',
+  busy: 'Too many PDFs are being made right now. Try again after the others have finished.',
+  timeout: 'Drawing the PDF took longer than 60 seconds and was stopped. Nothing was written. Make the document smaller or simpler.',
+  cancelled: 'The call was cancelled. Nothing was written.',
+  'draw-failed': 'The PDF could not be drawn. Nothing was written.',
+  'write-failed': 'The PDF could not be written to the output path.'
+}
 
 /** TODO 1060 stage 2: the tool that opens that item of the settings screen (7.6.8). Does not change the value. */
 export const OPEN_SETTINGS_TOOL = 'openSettings'
@@ -869,7 +934,7 @@ export class GatewayRequests {
         requestId: eventId,
         toolUseId,
         toolName,
-        summary: summarize(input),
+        summary: summarizeForRecord(input),
         input,
         requestedAt: at,
         decidedAt: null,
@@ -998,6 +1063,7 @@ export class GatewayRequests {
     if (AI_REMINDER_KINDS.has(request.kind)) return this.handleReminder(request)
     if (request.kind === ADD_SCHEDULE_TOOL) return this.handleAddSchedule(request)
     if (request.kind === 'listSchedules') return this.handleListSchedules(request)
+    if (request.kind === HTML_TO_PDF_TOOL) return this.handleHtmlToPdf(request)
     if (request.kind !== 'approve') return this.handleIndexRequest(request)
     // An approval request that arrives after shutdown is refused without touching the DB (item 79). The Broker also returns
     // a system refusal for the same reason, but the `getThread` before it would already touch the DB.
@@ -1057,21 +1123,36 @@ export class GatewayRequests {
     const plan = adapter?.planProposal?.(toolName, input) ?? null
     // The summary of a plan presentation would show the body (Markdown) crushed into one long line, so make it empty and keep only the line count
     // (an observation of item 196; the timeline shows "plan (N lines)").
-    const summary = plan === null ? summarize(input) : ''
+    // TODO 1523: `htmlToPdf` is judged as the backend's own write of the PDF (same rules, grants, strict mode and persistence check), and besides as its
+    // read of the HTML and its request for a folder outside. Its line shows both files.
+    const gatewayWrite = judgeGatewayWrite(adapter, toolName, input, {
+      cwd: workingCwdOf(thread),
+      referenceDirs: () => host.referenceDirsOf?.(thread) ?? [],
+      fs: host.fs,
+      resolve: resolvedGrantPath
+    })
+    const judged = gatewayWrite?.write ?? { toolName, input }
+    const pdfTarget = gatewayWriteTarget(toolName, input)
+    const target = pdfTarget === null ? null : summaryOfInput({ path: pdfTarget })
+    const ownSummary = plan !== null ? summaryOfText('') : summaryOfInput(input)
+    const summary: RequestSummary =
+      plan !== null || target === null
+        ? ownSummary
+        : { shown: `${ownSummary.shown} → ${target.shown}`, recorded: `${ownSummary.recorded} → ${target.recorded}` }
     // The counting is the same "non-empty lines" as the timeline's `PlanBlock` (item 167).
     const planLines = plan === null ? undefined : plan.split('\n').filter((line) => line.trim() !== '').length
     const diffable = (adapter?.writePreview?.(toolName, input) ?? null) !== null
     // TODO 959: whether this is an outbound operation (send, post, write to a remote). The shape of the tool name is backend-specific, so ask the Adapter.
     // If it matches, the Broker never lets it pass under default, rules or strict mode, and asks in the approval inbox every time (4.2.1).
     // (The "push destination we do not ask about" of TODO 1013 stopped working in 1031 and was removed in 1048.)
-    const outbound = adapter?.outboundAction?.(toolName, input) ?? null
+    const outbound = adapter?.outboundAction?.(judged.toolName, judged.input) ?? null
     // TODO 1042: writes that would linger or defeat the choke point (shell startup files, the CLI's settings, .git/hooks, crontab ...). A relative
     // path of a write tool is resolved against the conversation's working folder, and the symlink target (realpath) is checked too.
     const persistence =
-      adapter?.persistenceAction?.(toolName, input, (path) => resolvedWritePaths(path, workingCwdOf(thread))) ?? null
+      adapter?.persistenceAction?.(judged.toolName, judged.input, (path) => resolvedWritePaths(path, workingCwdOf(thread))) ?? null
     // TODO 1043: mark it if the call reads a secret (the Broker sets the mark); if it is a way out, ask in a thread that has the mark.
-    const secretRead = adapter?.secretReadAction?.(toolName, input) ?? null
-    const egress = adapter?.egressAction?.(toolName, input) ?? null
+    const secretRead = gatewayWrite?.secretRead ?? adapter?.secretReadAction?.(judged.toolName, judged.input) ?? null
+    const egress = adapter?.egressAction?.(judged.toolName, judged.input) ?? null
     // TODO 1106: a request to "run outside the sandbox" (the AI retrying) from a process started with the OS sandbox enabled. The Broker refuses without asking.
     // What is checked is **the setting at the time this process was started** (`Live.osSandbox`): even if toggled with the ellipsis menu, the current process stays as it is until the next launch.
     const sandboxed = live?.osSandbox ?? thread.osSandbox === true
@@ -1085,7 +1166,7 @@ export class GatewayRequests {
     const role = host.roleOf?.(threadId) ?? null
     // Wave 91 983 stage 3: "do not ask in this conversation" for a strict conversation with no role uses the same target (memory only). A non-strict conversation does not consult it.
     const buildGrantSubject = (): GrantSubject | null =>
-      adapter?.grantSubjectOf?.(toolName, input, (path) => resolvedGrantPath(path, workingCwdOf(thread))) ?? null
+      adapter?.grantSubjectOf?.(judged.toolName, judged.input, (path) => resolvedGrantPath(path, workingCwdOf(thread))) ?? null
     // The target is built only when the broker needs it (do not run realpath synchronously): stage 4 made every Teammate conversation a role
     // conversation, most of which pass by the default before the table is looked at.
     let lazySubject: { value: GrantSubject | null } | null = null
@@ -1118,7 +1199,7 @@ export class GatewayRequests {
         requestId: eventId,
         toolUseId,
         toolName,
-        summary,
+        summary: summary.recorded,
         input,
         requestedAt,
         decidedAt: null,
@@ -1135,7 +1216,7 @@ export class GatewayRequests {
       threadId,
       threadTitle: thread.title,
       toolName,
-      summary,
+      summary: summary.shown,
       input,
       strict: thread.approvalStrict,
       // Not used for the decision (the cwd rule of T26 was removed in T40, 4.2.1.1). For the log and a future entry point,
@@ -1159,6 +1240,7 @@ export class GatewayRequests {
       ...(grantSubjectOf === null ? {} : { grantSubjectOf }),
       // TODO 1055: tools that read or capture a Web tab yield only the asking to the tool stage's consent (the decision lets it pass).
       ...(this.yieldsAskToToolStage(toolName, threadId) ? { toolStageAsks: true } : {}),
+      ...(gatewayWrite === null ? {} : { judgedAs: gatewayWrite.write.toolName, alsoJudged: gatewayWrite.also }),
       // An unattended turn of a scheduled job waits until the next scheduled time and is refused after that (owner decision 2026-10-24).
       ...expiryOf(host, threadId)
     })
@@ -1292,14 +1374,14 @@ export class GatewayRequests {
       const argsSummary =
         preview === null
           ? tool.sideEffect && tool.declaration.proposal !== undefined && tool.bundled
-            ? `${summarize(args as JsonValue)} ${PREVIEW_UNAVAILABLE_NOTE}`.trim()
-            : summarize(args as JsonValue)
+            ? mapSummary(summaryOfInput(args as JsonValue), (text) => `${text} ${PREVIEW_UNAVAILABLE_NOTE}`.trim())
+            : summaryOfInput(args as JsonValue)
           : preview.summary
       const summary = !needsConsent
         ? argsSummary
-        : tool.sideEffect && argsSummary !== ''
-          ? `${consentSummary(tool)} — ${argsSummary}`
-          : consentSummary(tool)
+        : tool.sideEffect && argsSummary.shown !== ''
+          ? mapSummary(argsSummary, (text) => `${consentSummary(tool)} — ${text}`)
+          : summaryOfText(consentSummary(tool))
       // Leave the same `permission_request` pending / decided as the `approve` path (wave 45 code-review).
       // The approval inbox is asked once (the `approve` stage has been passed).
       const result = await this.askInInbox(request, threadId, thread, {
@@ -1341,7 +1423,7 @@ export class GatewayRequests {
     relay: NonNullable<GatewayRequestHost['pluginTools']>,
     tool: ResolvedPluginTool,
     args: Record<string, unknown>
-  ): Promise<{ readonly summary: string; readonly material: unknown; readonly shown: readonly { readonly label: string; readonly value: string }[] } | null> {
+  ): Promise<{ readonly summary: RequestSummary; readonly material: unknown; readonly shown: readonly { readonly label: string; readonly value: string }[] } | null> {
     try {
       const result = await relay.previewProposal(tool, args)
       if (!result.ok) return null
@@ -1351,7 +1433,8 @@ export class GatewayRequests {
       const heading = sanitizeLine(checked.heading)
       const parts = [...checked.fields.map((field) => `${sanitizeLine(field.label)}: ${sanitizeLine(field.value)}`), ...(heading === '' ? [] : [`About: "${heading}"`])]
       const shown = checked.fields.map((field) => ({ label: sanitizeLine(field.label), value: sanitizeLine(field.value) }))
-      return { summary: parts.join(' — ').slice(0, PREVIEW_SUMMARY_MAX), material: checked.material, shown }
+      const line = mapSummary(summaryOfText(parts.join(' — ')), (text) => text.slice(0, PREVIEW_SUMMARY_MAX))
+      return { summary: line, material: checked.material, shown }
     } catch (err) {
       log.warn('gateway.plugin-tool.preview-failed', { tool: tool.declaration.name, message: err instanceof Error ? err.message : String(err) })
       return null
@@ -1457,7 +1540,7 @@ export class GatewayRequests {
     if (change.access === 'gated') {
       const result = await this.askInInbox(request, threadId, thread, {
         toolName: `${GATEWAY_TOOL_PREFIX}${SET_SETTING_TOOL}`,
-        summary: change.summary,
+        summary: { shown: change.summary, recorded: change.recordedSummary },
         input: { name: change.name, value: change.value as JsonValue },
         toolUseId,
         subtask: true,
@@ -1511,6 +1594,60 @@ export class GatewayRequests {
     return result
   }
 
+  /**
+   * TODO 1523 (7.6.11): draws an HTML file as a PDF. The approval happened at the `approve` stage, as for the backend's own file write. The paths are
+   * judged in `HtmlToPdf` before they are touched. An interrupt, a stop or the removal of the conversation closes the window and writes nothing.
+   */
+  private async handleHtmlToPdf(request: GatewayRequest): Promise<unknown> {
+    const { host } = this
+    if (host.isStopped()) return { created: false, error: 'aios is shutting down' }
+    const threadId = host.threadIdForSession(request.sessionId)
+    if (threadId === undefined) throw new Error('unknown session')
+    const thread = host.getThread(threadId)
+    if (thread === null) throw new Error('unknown thread')
+    if (host.htmlToPdf === undefined) return { created: false, error: 'making a PDF is not available right now' }
+    const cwd = workingCwdOf(thread)
+    const htmlPath = resolveToolPath(request.payload['path'], cwd)
+    if (htmlPath === null) return { created: false, error: 'invalid path' }
+    const pdfPath = resolveToolPath(request.payload['output'], cwd)
+    if (pdfPath === null) return { created: false, error: 'invalid output path' }
+    const epoch = host.approvalCancelEpoch?.(threadId) ?? 0
+    const cancel = new AbortController()
+    // No SQL here: it is asked twice a second.
+    const wanted = (): boolean =>
+      !host.isStopped() && host.threadIdForSession(request.sessionId) === threadId && (host.approvalCancelEpoch?.(threadId) ?? 0) === epoch
+    const watch = setInterval(() => {
+      if (!wanted()) cancel.abort()
+    }, HTML_TO_PDF_WATCH_MS)
+    try {
+      const made = await host.htmlToPdf.convert({
+        htmlPath,
+        pdfPath,
+        signal: cancel.signal,
+        stillWanted: () => wanted() && host.getThread(threadId) !== null
+      })
+      return {
+        created: true,
+        path: made.path,
+        bytes: made.bytes,
+        replaced: made.replaced,
+        ...(made.notLoaded.count === 0
+          ? {}
+          : {
+              notLoaded: made.notLoaded.named,
+              notLoadedCount: made.notLoaded.count,
+              note: 'Some resources were not loaded, so they are missing from the PDF. Only images, stylesheets and fonts under the folder of the HTML file and data: URLs can be used.'
+            }),
+        ...(made.removed.length === 0 ? {} : { ignoredElements: made.removed }),
+        next: 'Show the PDF to the user with openFile.'
+      }
+    } catch (err) {
+      return { created: false, error: HTML_TO_PDF_ERRORS[err instanceof HtmlPdfError ? err.code : 'draw-failed'] }
+    } finally {
+      clearInterval(watch)
+    }
+  }
+
   /** TODO 1497 (7.6.9): lists the scheduled prompt jobs. Changes nothing and returns no prompt text, so every turn may call it. */
   private handleListSchedules(request: GatewayRequest): unknown {
     const { host } = this
@@ -1548,7 +1685,7 @@ export class GatewayRequests {
     const { detail } = prepared
     const result = await this.askInInbox(request, threadId, thread, {
       toolName,
-      summary: `Register the scheduled job "${detail.name}"`,
+      summary: summaryOfText(`Register the scheduled job "${detail.name}"`),
       input: {
         name: detail.name,
         prompt: detail.prompt,
@@ -1940,7 +2077,7 @@ export class GatewayRequests {
         if (!isWebViewerUrl(url)) return { opened: false, error: 'only http and https URLs can be opened' }
         const result = await this.askInInbox(request, threadId, thread, {
           toolName: `${GATEWAY_TOOL_PREFIX}openUrl`,
-          summary: summarize({ url }),
+          summary: summaryOfInput({ url }),
           input: { url },
           toolUseId,
           subtask: true,
@@ -2126,7 +2263,7 @@ export class GatewayRequests {
     const sent = request.payload['toolUseId']
     const result = await this.askInInbox(request, threadId, thread, {
       toolName: `${GATEWAY_TOOL_PREFIX}${exposedName}`,
-      summary: summarize(input),
+      summary: summaryOfInput(input),
       input,
       toolUseId: typeof sent === 'string' && sent !== '' ? sent : null,
       subtask: true,
@@ -2149,7 +2286,7 @@ export class GatewayRequests {
     thread: Thread,
     options: {
       readonly toolName: string
-      readonly summary: string
+      readonly summary: RequestSummary
       readonly input: JsonValue
       readonly toolUseId: string | null
       /** If true, looks up the subagent mark from the tool_use (only while the conversation is running). */
@@ -2189,7 +2326,7 @@ export class GatewayRequests {
         requestId: eventId,
         toolUseId,
         toolName,
-        summary,
+        summary: summary.recorded,
         input,
         requestedAt,
         decidedAt: null,
@@ -2203,7 +2340,7 @@ export class GatewayRequests {
         threadId,
         threadTitle: thread.title,
         toolName,
-        summary,
+        summary: summary.shown,
         input,
         strict: thread.approvalStrict,
         cwd: workingCwdOf(thread),
@@ -2895,7 +3032,7 @@ export class GatewayRequests {
       askSend: async (site, summary, input) => {
         const result = await this.askInInbox(request, threadId, thread, {
           toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
-          summary,
+          summary: summaryOfText(summary),
           input: input as JsonValue,
           toolUseId: null,
           subtask: false,
@@ -2934,7 +3071,7 @@ export class GatewayRequests {
     const inner = isInnerAgentHostKey(site)
     const result = await this.askInInbox(request, threadId, thread, {
       toolName: `${GATEWAY_TOOL_PREFIX}${request.kind}`,
-      summary,
+      summary: summaryOfText(summary),
       input: { site, url, level, ...(inner ? { inside: true } : {}) },
       toolUseId: null,
       subtask: false,
@@ -3020,7 +3157,7 @@ export class GatewayRequests {
     const url = request.payload['url']
     const result = await this.askInInbox(request, threadId, thread, {
       toolName: `${GATEWAY_TOOL_PREFIX}${tool}`,
-      summary: WEB_TAB_READ_CONSENT_SUMMARY,
+      summary: summaryOfText(WEB_TAB_READ_CONSENT_SUMMARY),
       input: typeof url === 'string' ? { url } : {},
       toolUseId: null,
       subtask: false,

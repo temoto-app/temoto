@@ -137,6 +137,13 @@ export interface ApprovalResult {
   readonly reply?: ApprovalReply
 }
 
+/** One more call a request is judged as (`alsoJudged`). */
+export interface CompanionCall {
+  readonly toolName: string
+  readonly input: JsonValue
+  readonly grantSubjectOf?: () => GrantSubject | null
+}
+
 export interface ApprovalRequestInput {
   readonly threadId: string
   readonly threadTitle: string
@@ -185,6 +192,16 @@ export interface ApprovalRequestInput {
    * paths out after a secret was read, stop patterns) are judged as before. `false` when omitted.
    */
   readonly toolStageAsks?: boolean
+  /**
+   * The name of the backend's file write this call is judged as (TODO 1523): the gateway's own writing tool passes and stops by the same rules, tools
+   * passed without asking and grant rows as that write. Never a shell. What is shown and recorded stays `toolName`. Omitted = `toolName`.
+   */
+  readonly judgedAs?: string
+  /**
+   * What the call does besides (TODO 1523): the backend's own calls for the rest of it (the read of the input file, the folder outside the working one).
+   * The request passes without asking only if **every one of them** would pass by itself too: a permission to write says nothing about what is read.
+   */
+  readonly alsoJudged?: readonly CompanionCall[]
   /**
    * **An operation that sends something out** (TODO 959, 4.2.1). The manager judges it with the Adapter's `outboundAction` and attaches it. If non-null, it does not pass
    * even with the default allow-everything, nor without strict mode, nor **by a rule** (owner decision 2026-10-24: in every thread).
@@ -374,6 +391,11 @@ function autoPickRecord(
 /** aios's own withdrawal (TODO 567). `message` is a reason code, `reply` is the material for the sentence returned to the model. */
 function cancelledResult(reason: ApprovalCancelReason): ApprovalResult {
   return { allowed: false, by: 'system', message: approvalCancelCode(reason), reply: { kind: 'cancelled', reason } }
+}
+
+/** The tool name the rules, the tools passed without asking and the grant rows are looked up by. */
+function judgedName(input: ApprovalRequestInput): string {
+  return input.judgedAs ?? input.toolName
 }
 
 export class ApprovalBroker {
@@ -640,12 +662,44 @@ export class ApprovalBroker {
     })
   }
 
+  /** Whether the request and everything it does besides (`alsoJudged`) can pass without asking. The actor and reason are those of the request itself. */
+  private autoDecision(input: ApprovalRequestInput, delegated = false): { by: 'rule' | 'default'; reason: string; grantIds?: readonly string[] } | null {
+    const own = this.ownDecision(input, delegated)
+    if (own === null || (input.alsoJudged ?? []).length === 0) return own
+    const grantIds = this.companionGrants(input, delegated)
+    if (grantIds === null) return null
+    return grantIds.length === 0 ? own : { ...own, grantIds: [...(own.grantIds ?? []), ...grantIds] }
+  }
+
+  /** null = one of the calls of `alsoJudged` would be asked about. Otherwise the ids of the grant rows that let them through (mostly none). */
+  private companionGrants(input: ApprovalRequestInput, delegated = false, role: ApprovalRole | null = input.role ?? null): readonly string[] | null {
+    const used: string[] = []
+    for (const call of input.alsoJudged ?? []) {
+      const decision = this.ownDecision(
+        {
+          threadId: input.threadId,
+          threadTitle: input.threadTitle,
+          toolName: call.toolName,
+          summary: '',
+          input: call.input,
+          strict: input.strict === true,
+          role,
+          ...(call.grantSubjectOf === undefined ? {} : { grantSubjectOf: call.grantSubjectOf })
+        },
+        delegated
+      )
+      if (decision === null) return null
+      used.push(...(decision.grantIds ?? []))
+    }
+    return used
+  }
+
   /**
    * Whether it can pass without asking. If so, the actor and reason; otherwise null.
    * The order is as in the comment at the top: rules (command-level only if strict) -> if strict, the thread's Bash permission ->
    * (if not strict) default allow.
    */
-  private autoDecision(
+  private ownDecision(
     input: ApprovalRequestInput,
     /** Re-judgment of full delegation mode (TODO 1175). If true, the four lines (side effects, persistence, paths out after a secret, outbound operations) are not looked at. */
     delegated = false
@@ -679,7 +733,7 @@ export class ApprovalBroker {
     const strict = input.strict === true
     // Rules are one table for the whole app (T40). Neither the thread nor the working folder is looked at.
     for (const rule of this.rules.values()) {
-      if (rule.toolName !== input.toolName) continue
+      if (rule.toolName !== judgedName(input)) continue
       // In strict mode, rules for just a tool name (`Write` etc., no command) are not looked at (TODO 994).
       if (rule.commandHash == null) {
         if (strict) continue
@@ -706,7 +760,7 @@ export class ApprovalBroker {
       return null
     }
     // Full delegation mode implies `autoAllowAll` (tools outside the default allow list are not asked about either, review of TODO 1175).
-    if (!delegated && !this.policy.autoAllowAll && !this.policy.autoAllowTools.includes(input.toolName)) {
+    if (!delegated && !this.policy.autoAllowAll && !this.policy.autoAllowTools.includes(judgedName(input))) {
       return null
     }
     if (input.toolName === BASH) {
@@ -757,7 +811,8 @@ export class ApprovalBroker {
       if (hit !== null) return { kind: 'deny-pattern', pattern: hit }
     }
     if (input.strict === true) return { kind: 'strict' }
-    if (!this.policy.autoAllowAll && !this.policy.autoAllowTools.includes(input.toolName)) {
+    const names = [judgedName(input), ...(input.alsoJudged ?? []).map((call) => call.toolName)]
+    if (!this.policy.autoAllowAll && names.some((name) => !this.policy.autoAllowTools.includes(name))) {
       return { kind: 'not-default' }
     }
     return { kind: 'unknown' }
@@ -945,7 +1000,7 @@ export class ApprovalBroker {
     const now = Date.now()
     const rows = this.threadGrants.get(threadId) ?? []
     for (const candidate of grant.candidates) {
-      const row = grantRowOf(candidate, threadRoleKey(threadId), entry.item.toolName, 'thread', threadId, now)
+      const row = grantRowOf(candidate, threadRoleKey(threadId), judgedName(entry.request), 'thread', threadId, now)
       if (!rows.some((existing) => sameGrant(existing, row))) rows.push(row)
     }
     this.threadGrants.set(threadId, rows)
@@ -1013,7 +1068,7 @@ export class ApprovalBroker {
     roleKey: string,
     alsoRoleKeys: readonly string[] = []
   ): readonly RoleGrantRow[] | null {
-    if (subject === null || !canAlwaysAllow(input.toolName)) return null
+    if (subject === null || !canAlwaysAllow(judgedName(input))) return null
     if (subject.kind === 'command' && !this.threadBashPasses(subject.command)) return null
     return matchGrant(subject, rows, this.grantContext(input, roleKey, alsoRoleKeys))
   }
@@ -1030,7 +1085,9 @@ export class ApprovalBroker {
     roleKey: string,
     alsoRoleKeys: readonly string[] = []
   ): readonly GrantCandidate[] | null {
-    if (subject === null || !canAlwaysAllow(input.toolName) || !roleGrantEligible(item)) return null
+    if (subject === null || !canAlwaysAllow(judgedName(input)) || !roleGrantEligible(item)) return null
+    // TODO 1523: a row for the write would not let it through while the rest of the call is asked about, so none is offered.
+    if (this.companionGrants(input) === null) return null
     if (subject.kind === 'command' && !this.threadBashPasses(subject.command)) return null
     const proposal = proposeGrants(subject, rows, this.grantContext(input, roleKey, alsoRoleKeys))
     if ('refused' in proposal) {
@@ -1054,7 +1111,7 @@ export class ApprovalBroker {
     for (const [id, entry] of [...this.pending]) {
       if (!applies(id, entry) || !roleGrantEligible(entry.item) || this.secretEgress(entry.request) !== null) continue
       const rows = matchOf(entry)
-      if (rows === null) continue
+      if (rows === null || this.companionGrants(entry.request, false, this.currentRole(entry)) === null) continue
       onMatch?.(rows)
       this.autoResolve(id, entry, reason, rows.length === 0 ? {} : { grantId: rows.map((row) => row.id).join(',') })
     }
@@ -1155,7 +1212,7 @@ export class ApprovalBroker {
     return {
       roleKey,
       ...(alsoRoleKeys.length === 0 ? {} : { alsoRoleKeys }),
-      toolName: input.toolName,
+      toolName: judgedName(input),
       threadId: input.threadId,
       now: Date.now(),
       quietSegment: (segment) => this.quietPasses(segment),
@@ -1212,7 +1269,7 @@ export class ApprovalBroker {
     const now = Date.now()
     const rows: RoleGrantRow[] = []
     for (const candidate of grant.candidates) {
-      const row = grantRowOf(candidate, grant.roleKey, entry.item.toolName, scope, entry.item.threadId, now)
+      const row = grantRowOf(candidate, grant.roleKey, judgedName(entry.request), scope, entry.item.threadId, now)
       if (this.roleGrants.some((existing) => sameGrant(existing, row) && grantActive(existing, now, entry.item.threadId))) continue
       if (rows.some((added) => sameGrant(added, row))) continue
       rows.push(row)
@@ -1280,8 +1337,10 @@ export class ApprovalBroker {
     const reason = this.queueReason(strict)
     const item = { reason, outbound: input.outbound ?? null, plan: input.plan ?? null, questions: questionsOf(input.toolName, input.input) }
     if (!roleGrantEligible(item)) return { refused: drillRefusalOf(reason) }
-    if (!canAlwaysAllow(input.toolName)) return { refused: 'gateway' }
+    if (!canAlwaysAllow(judgedName(input))) return { refused: 'gateway' }
     if (this.autoDecision(strict) !== null) return { refused: 'covered' }
+    // TODO 1523: the rows would be the write's alone and would not let the call through.
+    if (this.companionGrants(strict) === null) return { refused: 'no-subject' }
     const subject = this.roleSubject(input)
     if (subject === null) return { refused: 'no-subject' }
     if (subject.kind === 'command' && !this.threadBashPasses(subject.command)) return { refused: 'deny-pattern' }

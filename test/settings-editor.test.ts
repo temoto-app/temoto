@@ -14,6 +14,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ApprovalPolicy, ApprovalPolicyPatch, ThreadCreateOptions } from '../src/shared/thread.js'
+import type { GenerationTools } from '../src/shared/generation-tools.js'
 import { applySshHostsPatch } from '../src/shared/ssh-hosts.js'
 import { SETTING_KEYS_WITHOUT_RESET, type SettingValues, type SettingsSnapshot } from '../src/shared/settings.js'
 import {
@@ -332,6 +333,9 @@ const options: ThreadCreateOptions = {
   cwdHistory: []
 } as unknown as ThreadCreateOptions
 
+/** TODO 1522: the answer of the Python / ffmpeg check. Null = the rows are not shown. */
+let toolsNow: GenerationTools | null = null
+
 function stubApi(): void {
   const snapshot: SettingsSnapshot = {
     values: { ...DEFAULTS, autoAllowAll: false },
@@ -386,7 +390,7 @@ function stubApi(): void {
       pluginUninstall: async () => ({ ok: true, already: false })
     },
     plugins: { list: async () => [], onChanged: () => () => {}, audit: async () => [] },
-    agent: { getSettings: async () => ({ ...DEFAULT_SESSION_SETTINGS }), recheck: async () => null, backends: async () => [], getAutoLogin: async () => false, setAutoLogin: async (value: boolean) => value },
+    agent: { getSettings: async () => ({ ...DEFAULT_SESSION_SETTINGS }), recheck: async () => null, backends: async () => [], generationTools: async () => toolsNow, getAutoLogin: async () => false, setAutoLogin: async (value: boolean) => value },
     // TODO 999: the new screenshot badge (on by default).
     recent: { getScreenshotOfferEnabled: async () => true, setScreenshotOfferEnabled: async (value: boolean) => value },
     // TODO 1186: open the change history after an update (on by default).
@@ -433,6 +437,7 @@ describe('rendering the settings editor (item 187)', () => {
     policy = { autoAllowAll: false, autoAllowTools: ['Bash'], bashDenyPatterns: [] }
     notifyNow = true
     editorNow = DEFAULTS.editor
+    toolsNow = null
     changedListeners.clear()
     setPolicy.mockClear()
     stubApi()
@@ -466,6 +471,38 @@ describe('rendering the settings editor (item 187)', () => {
     expect(item('theme').querySelector('.settings-item-description')?.textContent).toBe(
       en['settings.item.theme.description']
     )
+  })
+
+  it('TODO 1522: the Agent CLI item shows Python and ffmpeg, with a command to copy only for a missing one', async () => {
+    expect(item('agentCli').querySelectorAll('.generation-tool')).toHaveLength(0)
+    act(() => root.unmount())
+    toolsNow = {
+      python: { state: 'found', version: '3.13.1', path: '/opt/homebrew/bin/python3' },
+      ffmpeg: { state: 'missing', installCommand: 'brew install ffmpeg' }
+    }
+    root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(Settings))
+    })
+    const rows = [...item('agentCli').querySelectorAll('.generation-tool')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toContain('3.13.1')
+    expect(rows[0]?.textContent).toContain('/opt/homebrew/bin/python3')
+    expect(rows[0]?.querySelector('code')).toBeNull()
+    expect(rows[1]?.querySelector('code')?.textContent).toBe('brew install ffmpeg')
+    expect(rows[1]?.querySelector('.code-copy')).not.toBeNull()
+    expect(rows[1]?.querySelector('.denied')).toBeNull()
+
+    act(() => root.unmount())
+    toolsNow = { python: { state: 'missing', installCommand: 'xcode-select --install' }, ffmpeg: { state: 'unknown' } }
+    root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(Settings))
+    })
+    const again = [...item('agentCli').querySelectorAll('.generation-tool')]
+    expect(again[0]?.querySelector('.denied')?.textContent).toBe(en['settings.tools.pythonMissing'])
+    expect(again[0]?.querySelector('code')?.textContent).toBe('xcode-select --install')
+    expect(again[1]?.textContent).toContain(en['settings.tools.unknown'])
   })
 
   it("TODO 1060 stage 3: when a settings change is notified while open (the AI's setSetting, another window), the display of that item changes", async () => {

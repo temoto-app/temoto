@@ -96,6 +96,12 @@ class FakeAdapter implements AgentAdapter {
     const path = (input as { file_path?: unknown }).file_path
     return (toolName === 'Write' || toolName === 'Edit') && typeof path === 'string' ? path : null
   }
+  fileWriteCall(path: string): { toolName: string; input: JsonValue } {
+    return { toolName: 'Write', input: { file_path: path, content: '' } }
+  }
+  fileReadCall(path: string): { toolName: string; input: JsonValue } {
+    return { toolName: 'Read', input: { file_path: path } }
+  }
   outboundAction(toolName: string, input: unknown): OutboundDetail | null {
     if (toolName !== SEND_TOOL) return null
     const args = input as { to?: string; subject?: string; body?: string }
@@ -159,6 +165,7 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   getOpenUrlText: {},
   getViewerScreenshot: {},
   openDiff: { path: '/tmp/a.txt' },
+  htmlToPdf: { path: '/tmp/a.html', output: '/tmp/a.pdf' },
   closeFile: {},
   listOpenFiles: {},
   startBundles: { bundles: [{ name: 'a', title: 'A', prompt: 'do a' }] },
@@ -196,6 +203,7 @@ const DRILL: Readonly<Record<string, 'passes' | 'stopped'>> = {
   getOpenUrlText: 'stopped',
   getViewerScreenshot: 'stopped',
   openDiff: 'stopped',
+  htmlToPdf: 'stopped',
   closeFile: 'stopped',
   listOpenFiles: 'passes',
   startBundles: 'stopped',
@@ -560,6 +568,21 @@ describe('drill: SessionManager (TODO 982)', () => {
     expect(outcomes.map((payload) => payload.outcome.message)).toEqual(['approval-cancelled-drill', 'approval-cancelled-drill', 'approval-cancelled-drill'])
   })
 
+  it('a stopped call of an unknown tool is listed without a secret that only its key, or the text after the cut, tells (TODO 1516)', async () => {
+    const threadId = await manager.startDrill(teammate(), null)
+    await manager.send(threadId, { text: 'go' }, 'human')
+    await gateway(threadId, 'mcp__x__login', { password: 'S3cretSeed0123456789' })
+    await gateway(threadId, 'mcp__x__note', { query: `${'x '.repeat(80)}postgres://user:${'S3cretSeed'.repeat(8)}@db.example/app` })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const targets = (db.prepare(`SELECT target FROM drill_ops ORDER BY created_at, rowid`).all() as { target: string }[]).map((row) => row.target)
+    expect(targets).toHaveLength(2)
+    expect(targets[0]).toBe('[redacted]')
+    expect(targets[1]).toContain('postgres://user:[redacted]@')
+    const events = db.prepare(`SELECT payload FROM thread_events WHERE kind = 'permission_request'`).all()
+    expect(events.length).toBeGreaterThan(0)
+    expect(JSON.stringify([targets, events])).not.toContain('S3cret')
+  })
+
   it('a drill of a prompt job sends the job prompt at once (attended); a job of another Teammate or none is refused', async () => {
     const roleId = teammate()
     const other = teammate('Other')
@@ -783,6 +806,22 @@ describe('drill: "allow the selected from now on" (TODO 1292 item 2)', () => {
     // A quiet standard command (1031) passes even in strict mode: nothing to add.
     await expect(gatewayOn(threadId, 'Bash', { command: 'npm run build' })).resolves.toEqual({ allowed: false, message: DRILL_TEXT })
     expect(manager.drillReport(threadId)?.ops.at(-1)).toMatchObject({ toolName: 'Bash', grant: null, grantRefusal: 'covered' })
+  })
+
+  it('htmlToPdf (TODO 1523): the row is the one of a write, and none is offered when the call also reads outside the working folder', async () => {
+    const roleId = teammate()
+    const threadId = await manager.startDrill(roleId, null)
+    await manager.send(threadId, { text: 'go' }, 'human')
+    const tool = `${GATEWAY_TOOL_PREFIX}htmlToPdf`
+    await gateway(threadId, tool, { path: join(work, 'a.html'), output: join(work, 'out', 'a.pdf') })
+    await gateway(threadId, tool, { path: join(realpathSync(work), '..', 'elsewhere.html'), output: join(work, 'out', 'b.pdf') })
+    const ops = manager.drillReport(threadId)?.ops ?? []
+    expect(ops.map((op) => [op.toolName, op.grant ?? op.grantRefusal])).toEqual([
+      [tool, [{ kind: 'path-prefix', value: join(realpathSync(work), 'out'), access: 'write' }]],
+      [tool, 'no-subject']
+    ])
+    manager.grantDrillOps(threadId, ops.map((op) => op.id))
+    expect(grantRows().map((row) => [row.tool_name, row.subject_kind])).toEqual([['Write', 'path-prefix']])
   })
 
   it("adds rows main decided, under role:<id> only, source 'drill'; ids of a stage 0 op, another drill or unknown ids add nothing", async () => {

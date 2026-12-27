@@ -15,6 +15,7 @@
 import { log } from '../../common/logger.js'
 import {
   UPDATE_AUTO,
+  UPDATE_IDLE_RESTART_FAILED,
   UPDATE_LAST_RUN_VERSION,
   UPDATE_RESTART_REQUESTED,
   UPDATE_STAGED_AT,
@@ -34,6 +35,8 @@ import {
 } from '@shared/update.js'
 import type { InstallDetection } from './layout.js'
 import type { InstallLocationVerdict } from './location.js'
+import type { RestartTrigger } from './relaunch-args.js'
+import type { RestartTimeout } from './restart-timeout.js'
 
 /** From launch to the first query (so it does not overlap with the scan and indexing right after launch). */
 export const FIRST_CHECK_DELAY_MS = 2 * 60_000
@@ -45,6 +48,12 @@ export const CHECK_INTERVAL_MS = 6 * 60 * 60_000
  * starts here and doubles, stopping at `CHECK_INTERVAL_MS` — so `gh` is not called every minute (`TICK_MS`).
  */
 export const CHECK_RETRY_BASE_MS = 15 * 60_000
+/**
+ * TODO 1416: when the signers could not be read (`keychainPromptExpected` answered null), they are compared again on a tick: after a minute, then doubling up
+ * to an hour (`codesign` on two local bundles).
+ */
+export const KEYCHAIN_RETRY_BASE_MS = 60_000
+export const KEYCHAIN_RETRY_MAX_MS = 60 * 60_000
 /** The tick of the decision loop (it looks at the time for a query and for an idle restart). */
 export const TICK_MS = 60_000
 /** Seconds of "the user has not touched the machine" required for an idle restart (`powerMonitor.getSystemIdleTime()`). */
@@ -102,11 +111,15 @@ export interface UpdateServiceDeps {
    * the old version. If omitted, nothing is added.
    */
   readonly describeInstall?: () => Readonly<Record<string, string | null>>
+  /**
+   * TODO 1416: whether the previous launch's shutdown for a restart ran out of time (`takeRestartTimeout`; read once and removed). If omitted, never.
+   */
+  readonly takeRestartTimeout?: () => RestartTimeout | null
   /** Delete old versions (always keep `keep`). Returns the versions deleted. */
   readonly prune: (keep: readonly string[]) => readonly string[]
   /**
-   * What blocks an idle restart (SessionManager's `restartBlocker`: a conversation / reservation / `!`; **not drafts**, TODO 1333; not stopped reservations that
-   * can be carried, TODO 1337). Null if nothing.
+   * What blocks an idle restart (`IdleRestartGuard.blocker`, TODO 1416: SessionManager's `restartBlocker` - a conversation / reservation / `!`; **not drafts**,
+   * TODO 1333; not stopped reservations that can be carried, TODO 1337 - then playback, a call, an export, an install, a run about to start). Null if nothing.
    * `ignoreBackgroundShells` is true once the installed version is `BACKGROUND_SHELL_GRACE_MS` old.
    */
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
@@ -148,19 +161,20 @@ export interface UpdateServiceDeps {
   readonly closing: () => boolean
   /**
    * Start again on version `version`: leave the restart intent and `app.quit()` (TODO 1337 item 5: `RelaunchIntent` registers `app.relaunch` only once the
-   * quit can no longer be called off; a quit called off calls `cancelRestart`).
+   * quit can no longer be called off; a quit called off calls `cancelRestart`). `trigger` tells the next launch whether anybody asked for it (TODO 1416).
    */
-  readonly relaunch: (version: string) => void
+  readonly relaunch: (version: string, trigger: RestartTrigger) => void
   /**
    * Confirmation before "restart and update" (TODO 606: finish writing / ask about the viewer's unsaved drafts). If false, abort — neither the re-point nor
    * the restart happens. If omitted, no confirmation.
    */
   readonly confirmRestart?: () => Promise<boolean>
   /**
-   * TODO 1090: whether updating to `version` may bring up a keychain prompt on the first launch after the restart (the signer changes, is unreadable, or is ad-hoc).
-   * If omitted, false. A failure (exception) falls to true.
+   * TODO 1090: whether updating to `version` may bring up a keychain prompt on the first launch after the restart (the signer changes or is ad-hoc).
+   * If omitted, false. Null (or an exception) = a signer could not be read: treated as "may", and asked again later (`KEYCHAIN_RETRY_BASE_MS`). TODO 1416: an idle restart waits for the answer and does not happen unless it is false (nobody is
+   * there to answer the prompt, and the app would sit behind it without its data); the button and the swap at quit do not look at it.
    */
-  readonly keychainPromptExpected?: (version: string) => Promise<boolean>
+  readonly keychainPromptExpected?: (version: string) => Promise<boolean | null>
   /**
    * The re-point failed after `confirmRestart` passed and no restart happened, or (wave 110 fix X4) the quit of "restart and update" / a relaunch was called
    * off: reset the confirmation's "done" and the drafts' approval.
@@ -208,14 +222,17 @@ export class UpdateService {
   private failure: ReasonCode | null = null
   private justUpdated: { from: string; to: string } | null = null
   private held: string | null = null
-  /** TODO 1090: whether updating to `staged` may bring up a keychain prompt. */
-  private keychainPrompt = false
+  /** TODO 1090: whether updating to `staged` may bring up a keychain prompt. `pending` until the signers were compared (up to 15 seconds), `unknown` if one could not be read. */
+  private keychainPrompt: 'pending' | 'expected' | 'unknown' | 'none' = 'none'
+  /** TODO 1416: how often in a row the signers of `staged` could not be read, and when to compare them again (null = not needed, or being compared now). */
+  private keychainUnread = 0
+  private keychainRetryAt: number | null = null
   private busy: Promise<void> | null = null
   private cancelTick: (() => void) | null = null
   private stopped = false
   private restarting = false
   /** Which restart `restarting` is (TODO 1337 item 5: `cancelRestart` drops carried drafts only for an idle one). */
-  private restartTrigger: 'idle' | 'manual' | 'relaunch' | null = null
+  private restartTrigger: RestartTrigger | null = null
   /** The last "what blocked the restart" written to the log (so the same reason is not written every minute). */
   private lastBlocker: string | null = null
   /** TODO 1333: when `staged` was installed (persisted in `update.stagedAt`, so a restart of the app does not count again). */
@@ -275,6 +292,7 @@ export class UpdateService {
       log.info('update.unsupported', { reason: this.unsupportedReason })
       return
     }
+    this.loadIdleRestartFailed()
     this.held = this.readHeld()
     // TODO 1397: say at once (not only after the first check) when this user cannot swap the install location.
     this.refreshLocation()
@@ -285,6 +303,7 @@ export class UpdateService {
       this.staged = linked
       this.phase = 'staged'
       this.stagedAt = this.stagedAtFor(linked)
+      this.resetKeychain()
       void this.evaluateKeychain(linked)
       // TODO 1361 (review 1): a version found installed at launch says why it waits at once, not at the first tick.
       this.refreshWaiting()
@@ -316,7 +335,7 @@ export class UpdateService {
       failure: this.failure,
       held: this.held,
       justUpdated: this.justUpdated,
-      keychainPromptExpected: this.staged !== null && this.keychainPrompt,
+      keychainPromptExpected: this.staged !== null && (this.keychainPrompt === 'expected' || this.keychainPrompt === 'unknown'),
       stagedAt: this.staged === null ? null : this.stagedAt,
       // TODO 1397 review: while the location cannot be swapped, nothing takes over whatever else holds it, so no waiting reason is shown.
       waiting: this.staged === null || !this.auto || this.locationBlocked !== null ? null : this.waiting,
@@ -452,6 +471,7 @@ export class UpdateService {
           : now - this.lastAttemptAt >= this.nextCheckDelayMs()
       if (due) void this.check().catch(() => undefined)
     }
+    if (this.staged !== null && this.keychainRetryAt !== null && now >= this.keychainRetryAt) void this.evaluateKeychain(this.staged)
     this.maybeRestart()
   }
 
@@ -564,7 +584,7 @@ export class UpdateService {
     if (this.stopped) return
     this.staged = version
     this.phase = 'staged'
-    this.keychainPrompt = false
+    this.resetKeychain()
     this.stagedAt = this.stagedAtFor(version)
     // TODO 1361 (review 2): the reservations of an earlier attempt say nothing about this version's restart.
     this.reservationsCarryFailed = false
@@ -586,24 +606,64 @@ export class UpdateService {
     void this.evaluateKeychain(version)
   }
 
-  /** TODO 1090: whether the update changes the signer. If the check fails, it falls to "show". Notify if the result changes. */
+  /** The state before `evaluateKeychain` has an answer for the version just installed. */
+  private resetKeychain(): void {
+    this.keychainPrompt = this.deps.keychainPromptExpected === undefined ? 'none' : 'pending'
+    this.keychainUnread = 0
+    this.keychainRetryAt = null
+  }
+
+  /** TODO 1090: whether the update changes the signer. If a signer cannot be read, it is compared again later (`tick`). Notify if the result changes. */
   private async evaluateKeychain(version: string): Promise<void> {
     const probe = this.deps.keychainPromptExpected
     if (probe === undefined) return
-    let expected: boolean
+    this.keychainRetryAt = null
+    let expected: boolean | null
     try {
       expected = await probe(version)
     } catch {
-      expected = true
+      expected = null
     }
-    if (this.stopped || this.staged !== version || expected === this.keychainPrompt) return
-    this.keychainPrompt = expected
-    log.info('update.keychain', { version, expected })
-    this.emit()
+    if (this.staged !== version) return
+    // Kept also while a restart is under way (`stopped`): if that quit is called off, the idle restart would otherwise wait for this answer forever.
+    const shown = this.keychainPrompt === 'expected' || this.keychainPrompt === 'unknown'
+    this.keychainPrompt = expected === null ? 'unknown' : expected ? 'expected' : 'none'
+    if (expected === null) {
+      this.keychainRetryAt = this.now() + Math.min(KEYCHAIN_RETRY_BASE_MS * 2 ** Math.min(this.keychainUnread, 10), KEYCHAIN_RETRY_MAX_MS)
+      this.keychainUnread += 1
+    }
+    if (this.stopped) return
+    log.info('update.keychain', { version, expected, unread: this.keychainUnread })
+    this.refreshWaiting()
+    if (shown !== (expected !== false)) this.emit()
   }
 
-  /** The version whose re-point failed in an idle restart (TODO 1133). Not retried for the same version during this launch. */
+  /**
+   * The version an idle restart is not tried for. Set when the swap failed before quitting (TODO 1133, this launch only), or when a restart into it came back
+   * on the old version (TODO 1416, persisted in `update.idleRestartFailed`): the machine's idle time does not go back to 0 over a restart, so trying again
+   * would restart the app every few minutes for as long as nobody is there. "Restart to Update" and the swap at quit are still tried.
+   */
   private idleRestartFailed: string | null = null
+
+  /** TODO 1416: read what earlier launches found; forget it once that version (or a newer one) runs. */
+  private loadIdleRestartFailed(): void {
+    let failed: string | null
+    try {
+      failed = this.deps.settings.readTyped(UPDATE_IDLE_RESTART_FAILED)
+    } catch {
+      return
+    }
+    if (failed === null) return
+    if (isNewerVersion(failed, this.deps.currentVersion)) {
+      this.idleRestartFailed ??= failed
+      return
+    }
+    try {
+      this.deps.settings.writeTyped(UPDATE_IDLE_RESTART_FAILED, null)
+    } catch {
+      // Harmless: this version is not offered again.
+    }
+  }
 
   /**
    * TODO 1333: when `version` was installed. The persisted time is kept if it is for the same version (a restart of the app, or a re-check that reused the
@@ -640,6 +700,13 @@ export class UpdateService {
     if (blocker === 'queue-uncarriable') return 'update-wait-queue-uncarriable'
     if (blocker === 'viewer-draft') return 'update-wait-viewer-draft'
     if (blocker === 'shell') return 'update-wait-shell'
+    if (blocker === 'media') return 'update-wait-media'
+    if (blocker === 'call') return 'update-wait-call'
+    if (blocker === 'export') return 'update-wait-export'
+    if (blocker === 'install') return 'update-wait-install'
+    if (blocker === 'starting-run') return 'update-wait-starting-run'
+    if (blocker === 'keychain') return 'update-wait-keychain'
+    if (blocker === 'keychain-unknown') return 'update-wait-keychain-unknown'
     return 'update-wait-session'
   }
 
@@ -691,17 +758,17 @@ export class UpdateService {
   /**
    * TODO 1333 / 1361: work out why the installed version is waiting (`waiting`) and which viewer drafts to name, and tell the windows once if either changed.
    * Runs before any early return of `maybeRestart` (wave 105 review), so it never goes stale while a check or the carrying is in progress.
-   * A version whose re-point failed is not restarted automatically during this launch (TODO 1133): `update-wait-apply-failed` says so.
+   * A version whose re-point failed is not restarted automatically (TODO 1133 / 1416, `idleRestartFailed`): `update-wait-apply-failed` says so.
    */
   private evaluateWaiting(): { readonly blocker: string | null; readonly failedHere: boolean; readonly idle: number; readonly ignoreBackgroundShells: boolean } {
-    const now = this.now()
-    const ignoreBackgroundShells = this.stagedAt !== null && now - this.stagedAt >= BACKGROUND_SHELL_GRACE_MS
+    const ignoreBackgroundShells = this.backgroundShellsIgnorable()
     const idle = this.deps.systemIdleSeconds()
     const failedHere = this.idleRestartFailed === this.staged
-    const blocker = failedHere ? null : this.deps.restartBlocker({ ignoreBackgroundShells })
+    const blocker = failedHere ? null : this.restartHeldBy()
     let next: ReasonCode | null
     if (failedHere) next = 'update-wait-apply-failed'
-    else if (blocker !== null) next = this.waitCodeOf(blocker)
+    // The comparison of the signers takes seconds: not worth a reason on the screen (the restart is held all the same).
+    else if (blocker !== null && blocker !== 'keychain-pending') next = this.waitCodeOf(blocker)
     else if (this.carryFailed !== null && (this.deps.hasDrafts?.() ?? true)) {
       next = this.carryFailed === 'viewer' ? 'update-wait-viewer-draft' : 'update-wait-draft'
     }
@@ -715,6 +782,26 @@ export class UpdateService {
       this.emit()
     }
     return { blocker, failedHere, idle, ignoreBackgroundShells }
+  }
+
+  /**
+   * TODO 1416: what holds the idle restart whatever the idle time is. A keychain prompt at the next launch comes first: it does not go away by itself, so
+   * the screen says what to do instead of naming what happens to run now.
+   */
+  private restartHeldBy(): string | null {
+    if (this.keychainPrompt === 'expected') return 'keychain'
+    const held = this.deps.restartBlocker({ ignoreBackgroundShells: this.backgroundShellsIgnorable() })
+    if (held !== null) return held
+    if (this.keychainPrompt === 'unknown') return 'keychain-unknown'
+    return this.keychainPrompt === 'pending' ? 'keychain-pending' : null
+  }
+
+  /**
+   * TODO 1416: whether an idle restart that was decided must be called off after all: the person is back, or something began. Asked after the drafts were
+   * carried and once more at `before-quit` (`QuitConfirm.idleRestartStillOk`). null = go ahead.
+   */
+  idleRestartHeld(): string | null {
+    return this.deps.systemIdleSeconds() < IDLE_RESTART_SECONDS ? 'input' : this.restartHeldBy()
   }
 
   /**
@@ -744,7 +831,7 @@ export class UpdateService {
     // version at every launch). Nothing is carried or restarted; `locationBlocked` says why. The next check looks again.
     if (this.locationBlocked !== null) return
     const { blocker, failedHere, idle, ignoreBackgroundShells } = this.evaluateWaiting()
-    // TODO 1133: for a version whose re-point failed, do not try an idle restart during this launch (do not repeat the failure and the notice every 60 seconds). It is still left to `applyAtQuit` at quit.
+    // TODO 1133 / 1416: for a version whose re-point failed, do not try an idle restart (do not repeat the failure and the notice every 60 seconds, or the restart every few minutes). It is still left to `applyAtQuit` at quit.
     if (failedHere || this.busy !== null || this.carrying) return
     if (idle < IDLE_RESTART_SECONDS) {
       // TODO 1361: the user is back, so the next idle stretch logs its own reason again (before, one reason was logged once per launch, and the log
@@ -792,13 +879,11 @@ export class UpdateService {
           this.setWaiting(carried === 'viewer' ? 'update-wait-viewer-draft' : 'update-wait-draft')
           return
         }
-        const idleNow = this.deps.systemIdleSeconds()
-        const stillIdle = idleNow >= IDLE_RESTART_SECONDS
-        if (!stillIdle || this.deps.closing() || this.deps.restartBlocker({ ignoreBackgroundShells }) !== null) {
+        if (this.deps.closing() || this.idleRestartHeld() !== null) {
           this.deps.discardCarried?.()
           return
         }
-        this.carryReservationsAndRestart(version, idleNow, ignoreBackgroundShells)
+        this.carryReservationsAndRestart(version, this.deps.systemIdleSeconds(), ignoreBackgroundShells)
       })
   }
 
@@ -863,8 +948,8 @@ export class UpdateService {
     return false
   }
 
-  /** Whether background shells may be ignored now (the installed version is `BACKGROUND_SHELL_GRACE_MS` old). Read by the quit confirmation of an idle restart. */
-  backgroundShellsIgnorable(): boolean {
+  /** Whether background shells may be ignored now (the installed version is `BACKGROUND_SHELL_GRACE_MS` old). */
+  private backgroundShellsIgnorable(): boolean {
     return this.stagedAt !== null && this.now() - this.stagedAt >= BACKGROUND_SHELL_GRACE_MS
   }
 
@@ -903,16 +988,22 @@ export class UpdateService {
    */
   private restartInto(
     version: string,
-    trigger: 'idle' | 'manual' | 'relaunch',
+    trigger: RestartTrigger,
     idleSeconds?: number,
     ignoredShells?: boolean
   ): boolean {
     if (this.refuseBlockedLocation()) return false
-    if (this.deps.deferSwap?.() === true) {
-      // TODO 1374: the swap happens inside the shutdown, after the relaunch is registered: check beforehand that it can succeed, so the app does not
-      // quit only to come back on the old version.
-      if (!this.preflightSwap(version)) return false
-    } else if (!this.applyLink(version)) {
+    // TODO 1374: kept across the restart, so the next launch can tell whether it landed on `version`. TODO 1416: an idle restart that cannot be recorded does
+    // not happen: if its swap failed, the next launch would not know and would restart again, and again.
+    const recorded = this.writeRestartRequest({ version, from: this.deps.currentVersion, at: this.now(), trigger })
+    if (trigger === 'idle' && !recorded) {
+      log.warn('update.restart.held', { reason: 'not-recorded' })
+      return false
+    }
+    // TODO 1374: with `deferSwap` the swap happens inside the shutdown, after the relaunch is registered: check beforehand that it can succeed, so the app
+    // does not quit only to come back on the old version.
+    if (!(this.deps.deferSwap?.() === true ? this.preflightSwap(version) : this.applyLink(version))) {
+      this.writeRestartRequest(null)
       return false
     }
     this.restarting = true
@@ -920,9 +1011,7 @@ export class UpdateService {
     this.quitCarryTried = false
     log.info('update.restart', { version, trigger, idleSeconds, ignoredShells })
     this.stop()
-    // TODO 1374: kept across the restart, so the next launch can tell whether it landed on `version`.
-    this.writeRestartRequest({ version, from: this.deps.currentVersion, at: this.now(), trigger })
-    this.deps.relaunch(version)
+    this.deps.relaunch(version, trigger)
     return true
   }
 
@@ -954,18 +1043,21 @@ export class UpdateService {
     return false
   }
 
-  /** TODO 1374: write / remove `update.restartRequested`. A failure only loses the check on the next launch. */
-  private writeRestartRequest(request: UpdateRestartRequest | null): void {
+  /** TODO 1374: write / remove `update.restartRequested`. False if it could not be kept (the next launch then cannot check). */
+  private writeRestartRequest(request: UpdateRestartRequest | null): boolean {
     try {
       if (request === null) {
         this.deps.settings.writeTyped(UPDATE_RESTART_REQUESTED, null)
-        return
+        return true
       }
       // The stored value only accepts the canonical `x.y.z`: a running version that cannot be read is not kept (nothing to compare against).
       const from = normalizeVersion(request.from)
-      if (from !== null) this.deps.settings.writeTyped(UPDATE_RESTART_REQUESTED, { ...request, from })
+      if (from === null) return false
+      this.deps.settings.writeTyped(UPDATE_RESTART_REQUESTED, { ...request, from })
+      // Read back: what the next launch cannot read is as good as not kept.
+      return this.readRestartRequest()?.version === request.version
     } catch {
-      // Not kept: the next launch simply does not check.
+      return false
     }
   }
 
@@ -979,18 +1071,29 @@ export class UpdateService {
   /**
    * TODO 1374: once at launch. If the previous launch asked to restart into a version and this one still runs an older one, say so (in the Update
    * section, for this launch) and log where this copy runs and what the install location holds, so the cause can be told from the log. The record is read once.
+   * TODO 1416: that version is then remembered as one an idle restart is not tried for (`idleRestartFailed`), whoever asked for the restart.
    * Not looked at in a development form (a development shell may share the data folder with the distributed build): it is left for that build.
    */
   private checkRestartLanded(): void {
     const reason = this.unsupportedReason
     if (reason !== null && reason !== 'not-installed' && reason !== 'applications-readonly') return
+    const timeout = this.deps.takeRestartTimeout?.() ?? null
     const request = this.readRestartRequest()
     if (request === null) return
-    this.writeRestartRequest(null)
+    const timedOut = timeout !== null && timeout.version === request.version && timeout.at >= request.at
     const running = normalizeVersion(this.deps.currentVersion)
     if (running === null || !isNewerVersion(request.version, running)) {
-      log.info('update.restart.landed', { version: request.version, running, trigger: request.trigger })
+      this.writeRestartRequest(null)
+      log.info('update.restart.landed', { version: request.version, running, trigger: request.trigger, timedOut })
       return
+    }
+    // TODO 1416: remembered before the request is dropped. If it cannot be written the request stays, so the next launch finds the same thing again.
+    this.idleRestartFailed = request.version
+    try {
+      this.deps.settings.writeTyped(UPDATE_IDLE_RESTART_FAILED, request.version)
+      this.writeRestartRequest(null)
+    } catch {
+      log.warn('update.idleRestartFailed.notKept', { version: request.version })
     }
     let linked: string | null = null
     try {
@@ -999,8 +1102,12 @@ export class UpdateService {
       linked = null
     }
     // Not running from the install location at all (unsupported), or the location holds the target: an older copy was started. Otherwise the swap did not happen.
-    const cause: ReasonCode =
-      reason !== null || (linked !== null && !isNewerVersion(request.version, linked)) ? 'update-restart-other-copy' : 'update-restart-not-swapped'
+    // TODO 1416: a shutdown that ran out of time comes first: the app did not come back by itself, and the swap was never reached.
+    const cause: ReasonCode = timedOut
+      ? 'update-restart-timeout'
+      : reason !== null || (linked !== null && !isNewerVersion(request.version, linked))
+        ? 'update-restart-other-copy'
+        : 'update-restart-not-swapped'
     this.restartUnchanged = { target: request.version, requestedAt: request.at, reason: cause }
     let install: Readonly<Record<string, string | null>> = {}
     try {

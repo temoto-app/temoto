@@ -25,7 +25,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { APP_BUNDLE_NAME, bundleExecutablePath, bundleInfoPlistPath, bundleOfExecutable, updateHostSupported } from '../../common/os/app-bundle.js'
 export { APP_BUNDLE_NAME, bundleOfExecutable }
-import { normalizeVersion, PLAIN_VERSION_RE, type UpdateUnsupportedReason } from '@shared/update.js'
+import { isNewerVersion, normalizeVersion, PLAIN_VERSION_RE, type UpdateUnsupportedReason } from '@shared/update.js'
 import { PRODUCT_NAME, PUBLIC_RELEASE_REPO, RELEASE_BUNDLE_ID } from '@shared/product.js'
 import { defaultInstallRootFor } from '../../common/app-identity.js'
 
@@ -266,6 +266,15 @@ export function linkedVersion(layout: InstallLayout, fs: LayoutFs = nodeLayoutFs
 
 export function bundlePathOf(layout: InstallLayout, version: string): string {
   return join(layout.versionsDir, version, APP_BUNDLE_NAME)
+}
+
+/**
+ * TODO 1416: the .app that runs after a switch to the installed `version`. Once the install location holds it (or a newer one, e.g. reinstalled by hand while
+ * the app ran) nothing is swapped, and in the real-copy form the version directory is gone.
+ */
+export function nextBundleOf(layout: InstallLayout, version: string, fs: LayoutFs = nodeLayoutFs): string {
+  const linked = linkedVersion(layout, fs)
+  return linked !== null && !isNewerVersion(version, linked) ? layout.link : bundlePathOf(layout, version)
 }
 
 /**

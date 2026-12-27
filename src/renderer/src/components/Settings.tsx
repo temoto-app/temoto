@@ -54,10 +54,12 @@ import { useSettingsEditor } from '../settingsEditorStore.js'
 import { useSettingsJump } from '../settingsJump.js'
 import { BackendCapabilityList } from './BackendCapabilityList.js'
 import { LocalModelAdvice } from './LocalModelAdvice.js'
+import { CopyButton } from './CopyButton.js'
+import type { GenerationToolStatus, GenerationTools } from '@shared/generation-tools.js'
 import { BuildInfoSection } from './BuildInfoSection.js'
 import { DataTransferControl } from './DataTransferControl.js'
 import { BackupControl } from './BackupControl.js'
-import { describeReason, useT, type Translate } from '../i18n/index.js'
+import { describeReason, useT, type Translate, type MessageKey } from '../i18n/index.js'
 import { formatWhen } from '../thread/timeline.js'
 import {
   listedModelChoices,
@@ -866,6 +868,58 @@ function OtherBackendsInfo(): React.JSX.Element | null {
             : null}
         </div>
       ))}
+      <div className="settings-actions">
+        <button type="button" disabled={busy} onClick={() => load(true)}>
+          {t('settings.agent.recheck')}
+        </button>
+      </div>
+    </>
+  )
+}
+
+/**
+ * TODO 1522: whether Python (needed to generate documents) and ffmpeg (only for videos) are on this machine, with the command to install a
+ * missing one. The app only shows the command; it never runs it. A missing ffmpeg is deliberately not coloured as a problem.
+ */
+function GenerationToolsInfo(): React.JSX.Element | null {
+  const t = useT()
+  const [tools, setTools] = useState<GenerationTools | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = useCallback((force: boolean) => {
+    setBusy(true)
+    void window.aios.agent
+      .generationTools(force)
+      .then(setTools)
+      .catch(() => setTools(null))
+      .finally(() => setBusy(false))
+  }, [])
+  useEffect(() => load(false), [load])
+
+  if (tools === null) return null
+  const row = (name: string, status: GenerationToolStatus, missing: MessageKey, missingClass: string): React.JSX.Element => (
+    <div className="backend-status generation-tool">
+      <p>
+        <strong>{name}</strong>{' '}
+        {status.state === 'found'
+          ? status.version === null
+            ? t('settings.tools.found', { path: status.path })
+            : t('settings.tools.foundVersion', { version: status.version, path: status.path })
+          : null}
+        {status.state === 'missing' ? <span className={missingClass}>{t(missing)}</span> : null}
+        {status.state === 'unknown' ? <span className="hint">{t('settings.tools.unknown')}</span> : null}
+      </p>
+      {status.state === 'missing' ? (
+        <div className="tool-install">
+          <code>{status.installCommand}</code>
+          <CopyButton code={status.installCommand} />
+        </div>
+      ) : null}
+    </div>
+  )
+  return (
+    <>
+      {row('Python', tools.python, 'settings.tools.pythonMissing', 'denied')}
+      {row('ffmpeg', tools.ffmpeg, 'settings.tools.ffmpegMissing', 'hint')}
       <div className="settings-actions">
         <button type="button" disabled={busy} onClick={() => load(true)}>
           {t('settings.agent.recheck')}
@@ -2284,6 +2338,7 @@ export function Settings(): React.JSX.Element {
           <SettingsItemView {...common}>
             <AgentInfo />
             <OtherBackendsInfo />
+            <GenerationToolsInfo />
           </SettingsItemView>
         )
     }

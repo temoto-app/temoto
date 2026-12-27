@@ -78,7 +78,7 @@ export interface UpdateStatus {
   readonly justUpdated: { readonly from: string; readonly to: string } | null
   /**
    * TODO 1090: on the first launch after switching to the installed version (`staged`), whether a macOS keychain prompt may appear
-   * (the signer changes, unreadable, ad-hoc). Only when true, an explanation is added to the display before the restart. false if there is no `staged`.
+   * (the signer changes, ad-hoc, or a signature could not be read so far). Only when true, an explanation is added to the display before the restart. false if there is no `staged`.
    */
   readonly keychainPromptExpected: boolean
   /** TODO 1333: when `staged` was installed (ms). Persisted, so a restart of the app does not start counting again. null if nothing is installed. */
@@ -118,7 +118,10 @@ export interface UpdateRestartUnchanged {
   readonly target: string
   /** When the restart was asked for (ms). */
   readonly requestedAt: number
-  /** `update-restart-not-swapped` (the install location still holds the old version) or `update-restart-other-copy` (it holds the new one). */
+  /**
+   * `update-restart-not-swapped` (the install location still holds the old version), `update-restart-other-copy` (it holds the new one) or
+   * `update-restart-timeout` (TODO 1416: the shutdown ran out of time, so the app did not come back by itself).
+   */
   readonly reason: ReasonCode
 }
 

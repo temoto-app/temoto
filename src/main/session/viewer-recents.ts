@@ -9,7 +9,7 @@
  * not mounted now comes back).
  */
 import { basename, dirname, relative } from 'node:path'
-import type { ViewerHistorySnapshot } from '@shared/viewer-history.js'
+import { START_PAGE_URI, type ViewerHistorySnapshot } from '@shared/viewer-history.js'
 import { VIEWER_RECENTS_MAX, type ViewerRecent } from '@shared/viewer-recents.js'
 import { webHostOf } from '@shared/web-view.js'
 import { isSameOrUnderPath, uriToPath } from '../../common/uri.js'
@@ -51,7 +51,8 @@ export function recentChange(previous: ViewerHistorySnapshot | null, next: Viewe
     before.length === after.length &&
     previous?.index === next.index &&
     after.every((uri, i) => i === next.index || uri === before[i])
-  return { opened: opened.slice(-MAX_OPENED_AT_ONCE), replaced: tookOver ? wasCurrent : null }
+  // The start page (TODO 1521) is nothing that was opened.
+  return { opened: opened.filter((uri) => uri !== START_PAGE_URI).slice(-MAX_OPENED_AT_ONCE), replaced: tookOver ? wasCurrent : null }
 }
 
 export interface ViewerRecentsDeps {

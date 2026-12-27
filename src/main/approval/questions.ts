@@ -18,6 +18,7 @@
  */
 import type { JsonValue } from '@shared/agent.js'
 import type { ApprovalQuestion } from '@shared/thread.js'
+import { foldLine, redactBeforeCut } from '../../common/redact.js'
 
 /** The name of the tool that asks questions (backend-specific). */
 export const ASK_TOOL = 'AskUserQuestion'
@@ -171,6 +172,7 @@ export function answeredInput(
  * appears only here.
  */
 function label(question: ApprovalQuestion): string {
-  const text = question.question.replace(/\s+/g, ' ').trim()
+  // Masked first when it will be cut (TODO 1530): the answer is saved with this label.
+  const text = redactBeforeCut(foldLine(question.question), 80)
   return text.length > 80 ? `${text.slice(0, 80)}…` : text
 }

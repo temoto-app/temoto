@@ -11,6 +11,7 @@ import type { BootAnswer } from './boot.js'
 import type { HelpDocument } from './help.js'
 import type { ReleaseNotesDocument } from './release-notes.js'
 import type { OsSettingsState } from './os-settings.js'
+import type { GenerationTools } from './generation-tools.js'
 import type {
   PluginCatalogResult,
   PluginOpResult,
@@ -353,6 +354,8 @@ export const IpcChannel = {
   agentRecheck: 'aios:agent/recheck',
   /** TODO 1019: the state of all backends in the registry (settings screen). If the argument force is true, detect again. */
   agentBackends: 'aios:agent/backends',
+  /** TODO 1522: whether Python and ffmpeg are on this machine (settings screen). If the argument force is true, check again. */
+  agentGenerationTools: 'aios:agent/generationTools',
   /** TODO 1066: "recommendations for this PC" for local models (backendId, force). */
   agentLocalAdvice: 'aios:agent/localAdvice',
   /** TODO 1066: the recommended actions (fetch, a derived model with a context length). Only when pressed (backendId, action, model). */
@@ -1709,6 +1712,8 @@ export interface AiosApi {
     recheck(): Promise<AgentStatus>
     /** TODO 1019: the state of all backends in the registry. If `force` is true, detect again (also re-query Ollama's response). */
     backends(force: boolean): Promise<readonly BackendStatusRow[]>
+    /** TODO 1522: Python / ffmpeg as a conversation's child process would find them. Null where this OS is not supported. Nothing is installed. */
+    generationTools(force: boolean): Promise<GenerationTools | null>
     /**
      * TODO 1066: "recommendations for this PC" for local models. Null for a backend that has none or if there is no table.
      * `force` also re-examines the execution environment. It rewrites nothing.

@@ -20,7 +20,7 @@ export const REDACTION_MASK = MASK
 
 /**
  * The maximum number of bytes by which, per mask, the masked body can be **longer** than before masking (TODO 855).
- * For patterns whose value minimum is 1 character (`password` / `cli-password-flag`) it is `[redacted]` (10) - 1 = 9,
+ * For patterns whose value minimum is 1 character (`password` / `cli-password-flag` and its continued form) it is `[redacted]` (10) - 1 = 9,
  * and `private-key` goes from the shortest key (only the BEGIN/END lines, 52) to the replacement (64), so 12. Others have a value minimum of 8 or more, so 2 or less.
  * Used when the gateway cuts a body containing masks, to underestimate the bytes advanced in the canonical copy.
  * **Revisit it when a pattern is added** (`test/gateway-respond.test.ts` checks every pattern).
@@ -95,6 +95,64 @@ function balancedValuePattern(excludeExtra: string): string {
 const KEY_START = '(?<![A-Za-z0-9])'
 
 /**
+ * TODO 1530: what stands before a word that is run as a command (used in a lookbehind that ends at the word). Every count is bounded, because it is
+ * read again for each candidate word. In the pieces, `gap` is the blank between two words, a line continuation included.
+ * `plain` is a command of its own; `quoted` is one inside a string that opened just before it (`sh -c "mysql …`), where the next quote ends the command.
+ */
+const COMMAND_POSITION = ((): { readonly plain: string; readonly quoted: string } => {
+  const gap = String.raw`(?:[^\S\n]|\\\r?\n)`
+  const word = String.raw`[^\s|;&]{1,100}`
+  const name = String.raw`[^\s|;&-][^\s|;&]{0,99}`
+  // Options before the command. One of the `valued` letters at the end of a short option takes the next word with it, so that word is not the command.
+  const options = (valued: string): string =>
+    String.raw`(?:${gap}+-(?:\w{0,8}[${valued}]${gap}+${word}|(?!\w{0,8}[${valued}]${gap})${word})){0,6}`
+  // The start of a line that does not continue the one before it, with the marks of a diff, a quotation, a list and a prompt, and the keys whose
+  // value is a command (a Dockerfile's `RUN`, YAML's `run:` / `command:`).
+  const line =
+    String.raw`(?<![^\n])(?<!\\\r?\n)[^\S\n]*(?:[+-][^\S\n]*)?(?:>[^\S\n]*){0,3}(?:-[^\S\n]+)?` +
+    String.raw`(?:(?:RUN(?:${gap}+--${word}){0,4}|run:|command:)${gap}+)?(?:[$#][^\S\n]+)?`
+  const yaml = String.raw`(?<![^\n])[^\S\n]*(?:[+-][^\S\n]*)?(?:-[^\S\n]+)?(?:run|command):[^\S\n]+`
+  // After an operator (`&&`, `||` and `$(` end in one of these), or after an opening backquote.
+  const operator = String.raw`[|;&(\x60]${gap}*`
+  // Words that are followed by a command. An option that takes a value is read with it: in `sudo -u mysql` the word is a user.
+  const sudo = String.raw`sudo(?:${gap}+(?:-[AbEHiKklnPSsV]+|-[CDghpRrTtUu]${gap}+${word}|--${word})){0,4}`
+  const runners = String.raw`xargs${options('adEILnPs')}|nice${options('n')}|ionice${options('cnpPu')}|watch${options('nq')}|stdbuf${options('ioe')}`
+  const leading = String.raw`(?:(?:${sudo}|${runners}|env|time|exec|command|nohup|timeout${gap}+${word}|then|do|else|if|while|until|!|\{|[A-Za-z_]\w{0,99}=[^\s|;&]{0,100})${gap}+){0,6}`
+  // A command given to another one: in a running container, in a new one (after the image), in a pod (after `--`), on a host, or to a shell.
+  const engine = String.raw`\b(?:docker|podman|nerdctl|docker-compose)(?:${gap}+${word}){0,8}${gap}+`
+  const container = String.raw`${engine}exec(?:${gap}+(?:-[diTt]+|-[euw]${gap}+${word}|--(?:env|user|workdir|index)${gap}+${word}|--${word})){0,8}${gap}+${name}${gap}+`
+  // The options of `run` are read strictly: a long one that is not known to stand alone takes the next word. A wrong guess must not turn
+  // the value of `--name`, or the image itself, into the command.
+  const alone = 'rm|init|privileged|read-only|interactive|tty|detach|publish-all|no-healthcheck|no-deps|service-ports|use-aliases|replace'
+  const runOption = String.raw`-[diqtPT]+|-[diqtPT]{0,5}[acehlmpuvw](?:${gap}+${word}|${word})|--[\w-]{1,40}=${word}|--(?:${alone})|--(?!(?:${alone})${gap})[\w-]{1,40}${gap}+${word}`
+  const image = String.raw`${engine}run(?:${gap}+(?:${runOption})){0,12}${gap}+${name}${gap}+`
+  const pod = String.raw`\b(?:exec|(?:kubectl|oc)(?:${gap}+${word}){0,4}${gap}+run)${gap}(?:[^\n|;&]|\\\r?\n){1,200}${gap}--${gap}+`
+  const host = String.raw`\bssh(?:${gap}+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-[BbcDEeFIiJLlmOopQRSWw]${gap}*${word})){0,8}${gap}+${name}${gap}+`
+  const shell = String.raw`\b(?:ba|da|z|k)?sh${gap}+-[a-z]{0,5}c${gap}+`
+  // The command may be given by its path.
+  const rest = String.raw`${leading}(?:[^\s"'|;&()=\x60]{0,200}\/)?`
+  return {
+    plain: String.raw`(?:${line}|${operator}|${container}|${image}|${pod}|${host})${rest}`,
+    quoted: String.raw`(?:${shell}|${host}|${yaml})["']${rest}`
+  }
+})()
+
+/**
+ * TODO 1530: what may stand between `mysql` and a `-p` that is not on the same line, as steps. Each step reads one character, one escape, or one
+ * continuation with its whole indentation (counted as one, so that indented options stay within reach), and stops at a line's end, `|`, `;` and `&&`.
+ * At any position only one step can go on, so there is nothing to retry (linear).
+ */
+const CONTINUED_STEPS = ((): { readonly plain: string; readonly quoted: string } => {
+  const other = String.raw`&(?!&)|\\\r?\n[^\S\n]*(?![^\S\n])|\\[^\n]`
+  // A string that closes is one step, whatever is in it (`-e "a; b"`). A quote that does not close is an ordinary character.
+  const string = String.raw`(?:"(?:[^"\\\n]|\\(?:\r?\n|[^\n])){0,400}"|'[^'\n]{0,400}')`
+  return {
+    plain: String.raw`(?:[^\n\\|;&"']|${string}|(?!${string})["']|${other}){0,80}?`,
+    quoted: String.raw`(?:[^\n\\|;&]|${other}){0,80}?`
+  }
+})()
+
+/**
  * Patterns crush only "the key's value" and keep the surrounding context.
  * Erasing the context makes the conversation unreadable and defeats the storage purpose of 4.3.1 (restore and search).
  */
@@ -122,11 +180,13 @@ const PATTERNS: readonly Pattern[] = [
     re: /\b(AWS_(?:SECRET_ACCESS_KEY|ACCESS_KEY_ID|SESSION_TOKEN)\s*[:=]\s*["']?)([^\s"'&(){}[\]]{8,})/g,
     replace: (m, head = '', value = '') => (isCodeLikeValue(value) ? m : `${head}${MASK}`)
   },
-  // PEM private key. Dropped together with the body
+  // PEM private key. Dropped together with the body.
+  // Without an END the match runs to the end of the text and is returned unchanged (TODO 1516): no later BEGIN can have an END either, and
+  // failing instead would search the rest again from every BEGIN (quadratic).
   {
     name: 'private-key',
-    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-    replace: () => `-----BEGIN PRIVATE KEY----- ${MASK} -----END PRIVATE KEY-----`
+    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+    replace: (m, end = '') => (end === '' ? m : `-----BEGIN PRIVATE KEY----- ${MASK} -----END PRIVATE KEY-----`)
   },
   // password= / passwd= / pwd=
   // TODO 752 (b)/761: remove unpaired ( ) , ; { } [ ] from the value's character class, keep paired brackets
@@ -159,9 +219,11 @@ const PATTERNS: readonly Pattern[] = [
   },
   // TODO 858: credentials in URLs (`postgres://user:pass@host`, `mongodb+srv://admin:pass@…`).
   // Not applied when the value is a placeholder symbol such as `${PASS}` / `<password>`.
+  // The scheme is a lookbehind from `://` (TODO 1516): searching forward, every word of `a-a-a-…` starts a scheme that reads to the end of the
+  // run (quadratic). The runs before two `://` never overlap, so this reads each once (it stands after the `://` so that it runs only there).
   {
     name: 'url-credentials',
-    re: /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(@)/gi,
+    re: /(:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:)([^\s/@]+)(@)/gi,
     replace: (m, head = '', value = '', at = '') =>
       /^(?:\$|<.*>$|\{\{|%[0-9A-Fa-f]{2}$)/.test(value) ? m : `${head}${MASK}${at}`
   },
@@ -192,11 +254,31 @@ const PATTERNS: readonly Pattern[] = [
     re: /\bAIza[A-Za-z0-9_-]{35}\b/g,
     replace: () => MASK
   },
-  // JSON Web Token
+  // JSON Web Token. The second and third parts are optional in the match, and a match without them is returned unchanged (TODO 1516): a later
+  // `eyJ` of the same run is followed by the same text, so it cannot succeed either, and trying each one is quadratic (`eyJ-eyJ-…`).
   {
     name: 'jwt',
-    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    replace: () => MASK
+    re: /\beyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)?/g,
+    replace: (m, rest = '') => (rest === '' ? m : MASK)
+  },
+  // TODO 1530: `cli-password-flag` when the command continues on the next line (`mysql \` + newline + `  -p…`; CRLF too). A newline without
+  // the backslash ends the command, and so do `\\` + newline (an escaped backslash), `|`, `;` and `&&`.
+  // Only for a word that is the command itself (`COMMAND_POSITION`): a whole script is far wider than one line, and in
+  // `docker run --name mysql \` + `-p3306:3306` or `find /var/lib/mysql \` + `-print` the `-p…` is another command's.
+  // Separate from `cli-password-flag` and **last**, so that every other pattern sees the same text as before and this one only hides more.
+  // The lookbehinds stand after the word they look back from, so that they run only there. A match within one line is `cli-password-flag`'s
+  // business and is left as it is.
+  {
+    name: 'cli-password-flag-continued',
+    re: new RegExp(
+      String.raw`\b(mysql|mysqldump|mariadb)\b(?=[\s\\<>])((?:` +
+        String.raw`(?<=(?:${COMMAND_POSITION.plain})(?:mysql|mysqldump|mariadb))${CONTINUED_STEPS.plain}|` +
+        String.raw`(?<=(?:${COMMAND_POSITION.quoted})(?:mysql|mysqldump|mariadb))${CONTINUED_STEPS.quoted}` +
+        String.raw`)-p(?<=\s-p))(${balancedValuePattern('')})`,
+      'g'
+    ),
+    replace: (m, cmd = '', head = '', value = '') =>
+      !head.includes('\n') || isCodeLikeValue(value) || /^\d+:\d+$/.test(value) ? m : `${cmd}${head}${MASK}`
   }
 ]
 
@@ -394,6 +476,51 @@ export function redactJson<T>(value: T): { value: T; hits: readonly string[] } {
     return node
   }
   return { value: walk(value) as T, hits: [...hits] }
+}
+
+/** One line: every run of whitespace becomes a space. */
+export const foldLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * A tool argument as one line for a stored summary (TODO 1516 / 1530): masked together with its key and **not cut yet**. The caller cuts, because
+ * from a cut line a secret that crossed the cut can no longer be recognised.
+ * The line is folded first, as the store has always seen it: masking the raw lines first can swallow the word a later form
+ * needs (`token=mysql`, a line break, `-p…`). The second pass is the one the store makes, taken before the cut: a mask can bring a form
+ * within reach of its pattern (`mysql … -p…`), and it only ever hides more.
+ */
+export function redactLine(key: string, value: string): string {
+  // Not a string when the key is `__proto__`: `redactJson` does not carry it over, and reading it back gives `Object.prototype`.
+  const masked: unknown = redactJson({ [key]: foldLine(value) }).value[key]
+  return typeof masked === 'string' ? redactText(masked).text : ''
+}
+
+/** How much of a text is masked beyond what is kept of it (TODO 844). A width that comfortably holds one PEM key (~3.3 KB). */
+export const PRE_REDACT_CHARS = 64 * 1024
+
+/** The longest front of one secret that a cut can leave unrecognised (TODO 1530). An RSA 16384 key in PEM is about 13 KB; the other forms are far shorter. */
+const MAX_UNFINISHED_CHARS = 16 * 1024
+
+/**
+ * The masked beginning of a long text, at least `max` characters of it (the caller cuts there), reading `first` characters to begin with (TODO 1530).
+ * Unless the whole text was read, the last stretch of what was masked is left out (it may end inside a secret).
+ * A secret that crosses the end of what is read is not recognised, and when much before it is masked, its front moves up into what is kept. So
+ * the reading is doubled until the masked text is longer than `max` by more than such a front, or the text ends (linear in total).
+ */
+export function redactHead(text: string, max: number, first: number): string {
+  for (let size = Math.max(first, 1); size < text.length; size *= 2) {
+    const masked = redactText(text.slice(0, size)).text
+    // The end of what was read may hold the unrecognised front of a secret: it is not handed out, so a caller that folds, trims or does not cut never sees it.
+    if (masked.length >= max + MAX_UNFINISHED_CHARS) return masked.slice(0, masked.length - MAX_UNFINISHED_CHARS)
+  }
+  return redactText(text).text
+}
+
+/**
+ * For a text that is about to be cut at `max` and masked only later, by the store (TODO 1530): masks it first when the cut will really remove something.
+ * A text that fits is returned as it is, so what the running conversation shows of it does not change.
+ */
+export function redactBeforeCut(text: string, max: number): string {
+  return text.length <= max ? text : redactHead(text, max, max + PRE_REDACT_CHARS)
 }
 
 /** The list of redaction pattern names (for the settings screen's description and for tests). */

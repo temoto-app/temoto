@@ -425,6 +425,8 @@ describe('JobScheduler: calls plugin tasks (TODO 952 stage 1)', () => {
     })
     const id = declare(scheduler, false)
     scheduler.runNow(id)
+    // TODO 1416: a running extension task does not count as "a scheduled run is about to start" (it would hold the idle restart of the app over and over).
+    expect(scheduler.startingRun).toBe(false)
     const started = Date.now()
     await scheduler.stop()
     expect(Date.now() - started).toBeLessThan(5_000)

@@ -391,6 +391,16 @@ export class JobScheduler {
     this.onChanged?.()
   }
 
+  /**
+   * TODO 1416: whether a scheduled run is about to start its conversation, from the moment its time came until the message is sent - also while
+   * `SessionManager` waits for the volumes to be checked right after launch (TODO 1491). Until then no session shows it, and an idle restart for an
+   * update would lose the run. Extension tasks are left out: they repeat while the machine is idle and are made to be cut off by a quit.
+   */
+  get startingRun(): boolean {
+    for (const id of this.inFlight.keys()) if (!this.pluginInFlight.has(id)) return true
+    return false
+  }
+
   /** Whether that job is still running (including being started). */
   private isRunning(job: StoredJob): boolean {
     if (this.inFlight.has(job.id)) return true

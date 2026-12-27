@@ -10,24 +10,26 @@
  *   and the windows and threads come back through the next launch's restore (item 36).
  */
 import { app, ipcMain, type WebContents } from 'electron'
+import { join } from 'node:path'
 import { IpcChannel, IpcEvent } from '@shared/ipc.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { guarded } from '../ipc/handlers.js'
 import {
   bundleOfExecutable,
-  bundlePathOf,
+  bundleVersion,
   describeInstallForLog,
   executableOf,
   heldVersion,
   linkIsBundle,
   linkedVersion,
+  nextBundleOf,
   type InstallDetection
 } from './layout.js'
 import { detectInstallWithRegistration } from './register.js'
 import { ghReleaseSource, runCommand } from './release-source.js'
 import { fallbackReleaseSource, publicReleaseSource } from './public-release-source.js'
 import { KEEP_VERSIONS, pruneVersions, stageRelease, swapApp, swapPreflight } from './stage.js'
-import { detectKeychainPrompt, readBundleSigner, rememberRunningSigner, withRunningSignerPolicy } from './signer-change.js'
+import { detectKeychainPrompt, readRunningSigner, rememberRunningSigner, withRunningSignerPolicy } from './signer-change.js'
 import { fetchPluginVersionTable, type PluginReleaseCatalog } from './plugin-versions.js'
 import { PLUGIN_SIGNING_PUBLIC_KEYS } from './sums-signature.js'
 import { installPluginRelease, type PluginReloader } from './plugin-install.js'
@@ -41,23 +43,19 @@ import type { CarriedDraftsService } from './carried-drafts.js'
 import type { CarriedReservationsService } from './carried-reservations.js'
 import type { CarriedViewerDraftsStore } from './carried-viewer-drafts.js'
 import { hostPlatform } from '../../common/os/platform.js'
-import type { RelaunchSpec } from '../relaunch-intent.js'
-
-/**
- * A marker added to the next launch started by an idle restart. If there were 0 windows at the previous exit (the app was left in the Dock),
- * the next launch does not open a window either (no windows appear on their own).
- */
-export const UPDATE_RELAUNCH_ARG = '--aios-update-relaunch'
+import type { RelaunchHooks, RelaunchSpec } from '../relaunch-intent.js'
+import { updateRelaunchArgs } from './relaunch-args.js'
+import { RESTART_TIMEOUT_FILE, takeRestartTimeout, updateRelaunchHooks } from './restart-timeout.js'
 
 export interface UpdateWiring {
   readonly settings: AppSettingsStore
   readonly defaultUserData: boolean
   readonly getTargets: () => readonly WebContents[]
   /**
-   * TODO 1337 item 5: leave "the next quit is a restart" (`RelaunchIntent.request`). `onCancel` runs if that quit is called off (TODO 1374: with the
-   * reason the quit gate gave, for the log). Never `app.relaunch` here.
+   * TODO 1337 item 5: leave "the next quit is a restart" (`RelaunchIntent.request`). `hooks.onCancel` runs if that quit is called off (TODO 1374: with
+   * the reason the quit gate gave, for the log), `hooks.onNotRegistered` if the app ends without coming back (TODO 1416). Never `app.relaunch` here.
    */
-  readonly requestRelaunch: (spec: RelaunchSpec, onCancel: (reason: string) => void) => void
+  readonly requestRelaunch: (spec: RelaunchSpec, hooks: RelaunchHooks) => void
   readonly restartBlocker: (options: { readonly ignoreBackgroundShells: boolean }) => string | null
   /** TODO 1416: the counts behind a held idle restart, for the log (see `UpdateDeps.restartBlockerDetail`). */
   readonly restartBlockerDetail?: (options: { readonly ignoreBackgroundShells: boolean }) => Readonly<Record<string, string | number>> | null
@@ -118,7 +116,9 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
   const detection = detectCurrentInstall(wiring.defaultUserData)
   const layout = detection.kind === 'versioned' ? detection.layout : null
   const source = layout === null ? null : fallbackReleaseSource(publicReleaseSource(layout.repo), ghReleaseSource(layout.repo))
-  const runningSigner = rememberRunningSigner(() => readBundleSigner(runningBundle(), runCommand))
+  const runningSigner = rememberRunningSigner(() => readRunningSigner(runningBundle(), app.getVersion(), bundleVersion, runCommand))
+  // TODO 1416: read at launch, while the running .app is still at its path (a reinstall by hand replaces it).
+  if (layout !== null) void runningSigner()
   const notSupported = (): never => {
     throw new Error('update unsupported')
   }
@@ -128,6 +128,7 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
   if (pluginRelease !== undefined && detection.kind === 'unsupported') pluginRelease.setUnsupported(detection.reason)
   // TODO 1379: a distributed build refuses extension updates while no extension signing key is embedded (the gate lives in the catalog, which every update entry goes through).
   else if (pluginRelease !== undefined) pluginRelease.requireSigningKeys(PLUGIN_SIGNING_PUBLIC_KEYS)
+  const timeoutFile = join(app.getPath('userData'), RESTART_TIMEOUT_FILE)
   const service = new UpdateService({
     settings: wiring.settings,
     currentVersion: app.getVersion(),
@@ -145,10 +146,11 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
     prune: (keep) =>
       layout === null ? [] : pruneVersions(layout.versionsDir, keep, linkIsBundle(layout) ? KEEP_VERSIONS - 1 : KEEP_VERSIONS),
     keychainPromptExpected: (version) =>
-      layout === null ? Promise.resolve(false) : detectKeychainPrompt(layout.link, bundlePathOf(layout, version), runCommand),
+      layout === null ? Promise.resolve(false) : detectKeychainPrompt(runningSigner, nextBundleOf(layout, version), runCommand),
     deferSwap: () => layout !== null && linkIsBundle(layout),
     // TODO 1374: the swap left to the shutdown is checked before quitting (a failure there would only log and bring the old version back).
     swapPreflight: (version) => (layout === null ? 'update-unsupported' : (swapPreflight(layout, version)?.code ?? null)),
+    takeRestartTimeout: () => takeRestartTimeout(timeoutFile),
     describeInstall: () => describeInstallForLog(layout, process.execPath),
     // TODO 1397: before downloading, whether this user can swap the install location at all (another user's /Applications/Temoto.app cannot be).
     checkLocation: () =>
@@ -182,10 +184,13 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
             void pluginRelease.releaseChecked(result, (tag) => fetchPluginVersionTable(source, tag))
           }
         }),
-    relaunch: () => {
+    relaunch: (version, trigger) => {
       if (layout === null) return
       // TODO 1337 item 5: an intent only. If this quit is called off, the service goes back to normal and nothing is left registered.
-      wiring.requestRelaunch({ execPath: executableOf(layout), args: [UPDATE_RELAUNCH_ARG] }, (reason) => service.cancelRestart(reason))
+      wiring.requestRelaunch(
+        { execPath: executableOf(layout), args: updateRelaunchArgs(trigger) },
+        updateRelaunchHooks(timeoutFile, version, (reason) => service.cancelRestart(reason))
+      )
       app.quit()
     },
     onChanged: (status) => {

@@ -25,7 +25,7 @@ import type {
 } from '@shared/agent.js'
 import { MAX_ARG_CHARS, MAX_ARG_ITEMS, isRecord, toJsonValue } from '../../../common/clip-json.js'
 import { pathToUri } from '../../../common/uri.js'
-import { redactJson } from '../../../common/redact.js'
+import { PRE_REDACT_CHARS, redactBeforeCut, redactHead, redactJson } from '../../../common/redact.js'
 import { toolProgressHint } from './progress.js'
 import { adjustCommands, todoItemsFromInput } from './builtins.js'
 import { loadCompatTable, type CommandsChangedNames, type HookEventNames } from './compat.js'
@@ -160,17 +160,16 @@ export function summarizeToolInput(input: unknown): string {
   return ''
 }
 
-/** Pre-clip before redaction (one string). A width that comfortably holds one PEM key (~3.3 KB). */
-const PRE_REDACT_CHARS = 64 * 1024
 /** Pre-clip before redaction (array length). */
 const PRE_REDACT_ITEMS = MAX_ARG_ITEMS * 4
 
 /**
  * A pre-clip so that the redaction regexes do not run over a multi-MB `content` or an array of 10,000 elements (TODO 844).
- * It clips with room to spare, so the cut point has no effect beyond the final 1,000 characters / 50 items.
+ * It clips with room to spare, so the cut point has no effect on the final 1,000 characters / 50 items (a long string comes back masked, because
+ * only then is it known how much of it was needed: `redactHead`, TODO 1530).
  */
 function preClip(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return value.length > PRE_REDACT_CHARS ? value.slice(0, PRE_REDACT_CHARS) : value
+  if (typeof value === 'string') return value.length > PRE_REDACT_CHARS ? redactHead(value, MAX_ARG_CHARS, PRE_REDACT_CHARS) : value
   if (depth > 32) return null
   if (Array.isArray(value)) return value.slice(0, PRE_REDACT_ITEMS).map((v) => preClip(v, depth + 1))
   if (isRecord(value)) {
@@ -260,7 +259,7 @@ export function skillOf(name: string, rawInput: unknown): string | null {
   const value = rawInput[table.inputKey]
   if (typeof value !== 'string') return null
   const trimmed = value.trim().replace(/^\/+/, '')
-  return trimmed === '' ? null : clip(trimmed, MAX_SKILL_NAME_CHARS)
+  return trimmed === '' ? null : clip(redactBeforeCut(trimmed, MAX_SKILL_NAME_CHARS), MAX_SKILL_NAME_CHARS)
 }
 
 /**
@@ -285,7 +284,7 @@ const MAX_PLAN_CHARS = 200_000
 function planOfToolUse(name: string, rawInput: unknown): string | null {
   const plan = planProposalOf(loadCompatTable(), name, rawInput)
   if (plan === null || plan.trim() === '') return null
-  return plan.length > MAX_PLAN_CHARS ? `${plan.slice(0, MAX_PLAN_CHARS)}\n…` : plan
+  return plan.length > MAX_PLAN_CHARS ? `${redactBeforeCut(plan, MAX_PLAN_CHARS).slice(0, MAX_PLAN_CHARS)}\n…` : plan
 }
 
 /** Length of a tool_result's contents. **The contents themselves are not persisted** (constraint 10). Also used for the past part of a transcript (item 111). */
@@ -595,7 +594,7 @@ function parseHookResponse(raw: Record<string, unknown>, base: Base, names: Hook
     kind: 'hook_run',
     payload: {
       hookId: hookId === null ? null : clip(hookId, MAX_SUMMARY_CHARS),
-      hookName: clip(text(raw[f.name]) ?? hookEvent ?? '?', MAX_SUMMARY_CHARS),
+      hookName: clip(redactBeforeCut(text(raw[f.name]) ?? hookEvent ?? '?', MAX_SUMMARY_CHARS), MAX_SUMMARY_CHARS),
       hookEvent: hookEvent === null ? null : clip(hookEvent, MAX_SUMMARY_CHARS),
       outcome,
       exitCode: typeof exit === 'number' && Number.isInteger(exit) ? exit : null
@@ -734,7 +733,7 @@ function text(value: unknown): string | null {
 
 function clipText(value: unknown): string | null {
   const t = text(value)
-  return t === null ? null : clip(t, MAX_SUBTASK_TEXT_CHARS)
+  return t === null ? null : clip(redactBeforeCut(t, MAX_SUBTASK_TEXT_CHARS), MAX_SUBTASK_TEXT_CHARS)
 }
 
 function parseSubtaskUsage(value: unknown): SubtaskUsage | null {

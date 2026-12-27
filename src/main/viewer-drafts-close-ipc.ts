@@ -30,6 +30,8 @@ export interface ViewerDraftsCloseWiring {
   readonly locale: () => Locale
   /** `webContents.id` -> window (null if closed). */
   readonly windowOf: (viewId: number) => BrowserWindow | null
+  /** A verification launch whose windows must not take the foreground (`inactiveLaunch` in index.ts): the dialog is shown where the window is. */
+  readonly staysInBack?: () => boolean
 }
 
 export interface ViewerDraftsCloser {
@@ -57,8 +59,8 @@ function detailOf(locale: Locale, entries: readonly ViewerDraftEntry[], text: st
 }
 
 /** Bring the window to the front before showing the dialog (so that, when several windows are open at quit, it is clear which window it is about). */
-function bringToFront(window: BrowserWindow): void {
-  if (window.isDestroyed()) return
+function bringToFront(window: BrowserWindow, staysInBack: boolean): void {
+  if (window.isDestroyed() || staysInBack) return
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
@@ -85,7 +87,7 @@ export function registerViewerDraftsClose(wiring: ViewerDraftsCloseWiring): View
       const window = wiring.windowOf(viewId)
       if (window === null || window.isDestroyed()) return 'discard'
       const locale = wiring.locale()
-      bringToFront(window)
+      bringToFront(window, wiring.staysInBack?.() === true)
       const message =
         entries.length === 1
           ? nativeFormat(locale, 'dialog.saveDrafts.one', { name: uriBasename(entries[0]!.uri) })
@@ -109,7 +111,7 @@ export function registerViewerDraftsClose(wiring: ViewerDraftsCloseWiring): View
       const window = wiring.windowOf(viewId)
       if (window === null || window.isDestroyed()) return 'discard'
       const locale = wiring.locale()
-      bringToFront(window)
+      bringToFront(window, wiring.staysInBack?.() === true)
       const message =
         entries.length === 1
           ? nativeFormat(locale, 'dialog.unsavedDrafts.one', { name: uriBasename(entries[0]!.uri) })

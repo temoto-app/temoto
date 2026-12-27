@@ -25,11 +25,11 @@ import {
   type SidebarStep
 } from './shortcuts.js'
 import { keyPlatformOf } from './composer-keys.js'
-import { runViewerNav } from './viewerHistory.js'
+import { closeStartStep, runViewerNav, showStartPage } from './viewerHistory.js'
 import { revealWorkingFolder } from './filerHistory.js'
 import { isWebPaneUri } from '@shared/web-tabs.js'
 import { closeThreadFind, useThreadFind } from './threadFindStore.js'
-import { closeViewerUri, closeWebTab, openBlankTab, showWebTab, useWeb } from './webStore.js'
+import { closeViewerUri, closeWebTab, focusWebAddress, showWebTab, useWeb } from './webStore.js'
 
 /** The convention (mac / other) is decided once at startup (the same as the Composer's ⌘Enter). */
 const VIEWER_PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
@@ -79,17 +79,17 @@ export function neighborWebTab<T extends { readonly id: string }>(
 }
 
 /**
- * Web tab keys (TODO 531, same as Chrome). ⌘T is a blank new tab (the same as the + in the heading), ⌘L focuses the URL field,
+ * Web tab keys (TODO 531, same as Chrome). ⌘T shows the start page (TODO 1521; its input takes a URL, TODO 1520), ⌘L focuses the URL field,
  * ⌃Tab / ⌃⇧Tab go to the adjacent tab (wrapping at the ends). **Only when the Web pane is in front**: the caller (App's keydown)
  * checks `webPaneFront`. Forwarding from a page is run as is, since a page being shown = it is in front.
  */
 export function runWebTabShortcut(id: WebTabShortcutId): void {
   if (id === 'webNewTab') {
-    openBlankTab()
+    openStartPage()
     return
   }
   if (id === 'webFocusAddress') {
-    useWeb.setState((state) => ({ focusAddress: state.focusAddress + 1 }))
+    focusWebAddress()
     return
   }
   const { tabs } = useWeb.getState()
@@ -112,11 +112,56 @@ export function registerViewerCloser(closer: () => void): () => void {
 }
 
 /**
+ * The start screen registers its input while it is drawn (TODO 1520). ⌘P and ⌘T focus it instead of the sidebar's field / a blank tab, but only
+ * when it can be seen: a temporary view covers it, and a hidden or folded viewer shows nothing.
+ */
+let startInputFocuser: (() => void) | null = null
+/** Cmd+T asked for the input before the start screen was drawn (TODO 1521). */
+let startInputWanted = false
+
+/**
+ * "New tab": Cmd+T and the two new-tab buttons (the thread heading's, the Sidebar's Web mode's; TODO 1521 / 1525, owner decisions
+ * 2026-12-27). The start page, as a step of the conversation's back / forward history, with its input focused. When it is already on
+ * screen, only the focus moves. A folded viewer is opened, as for anything else that is opened.
+ */
+export function openStartPage(): void {
+  if (focusStartInput()) return
+  useStore.getState().noteViewerOpen()
+  // Set before the page is shown: a screen drawn by this very change takes it on registering.
+  startInputWanted = startInputFocuser === null
+  showStartPage()
+  // Already drawn but covered or folded until this change is rendered.
+  if (startInputFocuser !== null) afterRender(() => void focusStartInput())
+}
+
+export function registerStartInput(focus: () => void): () => void {
+  startInputFocuser = focus
+  if (startInputWanted) {
+    startInputWanted = false
+    focusTopDocument()
+    focus()
+  }
+  return () => {
+    if (startInputFocuser === focus) startInputFocuser = null
+  }
+}
+
+/** Focus the start screen's input. False when it is not on screen. */
+function focusStartInput(): boolean {
+  const { transient, viewerFolded } = useStore.getState()
+  if (startInputFocuser === null || transient !== null || viewerFolded) return false
+  focusTopDocument()
+  startInputFocuser()
+  return true
+}
+
+/**
  * The menu's "Close" (⌘W / Ctrl+W, TODO 531 / 843). The order is the same as VS Code: temporary view (diff) -> Web tab -> file viewer ->
  * the window (only when none of those exist). If the Web pane is in front and there is a current tab, close that tab (`closeWebTab`: the
  * conversation's history decides what comes next, TODO 1326); with no current tab, close the shown Web view by the same rule
  * (`closeViewerUri`). The file viewer closes through `requestClose`. The window is the same as electron's role `close`
- * (`window.close()` closes the BrowserWindow), reached only when nothing is shown.
+ * (`window.close()` closes the BrowserWindow), reached only when nothing is shown - on the start page, unless Cmd+T opened it
+ * (`closeStartStep`, TODO 1521).
  *
  * TODO 1327: **a hidden (or folded) viewer shows nothing**, so it is skipped and ⌘W closes the window, as with an empty viewer. Closing
  * what it holds unseen would drop a Web tab nobody sees, or put the unsaved-draft question in a pane that is not on screen.
@@ -144,6 +189,8 @@ export function closeTabOrWindow(): void {
     else select(null)
     return
   }
+  // TODO 1521: the start page Cmd+T opened closes like the new tab it replaces.
+  if (selectedUri === null && closeStartStep()) return
   window.close()
 }
 
@@ -194,8 +241,9 @@ function releaseConversationLock(target: SearchTarget): void {
   if (searchTargetLocked(target)) useSearch.getState().clearConversationSearch()
 }
 
-/** Open the search window and focus it (⌘P / ⌘⇧F / ⌘F / ⌘K, items 48 / 189). */
+/** Open the search window and focus it (⌘P / ⌘⇧F / ⌘F / ⌘K, items 48 / 189). ⌘P goes to the start screen's input while that is shown (TODO 1520). */
 export function openSearch(target: SearchTarget): void {
+  if (target === 'names' && focusStartInput()) return
   releaseConversationLock(target)
   focusTopDocument()
   const { mode, sidebarCollapsed: collapsed } = useThreads.getState()

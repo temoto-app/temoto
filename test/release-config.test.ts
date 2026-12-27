@@ -159,7 +159,9 @@ describe('Release assets and the publish command', () => {
 
   it('gh release create puts the tag v<version> on the commit and attaches all assets', () => {
     const command = ghReleaseCommand({ version: '0.24.0', commit: 'f'.repeat(40) }) as string
-    expect(command).toMatch(/^gh release create \\\n {2}v0\.24\.0 \\\n {2}-R temoto-app\/temoto/)
+    expect(command).toMatch(/gh release create \\\n {2}v0\.24\.0 \\\n {2}-R temoto-app\/temoto/)
+    // The author is the public account; without its login the command stops before `gh release create`.
+    expect(command).toMatch(/^RELEASE_TOKEN="\$\(gh auth token --hostname github\.com --user beep8\)" && GH_TOKEN="\$RELEASE_TOKEN" gh /)
     expect(command).toContain(`--target ${'f'.repeat(40)}`)
     for (const asset of releaseAssets('0.24.0') as string[]) expect(command).toContain(`dist/${asset}`)
   })

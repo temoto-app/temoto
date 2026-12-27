@@ -46,6 +46,7 @@ import { MAX_SSH_HOSTS, normalizeSshHost, sanitizeSshHosts } from '@shared/ssh-h
 import { isKeybindingCommandId, normalizeKeybinding, sanitizeKeybindingOverrides } from '@shared/keybindings.js'
 import { keyPlatformOfProcess } from './keybindings.js'
 import { hostPlatform } from '../common/os/platform.js'
+import { redactJson } from '../common/redact.js'
 import {
   AGENT_UPDATE_AUTO,
   APPROVAL_AUTO_ALLOW_ALL,
@@ -432,6 +433,8 @@ export interface PreparedSettingChange {
   readonly unchanged: boolean
   /** One line for the approval inbox (a fixed English sentence + the value). */
   readonly summary: string
+  /** The same line for the record: the values are masked before they are cut (TODO 1516). */
+  readonly recordedSummary: string
 }
 
 const SUMMARY_VALUE_MAX = 80
@@ -483,7 +486,8 @@ export class AgentSettings {
       previous,
       access: accessOf(name),
       unchanged: sameValue(previous, checked.value),
-      summary: `Change the ${PRODUCT_NAME} setting ${name}: ${shortJson(previous)} → ${shortJson(checked.value)}`
+      summary: `Change the ${PRODUCT_NAME} setting ${name}: ${shortJson(previous)} → ${shortJson(checked.value)}`,
+      recordedSummary: `Change the ${PRODUCT_NAME} setting ${name}: ${shortJson(redactJson(previous).value)} → ${shortJson(redactJson(checked.value).value)}`
     })
   }
 

@@ -164,6 +164,8 @@ import {
   type GatewayViewerCapture,
   type GatewayWebTabs
 } from './gateway-requests.js'
+import { judgeGatewayWrite, judgedAsWrite } from './gateway-writes.js'
+import type { HtmlToPdf } from '../export/html-to-pdf.js'
 import { describeDrillStop, drillOpView, parseDrillCandidates, unaskedDrillOps } from './drill.js'
 import { MAX_DRILL_OPS, type DrillReport } from '@shared/drill.js'
 import type { GrantCandidate } from '../approval/grants.js'
@@ -501,6 +503,8 @@ export interface SessionManagerDeps {
   readonly webTabReadConsent?: { granted(): boolean; grant(): void }
   /** TODO 1061 (1): the entry point that captures the ViewerPane rendering (the gateway's `getViewerScreenshot`). If omitted, it cannot capture (tests). */
   readonly viewerCapture?: GatewayViewerCapture
+  /** TODO 1523 (7.6.11): the gateway's `htmlToPdf`. If omitted, the tool refuses (tests). */
+  readonly htmlToPdf?: Pick<HtmlToPdf, 'convert'>
   /** The native relay the backend starts as the gateway (7.6, TODO 1378: `<appPath>/out/mcp-gateway/aios-mcp-gateway`). */
   readonly gatewayCommand: string
   /**
@@ -1087,6 +1091,8 @@ export class SessionManager {
       ...(this.deps.webTabs === undefined ? {} : { webTabs: this.deps.webTabs }),
       ...(this.deps.webTabReadConsent === undefined ? {} : { webTabReadConsent: this.deps.webTabReadConsent }),
       ...(this.deps.viewerCapture === undefined ? {} : { viewerCapture: this.deps.viewerCapture }),
+      referenceDirsOf: (thread) => this.referenceDirsOf(thread),
+      ...(this.deps.htmlToPdf === undefined ? {} : { htmlToPdf: this.deps.htmlToPdf }),
       // TODO 1060: aios's own settings tools (7.6.8). The composition root connects it later with `setAppSettings`.
       appSettings: () => this.appSettings,
       aiReminders: () => this.aiReminders,
@@ -2600,6 +2606,12 @@ export class SessionManager {
     this.deps.events.onDrillChanged?.(threadId)
   }
 
+  /** TODO 1523: the reference folders as they are passed to the backend at launch (without the places still deferred, 1352). */
+  private referenceDirsOf(thread: Thread): readonly string[] {
+    const dirs = thread.allowedDirUris.map(uriToPath)
+    return this.deps.tccDeferral?.launchDirs(dirs, [this.workingCwdOf(thread)]) ?? dirs
+  }
+
   /** What "allow from now on" would add for a stopped op, or why nothing. null when the conversation has no live Teammate. */
   private drillProposal(
     thread: Thread,
@@ -2614,10 +2626,18 @@ export class SessionManager {
     const { toolName } = stop
     const bare = toolName.startsWith(GATEWAY_TOOL_PREFIX) ? toolName.slice(GATEWAY_TOOL_PREFIX.length) : null
     const plugin = bare === null ? null : (this.deps.pluginTools?.lookup(bare) ?? null)
-    const outbound = adapter?.outboundAction?.(toolName, input) ?? null
-    const persistence = adapter?.persistenceAction?.(toolName, input, (path) => resolvedWritePaths(path, cwd)) ?? null
-    const secretRead = adapter?.secretReadAction?.(toolName, input) ?? null
-    const egress = adapter?.egressAction?.(toolName, input) ?? null
+    // TODO 1523: the gateway's own file write is judged as the backend's calls for the same, here as in the approval stage.
+    const gatewayWrite = judgeGatewayWrite(adapter, toolName, input, {
+      cwd,
+      referenceDirs: () => this.referenceDirsOf(thread),
+      fs: this.deps.fs,
+      resolve: resolvedGrantPath
+    })
+    const judged = gatewayWrite?.write ?? { toolName, input }
+    const outbound = adapter?.outboundAction?.(judged.toolName, judged.input) ?? null
+    const persistence = adapter?.persistenceAction?.(judged.toolName, judged.input, (path) => resolvedWritePaths(path, cwd)) ?? null
+    const secretRead = gatewayWrite?.secretRead ?? adapter?.secretReadAction?.(judged.toolName, judged.input) ?? null
+    const egress = adapter?.egressAction?.(judged.toolName, judged.input) ?? null
     const plan = adapter?.planProposal?.(toolName, input) ?? null
     return this.broker.drillGrantProposal({
       threadId: thread.id,
@@ -2634,7 +2654,8 @@ export class SessionManager {
       ...(secretRead === null ? {} : { secretRead }),
       ...(egress === null ? {} : { egress }),
       role: { key, name: role.name, kind: 'teammate', keys: [key] },
-      grantSubject: adapter?.grantSubjectOf?.(toolName, input, (path) => resolvedGrantPath(path, cwd)) ?? null
+      ...(gatewayWrite === null ? {} : { judgedAs: gatewayWrite.write.toolName, alsoJudged: gatewayWrite.also }),
+      grantSubject: adapter?.grantSubjectOf?.(judged.toolName, judged.input, (path) => resolvedGrantPath(path, cwd)) ?? null
     })
   }
 
@@ -2684,7 +2705,9 @@ export class SessionManager {
       if (!wanted.has(row.id) || row.grantedAt !== null || row.threadId !== threadId) continue
       const candidates = parseDrillCandidates(row.grantCandidates)
       if (candidates === null) continue
-      entries.push({ toolName: row.toolName, candidates })
+      // TODO 1523: a row for the gateway's own file write is kept under the name it is looked up by (only the name is needed here, not the path).
+      const asWrite = judgedAsWrite(this.adapters.get(thread.backend), row.toolName, { output: '/' })
+      entries.push({ toolName: asWrite?.toolName ?? row.toolName, candidates })
       granted.push(row.id)
     }
     if (entries.length > 0) {

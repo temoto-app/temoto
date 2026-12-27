@@ -341,4 +341,21 @@ describe('the index keeps the location in metadata and passes it on re-read (ite
     await service.indexTranscriptMessages(file, [message])
     expect(nameOf()).not.toContain(key)
   })
+
+  it('a PEM key longer than 400 characters at the start of a message leaves nothing in the heading (TODO 1530)', async () => {
+    const pem = `-----BEGIN PRIVATE KEY-----\n${'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'.repeat(90)}-----END PRIVATE KEY-----`
+    await service.indexTranscriptMessages({ id: 'p/pem.jsonl', uri: 'transcript://p/pem.jsonl' }, [{ id: 'm1', role: 'user', text: `${pem} use it`, ts: 1, sessionId: 's' }])
+    const name = db.prepare(`SELECT name FROM documents WHERE source = 'transcript' AND source_id = ?`).pluck().get('p/pem.jsonl#m1') as string
+    expect(name).toContain('[redacted]')
+    expect(name).not.toContain('MIIEv')
+    // The same when only part of the message is read: the front of a secret that crosses the end of the reading must not move into the name.
+    const body = (length: number): string => `token=${'a'.repeat(length - 6)}`
+    for (const length of [8 * 1024 - 40, 20 * 1024 - 40]) {
+      const text = `${body(length)} postgres://user:${'S3cretSeed'.repeat(12)}@db ${'tail '.repeat(10_000)}`
+      await service.indexTranscriptMessages({ id: 'p/pem.jsonl', uri: 'transcript://p/pem.jsonl' }, [{ id: `m${length}`, role: 'user', text, ts: 1, sessionId: 's' }])
+      const crossed = db.prepare(`SELECT name FROM documents WHERE source = 'transcript' AND source_id = ?`).pluck().get(`p/pem.jsonl#m${length}`) as string
+      expect(crossed).toBe('token=[redacted] postgres://user:[redacted]@db tail tail tail tail tail tail tail'.slice(0, crossed.length))
+      expect(crossed.length).toBeGreaterThan(70)
+    }
+  })
 })

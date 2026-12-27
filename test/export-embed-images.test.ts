@@ -186,4 +186,39 @@ describe('sniffEmbeddableImage (TODO 866 code-review)', () => {
     expect(sniffEmbeddableImage(bytes(doctype + '<html></html>'))).toBeNull()
     expect(sniffEmbeddableImage(bytes('<!DOCTYPE html [ <svg> ]>\n<p>x</p>'))).toBeNull()
   })
+  it('a crafted head answers at once: nothing goes back over the comments (TODO 1523 review)', () => {
+    const crafted = {
+      comments: '<!---->'.repeat(500),
+      'comments with blanks': '<!-- --> \n'.repeat(400),
+      'an unclosed comment': `<!--${'<!--'.repeat(1000)}`,
+      'an unclosed xml declaration': `<?xml ${'?'.repeat(4000)}`,
+      'blanks after the xml declaration': `<?xml ?>${' '.repeat(4000)}`,
+      'an unclosed doctype': `<!DOCTYPE ${'svg '.repeat(1000)}`,
+      'an unclosed subset': `<!DOCTYPE svg [${']'.repeat(4000)}`,
+      'subset ends with blanks': `<!DOCTYPE svg [${'] '.repeat(2000)}`,
+      'a run of blanks in a subset': `<!DOCTYPE svg []${' '.repeat(4000)}`,
+      'comments then doctypes': '<!----><!DOCTYPE ['.repeat(220)
+    }
+    for (const [name, head] of Object.entries(crafted)) {
+      const started = performance.now()
+      expect(sniffEmbeddableImage(bytes(head)), name).toBeNull()
+      expect(performance.now() - started, name).toBeLessThan(50)
+    }
+    expect(sniffEmbeddableImage(bytes(`${'<!---->'.repeat(500)}<svg>`))).toBe('image/svg+xml')
+  })
+  it('judges as the single regular expression did before, on every mix of the parts (TODO 1523 review)', () => {
+    const before = /^(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE[^>[]*(?:\[[\s\S]*?\]\s*)?>\s*)?<svg[\s>]/i
+    const parts = ['<?xml v?>', '<?XML>', '<?xml?>', '<!--', '-->', '<!---->', '<!DOCTYPE', '<!doctype svg', '[', ']', '>', ' ', '\n', '<svg>', '<svg ', '<SVG', '<svgx', 'x', '-', '?']
+    // A fixed pseudo-random sequence, so a failure can be repeated.
+    let seed = 1523
+    const next = (n: number): number => (seed = (seed * 48271) % 2147483647) % n
+    let svg = 0
+    for (let i = 0; i < 60_000; i += 1) {
+      const text = `<${Array.from({ length: 1 + next(8) }, () => parts[next(parts.length)]).join('')}`.slice(1)
+      const expected = before.test(text.trimStart())
+      if (expected) svg += 1
+      expect(sniffEmbeddableImage(bytes(text)) === 'image/svg+xml', JSON.stringify(text)).toBe(expected)
+    }
+    expect(svg).toBeGreaterThan(1000)
+  })
 })

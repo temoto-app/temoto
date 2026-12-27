@@ -27,6 +27,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
+import { IGNORE_NIGHTLY_ENV, NIGHTLY_RESULT, nightlyVerdict } from './smoke/nightly-lib.mjs'
 import { WAVE_FILE, DURING_WAVE_ENV, ROUTINE_COMMIT_GREPS, waveInProgress } from './release-wave-guard.mjs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -171,6 +172,14 @@ if (args.has('--dry-run')) {
   const wave = waveInProgress({ lastChangeMs, nowMs: Date.now(), override: process.env[DURING_WAVE_ENV] === '1' })
   if (wave.block) die(wave.message)
   if (wave.message !== '') say(`warning: ${wave.message}`)
+}
+// --- 0.6. The last nightly smoke:full (`npm run smoke:nightly`): waves no longer run all of it, so a failure there must stop the release.
+{
+  const file = join(root, NIGHTLY_RESULT)
+  const result = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+  const nightly = nightlyVerdict({ result, nowMs: Date.now(), override: process.env[IGNORE_NIGHTLY_ENV] === '1' })
+  if (nightly.block) die(nightly.message)
+  if (nightly.message !== '') say(`warning: ${nightly.message}`)
 }
 if (mode.notarize) {
   // Before the heavy build, check that the profile exists and that it reaches Apple (if not, show how to make it, and stop).

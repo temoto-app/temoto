@@ -194,6 +194,7 @@ describe('cutting a body with masked text (TODO 855)', () => {
     const samples = [
       'pwd=a',
       'mysql -u root -pa',
+      'mysql \\\n -pa',
       'Authorization: abcdefgh',
       'bearer abcdefghijklmnop',
       'AKIAABCDEFGHIJKLMNOP',

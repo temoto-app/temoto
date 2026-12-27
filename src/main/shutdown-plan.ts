@@ -37,10 +37,10 @@ export const SHUTDOWN_PLAN = [
   },
   {
     // After this `git` is not called (12.9) and running child processes are stopped: the git summary, the git of "recent files" (TODO 999), the
-    // voice transcription child and its temporary WAVs (TODO 934).
+    // voice transcription child and its temporary WAVs (TODO 934), the hidden window drawing a PDF for the AI (TODO 1523; its half-written file too).
     phase: 'children',
     db: 'open',
-    steps: ['gitStatus.dispose', 'recentFiles.dispose', 'voice.dispose']
+    steps: ['gitStatus.dispose', 'recentFiles.dispose', 'voice.dispose', 'htmlPdf.stop']
   },
   {
     // What starts conversations or writes on its own is stopped before SessionManager, while the DB is open.

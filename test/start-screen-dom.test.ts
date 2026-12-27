@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * TODO 1485: the viewer's start screen (nothing open). The actions with the keys that are really assigned, the changed files from the
+ * TODO 1485: the viewer's start screen (nothing open). The input (TODO 1520) with its candidates and the keys that focus it, the changed files from the
  * BottomBar's git summary, what pressing one opens, and a file dropped on the empty viewer. Neither main nor the model is used.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,11 @@ import { useGitStatus } from '../src/renderer/src/gitStatusStore.js'
 import { useKeybindings } from '../src/renderer/src/keybindingStore.js'
 import { useLocale } from '../src/renderer/src/localeStore.js'
 import { setKeybindings } from '../src/renderer/src/shortcuts.js'
-import { useSearch } from '../src/renderer/src/searchStore.js'
+import { openSearch, runWebTabShortcut, closeTabOrWindow } from '../src/renderer/src/shortcut-actions.js'
+import { googleSearchUrl } from '../src/shared/web-tabs.js'
+import type { SearchHit, SearchResponse } from '../src/shared/search.js'
+import type { FileEntry, FileSearchResult } from '../src/shared/types.js'
+import { useWeb } from '../src/renderer/src/webStore.js'
 import { useStore } from '../src/renderer/src/store.js'
 import { useThreads } from '../src/renderer/src/threadStore.js'
 
@@ -48,6 +52,27 @@ const DIFF: GitChangedDiff = {
   diff: { kind: 'diff', before: { name: 'HEAD:a.ts', text: 'a', language: null }, after: { name: 'a.ts', text: 'b', language: null } }
 }
 
+const entry = (path: string, isDirectory = false): FileEntry => ({
+  uri: `file://${path}`,
+  parentUri: `file://${path.slice(0, path.lastIndexOf('/'))}`,
+  name: path.slice(path.lastIndexOf('/') + 1),
+  isDirectory,
+  size: 1,
+  mtimeMs: 1,
+  ext: ''
+}) as FileEntry
+const found = (paths: readonly string[], cancelled = false): FileSearchResult => ({
+  entries: paths.map((path) => entry(path)),
+  total: paths.length,
+  truncated: false,
+  scanTruncated: false,
+  cwd: null,
+  cancelled,
+  tookMs: 1
+})
+const hit = (path: string, snippet: string): SearchHit =>
+  ({ id: path, uri: `file://${path}`, title: path.slice(path.lastIndexOf('/') + 1), source: 'fs', kind: 'file', updatedAt: 1, score: 1, snippet, threadId: null, eventId: null, context: '', contextCode: null })
+
 let container: HTMLDivElement
 let root: Root
 let asked: GitDiffRequest[]
@@ -57,6 +82,8 @@ let recentOf: (threadId: string) => Promise<readonly ViewerRecent[]>
 let cleared: () => void
 let ownRows: boolean
 let clearedFor: string[]
+let names: (query: string) => Promise<FileSearchResult>
+let contents: (query: string) => Promise<SearchResponse>
 
 function fakeAios(): unknown {
   const deep = (path: string): unknown =>
@@ -89,6 +116,14 @@ function fakeAios(): unknown {
         return answer()
       }
     },
+    fs: new Proxy(
+      { searchFiles: (query: string) => names(query) },
+      { get: (target, key) => (key in target ? target[key as keyof typeof target] : deep(`fs.${String(key)}`)) }
+    ),
+    search: new Proxy(
+      { query: (query: string) => contents(query) },
+      { get: (target, key) => (key in target ? target[key as keyof typeof target] : deep(`search.${String(key)}`)) }
+    ),
     drop: {
       uriFor: (dropped: File) => `file:///drop/${dropped.name}`,
       checkLinks: async (uris: readonly string[]) => ({ allowed: uris.map((uri) => ({ uri, isDirectory: false })), denied: [] }),
@@ -117,6 +152,8 @@ beforeEach(async () => {
   recentOf = async () => []
   ownRows = false
   clearedFor = []
+  names = async () => found([])
+  contents = async () => ({ hits: [], total: 0, truncated: false, tookMs: 0 })
   statusOf = () => null
   ;(window as unknown as { aios: unknown }).aios = fakeAios()
   useLocale.setState({ resolved: 'en' })
@@ -159,36 +196,15 @@ describe('the start screen (TODO 1485)', () => {
     ownRows = true
     await press(await rightClick())
     expect(clearedFor).toEqual(['t1'])
-    expect(headings()).toEqual(['Start'])
-  })
-
-  it('outside git only the actions are there, with the assigned keys; a changed key is followed and a removed one is not shown', async () => {
-    expect(headings()).toEqual(['Start'])
-    const keys = (): (string | null)[] => [...container.querySelectorAll('kbd')].map((e) => e.textContent)
-    expect(keys()).toEqual(['⌘P', '⌘T'])
-    await act(async () => {
-      setKeybindings({ 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null })
-      useKeybindings.setState({ overrides: { 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null } })
-    })
-    expect(keys()).toEqual(['⇧⌘J'])
-    expect(container.textContent).toContain('Drop a file here')
-  })
-
-  it('"Open a file by name" goes to the file-name search, "Open a URL" to a blank Web tab', async () => {
-    const focus = vi.spyOn(useSearch.getState(), 'requestFocus')
-    await press('Open a file by name')
-    expect(useThreads.getState().mode).toBe('search')
-    expect(focus).toHaveBeenCalledWith('names')
-    await press('Open a URL')
-    expect(useStore.getState().selectedUri).toBe('about:blank')
+    expect(headings()).toEqual([])
   })
 
   it('lists the changed files with their folder, the letter and the rest as a number; a clean repository has no section', async () => {
     await act(async () => useGitStatus.setState({ status: status([]) }))
-    expect(headings()).toEqual(['Start'])
+    expect(headings()).toEqual([])
     await act(async () => useGitStatus.setState({ status: status([file('src/deep/a.ts', 'modified'), file('made', 'untracked', { isDirectory: true })], 7) }))
-    expect(headings()).toEqual(['Start', 'Changed files'])
-    const rows = [...container.querySelectorAll('.start-changed li')].map((e) => [...e.querySelectorAll('span')].map((s) => s.textContent))
+    expect(headings()).toEqual(['Changed files'])
+    const rows = [...container.querySelectorAll('.start-changed li')].map((e) => [...e.querySelectorAll('span:not(.start-row-icon)')].map((s) => s.textContent))
     expect(rows).toEqual([
       ['a.ts', 'src/deep', 'M'],
       ['made/', '', 'U']
@@ -243,13 +259,13 @@ describe('the start screen (TODO 1485)', () => {
     }
     await act(async () => useGitStatus.getState().setCwd('file:///repo'))
     await settle()
-    expect(headings()).toEqual(['Start', 'Changed files'])
+    expect(headings()).toEqual(['Changed files'])
     await act(async () => useStore.setState({ selectedUri: 'file:///repo/a.ts' }))
     await act(async () => useGitStatus.getState().refresh())
     await act(async () => useStore.setState({ selectedUri: null }))
     await settle()
     expect(asked).toEqual([true, false, true])
-    expect(headings()).toEqual(['Start', 'Changed files'])
+    expect(headings()).toEqual(['Changed files'])
     useGitStatus.getState().stop()
   })
 
@@ -260,7 +276,7 @@ describe('the start screen (TODO 1485)', () => {
     await act(async () => useThreads.setState({ activeThreadId: 't2' }))
     await settle()
     expect(useGitStatus.getState().status).toBeNull()
-    expect(headings()).toEqual(['Start'])
+    expect(headings()).toEqual([])
     useGitStatus.getState().stop()
   })
 
@@ -269,8 +285,8 @@ describe('the start screen (TODO 1485)', () => {
     recentOf = async (id) => (id === 't2' ? [{ uri: 'file:///repo/src/r.ts', name: 'r.ts', detail: 'src' }, page] : [])
     await act(async () => useThreads.setState({ activeThreadId: 't2' }))
     await settle()
-    expect(headings()).toEqual(['Start', 'Recent'])
-    expect([...container.querySelectorAll('.start-recent li')].map((e) => [...e.querySelectorAll('span')].map((s) => s.textContent))).toEqual([
+    expect(headings()).toEqual(['Recent'])
+    expect([...container.querySelectorAll('.start-recent li')].map((e) => [...e.querySelectorAll('span:not(.start-row-icon)')].map((s) => s.textContent))).toEqual([
       ['r.ts', 'src'],
       ['A page', 'example.com']
     ])
@@ -289,7 +305,7 @@ describe('the start screen (TODO 1485)', () => {
     recentOf = async () => []
     await act(async () => cleared())
     await settle()
-    expect(headings()).toEqual(['Start'])
+    expect(headings()).toEqual([])
   })
 
   it('the list of the conversation before is not shown while the next one is read, nor when its answer comes late', async () => {
@@ -306,7 +322,7 @@ describe('the start screen (TODO 1485)', () => {
     expect(container.querySelector('.start-recent')).toBeNull()
     await act(async () => useThreads.setState({ activeThreadId: null }))
     await settle()
-    expect(headings()).toEqual(['Start'])
+    expect(headings()).toEqual([])
   })
 
   it('a file dropped on the empty viewer opens', async () => {
@@ -322,5 +338,303 @@ describe('the start screen (TODO 1485)', () => {
     expect(container.querySelector('.viewer-drop-overlay')).not.toBeNull()
     await send('drop')
     expect(useStore.getState().selectedUri).toBe('file:///drop/x.txt')
+  })
+})
+
+describe('the input of the start screen (TODO 1520)', () => {
+  const field = (): HTMLInputElement => container.querySelector('.start-input input')!
+  const type = async (value: string): Promise<void> => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const key = async (name: string, more: KeyboardEventInit = {}): Promise<void> => {
+    await act(async () => void field().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...more })))
+  }
+  const wait = async (ms: number): Promise<void> => act(async () => new Promise((resolve) => setTimeout(resolve, ms)))
+  const rows = (): string[] => [...container.querySelectorAll('.start-candidates .start-row-name')].map((e) => e.textContent ?? '')
+  const active = (): string | null => container.querySelector('.start-candidates .active .start-row-name')?.textContent ?? null
+  const lists = (): boolean => container.querySelector<HTMLElement>('.start-lists')!.hidden === false
+
+  it('is always there, with the assigned keys while it is empty; typing replaces the lists with candidates and Esc brings them back', async () => {
+    const keys = (): string | null => container.querySelector('.start-input kbd')?.textContent ?? null
+    expect(keys()).toBe('⌘P / ⌘T')
+    await act(async () => {
+      setKeybindings({ 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null })
+      useKeybindings.setState({ overrides: { 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null } })
+    })
+    expect(keys()).toBe('⇧⌘J')
+    expect(lists()).toBe(true)
+    await type('note')
+    expect(lists()).toBe(false)
+    expect(keys()).toBeNull()
+    expect(rows()).toEqual(['Search the web for “note”'])
+    await key('Escape')
+    expect(field().value).toBe('')
+    expect(lists()).toBe(true)
+    expect(rows()).toEqual([])
+  })
+
+  it('shows file names, then contents, then the Web search; Enter opens the first file and the arrows reach the others', async () => {
+    names = async () => found(['/repo/note.md', '/repo/b/note.ts'])
+    contents = async () => ({ hits: [hit('/repo/note.md', 'x'), hit('/repo/c.txt', 'a note here')], total: 2, truncated: false, tookMs: 1 })
+    await type('note')
+    await wait(400)
+    expect(rows()).toEqual(['note.md', 'note.ts', 'c.txt', 'Search the web for “note”'])
+    expect(active()).toBe('note.md')
+    await key('ArrowUp')
+    expect(active()).toBe('Search the web for “note”')
+    await key('ArrowUp')
+    await key('Enter')
+    expect(useStore.getState()).toMatchObject({ selectedUri: 'file:///repo/c.txt', highlightQuery: 'note' })
+    await act(async () => useStore.setState({ selectedUri: null, highlightQuery: null }))
+    await type('note')
+    await wait(200)
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBe('file:///repo/note.md')
+  })
+
+  it('without a file, Enter searches the Web; a match in the contents is not taken for a file', async () => {
+    contents = async () => ({ hits: [hit('/repo/c.txt', 'how to')], total: 1, truncated: false, tookMs: 1 })
+    await type('how to')
+    await wait(400)
+    expect(rows()).toHaveLength(2)
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBe(googleSearchUrl('how to'))
+  })
+
+  it('a URL opens at once, without a lookup', async () => {
+    const asked = vi.fn(names)
+    names = asked
+    await type('https://example.com/a')
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBe('https://example.com/a')
+    await wait(200)
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  it('an answer to older words is dropped', async () => {
+    const waiting = new Map<string, (result: FileSearchResult) => void>()
+    names = (query) => new Promise((resolve) => waiting.set(query, resolve))
+    await type('one')
+    await wait(150)
+    await type('two')
+    await wait(150)
+    waiting.get('two')!(found(['/repo/two.md']))
+    await wait(0)
+    waiting.get('one')!(found(['/repo/one.md']))
+    await wait(0)
+    expect(rows()).toEqual(['two.md', 'Search the web for “two”'])
+  })
+
+  it('a lookup is not made per keystroke, and one contents search runs at a time with only the latest words behind it', async () => {
+    const asked: string[] = []
+    const byName: string[] = []
+    names = async (query) => (byName.push(query), found([]))
+    let release: () => void = () => undefined
+    contents = (query) => {
+      asked.push(query)
+      return new Promise((resolve) => (release = () => resolve({ hits: [hit(`/repo/${query}.txt`, query)], total: 1, truncated: false, tookMs: 1 })))
+    }
+    for (const text of ['a', 'ab', 'abc']) await type(text)
+    await wait(350)
+    expect([byName, asked]).toEqual([['abc'], ['abc']])
+    await type('abcd')
+    await wait(350)
+    await type('abcde')
+    await wait(350)
+    expect(asked).toEqual(['abc'])
+    release()
+    await wait(0)
+    expect(asked).toEqual(['abc', 'abcde'])
+    expect(rows()).not.toContain('abc.txt')
+    release()
+    await wait(0)
+    expect(rows()).toContain('abcde.txt')
+  })
+
+  it('a lookup that another search cancelled is asked again', async () => {
+    let calls = 0
+    names = async () => found(['/repo/note.md'], ++calls === 1)
+    await type('note')
+    await wait(700)
+    expect(calls).toBe(2)
+    expect(active()).toBe('note.md')
+  })
+
+  it('Enter before the file names have answered waits for them, and a further key takes it back', async () => {
+    let answerNames: (result: FileSearchResult) => void = () => undefined
+    names = () => new Promise((resolve) => (answerNames = resolve))
+    await type('note')
+    await key('Enter')
+    await wait(150)
+    await type('localhost')
+    await wait(150)
+    expect(useStore.getState().selectedUri).toBeNull()
+    await type('note')
+    await wait(150)
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBeNull()
+    answerNames(found(['/repo/note.md']))
+    await wait(0)
+    expect(useStore.getState().selectedUri).toBe('file:///repo/note.md')
+  })
+
+  it('while the lookup has failed no Enter sends the words to the Web; choosing the Web row does (TODO 1525)', async () => {
+    names = () => Promise.reject(new Error('x'))
+    await type('secret plan')
+    await key('Enter')
+    await wait(200)
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(rows()).toEqual(['Search the web for “secret plan”'])
+    expect(active()).toBeNull()
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBeNull()
+    await key('ArrowDown')
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBe(googleSearchUrl('secret plan'))
+  })
+
+  it('a lookup that works again brings the default back, and the Enter pressed on the failure stays taken back (TODO 1525)', async () => {
+    names = () => Promise.reject(new Error('x'))
+    await type('secret')
+    await key('Enter')
+    await wait(200)
+    names = async () => found([])
+    await type('secret plan')
+    await wait(200)
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(active()).toBe('Search the web for “secret plan”')
+    await key('Enter')
+    expect(useStore.getState().selectedUri).toBe(googleSearchUrl('secret plan'))
+  })
+
+  it.each([
+    ['succeeds', 'file:///repo/a.md'],
+    ['fails again', null]
+  ] as const)('back on words whose lookup had failed, an Enter waits for the new lookup, which %s (TODO 1525)', async (outcome, opened) => {
+    names = () => Promise.reject(new Error('x'))
+    await type('a')
+    await wait(200)
+    let succeed: (result: FileSearchResult) => void = () => undefined
+    let fail: (err: Error) => void = () => undefined
+    names = () => new Promise((resolve, reject) => ((succeed = resolve), (fail = reject)))
+    await type('ab')
+    await type('a')
+    await key('Enter')
+    await wait(200)
+    expect(useStore.getState().selectedUri).toBeNull()
+    if (outcome === 'succeeds') succeed(found(['/repo/a.md']))
+    else fail(new Error('x'))
+    await wait(0)
+    expect(useStore.getState().selectedUri).toBe(opened)
+  })
+
+  it('text that opens as an address still opens when the lookup fails (TODO 1525)', async () => {
+    names = () => Promise.reject(new Error('x'))
+    await type('example.com')
+    await key('Enter')
+    await wait(200)
+    expect(useStore.getState().selectedUri).toBe('https://example.com')
+  })
+
+  it('the Enter that ends an IME composition opens nothing', async () => {
+    await type('めも')
+    await wait(200)
+    await key('Enter', { isComposing: true })
+    expect(useStore.getState().selectedUri).toBeNull()
+  })
+
+  it('another conversation starts empty', async () => {
+    await type('note')
+    await act(async () => useThreads.setState({ activeThreadId: 't2' }))
+    expect(field().value).toBe('')
+    expect(lists()).toBe(true)
+  })
+
+  it('⌘P and ⌘T focus it while it is on screen; in a folded viewer ⌘P goes to the sidebar and ⌘T opens the viewer', async () => {
+    for (const run of [() => openSearch('names'), () => runWebTabShortcut('webNewTab')]) {
+      field().blur()
+      await act(async () => run())
+      expect(document.activeElement).toBe(field())
+    }
+    expect(useThreads.getState().mode).toBe('threads')
+    expect(useStore.getState().selectedUri).toBeNull()
+    await act(async () => useStore.setState({ viewerFolded: true }))
+    await act(async () => openSearch('names'))
+    expect(useThreads.getState().mode).toBe('search')
+    const opens = useStore.getState().viewerOpens
+    await act(async () => runWebTabShortcut('webNewTab'))
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(useStore.getState().viewerOpens).toBe(opens + 1)
+    await act(async () => useStore.setState({ viewerFolded: false }))
+  })
+
+  it('⌘T from a file shows the start page as a new step and focuses the input; back returns to the file (TODO 1521)', async () => {
+    await act(async () => useStore.getState().select('file:///repo/note.md'))
+    await settle()
+    await act(async () => runWebTabShortcut('webNewTab'))
+    await settle()
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(document.activeElement).toBe(field())
+    expect(container.querySelector<HTMLButtonElement>('.viewer-back')?.disabled).toBe(false)
+    await act(async () => container.querySelector<HTMLButtonElement>('.viewer-back')!.click())
+    await settle()
+    expect(useStore.getState().selectedUri).toBe('file:///repo/note.md')
+  })
+
+  it('⌘W on the start page ⌘T opened goes back to the file instead of closing the window (TODO 1521)', async () => {
+    const closeWindow = vi.spyOn(window, 'close').mockImplementation(() => undefined)
+    await act(async () => useStore.getState().select('file:///repo/note.md'))
+    await settle()
+    await act(async () => runWebTabShortcut('webNewTab'))
+    await settle()
+    await act(async () => closeTabOrWindow())
+    await settle()
+    expect(useStore.getState().selectedUri).toBe('file:///repo/note.md')
+    expect(closeWindow).not.toHaveBeenCalled()
+    closeWindow.mockRestore()
+  })
+
+  it('the heading\'s new-tab button does what ⌘T does: the start page as a step, input focused, ⌘W goes back (TODO 1525)', async () => {
+    const closeWindow = vi.spyOn(window, 'close').mockImplementation(() => undefined)
+    const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
+    useThreads.setState({ threadsById: { t1: { thread: { cwdName: '', cwdUri: '' } } } as never })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const heading = createRoot(host)
+    await act(async () => heading.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
+    await act(async () => useStore.getState().select('file:///repo/note.md'))
+    await settle()
+    await act(async () => host.querySelector<HTMLButtonElement>('.thread-action-viewer')!.click())
+    await settle()
+    expect(useStore.getState().selectedUri).toBeNull()
+    expect(document.activeElement).toBe(field())
+    await act(async () => closeTabOrWindow())
+    await settle()
+    expect(useStore.getState().selectedUri).toBe('file:///repo/note.md')
+    expect(closeWindow).not.toHaveBeenCalled()
+    await act(async () => heading.unmount())
+    host.remove()
+    useThreads.setState({ threadsById: {} })
+    closeWindow.mockRestore()
+  })
+
+  it('a recent page has its favicon and a recent file its type icon, in the same slot', async () => {
+    recentOf = async () => [
+      { uri: 'https://example.com/a', name: 'A page', detail: 'example.com' },
+      { uri: 'https://other.example/', name: 'No icon', detail: 'other.example' },
+      { uri: 'file:///repo/r.ts', name: 'r.ts', detail: '' }
+    ]
+    await act(async () => useWeb.setState({ favicons: { 'example.com': 'data:image/png;base64,AA==' } }))
+    await act(async () => useThreads.setState({ activeThreadId: 't2' }))
+    await settle()
+    const icons = [...container.querySelectorAll('.start-recent .start-row > .start-row-icon:first-child')]
+    expect(icons.map((e) => e.querySelector('img')?.getAttribute('src') ?? e.querySelector('svg')?.getAttribute('data-icon') ?? 'mark')).toEqual([
+      'data:image/png;base64,AA==',
+      'mark',
+      'typescript'
+    ])
   })
 })

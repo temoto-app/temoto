@@ -1403,6 +1403,12 @@ function FileViewerPane(): React.JSX.Element {
   if (uri === null) {
     return (
       <div className="viewer-pane empty start">
+        {/* TODO 1521: the way forward again (and back from a start page Cmd+T pushed). No heading while there is nowhere to go. */}
+        {nav.back || nav.forward ? (
+          <div className="viewer-header" style={accent}>
+            <ViewerNavGroup nav={nav} />
+          </div>
+        ) : null}
         <div
           className={drop.dragging ? 'viewer-body viewer-dropping' : 'viewer-body'}
           onDragOver={drop.handlers.onDragOver}

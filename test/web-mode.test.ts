@@ -8,14 +8,13 @@
  *   decides what comes next (TODO 1326: never the neighbor tab). TODO 1329: the row is the shown conversation's; another one's notice
  *   is kept aside, and a tab in front closed by another window showing the conversation moves this window on
  * - history rows: a plain click is the current tab (`select` only); ⌘-click is a new tab (`newTab`, then `select`)
- * - a link in an answer (`openExternalLink`) opens a new tab; the + in the heading is a blank tab
+ * - a link in an answer (`openExternalLink`) opens a new tab; the + in the heading shows the start page
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import {
   DEFAULT_WEB_SECTIONS,
-  WEB_BLANK_URL,
   type WebHistoryEntry,
   type WebTabsState
 } from '../src/shared/web-tabs.js'
@@ -444,17 +443,15 @@ describe('WebMode and webStore (TODO 522)', () => {
     expect(web.findOpenWebTab(tabs, 'not a url')).toBeNull()
   })
 
-  it('a link in an answer is a new tab, and the + in the heading is a blank tab', async () => {
+  it('a link in an answer is a new tab, and the + in the heading shows the start page, as Cmd+T does (TODO 1525)', async () => {
     await act(async () => link.openExternalLink('https://answer.example/'))
     expect(calls).toEqual(['newTab:https://answer.example/'])
     expect(store.useStore.getState().selectedUri).toBe('https://answer.example/')
     calls.length = 0
     const plus = container.querySelector('.web-section-tabs .web-section-action') as HTMLButtonElement
-    const before = web.useWeb.getState().focusAddress
     await act(async () => plus.click())
-    expect(calls).toEqual(['newTab:blank'])
-    expect(store.useStore.getState().selectedUri).toBe(WEB_BLANK_URL)
-    expect(web.useWeb.getState().focusAddress).toBe(before + 1)
+    expect(calls).toEqual([])
+    expect(store.useStore.getState().selectedUri).toBeNull()
   })
 
   // TODO 723: when Favorite is empty, the body also shows a 'Import from Chrome' button (the icon in the heading remains).

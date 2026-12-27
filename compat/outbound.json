@@ -264,6 +264,6 @@
       "issue_id", "issue_number", "pull_number", "url"
     ],
     "subject": ["subject", "title", "summary", "name"],
-    "body": ["body", "text", "content", "message", "html_body", "htmlBody", "markdown", "description", "comment", "notes"]
+    "body": ["body", "text", "content", "message", "html_body", "htmlBody", "html", "markdown", "description", "comment", "notes"]
   }
 }

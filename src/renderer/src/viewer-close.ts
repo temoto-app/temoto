@@ -10,6 +10,9 @@
  * - moves focus to **the view seen just before** (the nearest earlier step of the history, then the nearest later one when
  *   nothing earlier is left). A Web step counts only while its tab is still open in this conversation's row (TODO 1329); a blank
  *   tab never does.
+ * - Start page steps (TODO 1521): one pushed by Cmd+T counts as a view seen, and stays when another view is closed. Closing **the
+ *   start page it shows** (Cmd+W, owner decision 2026-12-27) drops that one step only and goes back by the same rule. The start page
+ *   at the bottom is what is left when there is nothing else (`index: -1`).
  * - When nothing is left, the pane stays and shows its empty state (`select(null)`). **Never another open tab that is not in this
  *   conversation's history** (the neighbor tab has nothing to do with what was seen before; it was even another conversation's page
  *   while the row was per window, before TODO 1329).
@@ -21,7 +24,8 @@
 import type { ViewerScrollPosition } from '@shared/plugin.js'
 import { positionOf, prunePositions } from '@shared/viewer-position.js'
 import { WEB_BLANK_URL, isWebPaneUri, type WebTab, type WebTabsState } from '@shared/web-tabs.js'
-import { EMPTY_HISTORY, type HistoryEntry, type ViewerHistory } from './viewer-history.js'
+import { EMPTY_HISTORY, normalizeHistory, type HistoryEntry, type ViewerHistory } from './viewer-history.js'
+import { START_PAGE_URI } from '@shared/viewer-history.js'
 
 export type ViewerCloseTarget =
   | {
@@ -97,19 +101,21 @@ export function planViewerClose(
   const blankOpen = tabs.tabs.some((tab) => tab.url === WEB_BLANK_URL)
   // TODO 1329 (4): a Web page still open in another tab of the row keeps its steps (closing one of two tabs on one URL).
   const closedStillOpen = isWebPaneUri(closedUri) && closedUri !== WEB_BLANK_URL && openTabFor(tabs, closedUri) !== null
-  const dropped = (uri: string): boolean =>
-    (uri === closedUri && !closedStillOpen) || (uri === WEB_BLANK_URL && !blankOpen)
-  const kept = source.entries.filter((entry) => !dropped(entry.uri))
+  const current = source.entries[source.index]
+  // TODO 1521: of the start page steps only the one on screen is closed; the others are other visits to it.
+  const dropped = (entry: HistoryEntry): boolean =>
+    (closedUri === START_PAGE_URI ? entry === current : entry.uri === closedUri && !closedStillOpen) ||
+    (entry.uri === WEB_BLANK_URL && !blankOpen)
+  const kept = source.entries.filter((entry) => !dropped(entry))
   const positions = prunePositions(
     source.positions,
     kept.map((entry) => entry.uri)
   )
   // The scan starts at the current step (or just before it when it is the closed view itself), on the original indices.
-  const current = source.entries[source.index]
   const start = current?.uri === closedUri ? source.index - 1 : source.index
   for (const i of candidateOrder(source.entries.length, start)) {
     const entry = source.entries[i]
-    if (entry === undefined || dropped(entry.uri)) continue
+    if (entry === undefined || dropped(entry)) continue
     let tab: WebTab | null = null
     if (isWebPaneUri(entry.uri)) {
       if (entry.uri === WEB_BLANK_URL) continue
@@ -122,9 +128,10 @@ export function planViewerClose(
       positions === undefined
         ? { entries: merged.entries, index }
         : { entries: merged.entries, index, positions }
-    if (tab !== null) return { history: next, target: { kind: 'tab', tab } }
+    if (tab !== null) return { history: normalizeHistory(next), target: { kind: 'tab', tab } }
+    if (entry.uri === START_PAGE_URI) return { history: normalizeHistory(next), target: { kind: 'empty' } }
     return {
-      history: next,
+      history: normalizeHistory(next),
       target: {
         kind: 'file',
         uri: entry.uri,
@@ -134,10 +141,10 @@ export function planViewerClose(
     }
   }
   const rest = mergeAdjacent(kept, null).entries
-  const index = rest.length - 1
+  // Nothing can be shown: the start page at the bottom.
   const restHistory: ViewerHistory =
-    positions === undefined ? { entries: rest, index } : { entries: rest, index, positions }
-  return { history: restHistory, target: { kind: 'empty' } }
+    positions === undefined ? { entries: rest, index: -1 } : { entries: rest, index: -1, positions }
+  return { history: normalizeHistory(restHistory), target: { kind: 'empty' } }
 }
 
 /**
@@ -166,13 +173,14 @@ export function dropClosedTabSteps(
     const entry = source.entries[i]
     if (entry !== undefined && !dropped(entry.uri)) prefer = entry
   }
-  if (prefer === null) prefer = kept[0] ?? null
+  // At the bottom start page (index -1) there is no step to keep pointing at.
+  if (prefer === null && source.index >= 0) prefer = kept[0] ?? null
   const merged = mergeAdjacent(kept, current !== undefined && !dropped(current.uri) ? current : prefer)
   const target = current !== undefined && !dropped(current.uri) ? current : prefer
-  const index = target === null ? -1 : (merged.slot.get(target) ?? merged.entries.length - 1)
+  const index = target === null || target === undefined ? -1 : (merged.slot.get(target) ?? merged.entries.length - 1)
   const positions = prunePositions(
     source.positions,
     merged.entries.map((entry) => entry.uri)
   )
-  return positions === undefined ? { entries: merged.entries, index } : { entries: merged.entries, index, positions }
+  return normalizeHistory(positions === undefined ? { entries: merged.entries, index } : { entries: merged.entries, index, positions })
 }

@@ -3,8 +3,8 @@
  * buttons inside the ... menu (`ThreadSettingsMenu`) are lined up to the left of the magnifier (icon + tooltip, like
  * the actions in a VS Code editor heading):
  *
- * - A new tab in the viewer (TODO 771. A blank tab + URL field, same as Cmd+T. Since TODO 1297 ViewerPane is always
- *   shown, so the button decides what it shows rather than opening it)
+ * - A new tab in the viewer (TODO 771. The start page, through the same function as Cmd+T, TODO 1525. Since TODO 1297
+ *   ViewerPane is always shown, so the button decides what it shows rather than opening it)
  * - Open the working folder in the external editor (item 255 / TODO 633. For a conversation moved to a worktree, that
  *   worktree. Not shown for threads with no cwd or in the scratch area. The label is the name from the external editor
  *   setting, item 115)
@@ -22,7 +22,7 @@ import { EDITOR_LABELS } from '@shared/editor.js'
 import { useThreads } from '../threadStore.js'
 import { useEditor } from '../editorStore.js'
 import { useT } from '../i18n/index.js'
-import { openBlankTab } from '../webStore.js'
+import { openStartPage } from '../shortcut-actions.js'
 import { Tooltip } from './Tooltip.js'
 import { ExportMenu } from './ExportMenu.js'
 import { ViewerOpenIcon } from '../icons/ViewerOpenIcon.js'
@@ -45,7 +45,7 @@ export function ThreadHeaderActions({ threadId }: { threadId: string }): React.J
           type="button"
           className="icon-button thread-action thread-action-viewer"
           aria-label={t('threadSettings.openViewer')}
-          onClick={() => openBlankTab()}
+          onClick={() => openStartPage()}
         >
           <ViewerOpenIcon />
         </button>

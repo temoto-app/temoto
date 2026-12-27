@@ -50,7 +50,7 @@ export function commandHash(command: string): string {
 
 /**
  * The text of a rule or a row that is stored and listed: the key, so the lines stay, masked. Masking goes by what it finds in the lines **and** on one line
- * (`mysql -u root \\` + newline + `  -pX` is found only there); when only the one-line form gives it away, that form is what is kept.
+ * (`mysql -u root` + newline + `  -pX` is found only there); when only the one-line form gives it away, that form is what is kept.
  */
 export function storedCommandText(command: string): string {
   const text = redactText(commandKey(command)).text

@@ -33,6 +33,7 @@ import type {
 import { AGENT_FEATURES } from '@shared/agent.js'
 import { formatReason, reasonError } from '@shared/reason.js'
 import { log } from '../../../common/logger.js'
+import { redactBeforeCut } from '../../../common/redact.js'
 import type { GrantSubject, OutboundDetail, PersistenceDetail } from '@shared/thread.js'
 import { classifyOutbound } from '../../approval/outbound.js'
 import { classifyPersistence } from '../../approval/persistence.js'
@@ -67,6 +68,7 @@ import {
 import { OpenCodeServer, type ApiResult, type ServerLink, type ServerOptions } from './server.js'
 import { mcpServersOf, mcpToolNameOf } from './mcp.js'
 import { writePreviewOf, writeTargetOf } from './writes.js'
+import { gatewayWriteTarget } from '../gateway-writes.js'
 import {
   adviseOf,
   capabilitiesOf,
@@ -137,7 +139,7 @@ function failureDetailOf(res: ApiResult): string {
   const error = rec(res.json)['error'] ?? rec(res.json)['message']
   const said = typeof error === 'string' ? error : typeof rec(error)['message'] === 'string' ? (rec(error)['message'] as string) : ''
   const status = res.status === 0 ? 'no response' : `HTTP ${res.status}`
-  return said === '' ? status : `${status}: ${said.slice(0, 300)}`
+  return said === '' ? status : `${status}: ${redactBeforeCut(said, 300).slice(0, 300)}`
 }
 
 /** One row of the list (`GET /api/model`) -> `ModelChoice`. Zero-cost ones get a `free` badge, and `preferred` ones come first. */
@@ -582,7 +584,28 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   /** TODO 1020: the target of a write tool (draft conflicts, writes outside the conversation). The name is the one after mapping with `actions`. */
   writeToolTargetPath(toolName: string, input: unknown): string | null {
-    return writeTargetOf(this.table, toolName, input)
+    return writeTargetOf(this.table, toolName, input) ?? gatewayWriteTarget(toolName, input)
+  }
+
+  /** TODO 1523: OpenCode asks about every file write with the action `edit`, so that is the name its rules are kept under. */
+  fileWriteCall(path: string): { readonly toolName: string; readonly input: JsonValue } | null {
+    const toolName = this.table.permission.actions['edit']
+    const key = this.table.writes.pathKeys[0]
+    return toolName === undefined || key === undefined ? null : { toolName, input: { [key]: path, [this.table.writes.overwrite]: '' } }
+  }
+
+  /** TODO 1523: the reading tool of the table's `secrets` (1043) with its first path key. */
+  fileReadCall(path: string): { readonly toolName: string; readonly input: JsonValue } | null {
+    const toolName = this.table.secrets?.readTools[0]
+    const key = this.table.secrets?.pathKeys[0]
+    return toolName === undefined || key === undefined ? null : { toolName, input: { [key]: path } }
+  }
+
+  /** TODO 1523: OpenCode asks `external_directory` before the `edit` / `read` itself. The same name and arguments as a real one (`events.ts`). */
+  outsideFolderCall(folder: string): { readonly toolName: string; readonly input: JsonValue } | null {
+    const { actions, externalDirectory } = this.table.permission
+    const toolName = actions[externalDirectory.action]
+    return toolName === undefined ? null : { toolName, input: { path: folder, resources: [`${folder}${externalDirectory.resourceSuffix}`] } }
   }
 
   /** TODO 1020: the diff in the approval frame (item 97). The argument keys are the table's `writes`. */

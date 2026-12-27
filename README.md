@@ -25,6 +25,9 @@ You can use **Claude Code and OpenCode (free models, or local models through Oll
 `ollama pull gpt-oss:20b` (about 13 GB). Whether the CLI is installed, whether Ollama responds and which models are available are shown in the
 "Agent CLI" section of Settings. You choose the backend when you create a new thread.
 
+To generate documents (Word, Excel, PDF and so on) the agent uses the Python on your Mac, and videos also need `ffmpeg`. Temoto bundles
+neither; the same section of Settings shows whether they are available and how to install them.
+
 - **Supported**: macOS on Apple Silicon (arm64) only. Linux and Windows are not supported.
 - **Where it goes**: each user installs Temoto into their own `~/Applications` (the Applications folder inside your home folder), and it updates
   itself there. The Terminal command below does that. A `Temoto.app` in `/Applications` belongs to the user who put it there: on a Mac with
@@ -75,6 +78,8 @@ Mac 全体のファイルの索引と日本語の検索、ファイルのビュ�
 `brew install opencode` で入れる (Temoto は同梱しない)。ローカルのモデルは [Ollama](https://ollama.com/download) を起動して
 `ollama pull gpt-oss:20b` (約 13 GB)。入っているか・Ollama が応答するか・どのモデルが使えるかは、設定の「エージェント CLI」の欄に出る。
 新しいスレッドを作るとき、バックエンドを選べる。
+
+Word・Excel・PDF などの資料の生成には手元の Mac の Python が、動画にはさらに `ffmpeg` が要る (どちらも Temoto は同梱しない)。有無と入れ方は同じ欄に出る。
 
 ### 入れ方
 

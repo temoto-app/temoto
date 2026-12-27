@@ -829,56 +829,108 @@ const TO_KEYS: readonly string[] = VOCABULARY.display.to
 const SUBJECT_KEYS: readonly string[] = VOCABULARY.display.subject
 const BODY_KEYS: readonly string[] = VOCABULARY.display.body
 
-function clip(text: string): string {
-  return text.length > MAX_OUTBOUND_TEXT ? `${text.slice(0, MAX_OUTBOUND_TEXT)}…` : text
+/** `text` cut at the limit. How many characters that leaves out is added to `tally`, so the frame can say so (TODO 1517). */
+function clip(text: string, tally: { omitted: number }): string {
+  if (text.length <= MAX_OUTBOUND_TEXT) return text
+  tally.omitted += text.length - MAX_OUTBOUND_TEXT
+  return `${text.slice(0, MAX_OUTBOUND_TEXT)}…`
 }
 
-/** A destination value as one line. A string, a number, an array of strings, or an array of `{email}` / `{name}`. */
-function addressText(value: unknown): string | null {
-  if (typeof value === 'string') return value.trim() === '' ? null : value
-  if (typeof value === 'number') return String(value)
-  if (Array.isArray(value)) {
-    const parts = value.map((entry) => {
-      if (typeof entry === 'string') return entry
-      if (typeof entry === 'object' && entry !== null) {
-        const record = entry as Record<string, unknown>
-        for (const key of ['email', 'address', 'name', 'id']) {
-          if (typeof record[key] === 'string') return record[key]
-        }
+/** Nothing to send: absent, null or an empty string. Every other value of an argument is shown somewhere in the frame. */
+function isAbsent(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+}
+
+/** The keys of an address object that can be reduced to the address: the address itself and its display name. */
+const ADDRESS_KEYS: ReadonlySet<string> = new Set(['email', 'address', 'name'])
+
+/**
+ * One recipient as text. Only shapes that are fully understood are shortened: a string, a number, `{email}` / `{address}` with an optional `name`,
+ * or a lone `name` / `id`. **Anything else is shown as it is** (JSON), never skipped (TODO 1517).
+ */
+/** A display name with nothing in it that the `name <address>` form would make ambiguous. */
+const PLAIN_DISPLAY_NAME = /^[^<>,;:@"'`\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u
+
+function recipientText(entry: unknown): string {
+  if (typeof entry === 'string') return entry
+  if (typeof entry === 'number') return String(entry)
+  if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+    const record = entry as Record<string, unknown>
+    const keys = Object.keys(record)
+    if (keys.every((key) => typeof record[key] === 'string' && record[key] !== '')) {
+      const addresses = keys.filter((key) => key === 'email' || key === 'address')
+      const only = keys.length === 1 && (keys[0] === 'name' || keys[0] === 'id') ? keys[0] : null
+      const key = addresses.length === 1 && keys.every((name) => ADDRESS_KEYS.has(name)) ? addresses[0] : only
+      if (key !== null && key !== undefined) {
+        // The display name is sent too: show it next to the address instead of dropping it. A name that could be read as an address or as a
+        // second recipient (`<`, `>`, `,`, `;`, `:`, `@`, quotes, control characters) is not given the short form: the entry is shown as JSON.
+        const name = key !== 'name' && typeof record.name === 'string' ? record.name : null
+        if (name === null) return record[key] as string
+        if (PLAIN_DISPLAY_NAME.test(name)) return `${name} <${record[key] as string}>`
+        return JSON.stringify(entry)
       }
-      return null
-    })
-    const kept = parts.filter((part): part is string => part !== null && part !== '')
-    return kept.length === 0 ? null : kept.join(', ')
+    }
   }
-  return null
+  return JSON.stringify(entry)
 }
 
-function fieldsOf(input: unknown): { to: string | null; subject: string | null; body: string | null } {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return { to: null, subject: null, body: null }
+/** A destination value as one line. null only when there is nobody in it. */
+function addressText(value: unknown): string | null {
+  if (isAbsent(value)) return null
+  if (!Array.isArray(value)) return recipientText(value)
+  const parts = value.filter((entry) => entry !== '').map(recipientText)
+  return parts.length === 0 ? null : parts.join(', ')
+}
+
+type OutboundFields = Pick<OutboundDetail, 'to' | 'subject' | 'body' | 'bodies' | 'rest' | 'omitted'>
+
+/**
+ * What the frame shows of a tool's arguments. **Every argument ends up in exactly one of `to`, `subject`, `body` / `bodies` or `rest`** (TODO 1517):
+ * what is not recognized (an unknown key, a second title, the whole input if it is not an object) goes to `rest` as it is, so nothing that would be
+ * sent is left out of the frame. `to` is never cut.
+ */
+function fieldsOf(input: unknown): OutboundFields {
+  const tally = { omitted: 0 }
+  const restOf = (value: unknown): string => clip(JSON.stringify(value, null, 2), tally)
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    const rest = isAbsent(input) ? {} : { rest: restOf(input) }
+    return { to: null, subject: null, body: null, ...rest, ...(tally.omitted === 0 ? {} : tally) }
+  }
   const record = input as Record<string, unknown>
+  const used = new Set<string>()
   const to: string[] = []
   for (const key of TO_KEYS) {
     const text = addressText(record[key])
+    used.add(key)
     if (text !== null) to.push(key === 'to' || key === 'recipient' || key === 'recipients' ? text : `${key}: ${text}`)
   }
   let subject: string | null = null
   for (const key of SUBJECT_KEYS) {
     const value = record[key]
-    if (typeof value === 'string' && value.trim() !== '') {
-      subject = clip(value)
+    if (!used.has(key) && typeof value === 'string' && value.trim() !== '') {
+      subject = clip(value, tally)
+      used.add(key)
       break
     }
   }
-  let body: string | null = null
+  const bodies: { key: string; text: string }[] = []
   for (const key of BODY_KEYS) {
     const value = record[key]
-    if (typeof value === 'string' && value.trim() !== '') {
-      body = clip(value)
-      break
-    }
+    if (used.has(key) || isAbsent(value)) continue
+    used.add(key)
+    bodies.push({ key, text: typeof value === 'string' ? clip(value, tally) : restOf(value) })
   }
-  return { to: to.length === 0 ? null : clip(to.join(', ')), subject, body }
+  // `fromEntries`, not assignment: a key named `__proto__` must stay a key.
+  const others = Object.entries(record).filter(([key, value]) => !used.has(key) && !isAbsent(value))
+  const rest = others.length === 0 ? null : restOf(Object.fromEntries(others))
+  return {
+    to: to.length === 0 ? null : to.join(', '),
+    subject,
+    body: bodies[0]?.text ?? null,
+    ...(bodies.length > 1 ? { bodies } : {}),
+    ...(rest === null ? {} : { rest }),
+    ...(tally.omitted === 0 ? {} : tally)
+  }
 }
 
 /**
@@ -896,7 +948,10 @@ export function classifyOutbound(table: OutboundTable, toolName: string, input: 
     const command = (input as Record<string, unknown>)[table.commandField]
     if (typeof command !== 'string' || command.trim() === '') return null
     const match = matchOutboundCommand(command)
-    return match === null ? null : { channel: 'shell', match, to: null, subject: null, body: null, command: clip(command) }
+    if (match === null) return null
+    const tally = { omitted: 0 }
+    const shown = clip(command, tally)
+    return { channel: 'shell', match, to: null, subject: null, body: null, command: shown, ...(tally.omitted === 0 ? {} : tally) }
   }
   if (toolName.startsWith(GATEWAY_TOOL_PREFIX)) return null
   if (table.readOnlyTools.includes(toolName)) return null

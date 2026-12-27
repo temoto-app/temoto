@@ -20,6 +20,7 @@
  * (`ThreadRuntime.backgroundShells` is omitted).
  */
 import type { AiosEvent, JsonValue, ResultUsage } from '@shared/agent.js'
+import { redactLine, redactText } from '../../../common/redact.js'
 import type { OpenCodeTable } from './compat.js'
 import { baseModelOf, brokenModelNoteOf, usageLimitNoteOf } from './local.js'
 import { mcpToolNameOf } from './mcp.js'
@@ -94,16 +95,24 @@ function asJson(value: unknown): JsonValue {
   }
 }
 
-/** One-line summary of a tool call: the command / path / first line of the code. */
+/** The longest one-line summary (characters). */
+const SUMMARY_MAX = 200
+
+/**
+ * One-line summary of a tool call: the command / path / first line of the code. Masked before it is cut (TODO 1530): the store masks what it is
+ * given, but it cannot recognise a secret whose end was cut off.
+ */
 export function summarizeToolInput(name: string, input: Rec): string {
+  const cut = (line: string): string => (line.length > SUMMARY_MAX ? `${line.slice(0, SUMMARY_MAX)}…` : line)
   for (const key of ['command', 'filePath', 'path', 'pattern', 'url', 'query', 'description']) {
     const v = input[key]
-    if (typeof v === 'string' && v !== '') return v.length > 200 ? `${v.slice(0, 200)}…` : v
+    if (typeof v === 'string' && v.trim() !== '') return cut(redactLine(key, v))
   }
   const code = input['code']
   if (typeof code === 'string') {
-    const first = code.split('\n').find((line) => line.trim() !== '') ?? ''
-    return first.length > 200 ? `${first.slice(0, 200)}…` : first
+    // The whole code first: a key that starts on the first line ends on a later one.
+    const first = redactText(code).text.split('\n').find((line) => line.trim() !== '') ?? ''
+    return cut(redactLine('code', first))
   }
   return name
 }

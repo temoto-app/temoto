@@ -488,9 +488,19 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
   min-height: 0;
 }
 .viewer-pane.empty { position: relative; align-items: center; justify-content: center; color: var(--fg-dim); }
-/* The start screen (TODO 1485): one column, centred while it fits and scrolled from the top when it does not (`margin: auto`). */
+/* The start screen (TODO 1485 / 1520): one column, centred across. Its top is fixed, so the input stays put while the list under it changes height. */
 .viewer-pane.start { align-items: stretch; justify-content: flex-start; }
-.start-screen { box-sizing: border-box; width: 100%; max-width: 460px; margin: auto; padding: 24px; display: flex; flex-direction: column; gap: 22px; }
+.start-screen { box-sizing: border-box; width: 100%; max-width: 560px; margin: 0 auto; padding: clamp(24px, 12vh, 120px) 24px 24px; }
+.start-input { position: relative; }
+.start-input .search-input { padding: 8px 10px; font-size: 13px; }
+.start-input:has(> kbd) .search-input { padding-right: 84px; }
+.start-input > kbd { position: absolute; top: 0; right: 10px; line-height: 34px; pointer-events: none; font-family: inherit; font-size: 12px; color: var(--fg-dim); }
+.start-candidates { list-style: none; margin: 10px 0 0; padding: 0; }
+.start-candidates .start-row { box-sizing: border-box; cursor: pointer; }
+.start-candidates .start-row:hover { background: var(--hover); }
+.start-candidates .start-row.active { background: var(--selected-bg); }
+.start-lists { display: flex; flex-direction: column; gap: 22px; margin-top: 22px; }
+.start-lists[hidden] { display: none; }
 .start-section h2 { margin: 0 0 6px; padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--fg-dim); }
 .start-section ul { list-style: none; margin: 0; padding: 0; }
 .start-row {
@@ -510,6 +520,8 @@ button.start-row { cursor: pointer; }
 button.start-row:hover,
 button.start-row:focus-visible { background: var(--hover); }
 .start-row.note { color: var(--fg-dim); }
+.start-row-icon { flex: 0 0 16px; width: 16px; height: 16px; align-self: center; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-dim); }
+.start-row-icon img { object-fit: contain; }
 /* The name keeps its width as long as it can; the folder next to it gives way first. */
 .start-row-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .start-row-detail { flex: 1 1000 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
@@ -518,7 +530,6 @@ button.start-row:focus-visible { background: var(--hover); }
 .start-row-mark.added, .start-row-mark.untracked { color: var(--ok-fg); }
 .start-row-mark.deleted, .start-row-mark.conflict { color: var(--danger-fg); }
 .start-row.deleted .start-row-name { text-decoration: line-through; }
-.start-row kbd { flex: 0 0 auto; margin-left: auto; font-family: inherit; font-size: 12px; color: var(--fg-dim); }
 /* During a temporary view (item 104), the viewer of the file behind it is not drawn but kept alive (so a draft is not lost). */
 .viewer-transient + .viewer-pane { display: none; }
 .viewer-transient > .viewer-pane.empty { flex: 1 1 auto; min-width: 0; }
@@ -1975,6 +1986,22 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .backend-caps .on { color: var(--ok-fg); }
 .backend-caps .off { color: var(--fg-dim); text-decoration: line-through; }
 /* TODO 1066: recommendations for this PC (local models). */
+.tool-install { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.tool-install code { font-family: var(--font-mono); user-select: text; }
+.tool-install > .code-copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.tool-install > .code-copy.copied { color: var(--ok-fg); border-color: var(--ok-fg); }
 .local-advice { margin: 8px 0; }
 .local-advice h4 { margin: 4px 0; font-size: 12px; }
 .local-advice-picks { list-style: none; padding: 0; margin: 4px 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
@@ -3787,6 +3814,7 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
   overflow-wrap: anywhere;
 }
 .approval-outbound-body dd { max-height: 14lh; overflow: auto; }
+.approval-outbound-cut { margin: 2px 0 4px; padding: 2px 8px; font-size: 12px; color: var(--warn-fg); background: var(--warn-bg); border-radius: 3px; }
 .approval-outbound-empty { margin: 2px 0 6px; font-size: 12px; color: var(--fg-dim); }
 .approval-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-top: 4px; }
 .approval-links button.link {

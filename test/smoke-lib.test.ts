@@ -74,6 +74,15 @@ describe('smoke - launch arguments and environment', () => {
     expect(showsInactive({ [SHOW_INACTIVE_ENV]: 'true' }, false)).toBe(false)
   })
 
+  it('a launch with a DevTools endpoint is inactive without the variable, off the default userData only', () => {
+    expect(showsInactive({}, false, true)).toBe(true)
+    expect(showsInactive({}, true, true)).toBe(false)
+    expect(showsInactive({ [SHOW_INACTIVE_ENV]: '1' }, true, true)).toBe(false)
+    // `0` lets someone watch a CDP-driven launch in the foreground.
+    expect(showsInactive({ [SHOW_INACTIVE_ENV]: '0' }, false, true)).toBe(false)
+    expect(showsInactive({ [SHOW_INACTIVE_ENV]: '0' }, false)).toBe(false)
+  })
+
   it('checks the gateway socket path against the macOS limit', () => {
     expect(socketPathFits('/tmp/aios-smoke-abcdef/ud')).toBe(true)
     expect(socketPathFits(`/tmp/${'x'.repeat(100)}`)).toBe(false)
