@@ -49,7 +49,10 @@ import { isGitRev } from '@shared/git-rev.js'
 import { classifyAccess, type ExclusionRules } from '../../common/exclusions.js'
 import { classifyAccessOnDisk } from '../../common/project-marker.js'
 import { PathDenied, insideRoots, openChecked, resolvePath } from '../../common/fs-policy.js'
+import { log } from '../../common/logger.js'
 import { openNoFollowSync } from '../../common/os/open-flags.js'
+import { walkByString } from '../fs/safe-real-path.js'
+import { CONFIG_PATH_KEYS, RefusedRepositoryPlace, assertRepositoryPlaces, byEverydayName } from './git-places.js'
 import { GIT_DIFF_SAFETY_FLAGS, runGit, type GitRunOptions, type GitRunOutput } from '../git/run.js'
 
 export type GitDenyReason =
@@ -90,6 +93,8 @@ export interface GitRepository extends GitFolder {
 
 export interface GitReadContext {
   readonly rules: ExclusionRules
+  /** A place that is never touched, by string (`FsAccess.refusedPlace`): nothing the repository points at may lead there (`git-places.ts`). */
+  readonly refusedPlace: (step: string) => boolean
   readonly run?: GitRunner
   /** The `git` to call (tests). Default: `git` on PATH. */
   readonly gitCommand?: string
@@ -120,6 +125,7 @@ const READ_TIMEOUT_MS = 15_000
 const LIST_MAX_BUFFER = 16 * 1024 * 1024
 const LOG_MAX_BUFFER = 2 * 1024 * 1024
 const INSPECT_MAX_BUFFER = 64 * 1024
+const MAX_CONFIG_LIST_BYTES = 1024 * 1024
 /** git's own heuristic: a NUL in the first 8000 bytes means binary. */
 const BINARY_SNIFF_BYTES = 8000
 const DEFAULT_LOG_LIMIT = 50
@@ -397,10 +403,46 @@ function excludedDirectory(path: string, rules: ExclusionRules): boolean {
   return classifyAccessOnDisk(path, basename(path), true, rules, 'read').excluded
 }
 
+/** The values of the path keys in one config file. git runs at `/` and on that file alone, so it neither looks for a repository nor follows an include. */
+async function configPathsOf(file: string, context: GitReadContext): Promise<[string, string][]> {
+  const args = ['config', '--file', file, '--no-includes', '-z', '--get-regexp', CONFIG_PATH_KEYS]
+  const out = await run(context, '/', args, INSPECT_TIMEOUT_MS, MAX_CONFIG_LIST_BYTES)
+  if (out.error !== null) {
+    if (out.error.code === 1) return []
+    const reason = classifyGitError(out.error, out.stderr)
+    throw new GitDenied(reason === 'error' ? 'not-a-repo' : reason)
+  }
+  // `<key>\n<value>`, or the key alone for one written without a value.
+  return out.stdout
+    .toString('utf8')
+    .split('\0')
+    .flatMap((record): [string, string][] => {
+      const cut = record.indexOf('\n')
+      return cut < 0 ? [] : [[record.slice(0, cut), record.slice(cut + 1)]]
+    })
+}
+
+/** Refuses the folder when anything its repository points at leads into a place that is not to be touched, before git (or a `realpath`) follows it. */
+async function assertPlaces(folder: GitFolder, context: GitReadContext): Promise<void> {
+  try {
+    await assertRepositoryPlaces(folder.canonical, {
+      rules: context.rules,
+      refusedPlace: context.refusedPlace,
+      configPaths: (file) => configPathsOf(file, context)
+    })
+  } catch (error) {
+    if (!(error instanceof RefusedRepositoryPlace)) throw error
+    log.info('git.repository.refused-place', { path: folder.logical, kind: error.kind })
+    throw new GitDenied(error.kind === 'pointer' ? 'excluded' : 'unsupported-repo')
+  }
+}
+
 /**
  * Finds the repository of the folder and checks that it is the folder's own (see the file comment). Throws `GitDenied` otherwise.
  */
 export async function inspectRepository(folder: GitFolder, context: GitReadContext): Promise<GitRepository> {
+  await assertPlaces(folder, context)
+  const refusedPlace = byEverydayName(context.refusedPlace)
   const out = await run(context, folder.canonical, inspectArgs(), INSPECT_TIMEOUT_MS, INSPECT_MAX_BUFFER)
   if (out.error !== null) {
     const reason = classifyGitError(out.error, out.stderr)
@@ -412,6 +454,8 @@ export async function inspectRepository(folder: GitFolder, context: GitReadConte
     throw new GitDenied('not-a-repo')
   }
   if (!isAbsolute(toplevelRaw) || !isAbsolute(gitDirRaw) || commonDirRaw === '') throw new GitDenied('unsupported-repo')
+  // What git answers was judged above as the files name it; judged again as git names it, before `realpath` (TODO 1475).
+  if ([toplevelRaw, gitDirRaw, resolve(folder.canonical, commonDirRaw)].some(refusedPlace)) throw new GitDenied('excluded')
   const toplevel = realpathOrNull(toplevelRaw)
   const gitDir = realpathOrNull(gitDirRaw)
   const commonDir = realpathOrNull(resolve(folder.canonical, commonDirRaw))
@@ -419,7 +463,7 @@ export async function inspectRepository(folder: GitFolder, context: GitReadConte
   // The folder must be inside the work tree (a `core.worktree` elsewhere is refused).
   if (!insideRoots(folder.canonical, [toplevel])) throw new GitDenied('unsupported-repo')
   const ownRepository = commonDir === gitDir && gitDir !== toplevel && insideRoots(gitDir, [toplevel])
-  if (!ownRepository && !isLinkedWorktreeOf(gitDir, commonDir, toplevel)) throw new GitDenied('unsupported-repo')
+  if (!ownRepository && !(await isLinkedWorktreeOf(gitDir, commonDir, toplevel, refusedPlace))) throw new GitDenied('unsupported-repo')
   // The repository's data may not live in an excluded place either.
   if (excludedDirectory(gitDir, context.rules) || excludedDirectory(commonDir, context.rules)) throw new GitDenied('excluded')
   // The objects and refs this repository reads must be its own (no symlink out, no borrowed object store).
@@ -489,13 +533,9 @@ async function treeHasNoSymlink(dir: string, budget: { left: number }): Promise<
 /**
  * The data git reads for this repository stays inside it: `objects` / `refs` are real directories of the common dir, **nothing anywhere under
  * them is a symlink** (packs, loose objects, ref files), no alternates, and the files git opens by name (`HEAD`, `packed-refs`, `index`) are not
- * symlinks. Only lstat / realpath / readdir and a bounded non-blocking read: nothing here can block main.
+ * symlinks. Links are refused as links, never followed. Only lstat / readdir and a bounded non-blocking read: nothing here can block main.
  */
 export async function repositoryDataIsOwn(commonDir: string, gitDir: string): Promise<boolean> {
-  for (const name of ['objects', 'refs']) {
-    const real = realpathOrNull(join(commonDir, name))
-    if (real === null || !insideRoots(real, [commonDir])) return false
-  }
   const budget = { left: MAX_REPOSITORY_DATA_ENTRIES }
   const trees = [join(commonDir, 'objects'), join(commonDir, 'refs')]
   // A linked worktree keeps its own refs (bisect, rebase) under its git dir.
@@ -542,10 +582,12 @@ function readSmallRegularFile(path: string, max: number): string | null {
  * A linked worktree (`git worktree add`): its git dir is `<common>/worktrees/<name>`, and that git dir's `gitdir` file points back at
  * `<this top level>/.git`. A `.git` file that merely names another repository has no such back-link.
  */
-function isLinkedWorktreeOf(gitDir: string, commonDir: string, toplevel: string): boolean {
+async function isLinkedWorktreeOf(gitDir: string, commonDir: string, toplevel: string, refusedPlace: (step: string) => boolean): Promise<boolean> {
   if (gitDir === commonDir || dirname(gitDir) !== join(commonDir, 'worktrees')) return false
   const back = readSmallRegularFile(join(gitDir, 'gitdir'), MAX_GITDIR_FILE_BYTES)
   if (back === null || back === '') return false
+  // The file is the repository's own text: a path into a place that is not to be touched is no link back, and is not looked up (TODO 1475).
+  if ((await walkByString(resolve(gitDir, back), refusedPlace)).refused) return false
   const target = realpathOrNull(resolve(gitDir, back))
   const own = realpathOrNull(join(toplevel, '.git'))
   if (target === null || own === null || target !== own) return false

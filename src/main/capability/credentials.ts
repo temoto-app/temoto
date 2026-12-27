@@ -18,10 +18,12 @@
  * so a slow seal can never put an older value over a newer one, and a removal made meanwhile is never undone. A keychain that cannot
  * be used now (`SecretUnavailableError`) never deletes, rewrites or flags a stored value. After `stop()` nothing is written.
  */
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorFields, log } from '../../common/logger.js'
 import { SECRET_STORAGE_UNAVAILABLE, SecretUnavailableError } from '../keychain/keychain.js'
+import { basicAccountOf } from './basic-credentials.js'
 import { OAuthError } from './google-oauth.js'
 
 /**
@@ -59,6 +61,25 @@ interface StoredCredential {
    * Not used for headers: to `status` / `headerFor` / `headerForAsync` it looks like "absent" (there is no path out to a plugin).
    */
   readonly kind?: 'client'
+  /** TODO 1492: whose credential it is (`accountDigest`, never the address itself). Absent when it could not be learned, and on rows from before this. */
+  readonly account?: string
+}
+
+/**
+ * TODO 1492: what a sign-in did to the row of that name. `none`: there was no row. `same`: the same account again (an expired sign-in renewed).
+ * `other`: another account, **or one of the two is unknown** - only a proven match keeps what was collected for the account before.
+ */
+export interface AccountSwap {
+  readonly replaced: 'none' | 'same' | 'other'
+  /** The account of the row that was replaced (null: unknown, or there was no row). */
+  readonly previous: string | null
+  /** The account now signed in (null: unknown). */
+  readonly account: string | null
+}
+
+/** The stored form of an account's address: comparable, and not readable as it is. The same address under two credential names differs. */
+export function accountDigest(name: string, address: string): string {
+  return createHash('sha256').update(`${name}\0${address.trim().toLowerCase()}`, 'utf8').digest('hex')
 }
 
 /** An OAuth client kept sealed (TODO 952 stage 1). The same shape as `OAuthClient` in `google-oauth.ts`. */
@@ -75,11 +96,16 @@ export function oauthClientEntryName(provider: string): string {
 }
 
 /** refresh token -> a new access token. Throwing `invalid-grant` means "sign in again"; other failures are treated as temporary. */
-export type TokenRefresher = (refreshToken: string) => Promise<{
+export type TokenRefresher = (
+  refreshToken: string,
+  /** TODO 1492: the row does not say whose it is (it is from before that was kept, or the question failed): answer `account` if it can be learned. */
+  accountUnknown: boolean
+) => Promise<{
   accessToken: string
   refreshToken: string | null
   expiresAt: number
   scope: string
+  account?: string | null
 }>
 
 /** The input of `putOAuth`. */
@@ -90,6 +116,10 @@ export interface OAuthInput {
   readonly expiresAt: number
   readonly scope: string
   readonly header?: string
+  /** TODO 1492: the address of the account, if known. Only its digest is stored. */
+  readonly account?: string | null
+  /** Called in the same step as the save. */
+  readonly onSaved?: (swap: AccountSwap) => void
 }
 
 /** A write was refused because the stored file cannot be read now: writing would lose the rows in it (TODO 1467). */
@@ -219,6 +249,23 @@ export class CredentialStore {
     return run
   }
 
+  /**
+   * Puts (null = removes) a row and saves. If the save fails the row is as it was: whoever asked is told of a failure, so the memory must not already hold
+   * the new account - the next sign-in would find it there, and the end of the one before would never be told (TODO 1492).
+   */
+  private saveRow(name: string, next: StoredCredential | null): void {
+    const before = this.entries.get(name)
+    if (next === null) this.entries.delete(name)
+    else this.entries.set(name, next)
+    try {
+      this.save()
+    } catch (err) {
+      if (before === undefined) this.entries.delete(name)
+      else this.entries.set(name, before)
+      throw err
+    }
+  }
+
   /** Seals, or throws `SECRET_STORAGE_UNAVAILABLE` (never stores a token in plaintext - the same decision as 8.2). */
   private async sealToBase64(value: string): Promise<string> {
     if (!this.sealer.available()) throw new Error(SECRET_STORAGE_UNAVAILABLE)
@@ -233,18 +280,43 @@ export class CredentialStore {
   }
 
   /** Saves a credential. **Only main calls this** (main also runs the OAuth flow). */
-  put(name: string, input: { value: string; host: string; header?: string }): Promise<void> {
+  put(
+    name: string,
+    input: { value: string; host: string; header?: string; account?: string | null; onSaved?: (swap: AccountSwap) => void }
+  ): Promise<void> {
     return this.mutate(async () => {
+      const replaced = this.entries.has(name)
+      // Read only for a caller that asks: it may have to unseal the row. Nothing else changes the account meanwhile (changes are queued).
+      const previous = input.onSaved === undefined ? null : await this.accountOfRow(name)
       const sealed = await this.sealToBase64(input.value)
-      this.entries.set(name, {
+      const account = digestOrNull(name, input.account)
+      this.saveRow(name, {
         header: input.header ?? 'authorization',
         sealed,
         host: input.host,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        ...(account === null ? {} : { account })
       })
-      this.save()
       log.info('credentials.stored', { name, host: input.host })
+      input.onSaved?.(swapOf(replaced, previous, account))
     })
+  }
+
+  /**
+   * TODO 1492: whose the stored row is, or null. A fixed token saved before the account was kept still has the address inside its sealed value;
+   * an OAuth row from before does not.
+   */
+  private async accountOfRow(name: string): Promise<string | null> {
+    const entry = this.entries.get(name)
+    if (entry === undefined || entry.kind === 'client') return null
+    if (entry.account !== undefined) return entry.account
+    if (entry.refreshSealed !== undefined) return null
+    try {
+      return digestOrNull(name, basicAccountOf(await this.openBase64(entry.sealed)))
+    } catch (err) {
+      this.warnUnseal(name, err)
+      return null
+    }
   }
 
   /**
@@ -273,18 +345,27 @@ export class CredentialStore {
       const previous = this.entries.get(name)
       if (expected !== null && previous !== expected) return false
       const refreshSealed = newRefresh ?? previous?.refreshSealed
+      // A refresh (`expected`) goes on with the same account; a sign-in says whose it is, or that it does not know.
+      const account = digestOrNull(name, input.account) ?? (expected === null ? null : (previous?.account ?? null))
       if (refreshSealed === undefined) throw new Error('oauth credential needs a refresh token')
-      this.entries.set(name, {
+      const next: StoredCredential = {
         header: input.header ?? 'authorization',
         sealed: access,
         host: input.host,
         updatedAt: Date.now(),
         refreshSealed,
         expiresAt: input.expiresAt,
-        scope: input.scope
-      })
-      this.save()
+        scope: input.scope,
+        ...(account === null ? {} : { account })
+      }
+      if (expected === null) this.saveRow(name, next)
+      else {
+        // A refresh keeps its result in memory even if it cannot be saved: it is the same account, and Google may have replaced the refresh token.
+        this.entries.set(name, next)
+        this.save()
+      }
       log.info('credentials.stored', { name, host: input.host, oauth: true })
+      input.onSaved?.(swapOf(previous !== undefined, previous?.account ?? null, account))
       return true
     })
   }
@@ -383,9 +464,13 @@ export class CredentialStore {
   }
 
   /** Removes a row. Queued behind any write in progress, so a put that was still sealing cannot bring it back. */
-  remove(name: string): Promise<void> {
+  remove(name: string, onRemoved?: (account: string | null) => void): Promise<void> {
     return this.mutate(async () => {
-      if (this.entries.delete(name)) this.save()
+      const account = onRemoved === undefined ? null : await this.accountOfRow(name)
+      // A quit that began while unsealing: the row stays in the file, so it must not be reported as removed.
+      if (this.stopped) throw new SecretUnavailableError('abandoned')
+      if (this.entries.has(name)) this.saveRow(name, null)
+      onRemoved?.(account)
     })
   }
 
@@ -462,7 +547,7 @@ export class CredentialStore {
       return null
     }
     try {
-      const next = await refresher(refreshToken)
+      const next = await refresher(refreshToken, entry.account === undefined)
       // If a remove / re-sign-in happened during the refresh, do not overwrite with the stale result.
       if (this.entries.get(name) !== entry) return null
       // The same check again once sealed (`writeOAuth`): a sign-in or removal queued while sealing wins.
@@ -515,4 +600,13 @@ export class CredentialStore {
     this.stopped = true
     return Promise.resolve()
   }
+}
+
+function digestOrNull(name: string, address: string | null | undefined): string | null {
+  return address === undefined || address === null || address.trim() === '' ? null : accountDigest(name, address)
+}
+
+function swapOf(replaced: boolean, previous: string | null, account: string | null): AccountSwap {
+  if (!replaced) return { replaced: 'none', previous: null, account }
+  return { replaced: previous !== null && previous === account ? 'same' : 'other', previous, account }
 }

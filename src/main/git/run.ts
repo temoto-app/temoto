@@ -29,8 +29,9 @@
  * so it is not written to the log.
  */
 import { execFile, type ExecFileException } from 'node:child_process'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { MAX_POINTER_BYTES, readCommonDir, readGitFile } from './git-pointer.js'
 
 /** Flags put before the subcommand in every call. */
 export const GIT_SAFETY_ARGS: readonly string[] = [
@@ -222,13 +223,13 @@ async function fileSignature(path: string): Promise<string | null> {
   }
 }
 
-/** Reads a small document. An empty string if absent, null if unreadable or too large. */
-async function readSmallFile(path: string): Promise<string | null> {
+/** Reads a pointer file (`git-pointer.ts`). `none` if absent, null if unreadable or too large. */
+async function readPointerFile(path: string): Promise<Buffer | 'none' | null> {
   try {
-    const text = await readFile(path, 'utf8')
-    return text.length > 4096 ? null : text
+    const bytes = await readFile(path)
+    return bytes.byteLength > MAX_POINTER_BYTES ? null : bytes
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : null
   }
 }
 
@@ -261,7 +262,12 @@ export async function configSourceFiles(
     }
     if (kind === 'none') {
       // If that level itself is a git directory (bare, inside `.git`), git uses it. Do not follow the shape; do not remember.
-      if ((await fileSignature(join(dir, 'HEAD'))) !== 'none') return null
+      // `lstat`: a linked `HEAD` is not followed (git does not either, TODO 1475).
+      const head = await lstat(join(dir, 'HEAD')).then(
+        () => true,
+        (err: NodeJS.ErrnoException) => err.code !== 'ENOENT' && err.code !== 'ENOTDIR'
+      )
+      if (head) return null
       const parent = dirname(dir)
       if (parent === dir) return null
       dir = parent
@@ -270,16 +276,22 @@ export async function configSourceFiles(
     let gitDir = dotGit
     files.push(dotGit)
     if (kind === 'file') {
-      const text = await readSmallFile(dotGit)
-      const match = text === null ? null : /^gitdir: (.+)$/m.exec(text)
-      if (match === null) return null
-      gitDir = resolve(dir, (match[1] ?? '').trim())
+      const bytes = await readPointerFile(dotGit)
+      const target = bytes === null || bytes === 'none' ? null : readGitFile(bytes, dir)
+      if (target?.kind !== 'path') return null
+      gitDir = target.path
     }
-    const commonText = await readSmallFile(join(gitDir, 'commondir'))
-    if (commonText === null) return null
-    const commonDir = commonText.trim() === '' ? gitDir : resolve(gitDir, commonText.trim())
-    files.push(join(gitDir, 'commondir'), join(commonDir, 'config'), join(gitDir, 'config.worktree'))
-    if (commonDir !== gitDir) files.push(join(commonDir, 'config.worktree'))
+    // Not `join`, here and below: it folds a `..` as text, but after a link the kernel (and git) goes up from where the link leads, to another folder.
+    const commonBytes = await readPointerFile(`${gitDir}/commondir`)
+    if (commonBytes === null) return null
+    let commonDir = gitDir
+    if (commonBytes !== 'none') {
+      const target = readCommonDir(commonBytes, gitDir)
+      if (target.kind !== 'path') return null
+      commonDir = target.path
+    }
+    files.push(`${gitDir}/commondir`, `${commonDir}/config`, `${gitDir}/config.worktree`)
+    if (commonDir !== gitDir) files.push(`${commonDir}/config.worktree`)
     return files
   }
 }

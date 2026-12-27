@@ -27,6 +27,7 @@ import {
 import { AGENT_FEATURES, capabilitiesOf, isThinkingLevel, type BackendStatusRow } from '@shared/agent.js'
 import type { VolumeEntry } from '@shared/types.js'
 import type { ApprovalPolicy, ApprovalPolicyPatch, ApprovalRule, ThreadCreateOptions } from '@shared/thread.js'
+import { RuleCommand } from './RuleCommand.js'
 import { DEFAULT_AUTO_ALLOW_TOOLS } from '@shared/thread.js'
 import type { SettingValueKey, SettingValues, SettingsSnapshot } from '@shared/settings.js'
 import type { OsSettingsState } from '@shared/os-settings.js'
@@ -283,10 +284,9 @@ function AlwaysAllowedList(): React.JSX.Element {
           <li key={rule.id}>
             <span className="approval-tool">{rule.toolName}</span>
             {rule.command !== null ? (
-              <span className="approval-summary" title={rule.command}>
-                {rule.command}
+              <RuleCommand command={rule.command}>
                 {rule.hashHead !== undefined ? <span className="hint"> #{rule.hashHead}</span> : null}
-              </span>
+              </RuleCommand>
             ) : (
               <span className="approval-summary hint">{t('approval.ruleAllOfTool')}</span>
             )}

@@ -7,6 +7,7 @@
  * - Distinguishes who rejected (the user or the system).
  * - Refuses and disconnects a connection without a token. The socket is owned only by its owner.
  */
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -681,9 +682,11 @@ describe('TODO 859: Bash rules for "Always allow" are matched by hash and store 
     expect(store.rules[0]?.commandHash).toMatch(/^[0-9a-f]{64}$/)
     // It takes effect on the same command even across an equivalent restart.
     const second = brokerOf(store)
-    expect(await second.request(req('Bash', { command: cmd.replace(' ', '  ') }))).toMatchObject({ by: 'rule' })
+    expect(await second.request(req('Bash', { command: cmd }))).toMatchObject({ by: 'rule' })
     void second.request(req('Bash', { command: cmd + ' --x' }))
-    expect(second.list()).toHaveLength(1)
+    // Blanks count in a command with quotes (TODO 1513).
+    void second.request(req('Bash', { command: cmd.replace(' ', '  ') }))
+    expect(second.list()).toHaveLength(2)
   })
 
   it('an old rule (plain-text command only) is converted to a hash + masked display at load and written back', async () => {
@@ -693,6 +696,84 @@ describe('TODO 859: Bash rules for "Always allow" are matched by hash and store 
     expect(store.rules[0]?.commandHash).toMatch(/^[0-9a-f]{64}$/)
     expect(JSON.stringify(broker.listRules())).not.toContain(SECRET)
     expect(await broker.request(req('Bash', { command: cmd }))).toMatchObject({ by: 'rule' })
+  })
+})
+
+describe('review of wave 139: a Bash rule keeps the lines of the command apart', () => {
+  // Commands that are not quiet standard ones (those pass without a rule).
+  const sha = (text: string): string => createHash('sha256').update(text).digest('hex')
+  const setup = (initial: readonly ApprovalRule[] = []) => {
+    const store = {
+      rules: [...initial],
+      loadApprovalRules: (): readonly ApprovalRule[] => store.rules,
+      saveApprovalRules: (rules: readonly ApprovalRule[]): void => {
+        store.rules = [...rules]
+      }
+    }
+    const broker = new ApprovalBroker({ onChanged: () => {}, onDecided: () => {} }, STRICT_POLICY, store)
+    const always = async (command: string): Promise<void> => {
+      const pending = broker.request(req('Bash', { command }))
+      broker.decide(broker.list()[0]!.id, { kind: 'allow-always' })
+      await pending
+    }
+    /** Whether the command passes by a rule (true) or is asked about (false). */
+    const passes = async (command: string): Promise<boolean> => {
+      const asked = broker.request(req('Bash', { command }))
+      const waiting = broker.list()[0]
+      if (waiting !== undefined) broker.decide(waiting.id, { kind: 'deny' })
+      const result = await asked
+      if (waiting === undefined) expect(result).toMatchObject({ allowed: true, by: 'rule' })
+      return waiting === undefined
+    }
+    return { store, always, passes }
+  }
+
+  it('allowing one line does not pass the same words split into lines, whatever ends the line', async () => {
+    const { always, passes } = setup()
+    await always('foo rm -rf x')
+    expect(await passes('foo rm -rf x')).toBe(true)
+    for (const end of ['\n', '\r\n', '\r', '\v', '\f', '\u2028', '\u2029', ' \n ', '\n\n']) expect(await passes(`foo${end}rm -rf x`), JSON.stringify(end)).toBe(false)
+  })
+
+  it('allowing several lines passes that command only: not on one line, with a line more, reordered, or with another line end', async () => {
+    const { always, passes } = setup()
+    await always('terraform a\nterraform b')
+    expect(await passes('terraform a\nterraform b')).toBe(true)
+    for (const other of ['terraform a terraform b', 'terraform a', 'terraform b', 'terraform b\nterraform a', 'terraform a\nterraform b\nrm x', 'terraform a\n\nterraform b', 'terraform a\r\nterraform b', 'terraform a\rterraform b', 'terraform a\u2028terraform b']) {
+      expect(await passes(other), JSON.stringify(other)).toBe(false)
+    }
+    // A command with another line end does not stand for the newline either.
+    const second = setup()
+    await second.always('terraform a\u2028terraform b')
+    expect(await second.passes('terraform a\nterraform b')).toBe(false)
+  })
+
+  it('the number of blanks makes no difference on one line of plain words, and every blank counts in several lines (TODO 1513)', async () => {
+    const one = setup()
+    await one.always('terraform  a')
+    for (const same of ['terraform a', '  terraform\ta  ', 'terraform a\n']) expect(await one.passes(same), JSON.stringify(same)).toBe(true)
+    const { always, passes } = setup()
+    await always('terraform  a\nterraform b')
+    expect(await passes('terraform  a\nterraform b')).toBe(true)
+    for (const other of ['terraform a\nterraform b', '  terraform\ta  \n\tterraform   b\n', '\r\nterraform a\nterraform b\r\n']) expect(await passes(other), JSON.stringify(other)).toBe(false)
+  })
+
+  it('a stored rule for one line keeps its hash and still matches; one for several lines is asked about once more', async () => {
+    // How every earlier version made the hash: all white space folded into one space.
+    const before = (command: string): string => sha(command.replace(/\s+/g, ' ').trim())
+    const lines = ['foo commit -m "あ い"', "foo --a='b;c' \\\\ d", 'foo \u3042  --x', ' terraform   all ', 'terraform\tall --x\n']
+    for (const command of lines) {
+      const fresh = setup()
+      await fresh.always(command)
+      expect(fresh.store.rules[0]?.commandHash).toBe(before(command))
+      const { passes } = setup([{ id: 'r', toolName: 'Bash', command: command.replace(/\s+/g, ' ').trim(), commandHash: before(command), createdAt: 1 }])
+      expect(await passes(command)).toBe(true)
+    }
+    const old = setup([{ id: 'm', toolName: 'Bash', command: 'terraform a terraform b', commandHash: before('terraform a\nterraform b'), createdAt: 1 }])
+    expect(await old.passes('terraform a\nterraform b')).toBe(false)
+    await old.always('terraform a\nterraform b')
+    expect(await old.passes('terraform a\nterraform b')).toBe(true)
+    expect(old.store.rules).toHaveLength(2)
   })
 })
 

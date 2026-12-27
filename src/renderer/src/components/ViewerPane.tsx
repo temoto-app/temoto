@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ResolvedViewer, ViewerChoices, ViewerGuestMessage, ViewerHostMessage } from '@shared/plugin.js'
 import type { ViewerResource } from '@shared/types.js'
 import { isOpenDefaultAllowed } from '@shared/open-default.js'
-import { displayPath, uriBasename } from '@shared/uri.js'
+import { displayPath, fullPath, uriBasename } from '@shared/uri.js'
 import { isOpenableExternally } from '@shared/open-external.js'
 import { isWebPaneUri } from '@shared/web-tabs.js'
 import { acceptWebViewOffer, type LocalHtmlRefusal } from '@shared/local-html.js'
@@ -27,13 +27,14 @@ import { useTheme } from '../themeStore.js'
 import { useLocale } from '../localeStore.js'
 import { useEditor } from '../editorStore.js'
 import { useThreads } from '../threadStore.js'
-import { PathActions } from './PathActions.js'
+import { PathActions, revealLabelKey, writeClipboard } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import {
   codeNavMenuItems,
   openButtonLabelKey,
   pathContextMenuItems,
+  repositoryPathMenuItems,
   selectionSearchMenuItems
 } from '../path-context-menu.js'
 import { describeReason, useT, type MessageKey } from '../i18n/index.js'
@@ -50,7 +51,6 @@ import { ReopenWithIcon } from '../icons/ReopenWithIcon.js'
 import { reopenDecision, reopenMenuEntries, showReopenWith } from '../viewer-reopen.js'
 import {
   activeViewerGeneration,
-  clearViewerHistory,
   closeShownView,
   noteViewerPushed,
   recordViewerPosition,
@@ -58,6 +58,7 @@ import {
   useViewerNavState
 } from '../viewerHistory.js'
 import { acceptViewerPosition, positionOf } from '@shared/viewer-position.js'
+import { fileUriOfGitRepository } from '@shared/plugin-git.js'
 import { viewerNavKeyLabel, type ViewerNavId } from '../shortcuts.js'
 import { currentKeybindings, searchKeyLabel, symbolsKeyLabel, viewerEditorKeyLabel } from '../shortcuts.js'
 import { keyPlatformOf } from '../composer-keys.js'
@@ -82,9 +83,11 @@ import { registerViewerCloser, runViewerShortcut, searchSelection, viewerEditorK
 import { SAVE_SHORTCUT_ID, isSaveShortcut } from '../shortcuts.js'
 import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.js'
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
-import { ViewerModeSwitch } from './ViewerModeSwitch.js'
+import { VIEWER_MODE_LABEL, ViewerModeSwitch } from './ViewerModeSwitch.js'
+import { useHeaderFold } from '../viewer-header-fold.js'
 import { StartScreen } from './StartScreen.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
+import { useClearViewerHistoryMenu } from './clearViewerHistoryMenu.js'
 import { canCopyStranded, canRecreateStranded, copyStrandedDraft, draftBaseOf, restoreDraft, saveStrandedDraft, strandedDraft, syncDraft } from '../viewer-drafts.js'
 import { whenCarriedDraftsRestored } from '../carried-drafts.js'
 import { reselectDecision, shownViewer, type ShownViewer } from '../viewer-reselect.js'
@@ -180,27 +183,10 @@ function ViewerNavGroup({
 }: {
   readonly nav: { readonly back: boolean; readonly forward: boolean; readonly clearable: boolean }
 }): React.JSX.Element {
-  const t = useT()
-  const { point, items, openMenu, closeMenu } = useContextMenuState()
+  const { point, items, open, closeMenu } = useClearViewerHistoryMenu()
   return (
     <>
-      <span
-        className="viewer-nav-group"
-        onContextMenu={(event) => {
-          // The conversation is fixed when the menu opens, so a switch while it is open cannot clear another conversation's list.
-          const threadId = useThreads.getState().activeThreadId
-          openMenu(event, [
-            {
-              key: 'clear-viewer-history',
-              label: t('viewer.clearHistory'),
-              disabled: !nav.clearable || threadId === null,
-              onSelect: () => {
-                if (threadId !== null) void clearViewerHistory(threadId)
-              }
-            }
-          ])
-        }}
-      >
+      <span className="viewer-nav-group" onContextMenu={(event) => open(event, nav.clearable)}>
         <NavButton id="viewerBack" enabled={nav.back} />
         <NavButton id="viewerForward" enabled={nav.forward} />
       </span>
@@ -241,6 +227,8 @@ function FileViewerPane(): React.JSX.Element {
   const damaged = useStore((state) => uri !== null && state.damagedDrafts.has(uri))
   // TODO 369: enabled / disabled state of the heading's back / forward (the displayed thread's history).
   const nav = useViewerNavState()
+  // TODO 1514-1: heading buttons that do not fit beside the address bar go into the "…" menu.
+  const { ref: headerRef, folded } = useHeaderFold()
   const [viewer, setViewer] = useState<ResolvedViewer | null>(null)
   /**
    * The content that was read and its origin (URI and plugin). It is not cleared when the URI switches: clearing would
@@ -1430,7 +1418,12 @@ function FileViewerPane(): React.JSX.Element {
     )
   }
   if (loaded === null) return emptyState(t('common.loading'))
-  if (viewer === null) return emptyState(t('viewer.noViewer'))
+  // TODO 1508: what the Source Control view shows is a folder. The heading's actions work on that folder.
+  const repositoryUri = fileUriOfGitRepository(uri)
+  if (viewer === null) {
+    // Remembered per conversation, so it can be gone or excluded by the time it is opened again.
+    return emptyState(repositoryUri === null ? t('viewer.noViewer') : t('viewer.noRepository', { path: displayPath(uri, homeUri) }))
+  }
   const indicator = saveIndicator({
     editable,
     dirty,
@@ -1438,10 +1431,67 @@ function FileViewerPane(): React.JSX.Element {
     justSaved: savedFlash !== null
   })
 
+  const openWebView = (): void => {
+    const asked = uri
+    const plugin = viewer.pluginId
+    setWebOpenError(null)
+    void openLocalHtmlInWebView(asked, plugin).then(
+      (reason) => setWebOpenError(reason === null ? null : { uri: asked, reason }),
+      () => setWebOpenError({ uri: asked, reason: 'not-allowed' })
+    )
+  }
+  const openReopenMenu = (point: { readonly x: number; readonly y: number }): void => {
+    if (choices === null) return
+    const isDirty = dirty
+    openMenu(
+      { preventDefault: () => {}, stopPropagation: () => {}, clientX: point.x, clientY: point.y },
+      reopenMenuEntries(choices, viewer.pluginId).map((entry) => ({
+        key: `reopen-with:${entry.pluginId}`,
+        label: entry.builtinDefault ? t('viewer.reopenWith.default', { name: entry.name }) : entry.name,
+        checked: entry.checked,
+        onSelect: () => reopenWith(entry, isDirty)
+      }))
+    )
+  }
+  // TODO 1514-1: the menu of the folded buttons, in the heading's order.
+  const openMoreMenu = (point: { readonly x: number; readonly y: number }): void => {
+    const rows: { readonly fold: string; readonly key: string; readonly label: string; readonly checked?: boolean; readonly onSelect: () => void }[] = [
+      ...(viewModes?.modes ?? []).map((mode) => ({
+        fold: 'modes',
+        key: `mode:${mode}`,
+        label: t(VIEWER_MODE_LABEL[mode]),
+        checked: viewModes?.current === mode,
+        onSelect: () => changeViewMode(mode)
+      })),
+      { fold: 'openWeb', key: 'openWeb', label: t('viewer.openInWebView'), onSelect: openWebView },
+      { fold: 'symbols', key: 'symbols', label: t('viewer.symbols'), onSelect: openSymbols },
+      // After this menu has closed (choosing a row closes the menu that is open).
+      { fold: 'reopenWith', key: 'reopenWith', label: t('viewer.reopenWith'), onSelect: () => setTimeout(() => openReopenMenu(point), 0) },
+      {
+        fold: 'openEditor',
+        key: 'openEditor',
+        label: t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor')),
+        onSelect: () => void openFile(uri, { line: selectionFromLine })
+      },
+      { fold: 'showInFiles', key: 'showInFiles', label: t('viewer.showInFiles'), onSelect: () => showInFiles(uri) },
+      { fold: 'copyPath', key: 'copyPath', label: t('path.copy'), onSelect: () => void writeClipboard(fullPath(repositoryUri ?? uri)) },
+      {
+        fold: 'reveal',
+        key: 'reveal',
+        label: t(revealLabelKey(platform)),
+        onSelect: () => void revealInFinder(repositoryUri ?? uri, repositoryUri !== null)
+      }
+    ]
+    openMenu(
+      { preventDefault: () => {}, stopPropagation: () => {}, clientX: point.x, clientY: point.y },
+      rows.filter((row) => folded.includes(row.fold))
+    )
+  }
+
   return (
     // TODO 1300: a click or focus anywhere in the pane (heading included) makes Files follow the shown local file.
     <div className="viewer-pane" onPointerDownCapture={followShownFile} onFocusCapture={followShownFile}>
-      <div className="viewer-header" style={accent} data-plugin-id={viewer.pluginId}>
+      <div ref={headerRef} className="viewer-header" style={accent} data-plugin-id={viewer.pluginId}>
         {/* TODO 369: back / forward (at the left end of the heading, like VS Code's Go Back / Go Forward). */}
         <ViewerNavGroup nav={nav} />
         {/* TODO 970: the always-typeable address bar (path / URL). Uses all the remaining width of the heading (`.viewer-address`). */}
@@ -1449,17 +1499,20 @@ function FileViewerPane(): React.JSX.Element {
           uri={uri}
           homeUri={homeUri}
           // TODO 299: right-click menu (open in editor / copy path / show in Finder / new chat here).
-          onContextMenu={(event) =>
+          onContextMenu={(event) => {
+            const deps = {
+              openInEditor: (target: string) => openInEditor(target, { line: selectionFromLine }),
+              openInDefaultApp: openDefault,
+              reveal: revealInFinder,
+              createThreadInFolder
+            }
             openMenu(
               event,
-              pathContextMenuItems(uri, false, t, platform, {
-                openInEditor: (target) => openInEditor(target, { line: selectionFromLine }),
-                openInDefaultApp: openDefault,
-                reveal: revealInFinder,
-                createThreadInFolder
-              })
+              repositoryUri === null
+                ? pathContextMenuItems(uri, false, t, platform, deps)
+                : repositoryPathMenuItems(repositoryUri, t, platform, deps)
             )
-          }
+          }}
         />
         {/* TODO 558: for a symlink file, the real target is shown dimly next to the link's path (owner decision). */}
         {viewer.linkTargetUri === undefined ? null : (
@@ -1467,23 +1520,15 @@ function FileViewerPane(): React.JSX.Element {
             → {displayPath(viewer.linkTargetUri, homeUri)}
           </span>
         )}
-        {showsViewModes(viewModes, uri) ? <ViewerModeSwitch report={viewModes} onChange={changeViewMode} /> : null}
+        {showsViewModes(viewModes, uri) ? (
+          <span className="viewer-mode-slot" data-fold="8" data-fold-key="modes">
+            <ViewerModeSwitch report={viewModes} onChange={changeViewMode} />
+          </span>
+        ) : null}
         {webOfferUri !== null && webOfferUri === uri ? (
           // TODO 1367: next to Preview / Source, open this HTML in the Web view (its scripts run there, isolated). main re-validates.
           <Tooltip content={t('viewer.openInWebView.hint')}>
-            <button
-              type="button"
-              className="viewer-open-web"
-              onClick={() => {
-                const asked = uri
-                const plugin = viewer.pluginId
-                setWebOpenError(null)
-                void openLocalHtmlInWebView(asked, plugin).then(
-                  (reason) => setWebOpenError(reason === null ? null : { uri: asked, reason }),
-                  () => setWebOpenError({ uri: asked, reason: 'not-allowed' })
-                )
-              }}
-            >
+            <button type="button" className="viewer-open-web" data-fold="7" data-fold-key="openWeb" onClick={openWebView}>
               <WebIcon size={14} />
               <span>{t('viewer.openInWebView')}</span>
             </button>
@@ -1521,6 +1566,8 @@ function FileViewerPane(): React.JSX.Element {
             <button
               type="button"
               className="icon-button viewer-symbols"
+              data-fold="6"
+              data-fold-key="symbols"
               onClick={openSymbols}
               aria-label={t('viewer.symbols')}
             >
@@ -1536,47 +1583,39 @@ function FileViewerPane(): React.JSX.Element {
               className="icon-button viewer-reopen-with"
               aria-label={t('viewer.reopenWith')}
               aria-haspopup="menu"
+              data-fold="5"
+              data-fold-key="reopenWith"
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect()
-                const isDirty = dirty
-                openMenu(
-                  {
-                    preventDefault: () => event.preventDefault(),
-                    stopPropagation: () => event.stopPropagation(),
-                    clientX: rect.left,
-                    clientY: rect.bottom
-                  },
-                  reopenMenuEntries(choices, viewer.pluginId).map((entry) => ({
-                    key: `reopen-with:${entry.pluginId}`,
-                    label: entry.builtinDefault
-                      ? t('viewer.reopenWith.default', { name: entry.name })
-                      : entry.name,
-                    checked: entry.checked,
-                    onSelect: () => reopenWith(entry, isDirty)
-                  }))
-                )
+                openReopenMenu({ x: rect.left, y: rect.bottom })
               }}
             >
               <ReopenWithIcon />
             </button>
           </Tooltip>
         ) : null}
-        <Tooltip content={t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor'))}>
-          <button
-            type="button"
-            className="icon-button viewer-open-editor"
-            onClick={() => void openFile(uri, { line: selectionFromLine })}
-            aria-label={t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor'))}
-          >
-            <OpenExternalIcon />
-          </button>
-        </Tooltip>
+        {repositoryUri === null ? (
+          <Tooltip content={t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor'))}>
+            <button
+              type="button"
+              className="icon-button viewer-open-editor"
+              data-fold="4"
+              data-fold-key="openEditor"
+              onClick={() => void openFile(uri, { line: selectionFromLine })}
+              aria-label={t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor'))}
+            >
+              <OpenExternalIcon />
+            </button>
+          </Tooltip>
+        ) : null}
         {canShowInFiles(uri) ? (
           // TODO 1007: in the sidebar's Files, open the tree down to this file and select it (Show in Finder is PathActions).
           <Tooltip content={t('viewer.showInFiles')}>
             <button
               type="button"
               className="icon-button viewer-show-in-files"
+              data-fold="3"
+              data-fold-key="showInFiles"
               onClick={() => showInFiles(uri)}
               aria-label={t('viewer.showInFiles')}
             >
@@ -1584,7 +1623,23 @@ function FileViewerPane(): React.JSX.Element {
             </button>
           </Tooltip>
         ) : null}
-        <PathActions uri={uri} />
+        <PathActions uri={repositoryUri ?? uri} asDirectory={repositoryUri !== null} fold={{ copy: 2, reveal: 1 }} />
+        {folded.length === 0 ? null : (
+          <Tooltip content={t('viewer.moreActions')}>
+            <button
+              type="button"
+              className="icon-button viewer-more"
+              aria-label={t('viewer.moreActions')}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                openMoreMenu({ x: rect.left, y: rect.bottom })
+              }}
+            >
+              ⋯
+            </button>
+          </Tooltip>
+        )}
       </div>
       {confirmClose && dirty ? (
         <div className="viewer-banner viewer-confirm" role="alert">

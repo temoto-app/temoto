@@ -17,6 +17,7 @@ import { flushSync } from 'react-dom'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { viewerAddressTarget } from '@shared/viewer-address.js'
 import { displayPath } from '@shared/uri.js'
+import { isGitRepositoryUri } from '@shared/plugin-git.js'
 import type { FileSearchResult } from '@shared/types.js'
 import { notify, openExternalLink, openLinkHref } from '../markdown-link.js'
 import { useT } from '../i18n/index.js'
@@ -130,6 +131,8 @@ export function ViewerAddressBar({
   const [address, setAddress] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
   const shown = displayPath(uri, homeUri)
+  // The base of a relative path typed here. The Source Control view shows no file (TODO 1508), so the conversation's folder is used.
+  const linkBase = isGitRepositoryUri(uri) ? null : uri
   // TODO 1402: while the field has focus the full text is shown (it is selected and editable); otherwise it may be shortened for display.
   const [focused, setFocused] = useState(false)
   const drawn = useElidedPath(input, shown, !focused && address === null)
@@ -169,9 +172,9 @@ export function ViewerAddressBar({
       reset()
       input.current?.blur()
       if (suggestion.kind === 'google') openExternalLink(suggestion.url, {}, true)
-      else if (suggestion.uri !== uri) openLinkHref(suggestion.uri, uri, {}, undefined, undefined, true)
+      else if (suggestion.uri !== uri) openLinkHref(suggestion.uri, linkBase, {}, undefined, undefined, true)
     },
-    [reset, uri]
+    [linkBase, reset, uri]
   )
 
   const submit = useCallback(() => {
@@ -191,9 +194,9 @@ export function ViewerAddressBar({
     if (target.kind === 'web') openExternalLink(target.url, {}, true)
     else if (target.kind === 'hostOrPath') {
       // Try it as a path first (line and anchor are also the same as links in the body); if it does not exist, open it on the Web as a host name.
-      openLinkHref(target.href, uri, {}, () => openExternalLink(target.url, {}, true), undefined, true)
-    } else if (target.href !== shown) openLinkHref(target.href, uri, {}, undefined, undefined, true)
-  }, [address, reset, shown, t, uri])
+      openLinkHref(target.href, linkBase, {}, () => openExternalLink(target.url, {}, true), undefined, true)
+    } else if (target.href !== shown) openLinkHref(target.href, linkBase, {}, undefined, undefined, true)
+  }, [address, linkBase, reset, shown, t])
 
   const menuOpen = suggestions.length > 0
 

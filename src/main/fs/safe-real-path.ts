@@ -10,7 +10,7 @@ import { lstatSync, readlinkSync } from 'node:fs'
 import { lstat, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { classifyAccess, type ExclusionRules } from '../../common/exclusions.js'
+import { classifyAccess, everydayPath, type ExclusionRules } from '../../common/exclusions.js'
 import { CLOUD_STORAGE_REL } from '../../common/os/macos-paths.js'
 import { isSameOrUnderPath } from '../../common/uri.js'
 
@@ -49,9 +49,25 @@ export async function safeRealPath(path: string, forbidden: (path: string) => bo
 }
 
 /**
+ * `safeRealPath` for a caller that has to tell "leads into a refused place" from everything else (TODO 1475): `real` is null when the path is refused,
+ * missing, or cannot be resolved, and only the first of these sets `refused`. Never throws.
+ */
+export async function walkByString(path: string, refusedPlace: (step: string) => boolean): Promise<{ readonly refused: boolean; readonly real: string | null }> {
+  let refused = false
+  const judge = (step: string): boolean => {
+    if (refusedPlace(step)) refused = true
+    return refused
+  }
+  // Once folded as a string, then step by step with a `..` taken from where the walk stands (as for a link target above).
+  const real = judge(resolve(path)) ? null : await safeRealPath(path, judge).catch(() => null)
+  return { refused, real }
+}
+
+/**
  * The places that are never touched, decided from the path string only (TODO 1433 review R1). Not "everything under /Volumes": a volume the user
  * allowed is read like any other folder, so the **current exclusion rules** (`classifyAccess`, where an allowed volume is an `include` that beats
  * `/Volumes` by longest match) judge what lies strictly under the volumes folder. The cloud provider folder is always forbidden.
+ * A path written with the data volume's name (`/System/Volumes/Data/Volumes/...`) is judged by the everyday one (TODO 1475).
  * Other exclusions (credentials, OS areas...) are enforced on the resolved path by `resolvePath`; this predicate only keeps the walk from touching a volume.
  */
 export function forbiddenPlaceOf(options: {
@@ -60,7 +76,8 @@ export function forbiddenPlaceOf(options: {
   readonly home?: string
 }): (path: string) => boolean {
   const cloud = join(options.home ?? homedir(), CLOUD_STORAGE_REL)
-  return (path) => {
+  return (written) => {
+    const path = everydayPath(written)
     if (isSameOrUnderPath(path, cloud)) return true
     const volumes = options.volumesDir()
     if (path === volumes || !isSameOrUnderPath(path, volumes)) return false

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { pathToUri, uriToPath, foldPath } from '../src/common/uri.js'
 import {
   displayPath,
+  fullPath,
   resourceTokenOf,
   tokenResourceUrl,
   uriBasename,
@@ -61,5 +62,15 @@ describe('pure functions of shared/uri', () => {
     expect(displayPath(pathToUri('/Users/tester/docs/a.txt'), home)).toBe('~/docs/a.txt')
     expect(displayPath(home, home)).toBe('~')
     expect(displayPath(pathToUri('/opt/x'), home)).toBe('/opt/x')
+  })
+  it('shows the folder of an aios-git: URI, and a URI that names no path as it is (TODO 1508)', () => {
+    const home = pathToUri('/Users/tester')
+    expect(displayPath('aios-git:///tmp/a%20b/repo', home)).toBe('/tmp/a b/repo')
+    expect(displayPath('aios-git:///Users/tester/repo', home)).toBe('~/repo')
+    expect(fullPath('aios-git:///Users/tester/repo')).toBe('/Users/tester/repo')
+    for (const uri of ['thread://abc/def', 'https://example.com/a%20b', 'aios-local://token/page.html', 'aios-git:relative']) {
+      expect(displayPath(uri, home)).toBe(uri)
+      expect(fullPath(uri)).toBe(uri)
+    }
   })
 })

@@ -9,6 +9,7 @@
  *   Fix V (code-review, migration 36): only while an event is accepted but not yet fired, the event contents (`pending`: title, URL, working folder,
  *   reference text; the title and reference text are after redaction; the key is not kept) are stored, and put back in the queue after a restart (returned by `recover`).
  *   Once fired, given up, or dropped, `pending` goes back to NULL.
+ *   TODO 1492: a `key_hash` that is not 64 characters is a key put aside when the extension's account ended (`accountEnded`); it matches no report.
  */
 import { createHash } from 'node:crypto'
 import type { Database, Statement } from 'better-sqlite3-multiple-ciphers'
@@ -39,6 +40,9 @@ export type TriggerEventState =
 
 /** TODO 1491: the `reason` of an event dropped because the rule's working folder stayed unusable (state `failed`, so it is accepted if reported again). */
 export const TRIGGER_FOLDER_DROPPED = 'folder-unusable'
+
+/** TODO 1492: the `reason` of an event dropped because the extension's account signed out, or was replaced, before a conversation started. */
+export const TRIGGER_ACCOUNT_ENDED = 'signed-out'
 
 /** Cleanup: event rows older than this are deleted (if the same key arrives again it is accepted as a new event). */
 export const TRIGGER_EVENT_RETENTION_MS = 180 * 24 * 60 * 60_000
@@ -125,6 +129,8 @@ export interface TriggerStats {
   readonly failedRecent: number
   /** TODO 1491: events dropped while the rule's working folder could not be used (the same window). */
   readonly folderDropped: number
+  /** TODO 1492: events dropped because their account signed out or was replaced (the same window). */
+  readonly accountDropped: number
 }
 
 /** The deduplication key. The extension's key string itself is not kept. */
@@ -218,7 +224,7 @@ export class TriggerStore {
   private readonly countSince: Statement
   private readonly selectLast: Statement
   private readonly countFailed: Statement
-  private readonly countFolderDropped: Statement
+  private readonly countDropped: Statement
   private readonly failQueued: Statement
   private readonly selectPending: Statement
   private readonly sweepEvents: Statement
@@ -280,8 +286,10 @@ export class TriggerStore {
         pending = CASE WHEN @clear_pending = 1 THEN NULL ELSE pending END
       WHERE id = @id
     `)
+    // An event dropped with its account started nothing, so it does not use up the day for the next account (TODO 1492).
     this.countSince = db.prepare(
-      `SELECT COUNT(*) AS n FROM trigger_events WHERE plugin_id = ? AND trigger_id = ? AND created_at >= ?`
+      `SELECT COUNT(*) AS n FROM trigger_events
+       WHERE plugin_id = ? AND trigger_id = ? AND created_at >= ? AND reason IS NOT '${TRIGGER_ACCOUNT_ENDED}'`
     )
     this.selectLast = db.prepare(
       `SELECT created_at, (SELECT thread_id FROM trigger_events t2
@@ -293,9 +301,9 @@ export class TriggerStore {
       `SELECT COUNT(*) AS n FROM trigger_events
        WHERE plugin_id = ? AND trigger_id = ? AND state = 'gave-up' AND updated_at >= ?`
     )
-    this.countFolderDropped = db.prepare(
+    this.countDropped = db.prepare(
       `SELECT COUNT(*) AS n FROM trigger_events
-       WHERE plugin_id = ? AND trigger_id = ? AND state = 'failed' AND reason = '${TRIGGER_FOLDER_DROPPED}' AND updated_at >= ?`
+       WHERE plugin_id = ? AND trigger_id = ? AND state = 'failed' AND reason = ? AND updated_at >= ?`
     )
     // A `queued` row with no contents (from before migration 36) cannot be restored, so as before it falls to `failed`.
     this.failQueued = db.prepare(
@@ -416,12 +424,12 @@ export class TriggerStore {
   /**
    * TODO 1392 stage 3a: the SHA-256 of an event key was one of the events that started this conversation (`trigger_events.thread_id`, written when the conversation
    * was started, also for a batched one). A key from another conversation, or an event that never ran here, is false. No new storage: the event rows already
-   * carry the conversation and only the hash of the key.
+   * carry the conversation and only the hash of the key. The hash may have been put aside with its account since (`accountEnded`): the conversation is the same.
    */
   eventStartedThread(pluginId: string, triggerId: string, keyHash: string, threadId: string): boolean {
     const row = this.db
-      .prepare(`SELECT 1 AS ok FROM trigger_events WHERE plugin_id = ? AND trigger_id = ? AND key_hash = ? AND thread_id = ? LIMIT 1`)
-      .get(pluginId, triggerId, keyHash, threadId) as { ok: number } | undefined
+      .prepare(`SELECT 1 AS ok FROM trigger_events WHERE plugin_id = ? AND trigger_id = ? AND thread_id = ? AND substr(key_hash, -64) = ? LIMIT 1`)
+      .get(pluginId, triggerId, threadId, keyHash) as { ok: number } | undefined
     return row !== undefined
   }
 
@@ -510,6 +518,52 @@ export class TriggerStore {
       )
       .run(now, pluginId)
     return this.db.prepare(`DELETE FROM trigger_rules WHERE plugin_id = ?`).run(pluginId).changes
+  }
+
+  /**
+   * TODO 1492: the extension's account ended (`accountDigest`, null = unknown). In one transaction:
+   *  - every event that has not started a conversation is dropped: `failed` / `signed-out`, the contents cleared, so no launch restores it;
+   *  - **the keys are put aside**, so they do not make the next account's events duplicates (two accounts can report the same key, e.g. one pull request).
+   *    Keys of events that were dealt with are kept under the account's digest and come back with it (`accountStarted`): an extension that lost its
+   *    state reports everything again. The key of a dropped event does not come back - nothing was started for it, so a new report is a new event.
+   *
+   * `inFlight` are the rows of a start that has not ended: it may still turn out that the message had gone, so their keys are kept like those dealt with.
+   */
+  accountEnded(pluginId: string, account: string | null, inFlight: readonly number[] = [], now: number = Date.now()): void {
+    this.db.transaction(() => {
+      const waiting = (
+        this.db
+          .prepare(`SELECT id FROM trigger_events WHERE plugin_id = ? AND (state = 'queued' OR (state = 'failed' AND pending IS NOT NULL))`)
+          .all(pluginId) as { id: number }[]
+      ).map((row) => row.id)
+      const drop = this.db.prepare(
+        `UPDATE trigger_events SET state = 'failed', reason = '${TRIGGER_ACCOUNT_ENDED}', pending = NULL, updated_at = ? WHERE id = ?`
+      )
+      const forget = this.db.prepare(`UPDATE trigger_events SET key_hash = '-' || id || ':' || key_hash WHERE id = ? AND length(key_hash) = 64`)
+      const kept = new Set(inFlight)
+      for (const id of waiting) {
+        drop.run(now, id)
+        if (!kept.has(id)) forget.run(id)
+      }
+      if (account === null) {
+        this.db
+          .prepare(`UPDATE trigger_events SET key_hash = '-' || id || ':' || key_hash WHERE plugin_id = ? AND length(key_hash) = 64`)
+          .run(pluginId)
+      } else {
+        // The same key may already be there from an earlier time under this account (one whose return was not recognized): the newer row stands.
+        this.db
+          .prepare(`UPDATE OR REPLACE trigger_events SET key_hash = ? || ':' || key_hash WHERE plugin_id = ? AND length(key_hash) = 64`)
+          .run(account, pluginId)
+      }
+    })()
+  }
+
+  /** TODO 1492: an account signed in. The keys put aside under it count again (nothing to do for an unknown one, or one never seen). */
+  accountStarted(pluginId: string, account: string | null): void {
+    if (account === null) return
+    this.db
+      .prepare(`UPDATE OR IGNORE trigger_events SET key_hash = substr(key_hash, -64) WHERE plugin_id = ? AND substr(key_hash, 1, 65) = ? || ':'`)
+      .run(pluginId, account)
   }
 
   /** Count one event skipped because of the limit (today's count only; resets to 1 when the day changes). */
@@ -609,8 +663,13 @@ export class TriggerStore {
       lastAcceptedAt: last?.created_at ?? null,
       lastThreadId: last?.last_thread ?? null,
       failedRecent: (this.countFailed.get(pluginId, triggerId, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n,
-      folderDropped: (this.countFolderDropped.get(pluginId, triggerId, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n
+      folderDropped: this.droppedFor(TRIGGER_FOLDER_DROPPED, pluginId, triggerId, now),
+      accountDropped: this.droppedFor(TRIGGER_ACCOUNT_ENDED, pluginId, triggerId, now)
     }
+  }
+
+  private droppedFor(reason: string, pluginId: string, triggerId: string, now: number): number {
+    return (this.countDropped.get(pluginId, triggerId, reason, now - TRIGGER_FAILED_WINDOW_MS) as { n: number }).n
   }
 
   /**

@@ -6,6 +6,7 @@
  *   Conversations without a role do not look at the table. A fake `allow-role` from the renderer falls back to a one-time allow.
  * - The IPC entry point (`asDecision`), migration 43 (`role_grants`), and `RoleGrantStore`.
  */
+import { commandHash } from '../src/main/approval/policy.js'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,7 +22,6 @@ import {
 } from '../src/shared/thread.js'
 import { ApprovalBroker, type ApprovalRequestInput, type ApprovalRole } from '../src/main/approval/broker.js'
 import {
-  grantCommandHash,
   grantRowOf,
   grantSubjectFor,
   matchGrant,
@@ -175,9 +175,9 @@ describe('pure matching functions (grants.ts)', () => {
     // An interpreter is matched as a whole by exact match (hash). The display comes after masking.
     const exact = proposeGrants(cmd('python3  run.py'), [], ctx())
     expect(exact).toEqual({
-      candidates: [{ subjectKind: 'command-exact', subject: 'python3 run.py', subjectHash: grantCommandHash('python3 run.py'), access: null }]
+      candidates: [{ subjectKind: 'command-exact', subject: 'python3 run.py', subjectHash: commandHash('python3 run.py'), access: null }]
     })
-    const rows = [row({ subjectKind: 'command-exact', subject: 'python3 run.py', subjectHash: grantCommandHash('python3 run.py') })]
+    const rows = [row({ subjectKind: 'command-exact', subject: 'python3 run.py', subjectHash: commandHash('python3 run.py') })]
     expect(matchGrant(cmd('python3   run.py'), rows, ctx())).not.toBeNull()
     expect(matchGrant(cmd('python3 run.py --evil'), rows, ctx())).toBeNull()
   })

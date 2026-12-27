@@ -248,6 +248,8 @@ export interface TriggerRow {
   readonly held?: { readonly reason: string; readonly waiting: number }
   /** TODO 1491: count dropped while the working folder could not be used (the last 7 days). Absent when none. */
   readonly heldDropped?: number
+  /** TODO 1492: count dropped because the extension's account signed out or was replaced before they started (the last 7 days). Absent when none. */
+  readonly accountDropped?: number
 }
 
 /**

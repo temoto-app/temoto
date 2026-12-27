@@ -1802,6 +1802,15 @@ export class ThreadStore {
     })()
   }
 
+  /**
+   * Whether one conversation has any such row besides `keptUri` (TODO 1511: something a clear would remove). The view on screen
+   * does not count: a clear keeps it, and the next save of the list notes it again (same rule as `hasHistoryToClear`).
+   */
+  hasViewerRecents(threadId: string, keptUri: string | null): boolean {
+    const row = this.db.prepare(`SELECT 1 FROM thread_viewer_recents WHERE thread_id = ? AND uri IS NOT ? LIMIT 1`).get(threadId, keptUri)
+    return row !== undefined
+  }
+
   /** Forgets what one conversation showed ("Clear Viewer History", TODO 1442). */
   clearViewerRecents(threadId: string): void {
     this.db.prepare(`DELETE FROM thread_viewer_recents WHERE thread_id = ?`).run(threadId)

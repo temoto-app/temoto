@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RoleGrantView } from '@shared/thread.js'
 import { useT, type Translate } from '../i18n/index.js'
 import { formatWhen } from '../thread/timeline.js'
+import { RuleCommand } from './RuleCommand.js'
 
 const NO_GRANTS: readonly RoleGrantView[] = []
 
@@ -51,9 +52,13 @@ export function RoleGrantsTable(owner: RoleGrantsOwner): React.JSX.Element {
           {grants.map((grant) => (
             <li key={grant.id}>
               <span className="approval-tool">{grant.toolName}</span>
-              <span className="approval-summary" title={grantTarget(grant, t)}>
-                {grantTarget(grant, t)}
-              </span>
+              {grant.kind === 'command-exact' && grant.value !== null ? (
+                <RuleCommand command={grant.value} />
+              ) : (
+                <span className="approval-summary" title={grantTarget(grant, t)}>
+                  {grantTarget(grant, t)}
+                </span>
+              )}
               <span className="approval-when">{grantScope(grant, t)}</span>
               <span className="approval-when" title={new Date(grant.createdAt).toLocaleString()}>
                 {t('roleGrants.created', { when: formatWhen(grant.createdAt, t) })}

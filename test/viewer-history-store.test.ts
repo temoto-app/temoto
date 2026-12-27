@@ -60,6 +60,12 @@ describe('sanitizeViewerHistory', () => {
     expect(out?.index).toBe(1)
   })
 
+  it('keeps the Source Control view of an allowed folder, and drops an excluded or malformed one (TODO 1508)', () => {
+    const uris = ['aios-git:///Users/tester/work/repo', 'aios-git:///Users/tester/excluded/repo', 'aios-git:relative']
+    const out = sanitizeViewerHistory({ entries: uris.map((uri) => step(uri, 'term')), index: 2 }, fs)
+    expect(out).toEqual({ entries: [step(uris[0]!)], index: 0 })
+  })
+
   it('for a web step with a secret in the query, drops the query and keeps the step (persistableWebUrl)', () => {
     const out = sanitizeViewerHistory(
       { entries: [step(`https://example.com/docs?key=AIza${'a'.repeat(35)}`)], index: 0 },

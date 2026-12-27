@@ -134,7 +134,7 @@ function DrillRow({
   // Values were masked in main; masked again for display (item 286).
   const target = op.target === null ? null : redactText(op.target.value).text
   const subject = op.subject === null ? null : redactText(op.subject).text
-  const grantLabel = op.grant === null ? null : op.grant.map((subjectRow) => roleSubjectLabel(subjectRow, t)).join(', ')
+  const grantLabel = op.grant === null ? null : op.grant.map((subjectRow) => roleSubjectLabel({ ...subjectRow, value: redactText(subjectRow.value).text }, t)).join(', ')
   return (
     <li className={op.origin === 'unasked' ? 'drill-op unasked' : 'drill-op'}>
       {op.grant !== null ? (

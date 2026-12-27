@@ -25,7 +25,7 @@
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { WORKTREES_PATH_SUFFIX, createMacosExclusions } from '../../common/exclusions.js'
+import { WORKTREES_PATH_SUFFIX, createMacosExclusions, everydayPath } from '../../common/exclusions.js'
 import { foldPath } from '../../common/uri.js'
 import { isRebuildableIgnoredPath } from '../../common/rebuildable-ignored.js'
 import { isDirectWorktreeOf } from './worktree-path.js'
@@ -118,7 +118,7 @@ export function credentialGuard(home: string = homedir()): (path: string) => boo
   const rules = createMacosExclusions(home)
   const prefixes = rules.prefixes.filter((rule) => rule.reason === 'credentials').map((rule) => rule.prefix)
   return (path) => {
-    const folded = foldPath(resolve(path))
+    const folded = foldPath(everydayPath(resolve(path)))
     return prefixes.some((prefix) => folded === prefix || folded.startsWith(`${prefix}/`))
   }
 }

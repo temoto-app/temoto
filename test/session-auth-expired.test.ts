@@ -266,6 +266,8 @@ describe('SessionManager after authentication expires (TODO 893)', () => {
 
   it('a send while logged out is refused with the reason code and starts nothing (TODO 1377)', async () => {
     adapter.detectedLoggedIn = false
+    // TODO 1507: the re-check before the refusal says the same (a login done outside is `test/session-login-outside.test.ts`).
+    adapter.loggedIn = false
     const thread = await manager.createThread({})
     await expect(manager.send(thread.id, { text: 'hello' })).rejects.toThrow(/aios-reason:agent-not-logged-in/)
     expect(adapter.spawn).not.toHaveBeenCalled()

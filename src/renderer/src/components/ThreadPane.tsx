@@ -614,7 +614,8 @@ function Item({
         <div className="timeline-note approval">
           <strong>{t('timeline.approval')}</strong>{' '}
           {item.planLines === undefined
-            ? `${item.toolName} ${item.summary}`
+            ? // The event of this session comes from main as it was; only the saved one is masked.
+              `${item.toolName} ${redactText(item.summary).text}`
             : `${t('timeline.plan.label')} (${t(
                 item.planLines === 1 ? 'timeline.plan.lines.one' : 'timeline.plan.lines.other',
                 { count: item.planLines }

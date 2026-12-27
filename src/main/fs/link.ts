@@ -40,6 +40,7 @@ import {
   linePositionOf,
   type LinePosition,
   type LinkChoice,
+  type LinkFailure,
   type LinkResolution
 } from '@shared/link.js'
 import { formatReason, parseReason } from '@shared/reason.js'
@@ -63,7 +64,7 @@ export interface LinkContext {
    * (it reads saved tool calls synchronously in main, so it is not read for relative links resolved by the cwd or for images in answers. A code-review fix).
    */
   readonly shellDirs?: readonly string[] | (() => readonly string[])
-  /** TODO 1486: the only folder the answer names (absolute or `~/`). Relative links only, after the base and auto memory, before the shell's `cd` places. */
+  /** TODO 1486: the only folder the answer names (absolute or `~/`). Relative links only (for an absolute one see `guessedLink`), after the base and auto memory, before the shell's `cd` places. */
   readonly folder?: string | null
   /** The home used to expand `~/`. */
   readonly home: string
@@ -150,6 +151,12 @@ function primaryCandidates(parsed: { readonly paths: readonly LinkTarget[] }, co
   return out
 }
 
+/** TODO 1486: the folder the answer names as an absolute path. null if it is not usable as one. */
+function namedFolder(written: string, home: string): string | null {
+  const folder = written.startsWith('~/') ? join(home, written.slice(1)) : written
+  return isAbsolute(folder) && !folder.includes('\0') ? resolve(folder) : null
+}
+
 /** TODO 1486: candidates inside the folder the answer names. A form that leaves it (`..`) is not one. */
 function folderCandidates(
   parsed: { readonly paths: readonly LinkTarget[] },
@@ -158,12 +165,12 @@ function folderCandidates(
 ): LinkTarget[] {
   const written = context.folder ?? null
   if (!isRelative(parsed) || written === null) return []
-  const folder = written.startsWith('~/') ? join(context.home, written.slice(1)) : written
-  if (!isAbsolute(folder) || folder.includes('\0')) return []
+  const folder = namedFolder(written, context.home)
+  if (folder === null) return []
   const out: LinkTarget[] = []
   for (const { path, position } of parsed.paths) {
     const candidate = resolve(folder, path)
-    if (insideRoots(candidate, [resolve(folder)]) && !seen.some((entry) => entry.path === candidate)) out.push({ path: candidate, position })
+    if (insideRoots(candidate, [folder]) && !seen.some((entry) => entry.path === candidate)) out.push({ path: candidate, position })
   }
   return out
 }
@@ -539,6 +546,46 @@ async function shortenedLink(
   return null
 }
 
+/**
+ * TODO 1504: an absolute link that was not found, whose folder is only a guess: the answer wrote a bare name, and the renderer put it into
+ * the only folder the answer names (`folder`). The name is looked for in the conversation's folder and then by the file-name search, the
+ * same way and through the same gate as a relative link. null if the link carries no such mark (a path somebody wrote is never replaced).
+ *
+ * The mark comes from the renderer, so it only chooses where to look: every place still passes `assertAllowed` and existence.
+ * Several files of that name are listed (`link-ambiguous`), none is opened.
+ */
+async function guessedLink(
+  notFound: LinkFailure,
+  parsed: { readonly paths: readonly LinkTarget[] },
+  record: Record<string, unknown>,
+  deps: LinkSearchDeps
+): Promise<LinkResolution | null> {
+  const folder = typeof record['folder'] === 'string' ? namedFolder(record['folder'], deps.home) : null
+  const path = resolve(parsed.paths[0]!.path)
+  if (folder === null || !path.startsWith(`${folder}/`)) return null
+  let href: string
+  try {
+    href = `./${encodeURIComponent(path.slice(folder.length + 1)).replace(/%2F/g, '/')}`
+  } catch {
+    return notFound
+  }
+  const fragment = /#.*$/s.exec(String(record['href']))?.[0] ?? ''
+  const again = await resolveLinkWithSearch(
+    { href: href + fragment, threadId: record['threadId'], baseUri: null },
+    {
+      ...deps,
+      // The conversation's folder only: auto memory and the shell's places are too far from what the answer said.
+      threadContext: (threadId) => {
+        const cwd = deps.threadContext(threadId)?.cwd
+        return cwd === undefined ? null : { cwd, memoryDirs: [] }
+      }
+    }
+  )
+  if (again.ok || parseReason(again.reason)?.code === 'link-ambiguous') return again
+  const tried = [...new Set([...(notFound.tried ?? []), ...(again.tried ?? [])])].slice(0, MAX_LINK_TRIED)
+  return tried.length === 0 ? notFound : { ...notFound, tried }
+}
+
 /** The segments of a path split by `/` (empty segments are dropped). */
 function segmentsOf(path: string): string[] {
   return path.split('/').filter((part) => part !== '')
@@ -589,6 +636,8 @@ export function searchSegmentsOf(path: string): readonly string[] | null {
  * If there is one, open it; if two or more, `link-ambiguous` and `choices` in order of closeness to the cwd. If 0, keep the first result
  * (`link-not-found` + `tried` + `searchName`). Matching is case-insensitive (the term is passed in lowercase = smart case is
  * not triggered). Does not throw.
+ *
+ * An absolute link that was not found goes to `guessedLink` (the folder was a guess, TODO 1504) or `shortenedLink` (TODO 1479).
  */
 export async function resolveLinkWithSearch(input: unknown, deps: LinkSearchDeps): Promise<LinkResolution> {
   const first = resolveLinkRequest(input, deps)
@@ -598,7 +647,7 @@ export async function resolveLinkWithSearch(input: unknown, deps: LinkSearchDeps
   const parsed = parseHref(record['href'], deps.home)
   const target = parsed?.paths.at(-1)
   if (parsed === null || target === undefined) return first
-  if (!isRelative(parsed)) return (await shortenedLink(parsed, deps)) ?? first
+  if (!isRelative(parsed)) return (await guessedLink(first, parsed, record, deps)) ?? (await shortenedLink(parsed, deps)) ?? first
   if (deps.searchByName === undefined) return first
   const segments = searchSegmentsOf(target.path)
   if (segments === null) return first

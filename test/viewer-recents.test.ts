@@ -126,6 +126,14 @@ describe('ViewerRecents (migration 55)', () => {
     expect((await recents.list('other'))[0]?.detail).toBe('work')
   })
 
+  it('does not list the Source Control view of a folder (TODO 1508)', async () => {
+    const a = file('a.txt')
+    create('t1')
+    show('t1', [a, a.replace('file://', 'aios-git://').replace('/a.txt', '')])
+    expect(await names('t1')).toEqual(['a.txt'])
+    expect(history.get('t1')?.entries).toHaveLength(2)
+  })
+
   it('what was closed stays listed, also when everything was closed', async () => {
     const [a, b] = [file('a.txt'), file('b.txt')]
     create('t1')
@@ -267,7 +275,13 @@ describe('ViewerRecents (migration 55)', () => {
     create('t2')
     show('t1', [a])
     show('t2', [b])
+    expect(store.hasViewerRecents('t1', null)).toBe(true)
+    // The view on screen alone is nothing to clear.
+    expect(store.hasViewerRecents('t1', a)).toBe(false)
+    expect(store.hasViewerRecents('t1', b)).toBe(true)
     history.clear('t1')
+    expect(store.hasViewerRecents('t1', null)).toBe(false)
+    expect(store.hasViewerRecents('t2', null)).toBe(true)
     expect(history.get('t1')).toBeNull()
     expect(await names('t1')).toEqual(['b.txt'])
     const moved = file('new/b.txt')

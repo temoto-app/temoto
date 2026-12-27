@@ -127,6 +127,15 @@ describe('the "Triggers" section (ScheduleList)', () => {
     expect(text()).toContain('2 dropped')
   })
 
+  it('TODO 1492: the row says how many events were dropped with their account', async () => {
+    await act(async () => root.render(createElement(ScheduleList)))
+    const text = (): string => container.querySelector('[data-trigger]')?.textContent ?? ''
+    expect(text()).not.toContain('the account signed out')
+    useTriggers.setState({ overview: { ...overview, triggers: [row({ accountDropped: 4 })] } })
+    await act(async () => undefined)
+    expect(text()).toContain('4 dropped in the last 7 days because the account signed out')
+  })
+
   it('does not show the whole section when there is no declaration', async () => {
     useTriggers.setState({ overview: { autoRun: true, queued: 0, triggers: [] } })
     await act(async () => root.render(createElement(ScheduleList)))

@@ -3,9 +3,10 @@
  * (`matchGrant` / `grantSubjectFor`) can build. Not written to the table (`role_grants`); this conversation only, in memory only.
  * Checks both directions: what should pass and what must not pass.
  */
+import { commandHash } from '../src/main/approval/policy.js'
 import { describe, expect, it } from 'vitest'
 import { ApprovalBroker, type ApprovalRequestInput } from '../src/main/approval/broker.js'
-import { grantCommandHash, matchGrant, proposeGrants, type GrantMatchContext, type RoleGrantRow } from '../src/main/approval/grants.js'
+import { matchGrant, proposeGrants, type GrantMatchContext, type RoleGrantRow } from '../src/main/approval/grants.js'
 import type { RoleGrantPersistence } from '../src/main/approval/grant-store.js'
 import {
   DEFAULT_APPROVAL_POLICY,
@@ -88,32 +89,32 @@ describe('splitting compound commands (3 of 1005, matchGrant)', () => {
 
   // Automatic security review of wave 91: if an exact match of only part is applied to an interpreter or the receiver of a pipe, anything the earlier part outputs can be executed or written.
   it('an interpreter part (sh, etc.) is not matched inside a compound even if its exact-match row exists', () => {
-    const shExact = row({ id: 's', subjectKind: 'command-exact', subject: 'sh', subjectHash: grantCommandHash('sh') })
+    const shExact = row({ id: 's', subjectKind: 'command-exact', subject: 'sh', subjectHash: commandHash('sh') })
     // A lone `sh` still passes as an exact match of the whole, as before.
     expect(matchGrant(cmd('sh'), [shExact], ctx())).not.toBeNull()
     expect(matchGrant(cmd('git status | sh'), [shExact, ...rows], ctx())).toBeNull()
     expect(matchGrant(cmd('git status && sh'), [shExact, ...rows], ctx())).toBeNull()
-    const xargs = row({ id: 'x', subjectKind: 'command-exact', subject: 'xargs rm', subjectHash: grantCommandHash('xargs rm') })
+    const xargs = row({ id: 'x', subjectKind: 'command-exact', subject: 'xargs rm', subjectHash: commandHash('xargs rm') })
     expect(matchGrant(cmd('git status | xargs rm'), [xargs, ...rows], ctx())).toBeNull()
   })
 
   it('a pipe receiver does not match an exact-match row of only a part (after `;` `&&` it does)', () => {
-    const tee = row({ id: 't', subjectKind: 'command-exact', subject: 'tee -a notes.txt', subjectHash: grantCommandHash('tee -a notes.txt') })
+    const tee = row({ id: 't', subjectKind: 'command-exact', subject: 'tee -a notes.txt', subjectHash: commandHash('tee -a notes.txt') })
     expect(matchGrant(cmd('git status | tee -a notes.txt'), [tee, ...rows], ctx())).toBeNull()
     expect(matchGrant(cmd('git status && tee -a notes.txt'), [tee, ...rows], ctx())).not.toBeNull()
   })
 
   // wave 91 code-review: with a newline in between, the empty part after `|` was dropped and slipped past the receiver's judgment. A command containing a newline matches only as a whole.
   it('a command containing a newline is not split and does not match a part row', () => {
-    const tee = row({ id: 't', subjectKind: 'command-exact', subject: 'tee -a notes.txt', subjectHash: grantCommandHash('tee -a notes.txt') })
-    const sh = row({ id: 's', subjectKind: 'command-exact', subject: 'sh', subjectHash: grantCommandHash('sh') })
+    const tee = row({ id: 't', subjectKind: 'command-exact', subject: 'tee -a notes.txt', subjectHash: commandHash('tee -a notes.txt') })
+    const sh = row({ id: 's', subjectKind: 'command-exact', subject: 'sh', subjectHash: commandHash('sh') })
     expect(matchGrant(cmd('git status |\ntee -a notes.txt'), [tee, ...rows], ctx())).toBeNull()
     expect(matchGrant(cmd('git status |\r\ntee -a notes.txt'), [tee, ...rows], ctx())).toBeNull()
     expect(matchGrant(cmd('git status\nsh'), [sh, ...rows], ctx())).toBeNull()
     expect(matchGrant(cmd('git status\nnpm run build'), rows, ctx())).toBeNull()
     expect(matchGrant(cmd('git status &&\nnpm run build'), rows, ctx())).toBeNull()
     // An exact match of a command whose arguments differ only in whitespace does not match a form that became a different command through a newline.
-    const args = row({ id: 'a2', subjectKind: 'command-exact', subject: 'git status sh', subjectHash: grantCommandHash('git status sh') })
+    const args = row({ id: 'a2', subjectKind: 'command-exact', subject: 'git status sh', subjectHash: commandHash('git status sh') })
     expect(matchGrant(cmd('git status\nsh'), [args], ctx())).toBeNull()
   })
 
@@ -132,7 +133,7 @@ describe('splitting compound commands (3 of 1005, matchGrant)', () => {
       const proposal = proposeGrants(cmd(command), rows, ctx())
       if (!('candidates' in proposal)) throw new Error('refused')
       expect(proposal.candidates).toEqual([
-        { subjectKind: 'command-exact', subject: command, subjectHash: grantCommandHash(command), access: null }
+        { subjectKind: 'command-exact', subject: command, subjectHash: commandHash(command), access: null }
       ])
     }
   })

@@ -5,7 +5,7 @@
  *   Loading the client : main reads the `google-oauth-client.json` the user chose and seals it with `CredentialStore.putClient` ((1))
  *   At launch          : `registerGoogleRefresher` for each name in the table (`GOOGLE_CREDENTIALS`) ((1))
  *   Sign-in / re-sign-in: `signInGoogle` (loopback + PKCE, default browser) ((2))
- *   Sign-out           : `signOutGoogle` (revoke at Google, then erase locally) + discard that plugin's task resume position ((2))
+ *   Sign-out           : `signOutGoogle` (revoke at Google, then erase locally) + end the account ((2), `account-events.ts`)
  *   Declaration        : if `capabilities.credentials.oauth` in the manifest has a name in the table, the field is shown ((3))
  *
  * **Values are given neither to the renderer nor to plugins.** The state is only presence or absence (`PluginAccountStatus`). The plugin id and
@@ -14,14 +14,16 @@
 import type { PluginManifest } from '@shared/plugin.js'
 import type { PluginAccountError, PluginAccountResult, PluginAccountStatus } from '@shared/plugin-account.js'
 import { log } from '../../common/logger.js'
-import type { CredentialStore } from '../capability/credentials.js'
+import type { AccountSwap, CredentialStore } from '../capability/credentials.js'
 import {
   GOOGLE_CREDENTIALS,
   GOOGLE_PROVIDER,
+  googleAccountOf,
   googleCredentialSpec,
   registerGoogleRefresher,
   signInGoogle,
   signOutGoogle,
+  type AccountFetchFn,
   type GoogleCredentialSpec
 } from '../capability/google-credentials.js'
 import { basicCredentialSpec, basicHeaderValue, checkBasicInput, type BasicCredentialSpec } from '../capability/basic-credentials.js'
@@ -40,17 +42,21 @@ export interface PluginAccountsDeps {
    */
   readonly isBundled: (pluginId: string) => boolean
   readonly fetchFn: FetchFn
+  /** TODO 1492: asks Google whose token it is. */
+  readonly accountFetchFn: AccountFetchFn
   /** Open in the default browser (`shell.openExternal`). */
   readonly openUrl: (url: string) => void | Promise<void>
   /** Lets the user choose the client JSON and returns its contents (main's dialog). Cancelled -> null. Too large -> exception. */
   readonly chooseClientFile: () => Promise<string | null>
-  /** Sign-in finished (starts the task). */
-  readonly onSignedIn?: (pluginId: string) => void
-  /** Signed out (discards the resume position). */
-  readonly onSignedOut?: (pluginId: string) => void
+  /** Sign-in finished. `swap` says whether it took the place of another account (TODO 1492, `account-events.ts`). */
+  readonly onSignedIn?: (pluginId: string, swap: AccountSwap) => void
+  /** Signed out of `account` (null: it is not known whose the credential was). */
+  readonly onSignedOut?: (pluginId: string, account: string | null) => void
   /** The state changed (makes the detail redraw). */
   readonly onChanged?: (pluginId: string) => void
 }
+
+const NO_SWAP: AccountSwap = { replaced: 'none', previous: null, account: null }
 
 export class PluginAccounts {
   /** Sign-ins in progress (credential name -> cancel). A second one with the same name is `busy`. */
@@ -61,8 +67,12 @@ export class PluginAccounts {
   /** Once at launch. It is fine to register even if the credentials do not exist yet (a refresh just fails if there is no client). */
   registerRefreshers(): void {
     for (const spec of GOOGLE_CREDENTIALS) {
-      registerGoogleRefresher(this.deps.credentials, spec.name, () => this.requireClient(), this.deps.fetchFn)
+      registerGoogleRefresher(this.deps.credentials, spec.name, () => this.requireClient(), this.deps.fetchFn, this.accountOf(spec.name))
     }
+  }
+
+  private accountOf(name: string): (accessToken: string, cancel?: AbortSignal) => Promise<string | null> {
+    return (accessToken, cancel) => googleAccountOf(name, accessToken, this.deps.accountFetchFn, cancel)
   }
 
   private async requireClient(): Promise<OAuthClient> {
@@ -167,6 +177,7 @@ export class PluginAccounts {
     const abort = new AbortController()
     this.pending.set(spec.name, abort)
     this.deps.onChanged?.(pluginId)
+    let swap = NO_SWAP
     try {
       await signInGoogle({
         store: this.deps.credentials,
@@ -177,6 +188,8 @@ export class PluginAccounts {
         exactScopes: spec.readOnly === true,
         openUrl: this.deps.openUrl,
         fetchFn: this.deps.fetchFn,
+        accountOf: this.accountOf(spec.name),
+        onSaved: (result) => (swap = result),
         signal: abort.signal
       })
     } catch (err) {
@@ -187,8 +200,8 @@ export class PluginAccounts {
       this.pending.delete(spec.name)
       this.deps.onChanged?.(pluginId)
     }
-    log.info('plugin.account.signedIn', { pluginId, credential: spec.name })
-    this.deps.onSignedIn?.(pluginId)
+    log.info('plugin.account.signedIn', { pluginId, credential: spec.name, replaced: swap.replaced })
+    this.deps.onSignedIn?.(pluginId, swap)
     return this.done(pluginId)
   }
 
@@ -203,13 +216,19 @@ export class PluginAccounts {
     const trimmedEmail = email.trim()
     const trimmedToken = token.trim()
     if (!checkBasicInput(trimmedEmail, trimmedToken)) return this.fail(pluginId, 'bad-input')
+    let swap = NO_SWAP
     try {
-      await this.deps.credentials.put(spec.name, { value: basicHeaderValue(trimmedEmail, trimmedToken), host: spec.host })
+      await this.deps.credentials.put(spec.name, {
+        value: basicHeaderValue(trimmedEmail, trimmedToken),
+        host: spec.host,
+        account: trimmedEmail,
+        onSaved: (result) => (swap = result)
+      })
     } catch {
       return this.fail(pluginId, 'secret-storage')
     }
-    log.info('plugin.account.tokenSaved', { pluginId, credential: spec.name })
-    this.deps.onSignedIn?.(pluginId)
+    log.info('plugin.account.tokenSaved', { pluginId, credential: spec.name, replaced: swap.replaced })
+    this.deps.onSignedIn?.(pluginId, swap)
     return this.done(pluginId)
   }
 
@@ -222,27 +241,29 @@ export class PluginAccounts {
 
   /** Sign-out. Even if the revocation at Google fails, the local copy is erased. The resume position (task state) is also discarded. */
   async signOut(pluginId: string, credential: string): Promise<PluginAccountResult> {
+    let account: string | null = null
+    const onRemoved = (removed: string | null): void => void (account = removed)
     const basic = this.basicSpecsOf(pluginId).find((candidate) => candidate.name === credential)
     if (basic !== undefined) {
       try {
-        await this.deps.credentials.remove(basic.name)
+        await this.deps.credentials.remove(basic.name, onRemoved)
       } catch {
         return this.fail(pluginId, 'error')
       }
       log.info('plugin.account.signedOut', { pluginId, credential: basic.name })
-      this.deps.onSignedOut?.(pluginId)
+      this.deps.onSignedOut?.(pluginId, account)
       return this.done(pluginId)
     }
     const spec = this.specsOf(pluginId).find((candidate) => candidate.name === credential)
     if (spec === undefined) return this.fail(pluginId, 'unavailable')
     try {
-      await signOutGoogle({ store: this.deps.credentials, name: spec.name, fetchFn: this.deps.fetchFn })
+      await signOutGoogle({ store: this.deps.credentials, name: spec.name, fetchFn: this.deps.fetchFn, onRemoved })
     } catch {
       // Wave 108 fix Y3: the local erase could not be written (the store stopped for a quit). A result, not a rejected invoke.
       return this.fail(pluginId, 'error')
     }
     log.info('plugin.account.signedOut', { pluginId, credential: spec.name })
-    this.deps.onSignedOut?.(pluginId)
+    this.deps.onSignedOut?.(pluginId, account)
     return this.done(pluginId)
   }
 }

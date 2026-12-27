@@ -33,6 +33,16 @@ export function laterAfterLimit(snapshot: Pick<UsageSnapshot, 'fiveHour' | 'seve
   return sec === null ? null : sec * 1000 + LATER_LIMIT_DELAY_MS
 }
 
+/**
+ * "After the 5-hour window resets" (TODO 1505): the 5-hour window of the usage badge only, + the same 5 minutes. null if no
+ * reset time has been received, or it has already passed (a stale value) - then it cannot be chosen.
+ */
+export function laterAfterFiveHour(snapshot: Pick<UsageSnapshot, 'fiveHour'> | null | undefined, now: number): number | null {
+  const sec = snapshot?.fiveHour?.resetsAt ?? null
+  if (sec === null || sec * 1000 <= now) return null
+  return sec * 1000 + LATER_LIMIT_DELAY_MS
+}
+
 /** How the reservation time is shown. HH:MM if today, M/D HH:MM for another day. */
 export function laterTimeLabel(at: number, now: number): string {
   const date = new Date(at)

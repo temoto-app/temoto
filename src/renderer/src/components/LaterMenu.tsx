@@ -2,8 +2,9 @@
  * "Send later" (TODO 989, wave 53 bundle C). The small frame opened by the clock button next to the Composer's send button, and
  * the list that shows and cancels the placed reservations (`LaterList`).
  *
- * - The entries are three: "in N hours" (common numbers + free input), "specify a time", and "after the limit is lifted (HH:MM)". "After lifted" cannot
- *   be chosen unless the usage badge's `resetsAt` (+ 5 minutes, same as 628) is known.
+ * - The entries are four: "in N hours" (common numbers + free input), "specify a time", "after the limit is lifted (HH:MM)", and
+ *   "after the 5-hour window resets (HH:MM)" (TODO 1505). The last two cannot be chosen unless the usage badge's `resetsAt`
+ *   (+ 5 minutes, same as 628) is known; the 5-hour one also not once that time has passed.
  * - Choosing one puts the input's body and attachments into a main reservation and **empties the input**. When the time comes main
  *   sends to the same thread as a normal send (if it is not running, it catches up once at the next launch). **No confirmation dialog is shown** (167).
  *   It is not reserved automatically just because the limit was hit.
@@ -22,6 +23,7 @@ import { useSchedule } from '../scheduleStore.js'
 import { ComposerLaterIcon } from '../icons/ComposerLaterIcon.js'
 import {
   LATER_MAX_HOURS,
+  laterAfterFiveHour,
   laterAfterHours,
   laterAfterLimit,
   laterAtTimeOfDay,
@@ -100,6 +102,7 @@ export function LaterMenu({
   const disabled = empty || isShellDraft(draft)
   const limitAt = laterAfterLimit(snapshot)
   const now = Date.now()
+  const fiveHourAt = laterAfterFiveHour(snapshot, now)
 
   const reserve = (close: () => void, at: number | null): void => {
     if (at === null) return
@@ -183,6 +186,24 @@ export function LaterMenu({
                 {limitAt === null
                   ? t('composer.later.afterLimitUnknown')
                   : t('composer.later.afterLimit', { time: laterTimeLabel(limitAt, now) })}
+              </button>
+            </span>
+          </Tooltip>
+          <Tooltip
+            placement="top"
+            content={fiveHourAt === null ? t('composer.later.limitUnknown') : t('composer.later.fiveHourHint')}
+          >
+            <span className="composer-icon-tip" aria-disabled={fiveHourAt === null || undefined}>
+              <button
+                type="button"
+                className="later-item later-five-hour"
+                disabled={fiveHourAt === null}
+                // Re-checked at the press: the reset may have passed while the menu stayed open.
+                onClick={() => reserve(close, laterAfterFiveHour(snapshot, Date.now()))}
+              >
+                {fiveHourAt === null
+                  ? t('composer.later.afterFiveHourUnknown')
+                  : t('composer.later.afterFiveHour', { time: laterTimeLabel(fiveHourAt, now) })}
               </button>
             </span>
           </Tooltip>

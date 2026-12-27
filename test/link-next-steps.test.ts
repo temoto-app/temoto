@@ -469,3 +469,89 @@ describe('wave 44 code-review fix (bundle Y)', () => {
     expect(opened).toEqual([library, join(cwd, '.vscode', 'settings.json')])
   })
 })
+
+describe('TODO 1504: a name put into the only folder of the answer, which is not in there', () => {
+  const logs = (): string => join(home, 'logs')
+  const project = (): string => join(home, 'git', 'guess')
+  const elsewhere = (name: string): string => join(home, 'git', name, 'notes.md')
+
+  beforeAll(() => {
+    for (const path of [
+      join(logs(), 'here.md'),
+      join(project(), 'here.md'),
+      join(project(), 'plan.md'),
+      join(project(), 'ref', 'deep file#1.md'),
+      join(project(), '.netrc'),
+      elsewhere('one'),
+      elsewhere('two'),
+      join(home, '.ssh', 'notes.md')
+    ]) {
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, 'x\n')
+    }
+  })
+
+  /** `folder: null` = a link without the mark. */
+  const open = (href: string, index: readonly string[] = [], folder: unknown = `${logs()}/`, queries: string[] = []): Promise<LinkResolution> =>
+    resolveLinkWithSearch(
+      { href, threadId: 't', baseUri: null, ...(folder === null ? {} : { folder }) },
+      {
+        gate: fsAccess,
+        home,
+        // Auto memory and the shell's places hold a file of the name too: they are not looked at.
+        threadContext: () => ({ cwd: project(), memoryDirs: [join(home, 'git', 'one')], shellDirs: () => [join(home, 'git', 'one')] }),
+        searchByName: async (query) => {
+          queries.push(query)
+          return index
+        }
+      }
+    )
+
+  it('opens the file in the folder when it is there, whatever else has that name', async () => {
+    expect(await open(join(logs(), 'here.md'))).toEqual({ ok: true, uri: pathToUri(join(logs(), 'here.md')) })
+  })
+
+  it('then the one in the conversation folder, with the line, without asking the index', async () => {
+    const queries: string[] = []
+    expect(await open(`${join(logs(), 'plan.md')}:12`, [elsewhere('one')], undefined, queries)).toEqual({ ok: true, uri: pathToUri(join(project(), 'plan.md')), line: 12 })
+    expect(await open('~/logs/plan.md#L3', [], '~/logs/')).toEqual({ ok: true, uri: pathToUri(join(project(), 'plan.md')), line: 3 })
+    expect(await open(`${logs()}/ref/deep%20file%231.md`, [], undefined, queries)).toEqual({ ok: true, uri: pathToUri(join(project(), 'ref', 'deep file#1.md')) })
+    expect(queries).toEqual([])
+  })
+
+  it('then the only file of that name in the index', async () => {
+    expect(await open(join(logs(), 'notes.md'), [elsewhere('one')])).toEqual({ ok: true, uri: pathToUri(elsewhere('one')) })
+  })
+
+  it('with several files of that name it lists them and opens none', async () => {
+    const result = await open(join(logs(), 'notes.md'), [elsewhere('one'), elsewhere('two')])
+    expect(codeOf(result)).toBe('link-ambiguous')
+    if (!result.ok) expect(result.choices).toHaveLength(2)
+  })
+
+  it('nowhere: not found, with both places that were looked at', async () => {
+    const result = await open(join(logs(), 'missing.md'))
+    expect(codeOf(result)).toBe('link-not-found')
+    if (!result.ok) expect(result.tried).toEqual([join(logs(), 'missing.md'), join(project(), 'missing.md')])
+  })
+
+  it('without the mark, or with one the path is not inside of, it does not look elsewhere', async () => {
+    const queries: string[] = []
+    for (const folder of [null, join(home, 'log'), join(home, 'git'), 'logs/', '']) {
+      const result = await open(join(logs(), 'plan.md'), [elsewhere('one')], folder, queries)
+      expect(codeOf(result), String(folder)).toBe('link-not-found')
+      if (!result.ok) expect(result.tried).toEqual([join(logs(), 'plan.md')])
+    }
+    expect(queries).toEqual([])
+  })
+
+  it('an excluded place is not opened or named, in the conversation folder or from the index', async () => {
+    for (const [name, index] of [['.netrc', []], ['notes.md', [join(home, '.ssh', 'notes.md')]]] as const) {
+      const result = await open(join(logs(), name), index, `${logs()}/`)
+      expect(result.ok, name).toBe(false)
+      if (!result.ok) expect(result.handoffUri, name).toBeUndefined()
+    }
+    // The mark does not open the folder itself either.
+    expect((await open(join(home, '.ssh', 'config'), [], join(home, '.ssh/'))).ok).toBe(false)
+  })
+})

@@ -88,6 +88,10 @@ describe('Info.plist (TODO 375)', () => {
     expect(setValue('NSSpeechRecognitionUsageDescription')).toMatch(/^"Temoto /)
   })
 
+  it('has a usage string for the Automation prompt that says an agent or a command is asking', () => {
+    expect(setValue('NSAppleEventsUsageDescription')).toMatch(/^"An agent or a command running in Temoto /)
+  })
+
   it('CFBundleURLTypes is removed and rebuilt, and declares the same scheme as main (TODO 976 stage 3)', () => {
     const del = ops.findIndex((o) => o.op === 'delete' && o.key === 'CFBundleURLTypes')
     const add = ops.findIndex((o) => o.op === 'add' && o.key === 'CFBundleURLTypes')
@@ -223,6 +227,8 @@ describe('Hardened Runtime and entitlements (TODO 951)', () => {
     expect(infoPlistOps({ version: '1.0.0' }).some((o: PlistOp) => o.key === 'NSMicrophoneUsageDescription')).toBe(true)
     // TODO 1370: the camera sentence is paired with device.camera
     expect(infoPlistOps({ version: '1.0.0' }).some((o: PlistOp) => o.key === 'NSCameraUsageDescription')).toBe(true)
+    // The Automation sentence is paired with automation.apple-events
+    expect(infoPlistOps({ version: '1.0.0' }).some((o: PlistOp) => o.key === 'NSAppleEventsUsageDescription')).toBe(true)
   })
 })
 

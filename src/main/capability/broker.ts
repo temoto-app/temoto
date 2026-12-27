@@ -148,6 +148,11 @@ export interface BrokerDeps {
    * refuses a path that leads into one through a symlink before touching it (`assertHostWalk`). Omitted = no such check (tests).
    */
   readonly forbiddenPlace?: (path: string) => boolean
+  /**
+   * TODO 1475: the wider judgement of one step of a link walk (`FsAccess.refusedPlace`: other homes and autofs mounts too), for what a repository points
+   * at (`git-places.ts`). Omitted = `forbiddenPlace` and the TCC places (tests).
+   */
+  readonly refusedPlace?: (step: string) => boolean
   readonly audit: AuditLog
   readonly credentials: CredentialStore
   /** Plugin ID -> policy. If absent, "no such plugin" = denied. */
@@ -749,6 +754,7 @@ export class CapabilityBroker {
     try {
       return await runGitRead(request, { logical: path, canonical: resolved.canonical }, {
         rules: this.deps.scope.rules,
+        refusedPlace: this.deps.refusedPlace ?? ((step) => this.neverTouched(step)),
         ...(this.deps.git?.run === undefined ? {} : { run: this.deps.git.run }),
         ...(this.deps.git?.gitCommand === undefined ? {} : { gitCommand: this.deps.git.gitCommand })
       })

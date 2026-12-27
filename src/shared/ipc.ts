@@ -330,6 +330,7 @@ export const IpcChannel = {
   threadSetViewerHistory: 'aios:thread/setViewerHistory',
   threadClearViewerHistory: 'aios:thread/clearViewerHistory',
   threadViewerRecents: 'aios:thread/viewerRecents',
+  threadHasViewerRecents: 'aios:thread/hasViewerRecents',
   /** TODO 1337 (11): a part of the workspace copy failed (kind names only, fire and forget). main re-validates and writes one log line. */
   threadWorkspaceCopyFailed: 'aios:thread/workspaceCopyFailed',
   /** "Rewind to here" (item 113, 4.5.6): preview and execution. */
@@ -387,7 +388,7 @@ export const IpcChannel = {
    * choke point that only hands off outside (`'handoff'`). The choke point of `editorOpen` is not widened.
    */
   editorOpenHandoff: 'aios:editor/open-handoff',
-  /** Reveal in Finder / Explorer (TODO 289). main re-validates the URI and then calls `shell.showItemInFolder`. */
+  /** Reveal in Finder / Explorer (TODO 289). main re-validates the URI and then calls `showInFileManager`. */
   revealInFolder: 'aios:editor/reveal',
   /** Open the log folder in Finder (TODO 376). Only main knows the path. The renderer passes nothing. */
   revealLogs: 'aios:editor/reveal-logs',
@@ -1185,6 +1186,11 @@ export interface AiosApi {
     onViewerHistoryCleared(listener: (threadId: string) => void): Unsubscribe
     /** TODO 1485: files and Web pages the conversations in this one's working folder showed, newest first. Only what can be opened now. */
     viewerRecents(threadId: string): Promise<readonly ViewerRecent[]>
+    /**
+     * Whether this conversation itself has rows in the "recent" list other than `keptUri` (the view on screen, which a clear keeps),
+     * i.e. something "Clear Viewer History" would remove (TODO 1511).
+     */
+    hasViewerRecents(threadId: string, keptUri: string | null): Promise<boolean>
     /** TODO 1337 (11): reports the kinds whose workspace copy failed (names only, no values). It does not wait for a reply. */
     workspaceCopyFailed(threadId: string, kinds: readonly string[]): void
     /**

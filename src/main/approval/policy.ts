@@ -16,9 +16,46 @@
  * **Coarse is fine.** The purpose is to stop accidents, not to cover malicious commands exhaustively.
  * Where exhaustiveness is needed, use strict mode (stops everything per thread).
  */
-/** Collapse whitespace into one space and trim both ends. Used for both rule keys and stop-pattern matching. */
+import { createHash } from 'node:crypto'
+import { redactText } from '@shared/redact.js'
+
+/** Collapse whitespace into one space and trim both ends. Used for stop-pattern matching and one-line summaries, **not for keys** (`commandKey`). */
 export function normalizeCommand(command: string): string {
   return command.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Where a blank is more than "the next word starts here": quotes and `\\`, `${...}`, `[[ ... ]]`, parentheses other than `$(` (patterns such as zsh's `x(a|b  c)`),
+ * and any white space other than the space and the tab (line breaks separate commands, U+00A0 is an ordinary character to the shell).
+ */
+const BLANKS_MATTER = /['"\\]|\$\{|\[\[|(?<!\$)\(|[^\S \t]/
+
+/**
+ * What "the same command" means for a stored permission (TODO 1513): **two commands with the same key are the same command to the shell**. Only when nothing in
+ * the command gives blanks a meaning are runs of spaces and tabs folded (and blank lines around it dropped); otherwise the key is the command itself, character by character (the indentation of a
+ * heredoc, `rm a<U+00A0>b`, `foo \\` before a line break).
+ * It never matches more than the folding it replaced, and one line with single spaces keeps the key it always had, so most stored rules still match.
+ */
+export function commandKey(command: string): string {
+  const inner = command.trim()
+  const at = command.indexOf(inner)
+  const around = command.slice(0, at) + command.slice(at + inner.length)
+  return BLANKS_MATTER.test(inner) || /[^ \t\n]/.test(around) ? command : normalizeCommand(inner)
+}
+
+/** The SHA-256 (hex) of the key: what "Always allow" rules and grant rows are matched by (TODO 859: the command itself is not kept). */
+export function commandHash(command: string): string {
+  return createHash('sha256').update(commandKey(command)).digest('hex')
+}
+
+/**
+ * The text of a rule or a row that is stored and listed: the key, so the lines stay, masked. Masking goes by what it finds in the lines **and** on one line
+ * (`mysql -u root \\` + newline + `  -pX` is found only there); when only the one-line form gives it away, that form is what is kept.
+ */
+export function storedCommandText(command: string): string {
+  const text = redactText(commandKey(command)).text
+  const folded = normalizeCommand(text)
+  return redactText(folded).text === folded ? text : redactText(normalizeCommand(command)).text
 }
 
 /** Shell separators. Tried from the left in order, so `||` and `&&` are placed before the one-character ones. */

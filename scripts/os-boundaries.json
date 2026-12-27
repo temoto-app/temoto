@@ -26,6 +26,7 @@
   "forbiddenElectronImports": ["systemPreferences"],
   "electronModule": "electron",
   "forbiddenMembers": [
+    { "object": "shell", "property": "showItemInFolder", "why": "On macOS it leaves the Finder window behind ours. Only showInFileManager in src/main/os/file-manager.ts calls it (TODO 1500)" },
     { "object": "app", "property": "dock", "why": "The Dock exists only on macOS (setDockBadge / setDockMenu in src/main/os/electron.ts)" },
     { "object": null, "property": "O_NOFOLLOW", "why": "The flag does not exist on every OS (Windows). Only openNoFollow / openNoFollowSync in src/common/os/open-flags.ts may open files with it (TODO 1238)" },
     { "object": null, "property": "O_NONBLOCK", "why": "The flag does not exist on every OS (Windows). Only openNoFollow / openNoFollowSync in src/common/os/open-flags.ts may open files with it (TODO 1238)" },

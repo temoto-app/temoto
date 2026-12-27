@@ -19,7 +19,8 @@
  * - **Names next to the only folder** (TODO 1486 / 1501, `env.folderNames`): when the answer names exactly one absolute folder, a file name
  *   (`a.png`, a known extension) in inline code **or in the body** links into it, and a relative path (`b/x.png`) carries it as a further base
  *   (`data-link-folder`). A name that is clearly part of a relative folder (on the same line right after `ref/`, or in a list under `ref/`) links to `ref/a.png` in the
- *   answer's folder. Any other name that has a relative folder around it (same line or table row, the heading above, a list's parent) is not
+ *   answer's folder. These absolute links carry the folder too: main looks for the name elsewhere when it is not in there (TODO 1504),
+ *   which it never does for a path the answer wrote itself. Any other name that has a relative folder around it (same line or table row, the heading above, a list's parent) is not
  *   linked. A written path with `/` keeps its href. See `answerFolder`, `proseNames` and `Scope`.
  *
  * Only pure functions and markdown-it rules. It depends on neither the DOM nor Node (called from `render.ts`, shared by the renderer and plugins).
@@ -610,10 +611,11 @@ export function linkPathsPlugin(md: InstanceType<typeof MarkdownIt>): void {
         if (around.dir !== null) return inFolder(around.dir + name)
         return around.doubt || around.heading ? null : inFolder(name)
       }
-      const link = (href: string, level: number, content: Token, base: boolean): void => {
+      const link = (href: string, level: number, content: Token, withFolder: boolean): void => {
         const [open, close] = makeLink(href, level)
-        // A relative path keeps its href (main resolves it as before) and names the folder as a further base.
-        if (base) open.attrPush(['data-link-folder', folder!])
+        // A relative path keeps its href (main resolves it as before) and names the folder as a further base. On a name put into the
+        // folder, it says that the folder is a guess (TODO 1504).
+        if (withFolder) open.attrPush(['data-link-folder', folder!])
         content.level = level + 1
         children.push(open, content, close)
       }
@@ -633,17 +635,20 @@ export function linkPathsPlugin(md: InstanceType<typeof MarkdownIt>): void {
             context.text(content.slice(at, hit.start))
             const written = content.slice(hit.start, hit.end)
             let href: string | null = null
-            let base = false
+            let withFolder = false
             if (hit.kind === 'folder') context.folder(written)
             else if (isTailOfName(content, hit.start, hit.end)) context.text(written)
             else if (hit.kind === 'path') {
               context.take()
               href = pathHref(written)
-              base = true
-            } else href = nameHref(written, position)
+              withFolder = true
+            } else {
+              href = nameHref(written, position)
+              withFolder = true
+            }
             if (href !== null && md.validateLink(href)) {
               if (hit.start > at) children.push(textToken(content.slice(at, hit.start), level))
-              link(href, level, textToken(written, level), base)
+              link(href, level, textToken(written, level), withFolder)
             } else if (hit.end > at) children.push(textToken(content.slice(at, hit.end), level))
             at = hit.end
           }
@@ -664,15 +669,17 @@ export function linkPathsPlugin(md: InstanceType<typeof MarkdownIt>): void {
         else if (token.type === 'code_inline') {
           const content = token.content.trim()
           let href = inlineCodeHref(token.content, (url) => md.normalizeLink(url))
-          let base = false
+          let withFolder = false
           if (folder !== null && href === null && !content.startsWith('~') && RELATIVE_DIR.test(content)) context.folder(content)
-          else if (folder !== null && href === null && isBareFileName(content)) href = nameHref(content, position)
-          else if (href !== null && CODE_RELATIVE.test(content) && !CODE_ABSOLUTE.test(content)) {
+          else if (folder !== null && href === null && isBareFileName(content)) {
+            href = nameHref(content, position)
+            withFolder = true
+          } else if (href !== null && CODE_RELATIVE.test(content) && !CODE_ABSOLUTE.test(content)) {
             context.take()
-            base = folder !== null && !content.startsWith('..')
+            withFolder = folder !== null && !content.startsWith('..')
           } else context.text(content)
           if (href !== null && md.validateLink(href)) {
-            link(href, token.level, token, base)
+            link(href, token.level, token, withFolder)
             continue
           }
         } else if (token.type === 'text') {

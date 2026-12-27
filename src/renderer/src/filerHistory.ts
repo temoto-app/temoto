@@ -122,6 +122,41 @@ function showRow(uri: string): void {
   withNavigating(() => void useStore.getState().reveal(uri, { row: true }))
 }
 
+/** TODO 1510: the file last selected by pressing the viewer, and the conversation it was pressed in. Used up by the next opening of Files. */
+let pressed: { readonly key: string; readonly uri: string } | null = null
+
+/** The viewer was pressed while it shows `uri` (called with the pick itself, `followShownFile`). */
+export function noteViewerPressed(uri: string): void {
+  pressed = { key: keyOf(useThreads.getState().activeThreadId), uri }
+}
+
+/** The pressed file, while it is still what the viewer shows and what Files has selected in the shown conversation. */
+function pressedFile(): string | null {
+  if (pressed === null || pressed.key !== keyOf(useThreads.getState().activeThreadId)) return null
+  const { selectedUri, transient } = useStore.getState()
+  if (transient !== null || selectedUri !== pressed.uri) return null
+  return currentFilerUri(historyOf(pressed.key)) === pressed.uri ? pressed.uri : null
+}
+
+/**
+ * Files was opened with its icon or ⌘⇧E: reveal and pick the working folder (item 49, TODO 1257). TODO 1510: right after the viewer
+ * was pressed, its file is picked again on top, so the file is what is selected and the folder is the step before it.
+ */
+export async function revealWorkingFolder(cwdUri: string): Promise<void> {
+  const file = pressedFile()
+  // The icon also collapses Files. What was pressed is kept for when it opens again.
+  if (file !== null && useThreads.getState().sidebarCollapsed) return
+  pressed = null
+  const key = keyOf(useThreads.getState().activeThreadId)
+  await useStore.getState().reveal(cwdUri)
+  if (file === null || keyOf(useThreads.getState().activeThreadId) !== key) return
+  // Another row may have been picked while the folder was being listed. That pick stays.
+  const now = currentFilerUri(historyOf(key))
+  if (now !== file && now !== useStore.getState().revealedUri) return
+  pickFilerRow(file)
+  showRow(file)
+}
+
 let queue: Promise<unknown> = Promise.resolve()
 
 /** Files back / forward. Presses are handled in order (no crossing while stat is pending). True when it moved. */

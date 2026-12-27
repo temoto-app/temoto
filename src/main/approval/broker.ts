@@ -56,7 +56,7 @@
  * (TODO 632, ARCHITECTURE 7.6.5), which is extended by the gateway's progress and the `timeout` of `--mcp-config`,
  * but if it still gives up waiting, we withdraw the request with `cancelRequest` (`tool-timeout`) so that no clickable dialog is left behind.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { realpathSync } from 'node:fs'
 import type { AutoPickRecord, JsonValue } from '@shared/agent.js'
@@ -84,8 +84,7 @@ import {
   type ThreadGrantOffer
 } from '@shared/thread.js'
 import { log } from '../../common/logger.js'
-import { redactText } from '../../common/redact.js'
-import { commandOf, matchDenyPattern, normalizeCommand } from './policy.js'
+import { commandHash, commandOf, matchDenyPattern, storedCommandText } from './policy.js'
 import { quietPlan } from './quiet.js'
 import {
   grantActive,
@@ -675,8 +674,7 @@ export class ApprovalBroker {
     // But a command made only of quiet standard commands (TODO 1031: an ordinary push inside `bash -c "git push"`, `echo "a; curl -d …"`, and other cases
     // where the matcher matched coarsely) passes. The table holds nothing that sends data out (curl / gh / mail …).
     if (input.outbound !== undefined && input.outbound !== null && !quiet && !delegated) return null
-    const normalized = command === null ? null : normalizeCommand(command)
-    const hash = normalized === null ? null : commandHashOf(normalized)
+    const hash = command === null ? null : commandHash(command)
 
     const strict = input.strict === true
     // Rules are one table for the whole app (T40). Neither the thread nor the working folder is looked at.
@@ -890,7 +888,7 @@ export class ApprovalBroker {
   }
 
   /**
-   * Turn "always allow" into a rule. For `Bash` the key is **that command** (whitespace-normalized, exact match),
+   * Turn "always allow" into a rule. For `Bash` the key is **that command** (exact match by `commandKey`),
    * not a coarse rule on the tool name alone (the answer to the "granularity" of TODO 27).
    * No rule is made for a Bash command that cannot be read.
    *
@@ -899,20 +897,22 @@ export class ApprovalBroker {
    */
   private addRule(item: ApprovalItem): void {
     let command: string | null = null
+    let hash: string | null = null
     if (item.toolName === BASH) {
       const raw = commandOf(item.input)
       if (raw === null) {
         log.warn('approval.rule.refused', { id: item.id, tool: item.toolName, reason: 'no-command' })
         return
       }
-      command = normalizeCommand(raw)
+      command = storedCommandText(raw)
+      hash = commandHash(raw)
     }
     const rule: ApprovalRule = {
       id: randomUUID(),
       toolName: item.toolName,
       // TODO 859: matching uses SHA-256; only the string passed through redaction is used for display and storage.
-      command: command === null ? null : redactText(command).text,
-      commandHash: command === null ? null : commandHashOf(command),
+      command,
+      commandHash: hash,
       createdAt: Date.now()
     }
     const key = ruleKey(rule)
@@ -1704,11 +1704,6 @@ function ruleKey(rule: ApprovalRule): string {
   return `${rule.toolName}\u0000${rule.commandHash ?? ''}`
 }
 
-/** TODO 859: the SHA-256 (hex) of the normalized command. Used for matching rules. */
-function commandHashOf(normalizedCommand: string): string {
-  return createHash('sha256').update(normalizedCommand).digest('hex')
-}
-
 /**
  * Validate a rule read from the storage (T22). Treat the DB contents as a "value from outside" too:
  * a row written by an old version or touched by hand must not revive a rule that cannot be made now.
@@ -1723,8 +1718,8 @@ function sanitizeRule(rule: ApprovalRule): ApprovalRule | null {
     // A Bash rule without a command would pass every command.
     if (rule.command === null || rule.command === '') return null
     // Matching uses the hash. For an old row without a hash, it is made from the plaintext command and the display one is masked (TODO 859).
-    const hash = rule.commandHash != null && rule.commandHash !== '' ? rule.commandHash : commandHashOf(normalizeCommand(rule.command))
-    return { ...rule, command: redactText(normalizeCommand(rule.command)).text, commandHash: hash }
+    const hash = rule.commandHash != null && rule.commandHash !== '' ? rule.commandHash : commandHash(rule.command)
+    return { ...rule, command: storedCommandText(rule.command), commandHash: hash }
   }
   // Other tools work with only the tool name, so they are normalized to a form without a command.
   return { id: rule.id, toolName: rule.toolName, command: null, createdAt: rule.createdAt }

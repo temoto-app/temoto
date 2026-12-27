@@ -14,9 +14,10 @@
  *      directory (`CREDENTIAL_DIRS`), 3 must exclude it first as `credentials` (wave 29 code review).
  */
 import { homedir } from 'node:os'
+import { posix } from 'node:path'
 import { foldPath } from './uri.js'
 import { LOG_FILE_NAME_PATTERN } from './log-file.js'
-import { LIBRARY_INCLUDE, USER_LIBRARY_DIR, MACOS_CACHE_DIR, SYSTEM_EXCLUDE, SYSTEM_INCLUDE, TCC_DEFERRED_DIRS, TCC_DIRS } from './os/macos-paths.js'
+import { DATA_VOLUME_DIR, LIBRARY_INCLUDE, USER_LIBRARY_DIR, MACOS_CACHE_DIR, SYSTEM_EXCLUDE, SYSTEM_INCLUDE, TCC_DEFERRED_DIRS, TCC_DIRS } from './os/macos-paths.js'
 import backendPaths from '../../compat/backend-paths.json' with { type: 'json' }
 
 /**
@@ -443,6 +444,23 @@ function underPrefix(folded: string, prefix: string): boolean {
   return folded === prefix || folded.startsWith(`${prefix}/`)
 }
 
+/**
+ * The everyday name of a path written with the data volume's name: `/System/Volumes/Data/Volumes/NAS/x` -> `/Volumes/NAS/x` (TODO 1475). Any other path
+ * comes back as it is. By string only; **the one place that knows this second name**, used by `classify` (both processes) and by the place checks of main.
+ *
+ * It is for *judging* where a path leads, never for opening it: a path with the second name stays excluded as an OS area whatever this returns.
+ */
+export function everydayPath(absolutePath: string): string {
+  const base = foldPath(DATA_VOLUME_DIR)
+  let path = absolutePath
+  for (;;) {
+    const clean = posix.resolve(path)
+    if (!underPrefix(foldPath(clean), base)) return path
+    // The folded part is ASCII, so the length is the same before folding.
+    path = clean.slice(DATA_VOLUME_DIR.length) || '/'
+  }
+}
+
 export interface ExclusionVerdict {
   readonly excluded: boolean
   readonly reason: string | null
@@ -498,7 +516,9 @@ export function classify(
   // would slip past that exclusion (constraint 2) (wave 29 code review). Worktree only when no exclusion matched.
   for (const rule of rules.prefixes) {
     if (!underPrefix(folded, rule.prefix)) continue
-    if (rule.action === 'exclude') return { excluded: true, reason: rule.reason }
+    if (rule.action === 'exclude') {
+      return { excluded: true, reason: rule.reason === 'system' ? systemReason(absolutePath, name, isDirectory, rules) : rule.reason }
+    }
     break
   }
 
@@ -506,6 +526,17 @@ export function classify(
     return { excluded: true, reason: 'worktree' }
   }
   return { excluded: false, reason: null }
+}
+
+/**
+ * The reason of a path in an OS area: `system`, or the reason of the place it is a second name of when that place is refused even for a handoff
+ * (TODO 1475). **Only the reason can change, never whether the path is excluded**, so the scan, the watch and the index see no difference.
+ */
+function systemReason(absolutePath: string, name: string, isDirectory: boolean, rules: ExclusionRules): string {
+  const everyday = everydayPath(absolutePath)
+  if (everyday === absolutePath) return 'system'
+  const { reason } = classify(everyday, name, isDirectory, rules)
+  return reason !== null && HANDOFF_DENIED_REASONS.has(reason) ? reason : 'system'
 }
 
 /** For when only the boolean of `classify` is needed. */
@@ -549,12 +580,15 @@ export const HANDOFF_DENIED_REASONS: ReadonlySet<string> = new Set([
   TCC_REASON
 ])
 
-/** OS areas not let through even for `'handoff'` (autofs: touching them triggers a mount; part of `SYSTEM_EXCLUDE`). Case-folded form. */
-const HANDOFF_NO_IO_DIRS = ['/net', '/home', '/network']
+/**
+ * OS areas not let through even for `'handoff'` (part of `SYSTEM_EXCLUDE`). Case-folded form. autofs: touching them triggers a mount. `/.vol/<device>/<file id>`
+ * (TODO 1475): names any file of any volume by number, so no string tells whether it is a credential or lies on a volume that is not allowed.
+ */
+const HANDOFF_NO_IO_DIRS = ['/net', '/home', '/network', '/.vol']
 
-/** Whether the path is an autofs root or under one, where a touch triggers a mount. By string only. */
+/** Whether the path is in one of those (an autofs mount, or `/.vol`), by either of its names. By string only. */
 export function isAutofsPath(absolutePath: string): boolean {
-  const folded = foldPath(absolutePath)
+  const folded = foldPath(everydayPath(absolutePath))
   return HANDOFF_NO_IO_DIRS.some((dir) => underPrefix(folded, dir))
 }
 

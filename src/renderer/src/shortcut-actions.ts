@@ -26,6 +26,7 @@ import {
 } from './shortcuts.js'
 import { keyPlatformOf } from './composer-keys.js'
 import { runViewerNav } from './viewerHistory.js'
+import { revealWorkingFolder } from './filerHistory.js'
 import { isWebPaneUri } from '@shared/web-tabs.js'
 import { closeThreadFind, useThreadFind } from './threadFindStore.js'
 import { closeViewerUri, closeWebTab, openBlankTab, showWebTab, useWeb } from './webStore.js'
@@ -171,7 +172,7 @@ function applyStep(mode: SidebarMode, step: SidebarStep): void {
     // TODO 633: for a conversation that moved to a worktree, open that worktree.
     const thread = activeThreadId === null ? undefined : threadsById[activeThreadId]?.thread
     const cwdUri = thread === undefined ? null : workingCwdUri(thread)
-    if (cwdUri !== null) void useStore.getState().reveal(cwdUri)
+    if (cwdUri !== null) void revealWorkingFolder(cwdUri)
   }
 }
 

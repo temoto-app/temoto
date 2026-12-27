@@ -336,7 +336,9 @@ describe('front-stage deadline and caching (wave 41 code-review)', () => {
     const wt = join(tmp, 'wt2')
     git('worktree', 'add', '-q', '--no-checkout', '--detach', wt, 'HEAD')
     const wtFiles = await configSourceFiles(wt, { HOME: '/home/x' })
-    expect(wtFiles).toEqual(expect.arrayContaining([join(wt, '.git'), join(repo, '.git', 'config')]))
+    // The `../..` of `commondir` is left for the kernel to resolve (TODO 1475), so the files are compared, not their spelling.
+    const wtReal = wtFiles?.map((path) => (existsSync(path) ? realpathSync(path) : path))
+    expect(wtReal).toEqual(expect.arrayContaining([join(wt, '.git'), join(repo, '.git', 'config')].map((path) => realpathSync(path))))
     expect(await configSourceFiles(markers, { HOME: '/home/x' })).toBeNull()
     expect(await configSourceFiles(join(repo, '.git'), { HOME: '/home/x' })).toBeNull()
   })

@@ -27,6 +27,8 @@ import {
 } from '../src/main/capability/git.js'
 import { parseBrokerRequest } from '../src/main/capability/request-schema.js'
 import { ViewerBroker } from '../src/main/capability/viewer.js'
+import { FsAccess } from '../src/main/fs/access.js'
+import { rememberableRepository } from '../src/main/session/viewer-history.js'
 import { GIT_SAFETY_ARGS, clearFilterListCache, gitEnv, runGit } from '../src/main/git/run.js'
 import { pathToUri } from '../src/common/uri.js'
 import type { CapabilityName } from '../src/shared/plugin.js'
@@ -284,6 +286,21 @@ describe('opening the Source Control view grants the folder (ViewerBroker)', () 
     // A folder that fails the policy opens nothing.
     mkdirSync(join(repo, 'node_modules'))
     expect(viewers.open(gitRepositoryUri(pathToUri(join(repo, 'node_modules'))) ?? '')).toBeNull()
+    // Reopened from a conversation's memory after the folder was deleted (TODO 1508).
+    expect(viewers.open(gitRepositoryUri(pathToUri(join(tmp, 'gone'))) ?? '')).toBeNull()
+  })
+
+  it('a conversation remembers a folder the file policy allows, also one that is gone, and no other (TODO 1508)', () => {
+    const home = join(tmp, 'home')
+    mkdirSync(join(home, '.ssh', 'repo'), { recursive: true })
+    symlinkSync(join(home, '.ssh', 'repo'), join(home, 'link'))
+    const access = new FsAccess(home)
+    const remember = (path: string): string | null => rememberableRepository(gitRepositoryUri(pathToUri(path)) ?? '', access)
+    expect(remember(join(home, 'my repo'))).toBe(gitRepositoryUri(pathToUri(join(home, 'my repo'))))
+    expect(remember(join(home, '.ssh', 'repo'))).toBeNull()
+    expect(remember(join(home, 'x', '..', '.ssh'))).toBeNull()
+    expect(remember(join(home, 'link'))).toBeNull()
+    expect(rememberableRepository('aios-git:relative', access)).toBeNull()
   })
 })
 

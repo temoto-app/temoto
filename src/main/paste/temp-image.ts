@@ -10,6 +10,8 @@
  * affected even if screencaptureui deletes the temporary file right after the drop.
  *
  * What to keep:
+ * - **Judge the temporary folder by the path as it is written before anything touches it** (TODO 1475), and walk the links by string (`refusedPlace`)
+ *   before `realpath` follows them: a link in `/tmp` may lead to a stopped network volume or a TCC place.
  * - **Judge the temporary folder again after realpath.** If a symlink inside the temporary folder points to `~/.ssh` and the like,
  *   it is not handled here (the caller returns the original refusal `path-excluded`).
  * - Open the realpath's real file with `O_NOFOLLOW`. `fstat` the opened fd to confirm it is a regular file.
@@ -26,6 +28,8 @@ import { tmpdir } from 'node:os'
 import { basename, sep } from 'node:path'
 import type { AttachmentResolution } from '@shared/thread.js'
 import { openNoFollow } from '../../common/os/open-flags.js'
+import { isSameOrUnderPath } from '../../common/uri.js'
+import { walkByString } from '../fs/safe-real-path.js'
 
 /** How many leading bytes are used to see the type. WebP's `RIFF....WEBP` is 12 bytes. */
 const SNIFF_BYTES = 16
@@ -111,6 +115,15 @@ function failed(reason: string): TemporaryImageResult {
 }
 
 /**
+ * Whether a link on the way leads into a place that is never touched (`FsAccess.refusedPlace`). The folders of the path as it is written are not judged:
+ * the caller has seen that they name a temporary folder, which may lie on a volume that is not allowed (`/Volumes/USB/.TemporaryItems`).
+ * A missing file, a loop and any other error are left to `realpath`.
+ */
+async function leadsToRefusedPlace(path: string, roots: readonly string[], refusedPlace: (step: string) => boolean): Promise<boolean> {
+  return (await walkByString(path, (step) => !isSameOrUnderPath(path, step) && !isTemporaryPath(step, roots) && refusedPlace(step))).refused
+}
+
+/**
  * If a path refused by the choke point (`assertAllowed`) is an image in a temporary folder, read it now and make it an attachment.
  * `path` is an absolute path already through `pathFromUri` (the logical path), and `uri` is the original URI from the renderer
  * (used as is as the attachment's identifier - sending goes along the `kind: 'image'` path that does not look at the path).
@@ -119,18 +132,19 @@ export async function readTemporaryImage(
   path: string,
   uri: string,
   maxBytes: number,
+  refusedPlace: (step: string) => boolean,
   roots: readonly string[] = defaultTemporaryRoots()
 ): Promise<TemporaryImageResult> {
+  if (!isTemporaryPath(path, roots) || (await leadsToRefusedPlace(path, roots, refusedPlace))) return NOT_TEMPORARY
   let real: string
   try {
     real = await realpath(path)
   } catch (err) {
     // Not found inside the temporary folder = deleted right after the drop (screencaptureui cleaned it up).
-    if (!isTemporaryPath(path, roots)) return NOT_TEMPORARY
     return failed((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'attach-gone' : 'attach-unreadable')
   }
-  // Both the logical path and the real path must be inside the temporary folder (a symlink inside must not make it read outside).
-  if (!isTemporaryPath(path, roots) || !isTemporaryPath(real, roots)) return NOT_TEMPORARY
+  // The real path must be inside a temporary folder too (a symlink inside must not make it read outside).
+  if (!isTemporaryPath(real, roots)) return NOT_TEMPORARY
 
   let handle
   try {

@@ -70,7 +70,7 @@ import { listKeyStep, navKey } from '../list-keys.js'
 import { SearchMode } from './SearchMode.js'
 import { HiddenFilesToggle } from './HiddenFilesToggle.js'
 import { FilerNavButtons } from './FilerNavButtons.js'
-import { pickFilerRow, renameFilerRows, useFilerSelection } from '../filerHistory.js'
+import { pickFilerRow, renameFilerRows, revealWorkingFolder, useFilerSelection } from '../filerHistory.js'
 import { SearchCaseBadge } from './SearchCaseBadge.js'
 import { openSettingsEditor, useSettingsEditor } from '../settingsEditorStore.js'
 import { useSearch } from '../searchStore.js'
@@ -180,7 +180,6 @@ export function Sidebar(): React.JSX.Element {
   const threadsRunning = useThreads((state) => anyThreadRunning(state.threadOrder, state.threadsById))
   // TODO 372: failures and skipped runs of scheduled runs (those since the list was last viewed) also become a dot by the same mechanism.
   const scheduleAttention = useSchedule((state) => scheduleDot(state.overview, state.seenAt))
-  const reveal = useStore((state) => state.reveal)
   const initSearch = useSearch((state) => state.init)
   // Opening and closing the settings editor (Settings.tsx, item 187). It opens in ThreadPane's place. The gear is a toggle.
   const settingsOpen = useSettingsEditor((state) => state.open)
@@ -306,7 +305,7 @@ export function Sidebar(): React.JSX.Element {
                 aria-label={label}
                 onClick={() => {
                   setMode(m)
-                  if (m === 'files' && cwdUri !== null) void reveal(cwdUri)
+                  if (m === 'files' && cwdUri !== null) void revealWorkingFolder(cwdUri)
                 }}
               >
                 <Icon />

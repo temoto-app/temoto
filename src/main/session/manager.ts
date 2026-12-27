@@ -49,6 +49,7 @@ import {
 } from '@shared/attachment-mark.js'
 import { shellCommandOf } from '@shared/shell-input.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
+import { isGitRepositoryUri } from '@shared/plugin-git.js'
 import { isLocalHtmlUrl } from '@shared/local-html.js'
 import { isThreadLinkId, type ThreadLinkLocation } from '@shared/thread-link.js'
 import type {
@@ -206,7 +207,7 @@ import type { ExpiryInfo } from './login-recovery.js'
 import type { UnattendedLoginGuide } from '@shared/login-recovery.js'
 // TODO 578 (g): attachments (`resolveAttachment` / `composeText` / the actual sent images) were split out into this module.
 import { AttachmentService } from './attachments.js'
-import { ViewerHistoryService } from './viewer-history.js'
+import { ViewerHistoryService, rememberableRepository } from './viewer-history.js'
 import { ViewerRecents } from './viewer-recents.js'
 import type { ViewerHistorySnapshot } from '@shared/viewer-history.js'
 import type { ViewerRecent } from '@shared/viewer-recents.js'
@@ -257,6 +258,8 @@ async function isDirectoryWithin(path: string, timeoutMs: number): Promise<boole
 }
 
 const IDLE_SWEEP_MS = 60_000
+/** TODO 1507: how long a send waits for the login re-check before it is refused with the stored "logged out" (the check itself may take longer). */
+const SEND_LOGIN_RECHECK_WAIT_MS = 5_000
 /** `ThreadRuntime.reservations` when there are none. Avoids allocating a new array each time. */
 const NO_RESERVATIONS: readonly Reservation[] = []
 /** `ThreadRuntime.subtasks` when no subagent is running (item 93). Avoids allocating a new array each time. */
@@ -450,6 +453,8 @@ export interface AuthRecoveryHooks {
   /** The auth-expired mark was set (or a new auth failure arrived on a marked thread), with what main knew of the stopped turn. */
   expired(threadId: string, info: ExpiryInfo): void
   cleared(threadId: string): void
+  /** TODO 1507 (review): an input was handed to the backend in that thread: the stopped turn is no longer the one to resend. */
+  sent?(threadId: string): void
   stop(): void
 }
 
@@ -781,6 +786,8 @@ export class SessionManager {
    * usual default (`LiveLifecycle.ensureLive` restarts because the flags differ).
    */
   private readonly unattendedTurns = new Map<string, string>()
+  /** TODO 1492: conversations `runTriggered` is still starting -> whether the event was taken back meanwhile. */
+  private readonly triggerWithdrawn = new Map<string, () => boolean>()
   /**
    * TODO 521 (wave 26 bundle B): hints about interrupting the running turn (`nextInterruptHint` in
    * `interrupt.ts`). **Memory only**. Removed at `result` or the process ending.
@@ -1565,8 +1572,34 @@ export class SessionManager {
       if (status.message === null || status.messageCode === 'agent-unavailable') throw reasonError('agent-unavailable')
       throw new Error(status.message)
     }
-    if (!status.loggedIn) throw reasonError('agent-not-logged-in')
+    if (!status.loggedIn && !(await this.loggedInAfterRecheck(adapter))) throw reasonError('agent-not-logged-in')
     return adapter
+  }
+
+  /**
+   * TODO 1507: the status above is the adapter's stored one, so a login done outside aios after it was read is not in it. Before refusing
+   * for "logged out", the login state is re-checked once (`recheckLogin`; sends that arrive together share one check, and the adapter
+   * throttles repeated ones). False when it still says logged out, fails, or does not answer within `SEND_LOGIN_RECHECK_WAIT_MS`: the
+   * caller then refuses as before. A late answer is still handed to the windows, so the next send sees it.
+   */
+  private async loggedInAfterRecheck(adapter: AgentAdapter): Promise<boolean> {
+    if (adapter.recheckLogin === undefined) return false
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), SEND_LOGIN_RECHECK_WAIT_MS)
+    })
+    let status: AgentStatus | null = null
+    try {
+      status = await Promise.race([adapter === this.primary ? this.recheckLogin() : adapter.recheckLogin(), timedOut])
+      if (status === null) log.warn('agent.login.recheckSlow', { backend: adapter.id, waitedMs: SEND_LOGIN_RECHECK_WAIT_MS })
+    } catch (err) {
+      log.warn('agent.login.recheckFailed', { backend: adapter.id, ...errorFields(err) })
+    } finally {
+      clearTimeout(timer)
+    }
+    // Shutdown may have begun during the wait (as in `refreshStatus`): do not start that send.
+    if (this.stopped || this.stopping) throw new Error('aios is shutting down')
+    return status?.available === true && status.loggedIn
   }
 
   /** Probes in progress (item 81). Even if sends arrive from 2 threads at once, only one runs. */
@@ -1862,6 +1895,14 @@ export class SessionManager {
    */
   authExpiredThreads(): string[] {
     return [...this.authExpiries.keys()].filter((threadId) => this.isAuthInterrupted(threadId))
+  }
+
+  /**
+   * TODO 1507: how far a send of that thread has got (`SendQueueService.sendProgress`). A send during the wait for the login can get
+   * through before the recovery's own check, and the same input would go out twice.
+   */
+  sendProgress(threadId: string): 'writing' | 'running' | null {
+    return this.sendQueue.sendProgress(threadId)
   }
 
   /** TODO 1282: whether the id is a thread main has (the renderer's id is checked against this before it is used). */
@@ -2754,8 +2795,9 @@ export class SessionManager {
    *  - The approval deadline is `TRIGGER_APPROVAL_WAIT_MS` (there is no next scheduled time).
    * If it could not be sent, the just-created empty conversation is logically deleted and the error is thrown
    * (the caller writes `failed` and retries within the allowed count).
+   * TODO 1492: `withdrawn` = the event must not start a conversation any more (its account ended). Asked again right before the message goes (`dispatchNow`).
    */
-  async runTriggered(request: TriggeredRunRequest): Promise<string> {
+  async runTriggered(request: TriggeredRunRequest, withdrawn: () => boolean = () => false): Promise<string> {
     if (this.stopped || this.stopping) throw new Error('aios is shutting down')
     if (this.deps.agentDisabled === true) throw reasonError('agent-disabled')
     const thread = await this.createThread(
@@ -2779,7 +2821,9 @@ export class SessionManager {
     this.scheduledTurns.set(thread.id, '')
     this.unattendedTurns.set(thread.id, request.triggerName)
     this.scheduledDeadlines.set(thread.id, Date.now() + TRIGGER_APPROVAL_WAIT_MS)
+    this.triggerWithdrawn.set(thread.id, withdrawn)
     try {
+      if (withdrawn()) throw new Error('trigger withdrawn')
       await this.send(thread.id, { text: request.prompt })
     } catch (err) {
       this.scheduledTurns.delete(thread.id)
@@ -2791,6 +2835,8 @@ export class SessionManager {
         )
       }
       throw err
+    } finally {
+      this.triggerWithdrawn.delete(thread.id)
     }
     log.info('trigger.thread.started', { pluginId: request.pluginId, triggerId: request.triggerId, threadId: thread.id })
     return thread.id
@@ -3888,7 +3934,7 @@ export class SessionManager {
     // review: the renderer does not show rows of unusable backends, but main re-checks too (when unusable the feature table is
     // all false and thinking silently becomes null).
     if (!status.available) throw reasonError('agent-unavailable')
-    if (!status.loggedIn) throw reasonError('agent-not-logged-in')
+    if (!status.loggedIn && !(await this.loggedInAfterRecheck(adapter))) throw reasonError('agent-not-logged-in')
     const model = this.canonicalModel(adapter.id, modelId)
     let thinking: ThinkingLevel | null = null
     if (status.features['thinking-level']) {
@@ -4668,6 +4714,18 @@ export class SessionManager {
       this.emitThread(threadId)
       return
     }
+    if (uri !== null && isGitRepositoryUri(uri)) {
+      // TODO 1508: the Source Control view. The folder passes the same gate as when it is opened; `ViewerBroker.open` checks it again on return.
+      const repository = rememberableRepository(uri, this.deps.fs)
+      if (repository === null) {
+        log.warn('thread.viewerState.rejected', { threadId, reason: 'repository' })
+        return
+      }
+      if (thread.lastViewerUri === repository && thread.lastViewerHighlight === null) return
+      this.store.setViewerState(threadId, repository, null)
+      this.emitThread(threadId)
+      return
+    }
     if (uri !== null) {
       let path: string
       try {
@@ -4713,6 +4771,11 @@ export class SessionManager {
   /** "Clear Viewer History" (TODO 1442). */
   clearViewerHistory(threadId: string): void {
     this.viewerHistoryService.clear(threadId)
+  }
+
+  /** Whether this conversation has rows of its own in that list, besides `keptUri` (TODO 1511). */
+  hasViewerRecents(threadId: string, keptUri: string | null): boolean {
+    return this.store.hasViewerRecents(threadId, keptUri)
   }
 
   /** What was opened recently in this conversation's working folder (TODO 1485). The body is in `viewer-recents.ts`. */
@@ -5007,7 +5070,7 @@ export class SessionManager {
     // TODO 568: if a delete / stop (`stopThread`) came while waiting for the launch (`starting`), that
     // `Live` is on the side being stopped. From here to `send` is synchronous, so checking here avoids running even one turn
     // (and nothing is recorded: no message row is left on a deleted thread).
-    if (live.retiring || this.stopped || this.store.getThread(threadId) === null) {
+    if (live.retiring || this.stopped || this.store.getThread(threadId) === null || this.triggerWithdrawn.get(threadId)?.() === true) {
       log.info('session.send.retired', { threadId })
       // TODO 928: if it is not being stopped (it was deleted / shut down during the launch), stop the process that came up here.
       // Leaving it unsent would hold a concurrency slot in `starting`, never be evicted, and block auto-update.
@@ -5108,6 +5171,8 @@ export class SessionManager {
     queue.reachedBackend = true
     // From here until `result` (or exit) is one turn. The next send becomes a reservation (item 94).
     queue.awaitingResult = true
+    // TODO 1507 (review): from here this input, not the stopped one, is the last sent. Its own result decides the expired-login mark.
+    this.authRecovery?.sent?.(threadId)
     try {
       live.session?.send({ text: sentText, images: adapter.supports('image-input') ? images : [] })
       // Delete only what was handed over (if it could not be written, mix it into the next message again).

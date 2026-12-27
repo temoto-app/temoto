@@ -328,21 +328,27 @@ describe('fixed-token account (PluginAccounts.saveToken)', () => {
   let dir: string
   let store: CredentialStore
   let events: string[]
+  let swaps: string[]
   const make = (): PluginAccounts =>
     new PluginAccounts({
       credentials: store,
       manifestOf: (id) => (id === 'aios.bitbucket' ? manifest : null),
       isBundled: (id) => id === 'aios.bitbucket',
       fetchFn: async () => ({ status: 200, text: async () => '{}' }),
+      accountFetchFn: async () => ({ status: 404, text: async () => '' }),
       openUrl: () => undefined,
       chooseClientFile: async () => null,
-      onSignedIn: (id) => events.push(`in:${id}`),
+      onSignedIn: (id, swap) => {
+        events.push(`in:${id}`)
+        swaps.push(swap.replaced)
+      },
       onSignedOut: (id) => events.push(`out:${id}`)
     })
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'aios-bb-'))
     store = new CredentialStore(dir, sealer)
     events = []
+    swaps = []
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -362,6 +368,18 @@ describe('fixed-token account (PluginAccounts.saveToken)', () => {
     expect(basicHeaderValue('me@example.com', 'tok-123')).toBe(`Basic ${Buffer.from('me@example.com:tok-123').toString('base64')}`)
     expect(readFileSync(join(dir, 'credentials.json'), 'utf8')).not.toContain('tok-123')
     expect(events).toEqual(['in:aios.bitbucket'])
+  })
+
+  it('TODO 1492: a new token of the same address is the same account, another address is not; a token saved before the account was kept is read for it', async () => {
+    const accounts = make()
+    await store.put(MAIN_CREDENTIAL, { value: basicHeaderValue('me@example.com', 'old'), host: 'api.bitbucket.org' })
+    await accounts.saveToken('aios.bitbucket', MAIN_CREDENTIAL, 'Me@Example.com', 'new')
+    await accounts.saveToken('aios.bitbucket', MAIN_CREDENTIAL, 'me@example.com', 'newer')
+    await accounts.saveToken('aios.bitbucket', MAIN_CREDENTIAL, 'you@example.com', 'theirs')
+    await accounts.signOut('aios.bitbucket', MAIN_CREDENTIAL)
+    await accounts.saveToken('aios.bitbucket', MAIN_CREDENTIAL, 'you@example.com', 'theirs')
+    expect(swaps).toEqual(['same', 'same', 'other', 'none'])
+    expect(readFileSync(join(dir, 'credentials.json'), 'utf8')).not.toContain('example.com')
   })
 
   it('refuses malformed input and a plugin / name without a declaration; deleting discards the credential and the continuation position', async () => {

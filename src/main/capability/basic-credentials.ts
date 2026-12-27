@@ -44,3 +44,11 @@ export function checkBasicInput(email: string, token: string): boolean {
 export function basicHeaderValue(email: string, token: string): string {
   return `Basic ${Buffer.from(`${email}:${token}`, 'utf8').toString('base64')}`
 }
+
+/** TODO 1492: the email address inside a `Basic` header value (whose token it is), or null for any other value. */
+export function basicAccountOf(headerValue: string): string | null {
+  if (!headerValue.startsWith('Basic ')) return null
+  const text = Buffer.from(headerValue.slice('Basic '.length), 'base64').toString('utf8')
+  const colon = text.indexOf(':')
+  return colon <= 0 ? null : text.slice(0, colon)
+}

@@ -129,6 +129,19 @@ describe('ApprovalPrompt: permission requests (item 182)', () => {
     expect(value('sandbox')).toBe('On')
   })
 
+  it('TODO 1506: only what is asked about is in the box that gives way; the question, the rows and the stop button are outside it', async () => {
+    await render({ input: { command: 'x\n'.repeat(60) }, reason: { kind: 'strict' } })
+    const box = host.querySelector('.approval-content')!
+    expect(box.querySelector('.approval-command')).not.toBeNull()
+    expect(box.querySelector('.approval-reason')).not.toBeNull()
+    for (const outside of ['.question-text', '.question-choice', '.approval-stop']) {
+      expect(host.querySelector(outside)).not.toBeNull()
+      expect(box.querySelector(outside)).toBeNull()
+    }
+    // Nothing is left below in jsdom (every height is 0), so the label is not there.
+    expect(host.querySelector('.scroll-cue-more')).toBeNull()
+  })
+
   it('writing in the deny field and pressing Enter refuses with a message; Enter during IME composition does not send', async () => {
     const frame = await render()
     press(frame, '3')

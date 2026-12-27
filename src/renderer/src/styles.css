@@ -554,6 +554,8 @@ button.start-row:focus-visible { background: var(--hover); }
   /* The rainbow of the working directory of the thread being shown (item 190). The same 2px underline as the conversation heading. */
   box-shadow: inset 0 -2px 0 var(--thread-accent, transparent);
   font-size: 12px;
+  /* The address bar's drop-down is placed against the heading (TODO 1511). */
+  position: relative;
 }
 /*
  * Observation of item 333 (wave 18; 312's "Save (⌘S) wraps to 2 lines at width 280px" is also resolved by the same fix).
@@ -586,15 +588,16 @@ button.start-row:focus-visible { background: var(--hover); }
 /*
  * TODO 1298: the address bar's completion drop-down. The wrapper takes the field's place in the heading (it is the flex
  * item now; the field fills it), and the list hangs below the heading over the viewer. Same look as the `@` candidates.
+ * TODO 1511: the list spans the heading, not the field - with many buttons (HTML) the field is too narrow to read in.
  */
 /* TODO 1402: the field's own border and padding already keep the text off its neighbours, so the heading's 10px gap on each side is pulled in by 4px
    (the field gets 8px wider; `min-width: 8px` keeps the margin box from going negative, so a very narrow heading never overlaps its neighbours; the path is shortened from its start when it still does not fit, see `viewer-address-elide.ts`). */
-.viewer-address-wrap { flex: 1 1 auto; min-width: 8px; display: flex; position: relative; margin: 0 -4px; }
+.viewer-address-wrap { flex: 1 1 auto; min-width: 8px; display: flex; margin: 0 -4px; }
 .viewer-address-menu {
   position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  top: 100%;
+  left: 8px;
+  right: 8px;
   z-index: 30;
   margin: 0;
   padding: 4px 0;
@@ -1678,6 +1681,9 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .volume-list .volume-name { font-weight: 500; }
 .settings-actions { display: flex; gap: 8px; margin-top: 8px; }
 .settings-actions .danger { border-color: var(--danger-line); color: var(--danger-fg); }
+/* TODO 1511: in a narrow pane the row of buttons wraps, not the words on a button. */
+.build-info .settings-actions { flex-wrap: wrap; }
+.build-info .settings-actions button { white-space: nowrap; }
 .settings .denied { color: var(--danger-fg); font-size: 11px; }
 
 /* ---- Creation dialog (T5) and the working-directory history ---- */
@@ -2325,6 +2331,8 @@ textarea::placeholder { color: var(--placeholder-fg); }
 .approval-rules ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .approval-rules li { display: flex; gap: 6px; align-items: baseline; }
 .approval-rules .approval-summary.hint { color: var(--fg-dim); }
+/* TODO 1513: a command allowed with several lines keeps them; a long one scrolls inside its row (the half line shows that it goes on). */
+.approval-rules .approval-rule-lines { display: block; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5.5lh; overflow: auto; }
 /* The date and time a rule was created (T22 / 4.2.1). No new color is added - the existing light-color token is enough. */
 .approval-when { color: var(--fg-dim); flex: 0 0 auto; }
 .role-grants { max-width: 720px; margin-top: 16px; }
@@ -3379,6 +3387,7 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
 }
 .question-block .question-other-input:focus { border-color: var(--accent); }
 .question-autopick { margin: 0; padding: 0 0 8px; font-size: 12px; color: var(--fg); display: flex; gap: 8px; align-items: center; }
+.question-block .question-text { max-height: clamp(3lh, 100vh - 640px, 14lh); }
 .question-footnote { margin: 0; padding: 0 0 8px; font-size: 11px; color: var(--fg-dim); }
 .question-actions {
   position: sticky;
@@ -3626,7 +3635,9 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
  * TODO 969: the heading's "view switch" (Source / Preview) uses the same `.segmented` as the Composer's Model selection as is
  * (height `--composer-control-height`). It does not shrink even when the heading is narrow. While saving and the "Saved" are text only, not buttons.
  */
-.viewer-header > .segmented { flex-shrink: 0; }
+.viewer-header > .viewer-mode-slot { display: flex; flex-shrink: 0; }
+/* TODO 1514-1: a button folded into the "…" menu: out of the flow and unseen (so not focusable), still measurable (`viewer-header-fold.ts`). */
+.viewer-header > [data-folded] { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
 .viewer-save-status { flex-shrink: 0; white-space: nowrap; color: var(--fg-dim); font-size: 12px; }
 /* TODO 1367: "Open in Web view" next to Preview / Source (aios.html). An icon and a short label, like the save button. */
 .viewer-open-web {
@@ -3691,6 +3702,48 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
   max-height: 8lh;
   overflow: auto;
 }
+/* TODO 1509: the command inside a "do not ask about ..." row when it has several lines or is long. */
+.approval-subject {
+  max-height: 5lh;
+  margin: 2px 0;
+  padding: 2px 8px;
+  border-left: 2px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* TODO 1506: a box that scrolls inside and says so (`ScrollCue`). The label lies over the box, so it never changes what fits. */
+.scroll-cue { position: relative; display: flex; flex-direction: column; min-height: 0; }
+.scroll-cue > :first-child { flex: 0 1 auto; min-height: 0; overflow: auto; }
+.scroll-cue-more {
+  position: absolute;
+  right: 12px;
+  bottom: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
+/* TODO 1506: the approval frame fits the room it has. What is asked about gives way first (it scrolls), then the rows; the heading, the question and
+   the stop row never do. So "allow" and "deny" are in view in a low window too. Inside that box nothing has a height limit of its own (no nested scrolling). */
+.question-prompt:has(> .prompt-fit) { display: flex; flex-direction: column; }
+.prompt-fit { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+.prompt-fit > * { flex: 0 0 auto; }
+.prompt-fit > .question-body { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+.prompt-fit > .question-body > * { flex: 0 0 auto; }
+.prompt-fit > .question-body > .scroll-cue { flex: 0 1 auto; }
+.prompt-fit > .question-body > .scroll-cue:has(> .approval-content) { flex-shrink: 1000; max-height: 45vh; }
+.approval-content .approval-command,
+.approval-content .approval-outbound-command,
+.approval-content .approval-outbound-body dd,
+.approval-content .approval-plan,
+.approval-content .approval-input { max-height: none; }
 /* TODO 994: a one-line reason for why it is asking (strict mode, sending outside, a stop pattern...). */
 .approval-reason { margin: 0 0 4px; font-size: 12px; line-height: 1.4; color: var(--fg-dim); }
 /* TODO 959: an operation that sends outside. The badge is the warning color, and the contents are shown open from the start (not in a form that can be pressed without reading). */
@@ -4535,12 +4588,12 @@ label.schedule-field { align-items: stretch; }
 .extension-badge { padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; font-size: 11px; }
 .extension-detail-description { margin: 8px 0 0; color: var(--fg); }
 .extension-detail-actions { display: flex; gap: 8px; margin-top: 10px; }
-.extension-action { padding: 3px 12px; }
+.extension-action { padding: 3px 12px; white-space: nowrap; flex-shrink: 0; }
 /* The last-resort "Disable" is shown in a non-pressable form (TODO 460, 12.9). It is not the `disabled` attribute, so the bubble appears.
    A dashed border and a sentence beside it (`.extension-action-note`) let the user read that it cannot be pressed without waiting for hover. */
 .extension-action.disabled { color: var(--fg-dim); background: transparent; border-color: var(--line); border-style: dashed;
   cursor: not-allowed; }
-.extension-detail-actions { align-items: center; }
+.extension-detail-actions { align-items: center; flex-wrap: wrap; }
 .extension-action-note { font-size: 12px; color: var(--fg-dim); }
 .extension-tabs { display: flex; gap: 2px; margin-top: 18px; border-bottom: 1px solid var(--line); }
 .extension-tab { padding: 6px 10px; border: 0; border-radius: 0; background: transparent; color: var(--fg-dim);
@@ -4863,9 +4916,11 @@ label.schedule-field { align-items: stretch; }
    The page is main's WebContentsView, overlapping the rectangle of `.web-viewer-body` (it is not drawn in this DOM).
    Only these go in the body: the "Load" for when it is not loaded yet, and the copy (`img`) shown while it is hidden by the overlay. */
 .web-viewer-address { display: flex; align-items: baseline; gap: 8px; }
-.web-viewer-host { flex: 0 0 auto; font-weight: 600; color: var(--fg-strong); }
+/* TODO 1514-1: the host gives way first when the heading is narrow (the URL field starts with it too). */
+.web-viewer-host { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg-strong); }
 /* TODO 1367: the mark of an isolated local HTML page, in place of the host name. */
 .web-viewer-local-badge {
+  flex-shrink: 0;
   font-weight: 500;
   font-size: 11px;
   color: var(--fg-dim);
@@ -4875,7 +4930,7 @@ label.schedule-field { align-items: stretch; }
   white-space: nowrap;
 }
 .web-viewer-url {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

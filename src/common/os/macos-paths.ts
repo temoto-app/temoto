@@ -69,6 +69,11 @@ export const SYSTEM_EXCLUDE = [
 ]
 /** The second name of the volumes, `/Users` and the autofs mounts (`/System/Volumes/Data/Volumes/...`; `/home` is a link into it). TODO 1475. */
 export const SYSTEM_VOLUMES_DIR = '/System/Volumes'
+/**
+ * Where the data volume is mounted. `/Users`, `/Volumes`, `/private` ... are firmlinks into it (`/usr/share/firmlinks`), so each of them has a second
+ * name under here, and `realpath` does not fold it. The other mounts under `/System/Volumes` (Preboot, VM ...) are no second name of anything. TODO 1475.
+ */
+export const DATA_VOLUME_DIR = '/System/Volumes/Data'
 export const SYSTEM_INCLUDE = ['/Applications', '/opt', '/usr/local']
 
 /** 4.4.2 macOS: `~/Library` is excluded and only iCloud Drive is included. */

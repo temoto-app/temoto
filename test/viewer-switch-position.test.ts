@@ -76,6 +76,15 @@ describe('conversation switch restores the file position (TODO 1419)', () => {
     resetWebForTest()
   })
 
+  it('shows the Source Control view again on the way back to its conversation (TODO 1508)', async () => {
+    const GIT = 'aios-git:///Users/me/repo'
+    useThreads.setState({ threadsById: { tg1508: summary('tg1508', GIT), tp1419: summary('tp1419', A) } } as never)
+    for (const [id, uri] of [['tg1508', GIT], ['tp1419', A], ['tg1508', GIT]] as const) {
+      await act(async () => useThreads.setState({ activeThreadId: id } as never))
+      expect(useStore.getState().selectedUri).toBe(uri)
+    }
+  })
+
   it('asks the viewer to restore the conversation own position of the remembered file', async () => {
     await act(async () => useThreads.setState({ activeThreadId: 'tp1419' } as never))
     expect(useStore.getState().selectedUri).toBe(A)

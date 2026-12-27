@@ -42,11 +42,14 @@ export async function writeClipboard(text: string): Promise<boolean> {
 export function PathActions({
   uri,
   asDirectory = false,
-  className
+  className,
+  fold
 }: {
   readonly uri: string
   readonly asDirectory?: boolean
   readonly className?: string
+  /** TODO 1514-1: in the viewer heading, the ranks at which each button folds into the "…" menu. */
+  readonly fold?: { readonly copy: number; readonly reveal: number }
 }): React.JSX.Element {
   const t = useT()
   const platform = useStore((state) => state.appInfo?.platform)
@@ -71,6 +74,8 @@ export function PathActions({
             })
           }}
           aria-label={t('path.copy')}
+          data-fold={fold?.copy}
+          data-fold-key={fold === undefined ? undefined : 'copyPath'}
         >
           {copied ? <CheckIcon /> : <CopyPathIcon />}
         </button>
@@ -84,6 +89,8 @@ export function PathActions({
             void revealInFinder(uri, asDirectory)
           }}
           aria-label={revealLabel}
+          data-fold={fold?.reveal}
+          data-fold-key={fold === undefined ? undefined : 'reveal'}
         >
           <RevealIcon />
         </button>

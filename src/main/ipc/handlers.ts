@@ -68,6 +68,7 @@ import { readChangedDiff } from '../git/changed-diff.js'
 import { isEditorId } from '@shared/editor.js'
 import type { EditorLauncher } from '../editor/launcher.js'
 import { reportProblem } from '../problem-report.js'
+import { showInFileManager } from '../os/file-manager.js'
 import { isPathMissing, revealInFolder, revealLogFile, withHandoffFallback } from '../editor/reveal.js'
 import { openTerminalWithCli } from '../editor/terminal.js'
 import { getSmokeSeams } from '../smoke-seams.js'
@@ -672,7 +673,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     )
   )
 
-  // Reveal in Finder (TODO 289). The URI goes through the choke point (`assertAllowed`) and then `shell.showItemInFolder`.
+  // Reveal in Finder (TODO 289). The URI goes through the choke point (`assertAllowed`) and then `showInFileManager`.
   // It neither reads nor writes the contents, so it uses the read choke point (TODO 520: also reveals from a view-only trash row).
   // TODO 808: even if the read is refused, the hand-off-only choke point (`'handoff'`, which lets exclusions other than credentials through) lets it reveal
   // ("Reveal in Finder" on the band for a link that could not be opened).
@@ -681,7 +682,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       {
         assertAllowed: withHandoffFallback((value, isDirectory, kind) => fs.assertAllowed(value, isDirectory, kind), 'read'),
         isMissing: isPathMissing,
-        show: (path) => shell.showItemInFolder(path)
+        show: showInFileManager
       },
       uri,
       asDirectory === true
@@ -689,7 +690,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   )
   // The log folder (TODO 376). The path is main's own, so no choke point is needed. Selects and reveals the current file.
   ipcMain.handle(IpcChannel.revealLogs, () =>
-    revealLogFile({ path: currentLogFilePath(), show: (path) => shell.showItemInFolder(path) })
+    revealLogFile({ path: currentLogFilePath(), show: showInFileManager })
   )
   // TODO 1308: the problem report (masked logs + version, written to a file, shown in Finder). Nothing comes from the renderer.
   ipcMain.handle(IpcChannel.reportProblem, () => reportProblem())
@@ -1423,6 +1424,11 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // TODO 1485: the start screen's "recent" section. main checks every entry as it lists them.
   ipcMain.handle(IpcChannel.threadViewerRecents, (_event, threadId: unknown) => sessions.viewerRecents(asString(threadId, 'threadId')))
 
+  // TODO 1511: whether there is anything of this conversation's to clear from that section.
+  ipcMain.handle(IpcChannel.threadHasViewerRecents, (_event, threadId: unknown, keptUri: unknown) =>
+    sessions.hasViewerRecents(asString(threadId, 'threadId'), keptUri === null ? null : asString(keptUri, 'keptUri'))
+  )
+
   // "Rewind to here" (item 113, 4.5.6). The id is a UUID assigned by main, so only `typeof` (the shape of item 86).
   // `files` accepts only a boolean true (the call after the preview was acknowledged).
   ipcMain.handle(IpcChannel.threadRewindPreview, (_event, threadId: unknown, eventId: unknown) =>
@@ -1487,6 +1493,8 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       ),
     isLoggedIn: async () => (await sessions.recheckLogin()).loggedIn,
     stillExpired: (threadId) => sessions.isAuthInterrupted(threadId),
+    // TODO 1507: a send that got through during the wait is not repeated by the automatic resend.
+    sendProgress: (threadId) => sessions.sendProgress(threadId),
     resend: (threadId) => sessions.resendLast(threadId),
     autoOpen: () => autoLogin.get(),
     // TODO 1282: what main recorded when the mark was set (never the renderer's word).
@@ -1498,6 +1506,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   sessions.setAuthRecovery({
     expired: (threadId, info) => loginRecovery.noteExpired(threadId, info),
     cleared: (threadId) => loginRecovery.noteCleared(threadId),
+    sent: (threadId) => loginRecovery.noteSent(threadId),
     stop: () => loginRecovery.stop()
   })
   // TODO 1282: the renderer's id is used only if it is a thread main has (otherwise the login is not tied to a conversation).

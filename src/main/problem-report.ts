@@ -8,13 +8,14 @@
 import { mkdir, open, readdir, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { app, shell } from 'electron'
+import { app } from 'electron'
 import { errorFields, log } from '../common/logger.js'
 import { isLogFileName } from '../common/log-file.js'
 import { buildProblemReport, problemReportFileName, type ReportLogFile } from '../common/problem-report.js'
 import { PRODUCT_NAME } from '../shared/product.js'
 import { currentBuildInfo, currentRuntimeInfo } from './build-info.js'
 import { currentLogDirectory } from './log-file.js'
+import { showInFileManager } from './os/file-manager.js'
 
 /** Per file, only the end is read (a log file can be up to 64 MiB). */
 const TAIL_BYTES = 2 * 1024 * 1024
@@ -76,7 +77,7 @@ export async function reportProblem(): Promise<boolean> {
     const path = join(dir, problemReportFileName(now))
     await writeFile(path, text, { encoding: 'utf8', mode: 0o600 })
     log.info('problem.report.created', { logs: logs.length, bytes: Buffer.byteLength(text) })
-    shell.showItemInFolder(path)
+    showInFileManager(path)
     return true
   } catch (err) {
     log.warn('problem.report.failed', errorFields(err))

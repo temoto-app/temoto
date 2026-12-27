@@ -2,7 +2,7 @@
  * Shared parts of the approval screens shown in the Composer's place (question `QuestionPrompt`, permission and plan `ApprovalPrompt`)
  * (items 166 / 182). Both import it, so it is split out here to keep them from importing each other.
  */
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ApprovalItem } from '@shared/thread.js'
 import { useT } from '../i18n/index.js'
 
@@ -35,6 +35,50 @@ export function usePromptFrame(frameRef: React.RefObject<HTMLElement | null>): v
       frame.focus({ preventScroll: true })
     }
   }, [frameRef])
+}
+
+/**
+ * A box that scrolls inside and says so (TODO 1506): macOS hides the scroll bar, so while something is left below, a small "more below" label
+ * lies over the bottom edge. The label takes no height (it would change what fits and flicker). `className` is the scrolling element's.
+ * `floor` is the height (px) the box keeps when the frame is squeezed; a box whose content is lower than that keeps just its content.
+ */
+export function ScrollCue({
+  className,
+  floor = 0,
+  children,
+  ...rest
+}: { className: string; floor?: number } & Omit<React.HTMLAttributes<HTMLDivElement>, 'className' | 'onScroll'>): React.JSX.Element {
+  const t = useT()
+  const ref = useRef<HTMLDivElement>(null)
+  const [more, setMore] = useState(false)
+  const measure = (): void => {
+    const el = ref.current
+    if (el === null) return
+    setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 4)
+    if (el.parentElement !== null) el.parentElement.style.minHeight = `${Math.min(el.scrollHeight, floor)}px`
+  }
+  // The content changes only with a render; the room changes with the window and the pane.
+  useLayoutEffect(measure)
+  useEffect(() => {
+    const el = ref.current
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `measure` reads only the ref and a constant prop
+  }, [])
+  return (
+    <div className="scroll-cue">
+      <div ref={ref} className={className} onScroll={measure} {...rest}>
+        {children}
+      </div>
+      {more ? (
+        <span className="scroll-cue-more" aria-hidden="true">
+          {t('approval.moreBelow')}
+        </span>
+      ) : null}
+    </div>
+  )
 }
 
 /** Dwell time (advanced every second). Kept from going negative by clock skew. */

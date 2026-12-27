@@ -366,6 +366,71 @@ describe('FileMode + Files back / forward', () => {
     expect(backButton()?.disabled).toBe(false)
   })
 
+  describe('opening Files with its icon (TODO 1510)', () => {
+    let filer: typeof import('../src/renderer/src/filerHistory.js')
+    const open = async (): Promise<void> => act(async () => filer.revealWorkingFolder(dirA.uri))
+    const steps = (): readonly string[] => uris(useFiler.getState().histories.a ?? EMPTY_FILER)
+    const pressViewer = async (): Promise<void> => {
+      const { followShownFile } = await import('../src/renderer/src/files-follow-viewer.js')
+      await act(async () => followShownFile())
+    }
+    beforeEach(async () => {
+      filer = await import('../src/renderer/src/filerHistory.js')
+      useThreads.setState({ mode: 'files', sidebarCollapsed: false })
+      useStore.setState({ selectedUri: fileB.uri, transient: null })
+    })
+
+    it('after the viewer was pressed its file is selected, and one step back is the working folder', async () => {
+      await pressViewer()
+      await open()
+      expect(selectedRows()).toEqual(['b.ts'])
+      await press(backButton())
+      expect(selectedRows()).toEqual(['a'])
+      expect(useStore.getState().selectedUri).toBe(fileB.uri)
+    })
+
+    it('without a press on the viewer it selects the working folder, also the second time after one press', async () => {
+      await clickRow('b.ts')
+      await open()
+      expect(selectedRows()).toEqual(['a'])
+      await pressViewer()
+      await open()
+      expect(selectedRows()).toEqual(['b.ts'])
+      await open()
+      expect(selectedRows()).toEqual(['a'])
+    })
+
+    it('a row picked after the press counts, not the press', async () => {
+      await pressViewer()
+      await clickRow('c.ts')
+      await open()
+      expect(selectedRows()).toEqual(['a'])
+    })
+
+    it('a row picked while the folder is being listed stays selected', async () => {
+      await pressViewer()
+      let listed = (): void => undefined
+      useStore.setState({ expanded: new Set([ROOT]), expand: () => new Promise<void>((resolve) => (listed = resolve)) })
+      const opening = filer.revealWorkingFolder(dirA.uri)
+      await clickRow('c.ts')
+      await act(async () => {
+        listed()
+        await opening
+      })
+      expect(selectedRows()).toEqual(['c.ts'])
+    })
+
+    it('collapsing Files with the icon changes nothing, and opening it again selects the file', async () => {
+      await pressViewer()
+      useThreads.setState({ sidebarCollapsed: true })
+      await open()
+      expect(steps()).toEqual([fileB.uri])
+      useThreads.setState({ sidebarCollapsed: false })
+      await open()
+      expect(steps()).toEqual([fileB.uri, dirA.uri, fileB.uri])
+    })
+  })
+
   it('↑↓ picks rows; moves within 1 s are one step', async () => {
     await clickRow('w')
     const tree = host.querySelector<HTMLElement>('.file-tree')!

@@ -144,6 +144,7 @@ describe('PluginAccounts: shows no field and accepts no token for an extension t
       manifestOf: (id) => raw(id),
       isBundled: (id) => bundled.has(id),
       fetchFn: async () => ({ status: 200, text: async () => '{}' }),
+      accountFetchFn: async () => ({ status: 404, text: async () => '' }),
       openUrl: () => undefined,
       chooseClientFile: async () => null
     })

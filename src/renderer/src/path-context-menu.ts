@@ -142,6 +142,19 @@ export function sourceControlMenuItem(
   return { key: 'open-source-control', label: t('files.openSourceControl'), onSelect: () => open(target) }
 }
 
+/**
+ * The right-click menu of the heading's path in the Source Control view (TODO 1508): the folder's menu without "Open in editor", which
+ * the heading does not offer there either.
+ */
+export function repositoryPathMenuItems(
+  folderUri: string,
+  t: Translate,
+  platform: Platform | undefined,
+  deps: PathContextMenuDeps
+): readonly ContextMenuItem[] {
+  return pathContextMenuItems(folderUri, true, t, platform, deps).filter((item) => item.key !== 'open-editor')
+}
+
 /** Whether some enabled extension can show the Source Control view (it declares the read-only git capability, TODO 834). */
 export function hasSourceControlExtension(list: readonly { readonly enabled: boolean; readonly capabilities: readonly string[] }[] | null): boolean {
   return (list ?? []).some((plugin) => plugin.enabled && plugin.capabilities.includes('git'))

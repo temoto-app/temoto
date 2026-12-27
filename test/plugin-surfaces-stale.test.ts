@@ -17,6 +17,7 @@ import { AuditLog } from '../src/main/capability/audit.js'
 import { CredentialStore } from '../src/main/capability/credentials.js'
 import { CapabilityBroker, type PluginPolicy } from '../src/main/capability/broker.js'
 import type { PluginHost } from '../src/main/plugin/host.js'
+import { createAccountEvents, type AccountEvents } from '../src/main/plugin/account-events.js'
 import { PluginSurfaces } from '../src/main/plugin/surfaces.js'
 import { DEFAULT_TRIGGER_RULE } from '../src/shared/trigger.js'
 import { TriggerService, type TriggerLaunch } from '../src/main/trigger/service.js'
@@ -74,6 +75,9 @@ let host: PluginHost
 let surfaces: PluginSurfaces
 let invoker: PluginTaskInvoker
 let triggers: TriggerService
+let account: AccountEvents
+/** The working folder of the rule cannot be used: an accepted event waits. */
+let folderAway = false
 const notices: string[] = []
 const launches: TriggerLaunch[] = []
 const argvLength = process.argv.length
@@ -153,7 +157,7 @@ beforeAll(async () => {
   host.load()
   invoker = new PluginTaskInvoker(host, new PluginTaskStateStore(db))
   const triggerStore = new TriggerStore(db)
-  triggerStore.setRule(ID, 'new-event', { ...DEFAULT_TRIGGER_RULE, enabled: true })
+  triggerStore.setRule(ID, 'new-event', { ...DEFAULT_TRIGGER_RULE, enabled: true, cwdUri: 'file:///work' })
   triggers = new TriggerService(
     triggerStore,
     { entries: () => [{ pluginId: ID, pluginName: 'T', enabled: true, triggers: [{ id: 'new-event', name: 'New event' }], identity: 'bundled' }] },
@@ -165,8 +169,9 @@ beforeAll(async () => {
       isUnattended: () => false,
       hasRoom: () => true
     },
-    { autoRun: true, workingFolderProblem: () => null }
+    { autoRun: true, workingFolderProblem: () => (folderAway ? 'path-volume-away' : null), realpath: (path) => path }
   )
+  account = createAccountEvents({ triggers: () => triggers, tasks: invoker, surfaces, wake: () => undefined })
 })
 
 afterAll(async () => {
@@ -210,11 +215,10 @@ async function start(label: string, useKept = false): Promise<StartedRun> {
   }
 }
 
-/** What `onSignedOut` does in `src/main/index.ts`. */
-function signOut(id = ID): void {
-  invoker.reset(id)
-  surfaces.clear(id)
-}
+const ME = 'a'.repeat(64)
+const YOU = 'b'.repeat(64)
+/** The same steps as in `src/main/index.ts` (`createAccountEvents`). */
+const signOut = (id = ID): void => account.onSignedOut(id, ME)
 
 /** What the user sees: list rows, badges, notifications, and the conversations started from events. */
 const shown = (): unknown => ({
@@ -271,5 +275,47 @@ describe('TODO 1477 / 1492: a run that started before a sign-out', () => {
     signOut('test.other')
     expect(await run.finish()).toEqual({ accepted: true })
     expect(shown()).toEqual(all('unrelated'))
+  })
+})
+
+describe('TODO 1492 (2) (3): signing in again without a sign-out, and the events that wait', () => {
+  /** A run that was going on, and an event of an earlier run that still waits. */
+  async function before(label: string): Promise<StartedRun> {
+    folderAway = true
+    const earlier = await start(`${label} waiting`)
+    expect(await earlier.finish()).toEqual({ accepted: true })
+    const running = await start(`${label} running`)
+    surfaces.clear(ID)
+    notices.length = 0
+    folderAway = false
+    return running
+  }
+
+  it('to another account: the same as a sign-out', async () => {
+    const old = await before('swapped')
+    account.onSignedIn(ID, { replaced: 'other', previous: ME, account: YOU })
+    triggers.recheckFolders()
+    expect(await old.finish()).toEqual(NOT_NOW)
+    expect(shown()).toEqual(nothing)
+    const next = await start('the new account')
+    expect(await next.finish()).toEqual({ accepted: true })
+    expect(shown()).toEqual(all('the new account'))
+  })
+
+  it('to the same account (it had expired): the event and the run go on', async () => {
+    const run = await before('renewed')
+    account.onSignedIn(ID, { replaced: 'same', previous: ME, account: ME })
+    triggers.recheckFolders()
+    await vi.waitFor(() => expect(launches.map((launch) => launch.title)).toEqual(['renewed waiting']))
+    expect(await run.finish()).toEqual({ accepted: true })
+    await vi.waitFor(() => expect(launches.map((launch) => launch.title)).toEqual(['renewed waiting', 'renewed running']))
+  })
+
+  it('a sign-out: the event that waited starts nothing', async () => {
+    const old = await before('signed out')
+    signOut()
+    triggers.recheckFolders()
+    await old.finish()
+    expect(shown()).toEqual(nothing)
   })
 })

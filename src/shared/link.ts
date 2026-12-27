@@ -25,6 +25,8 @@ export interface LinkResolveInput {
   readonly baseUri: string | null
   /**
    * TODO 1486: the only folder the answer names (absolute or `~/`). A further base for a relative link, tried after the cwd and auto memory.
+   * TODO 1504: with an absolute `href` inside this folder it says that the renderer put the name into the folder (the answer wrote only the
+   * name), so main looks for the name elsewhere when it is not there. Never set for an absolute path somebody wrote.
    * main checks its shape and applies the gate to every candidate.
    */
   readonly folder?: string

@@ -3,6 +3,55 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.140.1] - 2026-12-27
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.140.0 as a build; there are no other user-visible changes.
+
+## [0.140.0] - 2026-12-26
+
+### Changed
+
+- The address bar in the viewer stays readable in a narrow pane, including in Web tabs: buttons that do not fit now move into a "…" (More Actions) menu.
+
+### Fixed
+
+- "Reveal in Finder" now brings Finder to the front. Its window used to open behind Temoto, so it looked as if nothing happened.
+- Approval prompts now show the whole request, with nothing replaced by `[redacted]`: the mask could hide part of what was about to run. Passwords and keys in a command are therefore visible in the prompt while it waits for your answer. What is stored, listed in Settings and logged is masked as before.
+- Blank-looking lines can no longer push the rest of a message out of sight when you approve a proposed write or something to be sent.
+- "Always allow" and the per-conversation, per-job and per-Teammate permissions now match only the same command: indentation, quoted spaces, non-breaking spaces and backslashes count. Some commands you allowed earlier will be asked about once more.
+- Newly allowed commands with several lines are listed with their lines in Settings and in a job's permissions.
+- Signing out of an extension's account, or signing in to a different one, now also drops the events that were still waiting to start a conversation. Signing in again to the same account keeps them. The trigger list shows how many were dropped.
+- Source Control no longer follows a repository's pointers (a `.git` file, links inside `.git`, paths in its config) into an external volume you have not allowed, a cloud storage folder or a protected folder; such a repository is refused before git starts.
+- "Reveal in Finder" and "Open in external editor" now refuse credentials, other users' folders and volumes you have not allowed also when the path is written as `/System/Volumes/Data/…`.
+
+## [0.139.0] - 2026-12-26
+
+### Added
+
+- "Send later" can now be set to 5 minutes after the 5-hour usage window resets.
+- "Clear Viewer History" is now also available by right-clicking "Recently opened" on the start screen.
+
+### Fixed
+
+- Allow and Deny are now in view as soon as an approval appears, even in a small window; long prompts, plans and commands scroll inside the card, with a "More below" label.
+- Commands with several lines are now shown on separate lines, and in full, when you are asked to approve them.
+- "Always allow" for a one-line command no longer also allows the same words split over several lines; commands of several lines that you allowed before are asked about once more.
+- If Temoto started while you were logged out and you then logged in outside the app, sending again now works right away instead of repeating "Not logged in".
+- The Source Control view now shows its folder's path in the heading, and it is still there when you come back to the conversation or restart the app. Buttons that do nothing in that view are no longer shown.
+- Opening Files with its icon right after clicking in the viewer now selects the file you are viewing, with the working folder one step back.
+- A file name in a reply that is not in the folder the reply mentions is now looked up in the conversation's folder and then by name, instead of only saying it was not found.
+- The file address bar's suggestions are readable even when the viewer's heading is crowded.
+- Buttons in the About section and on an extension's page no longer wrap their labels in narrow panes.
+- The "link not found" bubble now closes when the viewer is maximized.
+
+## [0.138.0] - 2026-12-25
+
+### Changed
+
+- Maintenance release. Internal checks only; there are no user-visible changes.
+
 ## [0.137.1] - 2026-12-25
 
 ### Changed

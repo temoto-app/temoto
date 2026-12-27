@@ -180,6 +180,7 @@ import { registerReleaseNotesHandlers } from './release-notes-ipc.js'
 import { GmailDraftFontPreference } from './gmail-draft-font.js'
 import { registerGmailDraftFontHandlers } from './gmail-draft-font-ipc.js'
 import { ReleaseNotesService } from './release-notes.js'
+import { createAccountEvents } from './plugin/account-events.js'
 import { PluginAccounts } from './plugin/accounts.js'
 import { chooseClientFile, openInDefaultBrowser, registerPluginAccountHandlers } from './plugin/accounts-ipc.js'
 import { PluginTaskInvoker, PluginTaskStateStore } from './plugin/tasks.js'
@@ -1798,6 +1799,7 @@ async function bootstrap(): Promise<void> {
     scope: pathScope,
     // TODO 1433 1: the app's own images / videos refuse a path whose folders lead into the volumes folder or a cloud provider folder.
     forbiddenPlace: (path) => access.forbiddenPlace(path),
+    refusedPlace: (step) => access.refusedPlace(step),
     audit: auditLog,
     credentials,
     policyOf: (id) => pluginHost.policyOf(id),
@@ -1866,18 +1868,17 @@ async function bootstrap(): Promise<void> {
     manifestOf: (id) => pluginHost.manifestOf(id),
     isBundled: (id) => pluginHost.isBundled(id),
     fetchFn: (url, init) => fetch(url, init),
+    accountFetchFn: (url, init) => fetch(url, init),
     openUrl: openInDefaultBrowser,
     chooseClientFile: () =>
       chooseClientFile(BrowserWindow.getFocusedWindow(), nativeText(locale.locale, 'dialog.oauthClient.title')),
-    // Right after login, wake that plugin's tasks (the aios.gmail ingestion) without waiting for the interval (the idle condition is unchanged).
-    onSignedIn: (id) => jobScheduler?.wakePluginTasks(id),
-    // On logout, discard the resume position (historyId, etc.). Already ingested local documents are not deleted (decided in stage 3).
-    // TODO 1264: also drop the sidebar rows that came from that account right away, and wake the tasks so the plugin can put back its "sign in" guidance.
-    onSignedOut: (id) => {
-      pluginTaskInvoker.reset(id)
-      pluginSurfaces.clear(id)
-      jobScheduler?.wakePluginTasks(id)
-    },
+    // Already ingested local documents are not deleted when an account ends (decided in stage 3).
+    ...createAccountEvents({
+      triggers: () => triggerService ?? triggerStore,
+      tasks: pluginTaskInvoker,
+      surfaces: pluginSurfaces,
+      wake: (id) => jobScheduler?.wakePluginTasks(id)
+    }),
     onChanged: () => {
       if (!closingDown) pusher.pluginsChanged(pluginHost.summaries())
     }
@@ -2862,7 +2863,7 @@ async function bootstrap(): Promise<void> {
         })
     },
     {
-      run: (launch) => manager.runTriggered(launch),
+      run: (launch, withdrawn) => manager.runTriggered(launch, withdrawn),
       isUnattended: (threadId) => manager.isUnattendedTurn(threadId),
       isSandboxMissing: (threadId) => manager.isSandboxMissing(threadId),
       hasRoom: () => manager.hasSessionRoom()

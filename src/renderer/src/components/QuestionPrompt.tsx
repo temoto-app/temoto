@@ -35,7 +35,7 @@ import {
 import { moveQuestionCursor, questionKeyAction, questionRows, type Cursor } from '../question-keys.js'
 import { formatHeld } from '../thread/timeline.js'
 import { useT } from '../i18n/index.js'
-import { PROMPT_STALE_MS, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
+import { PROMPT_STALE_MS, ScrollCue, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
 
 /**
  * When showing a recommended badge, strips the trailing "(Recommended)" (in Japanese or English) from the displayed label (so the badge and the text do not overlap).
@@ -242,7 +242,7 @@ function QuestionForm({
           return (
             <section key={question.question} className="question-body question-block">
               {question.header !== '' ? <span className="question-header">{question.header}</span> : null}
-              <p className="question-text">{question.question}</p>
+              <ScrollCue className="question-text">{question.question}</ScrollCue>
               {question.multiSelect ? <p className="question-hint">{t('approval.multiSelect')}</p> : null}
               <div
                 className="question-choices"

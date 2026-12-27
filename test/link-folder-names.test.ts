@@ -41,6 +41,16 @@ describe('one folder: file names link into it', () => {
     it(JSON.stringify(source), () => expect(names(source)).toEqual(expected))
   }
 
+  it('a name put into the folder says so; a path the answer wrote does not (TODO 1504)', () => {
+    expect(linksOf('/tmp/abc/ の `a.png`、b.md、`/tmp/abc/c.png`、/tmp/abc/d.png、[e](/tmp/abc/e.png)').slice(1)).toEqual([
+      ['/tmp/abc/a.png', 'a.png', '/tmp/abc/'],
+      ['/tmp/abc/b.md', 'b.md', '/tmp/abc/'],
+      ['/tmp/abc/c.png', '/tmp/abc/c.png', null],
+      ['/tmp/abc/d.png', '/tmp/abc/d.png', null],
+      ['/tmp/abc/e.png', 'e', null]
+    ])
+  })
+
   it('a relative path keeps its href and carries the folder', () => {
     expect(linksOf('/tmp/abc/ の `b/x.png`').at(-1)).toEqual(['b/x.png', 'b/x.png', '/tmp/abc/'])
     expect(linksOf('/tmp/abc/ の `../x.png`').at(-1)).toEqual(['../x.png', '../x.png', null])
@@ -209,7 +219,7 @@ describe('TODO 1501: names in the body', () => {
 })
 
 describe('TODO 1501: names that belong to a relative folder', () => {
-  const inRef = (name: string): [string, string, null] => [`/tmp/abc/ref/${name}`, name, null]
+  const inRef = (name: string): [string, string, string] => [`/tmp/abc/ref/${name}`, name, '/tmp/abc/']
   const table: Array<[string, Array<[string, string, string | null]>]> = [
     ['ref/a.xlsx', [['ref/a.xlsx', 'ref/a.xlsx', '/tmp/abc/']]],
     ['ref/ の a.xlsx と b.pdf', [inRef('a.xlsx'), inRef('b.pdf')]],
@@ -218,8 +228,8 @@ describe('TODO 1501: names that belong to a relative folder', () => {
     ['フォルダ: ref/\n\n- a.xlsx', [inRef('a.xlsx')]],
     ['ref/ と a.xlsx', []],
     ['ref/ を作り、a.xlsx に書いた', []],
-    ['ref/\na.xlsx', [['/tmp/abc/a.xlsx', 'a.xlsx', null]]],
-    ['- ref/\n- a.xlsx', [['/tmp/abc/a.xlsx', 'a.xlsx', null]]],
+    ['ref/\na.xlsx', [['/tmp/abc/a.xlsx', 'a.xlsx', '/tmp/abc/']]],
+    ['- ref/\n- a.xlsx', [['/tmp/abc/a.xlsx', 'a.xlsx', '/tmp/abc/']]],
     ['../ref/ の a.xlsx', []]
   ]
   for (const [text, expected] of table) {
@@ -229,7 +239,7 @@ describe('TODO 1501: names that belong to a relative folder', () => {
   it('a `~/` folder is the answer folder, not a relative one', () => {
     expect(linksOf('`~/out/` の a.xlsx')).toEqual([
       ['~/out/', '~/out/', null],
-      ['~/out/a.xlsx', 'a.xlsx', null]
+      ['~/out/a.xlsx', 'a.xlsx', '~/out/']
     ])
   })
 })

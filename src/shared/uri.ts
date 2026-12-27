@@ -6,6 +6,8 @@
  * depend on `node:path`. Path <-> URI conversion is in main's `src/main/uri.ts`.
  */
 
+import { fileUriOfGitRepository } from './plugin-git.js'
+
 /** The scheme the viewer can open. Corresponds to the `uri` column of ARCHITECTURE.md 6.3. */
 export const FILE_SCHEME = 'file:'
 
@@ -76,9 +78,19 @@ export function uriExtension(uri: string): string {
   return name.slice(dot + 1).toLowerCase()
 }
 
-/** Shortened path for display. Under the home URI it is collapsed to `~/...`. */
+/**
+ * The decoded path a URI names: a `file:` URI, or the folder of an `aios-git:` one (TODO 1508). null for any other scheme
+ * (`thread:`, `https:`, an extension's own documents...): those have no path, and cutting `file://` off them gave `t:///...`.
+ */
+function pathPartOf(uri: string): string | null {
+  const fileUri = fileUriOfGitRepository(uri) ?? uri
+  return fileUri.startsWith(`${FILE_SCHEME}//`) ? decodeURIComponent(fileUri.slice(FILE_SCHEME.length + 2)) : null
+}
+
+/** Shortened path for display. Under the home URI it is collapsed to `~/...`. A URI that names no path is returned as it is. */
 export function displayPath(uri: string, homeUri: string): string {
-  const decoded = decodeURIComponent(uri.slice(FILE_SCHEME.length + 2))
+  const decoded = pathPartOf(uri)
+  if (decoded === null) return uri
   const home = decodeURIComponent(homeUri.slice(FILE_SCHEME.length + 2))
   if (decoded === home) return '~'
   if (decoded.startsWith(`${home}/`)) return `~${decoded.slice(home.length)}`
@@ -87,10 +99,12 @@ export function displayPath(uri: string, homeUri: string): string {
 
 /**
  * The real path of a `file://` URI (home is not collapsed to `~`; the "copy full path" of TODO 289).
+ * An `aios-git:` URI gives its folder; a URI that names no path is returned as it is (TODO 1508).
  * Unlike `displayPath`, it does not collapse. For a Windows drive (`/C:/x`) the leading `/` is dropped.
  */
 export function fullPath(uri: string): string {
-  const decoded = decodeURIComponent(uri.slice(FILE_SCHEME.length + 2))
+  const decoded = pathPartOf(uri)
+  if (decoded === null) return uri
   return /^\/[A-Za-z]:[/\\]/.test(decoded) ? decoded.slice(1) : decoded
 }
 

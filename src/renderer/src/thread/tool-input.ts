@@ -13,11 +13,12 @@
  *   an input that is not an object, stay JSON as before.
  * - **Fields not shown in the table are kept below as JSON** (no information is dropped). Edit's `old_string` / `new_string`, Bash's `timeout`, etc.
  *
- * `redactJson` / `redactText` are applied before display: events being received (not saved yet) and approval requests are sent by main
+ * `redactJson` / `redactText` are applied before display: events being received (not saved yet) are sent by main
  * without masking (only the persistence entry point `ThreadStore.toPersistable` applies it). Saved rows are already masked,
- * and applying the mask twice does not change the shape.
+ * and applying the mask twice does not change the shape. The details of an approval are the exception: whole (`approvalInputView`, TODO 1512).
  */
 import type { JsonValue } from '@shared/agent.js'
+import { showBlanks } from '@shared/display-text.js'
 import { redactJson, redactText } from '@shared/redact.js'
 
 export interface ToolInputField {
@@ -75,9 +76,20 @@ function nonBlank(value: JsonValue | undefined): value is string {
 
 /** Turns the arguments into a display shape. `input` is `item.input` as is (null is handled by the caller as "summary only"). */
 export function toolInputView(input: JsonValue): ToolInputView {
-  const value = redactJson(input).value
+  return viewOf(redactJson(input).value, (text) => text)
+}
+
+/**
+ * The same for the "details" of an approval (TODO 1512): what is about to run, so it is not masked, and blanks push nothing out of
+ * sight (`showBlanks`), as in the frame's body.
+ */
+export function approvalInputView(input: JsonValue): ToolInputView {
+  return viewOf(input, showBlanks)
+}
+
+function viewOf(value: JsonValue, show: (text: string) => string): ToolInputView {
   if (!isRecord(value) || !Object.keys(value).some((key) => ANCHOR_KEYS.has(key) && nonBlank(value[key]))) {
-    return { kind: 'json', json: JSON.stringify(value, null, 2) }
+    return { kind: 'json', json: show(JSON.stringify(value, null, 2)) }
   }
   const used = new Set<string>()
   const commandValue = value[COMMAND_KEY]
@@ -98,12 +110,18 @@ export function toolInputView(input: JsonValue): ToolInputView {
     }
     if (text === null) continue
     used.add(spec.key)
-    fields.push({ key: spec.key, value: text, kind: spec.kind })
+    fields.push({ key: spec.key, value: show(text), kind: spec.kind })
   }
 
   const restEntries = Object.entries(value).filter(([key]) => !used.has(key))
-  const rest = restEntries.length === 0 ? null : JSON.stringify(Object.fromEntries(restEntries), null, 2)
-  return { kind: 'formatted', command, description, fields, rest }
+  const rest = restEntries.length === 0 ? null : show(JSON.stringify(Object.fromEntries(restEntries), null, 2))
+  return {
+    kind: 'formatted',
+    command: command === null ? null : show(command),
+    description: description === null ? null : show(description),
+    fields,
+    rest
+  }
 }
 
 /**

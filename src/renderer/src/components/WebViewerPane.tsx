@@ -22,6 +22,8 @@ import { webHostOf } from '@shared/web-view.js'
 import { useStore } from '../store.js'
 import { useT } from '../i18n/index.js'
 import { useViewerAccentStyle } from '../viewer-accent.js'
+import { ContextMenu, useContextMenuState } from './ContextMenu.js'
+import { useHeaderFold } from '../viewer-header-fold.js'
 import { Tooltip } from './Tooltip.js'
 import { OpenExternalIcon } from '../icons/OpenExternalIcon.js'
 import { WebReloadIcon } from '../icons/WebReloadIcon.js'
@@ -95,6 +97,9 @@ export function WebViewerPane({
 }): React.JSX.Element {
   const t = useT()
   const accent = useViewerAccentStyle()
+  // TODO 1514-1: heading buttons that do not fit beside the URL field go into the "…" menu.
+  const { ref: headerRef, folded } = useHeaderFold()
+  const { point: menuPoint, items: menuItems, openMenu, closeMenu } = useContextMenuState()
   const deferred = useStore((state) => state.viewerDeferred)
   const transient = useStore((state) => state.transient)
   /** A blank tab (TODO 522). No page is loaded, the view is hidden, and only the URL field is shown. */
@@ -512,10 +517,30 @@ export function WebViewerPane({
   const shownAddress = blank ? '' : local ? (localFile === null ? localHtmlFileName(uri) : displayPath(localFile, homeUri)) : uri
   const findLabel = `${t('web.find.placeholder')} (${webViewKeyLabel('webFind', PLATFORM)})`
   const starLabel = t(favorite ? 'web.favorites.remove' : 'web.favorites.add')
+  // TODO 1514-1: the menu of the folded buttons, in the heading's order (the same conditions as the buttons).
+  const openMoreMenu = (point: { readonly x: number; readonly y: number }): void => {
+    const rows = [
+      ...(blank || local
+        ? []
+        : [{ fold: 'star', key: 'star', label: starLabel, onSelect: () => toggleFavorite(uri, activeTabTitle(useWeb.getState(), uri)) }]),
+      ...(blank
+        ? []
+        : loading
+          ? [{ fold: 'reload', key: 'stop', label: t('web.stop'), onSelect: () => void window.aios.web.stop() }]
+          : [{ fold: 'reload', key: 'reload', label: t('web.reload'), onSelect: waiting ? loadNow : reload }]),
+      ...(blank || local
+        ? []
+        : [{ fold: 'external', key: 'external', label: t('web.openInBrowser'), onSelect: () => void window.aios.app.openExternal(uri) }])
+    ]
+    openMenu(
+      { preventDefault: () => {}, stopPropagation: () => {}, clientX: point.x, clientY: point.y },
+      rows.filter((row) => folded.includes(row.fold))
+    )
+  }
 
   return (
     <div className="viewer-pane web-viewer-pane">
-      <div className="viewer-header" style={accent}>
+      <div ref={headerRef} className="viewer-header" style={accent}>
         {nav}
         {/* TODO 1370: the page info (microphone / camera of this site), left of the address as in Chrome. */}
         {blank || deferred || local ? null : <WebSiteInfoButton granted={media.granted} onReload={reload} />}
@@ -558,7 +583,6 @@ export function WebViewerPane({
             }}
           />
         </span>
-        <span className="viewer-spacer" />
         {blank || local ? null : (
           // TODO 522: the Favorite star (to the right of the URL field, as in Chrome).
           <Tooltip content={starLabel}>
@@ -567,6 +591,8 @@ export function WebViewerPane({
               className={`icon-button web-viewer-star${favorite ? ' active' : ''}`}
               aria-label={starLabel}
               aria-pressed={favorite}
+              data-fold="2"
+              data-fold-key="star"
               onClick={() => toggleFavorite(uri, activeTabTitle(useWeb.getState(), uri))}
             >
               <StarIcon filled={favorite} />
@@ -578,6 +604,8 @@ export function WebViewerPane({
             <button
               type="button"
               className="icon-button web-viewer-stop"
+              data-fold="3"
+              data-fold-key="reload"
               onClick={() => void window.aios.web.stop()}
               aria-label={t('web.stop')}
             >
@@ -589,6 +617,8 @@ export function WebViewerPane({
             <button
               type="button"
               className="icon-button web-viewer-reload"
+              data-fold="3"
+              data-fold-key="reload"
               onClick={waiting ? loadNow : reload}
               aria-label={t('web.reload')}
             >
@@ -601,6 +631,8 @@ export function WebViewerPane({
             <button
               type="button"
               className="icon-button web-viewer-external"
+              data-fold="1"
+              data-fold-key="external"
               onClick={() => void window.aios.app.openExternal(uri)}
               aria-label={t('web.openInBrowser')}
             >
@@ -608,7 +640,24 @@ export function WebViewerPane({
             </button>
           </Tooltip>
         )}
+        {folded.length === 0 ? null : (
+          <Tooltip content={t('viewer.moreActions')}>
+            <button
+              type="button"
+              className="icon-button viewer-more"
+              aria-label={t('viewer.moreActions')}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                openMoreMenu({ x: rect.left, y: rect.bottom })
+              }}
+            >
+              ⋯
+            </button>
+          </Tooltip>
+        )}
       </div>
+      <ContextMenu point={menuPoint} items={menuItems} onClose={closeMenu} />
       {/* TODO 1370: the band under the address bar. A blank tab or a page not loaded yet has no question to show. */}
       {blank || deferred ? null : <WebMediaBand state={media} />}
       {find.open ? (

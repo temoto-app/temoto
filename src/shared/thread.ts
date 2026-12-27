@@ -680,7 +680,7 @@ export interface RoleGrantView {
   readonly useCount: number
 }
 
-/** The contents of "allow this role from now on" shown in the approval frame (TODO 983). Values are the display after redaction only. */
+/** The contents of "allow this role from now on" shown in the approval frame (TODO 983). Values are shown as they are; main makes no row for one that holds a secret. */
 export interface RoleGrantOffer {
   /** The role's display name: the Teammate's name, or the job name for a job that has no Teammate. */
   readonly roleName: string
@@ -692,7 +692,7 @@ export interface RoleGrantOffer {
   /** Rows added by a single press (several if the Bash command has several separators). */
   readonly subjects: readonly {
     readonly kind: RoleGrantSubjectKind
-    /** The displayed value (the head of a command, the whole command (after masking), a directory, a host, a tool name). */
+    /** The displayed value (the head of a command, the whole command, a directory, a host, a tool name). */
     readonly value: string
     /** Only for `path-prefix`. */
     readonly access?: 'read' | 'write'
@@ -1026,12 +1026,12 @@ export interface ApprovalRule {
   readonly id: string
   readonly toolName: string
   /**
-   * Non-null only for a `Bash` rule: the command itself with whitespace normalized. It applies on an **exact match**
+   * Non-null only for a `Bash` rule: the command, masked, with its lines (`storedCommandText`, TODO 1513). It applies on an **exact match**
    * (allowing `make all` still stops `make clean`). Other tools apply by tool name alone.
    */
   readonly command: string | null
   /**
-   * TODO 859: matching of a `Bash` rule is done with the SHA-256 (hex) of the normalized command. `command` is a **string that went through
+   * TODO 859: matching of a `Bash` rule is done with the SHA-256 (hex) of the command's key (`commandKey`). `command` is a **string that went through
    * redaction for display**, so secrets remain neither in the DB nor on the screen. It is not passed to the renderer (inside main only).
    * Old rows (without this column) are converted on loading.
    */

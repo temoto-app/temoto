@@ -16,7 +16,7 @@
 import { useEffect } from 'react'
 import { useStore } from './store.js'
 import { canShowInFiles } from './show-in-files.js'
-import { pickFilerRow } from './filerHistory.js'
+import { noteViewerPressed, pickFilerRow } from './filerHistory.js'
 import { isRestoringViewer } from './viewerMemory.js'
 
 /** The file to mirror into Files, or null. A temporary view in front hides the file behind it. */
@@ -40,7 +40,9 @@ export function followInFiles(uri: string, options: { readonly reveal: boolean }
 export function followShownFile(): void {
   const { selectedUri, transient } = useStore.getState()
   const target = filesFollowTarget(selectedUri, transient !== null)
-  if (target !== null) followInFiles(target, { reveal: true })
+  if (target === null) return
+  followInFiles(target, { reveal: true })
+  noteViewerPressed(target)
 }
 
 /**

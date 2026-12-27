@@ -19,6 +19,9 @@ import { showInFiles } from '../show-in-files.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { openBlankTab, openSavedWebUrl } from '../webStore.js'
+import { useViewerNavState } from '../viewerHistory.js'
+import { useClearViewerHistoryMenu } from './clearViewerHistoryMenu.js'
+import { ContextMenu } from './ContextMenu.js'
 
 const PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
 
@@ -118,6 +121,8 @@ function ChangedFiles(): React.JSX.Element | null {
 /** Read when the screen appears, when the conversation changes, and on focus (another window may have opened something). */
 function RecentlyOpened(): React.JSX.Element | null {
   const t = useT()
+  const menu = useClearViewerHistoryMenu()
+  const nav = useViewerNavState()
   const threadId = useThreads((state) => state.activeThreadId)
   const [recent, setRecent] = useState<{ readonly threadId: string; readonly items: readonly ViewerRecent[] } | null>(null)
   useEffect(() => {
@@ -143,7 +148,12 @@ function RecentlyOpened(): React.JSX.Element | null {
   // The list of the conversation before this one is never shown while the new one is read.
   if (recent === null || recent.threadId !== threadId || recent.items.length === 0) return null
   return (
-    <section className="start-section start-recent" aria-labelledby="start-recent-heading">
+    // TODO 1511 (7): the way to clear when nothing is open (the heading with the back / forward buttons is gone then).
+    <section
+      className="start-section start-recent"
+      aria-labelledby="start-recent-heading"
+      onContextMenu={(event) => menu.open(event, nav.clearable)}
+    >
       <h2 id="start-recent-heading">{t('start.recent')}</h2>
       <ul>
         {recent.items.map(({ uri, name, detail }) => {
@@ -163,6 +173,7 @@ function RecentlyOpened(): React.JSX.Element | null {
           )
         })}
       </ul>
+      <ContextMenu point={menu.point} items={menu.items} onClose={menu.closeMenu} />
     </section>
   )
 }

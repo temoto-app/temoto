@@ -52,6 +52,7 @@ import {
   TCC_REASON,
   classifyAccess,
   createMacosExclusions,
+  everydayPath,
   isAutofsPath,
   isVolumeMountPath,
   type ExclusionRules
@@ -183,6 +184,14 @@ export class FsAccess {
    */
   forbiddenPlace(path: string): boolean {
     return forbiddenPlaceOf({ rules: () => this.rules, volumesDir: () => this.volumesDir, home: this.home })(path)
+  }
+
+  /**
+   * TODO 1475: the judgement `assertAllowed` makes of each step of a link walk, for an entry that has to walk by itself (an image in a temporary
+   * folder, what a repository points at): wider than `forbiddenPlace` (TCC places, other homes, autofs), and by string.
+   */
+  refusedPlace(step: string): boolean {
+    return this.isRefusedPlace(step, 'read')
   }
 
   /** Where external volumes are mounted (`/Volumes`). TODO 1393: the hover detail never touches anything under it. */
@@ -381,9 +390,10 @@ export class FsAccess {
    * same rules would let it through (TODO 1491). By string only, like the refusal itself: nothing on the volume is touched.
    */
   private isOnAwayVolume(path: string, asDirectory: boolean, access: PathAccess): boolean {
-    if (!isSameOrUnderPath(path, this.volumesDir)) return false
+    const place = everydayPath(path)
+    if (!isSameOrUnderPath(place, this.volumesDir)) return false
     const allowedVolumes = this.configuredVolumes().filter((volume) => isVolumeMountPath(volume, this.volumesDir))
-    if (!allowedVolumes.some((volume) => isSameOrUnderPath(path, volume))) return false
+    if (!allowedVolumes.some((volume) => isSameOrUnderPath(place, volume))) return false
     const rules = createMacosExclusions(this.home, { allowedVolumes, volumesDir: this.volumesDir })
     return !classifyAccess(path, basename(path), asDirectory, rules, access).excluded
   }
@@ -485,14 +495,15 @@ export class FsAccess {
    * - a cloud file that is only handed to an outside app (`'handoff'`).
    */
   private isRefusedPlace(step: string, access: PathAccess): boolean {
-    if (isSameOrUnderPath(this.home, step)) return false
+    const place = everydayPath(step)
+    if (isSameOrUnderPath(this.home, step) || isSameOrUnderPath(this.home, place)) return false
     const { excluded, reason } = classifyAccess(step, '', true, this.rules, access)
     if (!excluded) return false
     if (reason === TCC_REASON || reason === 'other-users') return true
     if (reason === 'system') return isAutofsPath(step) || isSameOrUnderPath(step, SYSTEM_VOLUMES_DIR)
-    if (!this.forbiddenPlace(step)) return false
-    if (reason === 'external-volume') return !this.isUnderVolumesLink(step)
-    return isSameOrUnderPath(step, join(this.home, CLOUD_STORAGE_REL))
+    if (!this.forbiddenPlace(place)) return false
+    if (reason === 'external-volume') return !this.isUnderVolumesLink(place)
+    return isSameOrUnderPath(place, join(this.home, CLOUD_STORAGE_REL))
   }
 
   /**

@@ -232,7 +232,7 @@ export function SandboxMissingMark(): React.JSX.Element {
   )
 }
 
-/** TODO 1491: why this rule's events are waiting, and how many were dropped meanwhile. */
+/** TODO 1491 / 1492: why this rule's events are waiting, and how many were dropped (the folder could not be used, or their account ended). */
 export function TriggerHeldNote({ row }: { row: TriggerRow }): React.JSX.Element {
   const t = useT()
   return (
@@ -244,6 +244,9 @@ export function TriggerHeldNote({ row }: { row: TriggerRow }): React.JSX.Element
       )}
       {row.heldDropped === undefined ? null : (
         <span className="schedule-item-meta denied">{t('trigger.heldDropped', { count: row.heldDropped })}</span>
+      )}
+      {row.accountDropped === undefined ? null : (
+        <span className="schedule-item-meta">{t('trigger.accountDropped', { count: row.accountDropped })}</span>
       )}
     </>
   )

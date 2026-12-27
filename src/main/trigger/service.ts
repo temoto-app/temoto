@@ -21,6 +21,10 @@
  *   used, nothing starts (never in a scratch area) and no attempt is used: the events stay in the queue (the rows stay `queued`, so a restart keeps them) and the rule is **held** with
  *   the reason. The folder is asked again when the allowed volumes change (`recheckFolders`), when the rule is saved, and otherwise only every `TRIGGER_HOLD_RECHECK_MS`, once per rule: not on
  *   every look at the queue, because asking can touch a mounted network volume that has stopped. What is kept is bounded (`triggerHoldLimit`, `TRIGGER_HOLD_MAX_MS`), oldest dropped first.
+ * - **The extension's account ended (TODO 1492)**: it signed out, or another one took its place. An event accepted before that starts no conversation, whatever
+ *   the order of things; one accepted after it, and those of other extensions, are not touched. Three places hold this, and nothing else has to know: `accountEnded` empties
+ *   the queue and the rows and moves the extension's account number on, `enqueue` (the only way into the queue) refuses an event of an older number, and a start under way
+ *   asks `withdrawn` right before its message goes. A conversation whose message has gone is not stopped.
  * - **Shutdown** (12.9): `stop()` accepts nothing after that, and returns after the result of the one item being started (creating a conversation and sending) has been written.
  *   Items in the queue are restored at the next startup from the contents written to the row when accepted (`pending`, fix V) (`start` -> `TriggerStore.recover`).
  */
@@ -48,7 +52,7 @@ import {
 } from '@shared/trigger.js'
 import { DEFAULT_LOCALE, type Locale } from '@shared/locale.js'
 import { reasonError, parseReason, type ReasonCode } from '@shared/reason.js'
-import { hashTriggerKey, TRIGGER_FOLDER_DROPPED, type PendingTriggerRow, type StoredTriggerRule, type TriggerPayload, type TriggerStore } from './store.js'
+import { hashTriggerKey, TRIGGER_ACCOUNT_ENDED, TRIGGER_FOLDER_DROPPED, type PendingTriggerRow, type StoredTriggerRule, type TriggerPayload, type TriggerStore } from './store.js'
 
 /** TODO 1404 (8): how long the "carried over" note stays after the last refusal for the queue limit. */
 export const TRIGGER_CARRIED_OVER_MS = 2 * 60 * 60_000
@@ -199,8 +203,9 @@ export interface TriggerLaunch {
 }
 
 export interface TriggerRunner {
-  /** Start a conversation and send the first message. Returns the id of the started conversation. A failure throws (the callee deletes the empty conversation). */
-  run(launch: TriggerLaunch): Promise<string>
+  /** Start a conversation and send the first message. Returns the id of the started conversation. A failure throws (the callee deletes the empty conversation).
+   * TODO 1492: once `withdrawn` answers true the message must not go out any more (ask right before it does, with no await in between): fail instead. */
+  run(launch: TriggerLaunch, withdrawn: () => boolean): Promise<string>
   /** Whether that conversation's first (unattended) turn has not ended yet. */
   isUnattended(threadId: string): boolean
   /** TODO 1405 (3): whether that conversation wanted the OS sandbox but started without it. Omitted = never (tests). */
@@ -247,6 +252,8 @@ interface QueueItem {
   readonly triggerId: string
   /** The contents of the event (no key is held - deduplication is the row's `key_hash`). */
   readonly event: TriggerPayload
+  /** TODO 1492: which of the extension's accounts it was accepted for (`accountEpoch`). */
+  readonly epoch: number
   /** When the event was accepted (the row's `created_at`). The start of a batch's wait. */
   readonly createdAt: number
   /** When it was last accepted or tried (`created_at` of a re-accepted row is its first acceptance). TODO 1491: the start of the time it may be held. */
@@ -267,6 +274,13 @@ export class TriggerService {
   /** TODO 1491: rules whose folder could not be used at the last look -> why, and when to look again. Memory only: a restart looks again. */
   private readonly held = new Map<string, { readonly problem: ReasonCode; readonly recheckAt: number }>()
   private launching: Promise<void> | null = null
+  /** TODO 1492: how many accounts of each extension have ended in this run of the app. */
+  private readonly epochs = new Map<string, number>()
+  /** TODO 1492: the events being started. */
+  private starting: readonly QueueItem[] = []
+  /** TODO 1492: what the end / start of an account still has to write to the table, in order (normally written at once). Until it is, that extension's events are not accepted. */
+  private readonly accountWrites: { readonly pluginId: string; readonly write: () => void }[] = []
+  private closed = false
   /** TODO 1392 review: started conversations whose rows could not be marked `started` yet (see `flushUnmarked`). */
   /** TODO 1404 (8): when each rule last refused an event for the queue limit (memory only; the extension reports it again). */
   private readonly carriedOver = new Map<string, number>()
@@ -295,7 +309,8 @@ export class TriggerService {
     this.reconcileOwners()
     this.narrowRuleTools()
     this.resetStaleInstructions()
-    const pending = this.store.recover(this.now())
+    this.flushAccountWrites()
+    const pending = this.store.recover(this.now()).filter((row) => !this.accountUnsettled(row.pluginId))
     if (!this.options.autoRun) {
       log.warn('trigger.autoRun.off', {})
       return
@@ -370,10 +385,11 @@ export class TriggerService {
       perRule.set(scopeKey, (perRule.get(scopeKey) ?? 0) + 1)
       if (old) revivedOld.set(scopeKey, (revivedOld.get(scopeKey) ?? 0) + 1)
       const { key: _key, ...event } = checked
-      this.queue.push({
+      this.enqueue({
         rowId: row.id,
         pluginId: row.pluginId,
         triggerId: row.triggerId,
+        epoch: this.accountEpoch(row.pluginId),
         event,
         createdAt: row.createdAt,
         touchedAt: row.updatedAt,
@@ -422,6 +438,11 @@ export class TriggerService {
    * the DB still held the waiting events while the queue lost them, and they were silently never started.
    */
   dropPlugin(pluginId: string): void {
+    log.info('trigger.plugin.dropped', { pluginId, dropped: this.emptyQueueOf(pluginId) })
+    this.options.onChanged?.()
+  }
+
+  private emptyQueueOf(pluginId: string): number {
     let dropped = 0
     for (let i = this.queue.length - 1; i >= 0; i -= 1) {
       if (this.queue[i]?.pluginId !== pluginId) continue
@@ -429,8 +450,58 @@ export class TriggerService {
       dropped += 1
     }
     for (const scope of this.held.keys()) if (scope.startsWith(`${pluginId}:`)) this.held.delete(scope)
-    log.info('trigger.plugin.dropped', { pluginId, dropped })
+    return dropped
+  }
+
+  private accountEpoch(pluginId: string): number {
+    return this.epochs.get(pluginId) ?? 0
+  }
+
+  /**
+   * TODO 1492: the extension's account signed out or was replaced (`account` = its digest, null = unknown). Its events that have not started a conversation are
+   * dropped, in memory and in the table (`TriggerStore.accountEnded`). Works before `start()` too (nothing is restored then). Never throws.
+   */
+  accountEnded(pluginId: string, account: string | null): void {
+    // After `stop()` the DB may be closed. No account changes then: the credentials stop writing before this does (`shutdown-plan.ts`).
+    if (this.closed) return
+    this.epochs.set(pluginId, this.accountEpoch(pluginId) + 1)
+    const dropped = this.emptyQueueOf(pluginId)
+    for (const key of this.carriedOver.keys()) if (key.startsWith(`${pluginId}\u0000`)) this.carriedOver.delete(key)
+    const inFlight = [...this.starting.filter((item) => item.pluginId === pluginId).map((item) => item.rowId), ...this.unmarked.flatMap((entry) => entry.ids)]
+    const at = this.now()
+    this.accountWrites.push({ pluginId, write: () => this.store.accountEnded(pluginId, account, inFlight, at) })
+    this.flushAccountWrites()
+    log.info('trigger.account.ended', { pluginId, dropped, known: account !== null })
     this.options.onChanged?.()
+  }
+
+  /** TODO 1492: an account signed in (after `accountEnded`, if it replaced another). Never throws. */
+  accountStarted(pluginId: string, account: string | null): void {
+    if (this.closed) return
+    this.accountWrites.push({ pluginId, write: () => this.store.accountStarted(pluginId, account) })
+    this.flushAccountWrites()
+  }
+
+  /** Whether the table does not know yet that an account of this extension ended or started. */
+  private accountUnsettled(pluginId: string): boolean {
+    return this.accountWrites.some((entry) => entry.pluginId === pluginId)
+  }
+
+  private flushAccountWrites(): void {
+    for (let next = this.accountWrites[0]; next !== undefined; next = this.accountWrites[0]) {
+      try {
+        next.write()
+      } catch (err) {
+        log.warn('trigger.account.unwritten', { pluginId: next.pluginId, ...errorFields(err) })
+        return
+      }
+      this.accountWrites.shift()
+    }
+  }
+
+  /** The only way into the queue. TODO 1492: an event of an account that ended meanwhile does not get in. */
+  private enqueue(item: QueueItem): void {
+    if (item.epoch === this.accountEpoch(item.pluginId)) this.queue.push(item)
   }
 
   /**
@@ -463,6 +534,9 @@ export class TriggerService {
     await this.launching?.catch(() => undefined)
     // Last chance to write `started` for a conversation whose write failed earlier: after this the DB is closed and the next launch would restore those events (a second conversation).
     this.flushUnmarked()
+    this.flushAccountWrites()
+    this.closed = true
+    if (this.accountWrites.length > 0) log.error('trigger.account.lost', { writes: this.accountWrites.length })
     if (this.unmarked.length > 0) {
       log.error('trigger.mark.lost', { conversations: this.unmarked.length, events: this.unmarked.reduce((sum, entry) => sum + entry.ids.length, 0) })
     }
@@ -501,12 +575,18 @@ export class TriggerService {
       this.reconcileOwners()
       return { accepted: false, reason: 'disabled' }
     }
+    if (this.accountWrites.length > 0) this.flushAccountWrites()
+    if (this.accountUnsettled(pluginId)) return { accepted: false, reason: 'unavailable' }
     const now = this.now()
     const keyHash = hashTriggerKey(event.key)
     const existing = this.store.lookup(pluginId, triggerId, keyHash)
     // A re-report: only what could not be started before (`failed`) is accepted again. If it is still in the queue, it is a duplicate.
     if (existing !== null && (existing.state !== 'failed' || this.queue.some((item) => item.rowId === existing.id))) {
       return { accepted: false, reason: 'duplicate' }
+    }
+    // TODO 1492: its start has not ended, or ended without being written. Accepting it again would start it twice; once it is settled, a new report gets the right answer.
+    if (existing !== null && (this.starting.some((item) => item.rowId === existing.id) || this.unmarked.some((entry) => entry.ids.includes(existing.id)))) {
+      return { accepted: false, reason: 'unavailable' }
     }
     // The daily limit (only new keys are counted - a re-accepted row was counted on the day it was accepted). Not carried over; the number passed over is kept.
     if (existing === null && this.store.acceptedToday(pluginId, triggerId, now) >= rule.dailyCap) {
@@ -539,7 +619,7 @@ export class TriggerService {
       this.store.requeue(rowId, now, payload)
     }
     // A re-accepted failed row keeps its first acceptance time in `created_at` (requeue does not rewrite it), but its wait starts again now.
-    this.queue.push({ rowId, pluginId, triggerId, event: payload, createdAt: now, touchedAt: now, attempts, notBefore: now })
+    this.enqueue({ rowId, pluginId, triggerId, epoch: this.accountEpoch(pluginId), event: payload, createdAt: now, touchedAt: now, attempts, notBefore: now })
     if (held) this.trimHeld({ pluginId, triggerId }, rule, now)
     this.carriedOver.delete(`${pluginId}\u0000${triggerId}`)
     log.info('trigger.accepted', { pluginId, triggerId, queued: this.queue.length, retry: existing !== null })
@@ -552,6 +632,7 @@ export class TriggerService {
   pump(): void {
     if (this.stopped) return
     this.flushUnmarked()
+    this.flushAccountWrites()
     this.dropUnrunnable()
     if (this.launching !== null) return
     if (this.activeThreadId !== null && this.runner.isUnattended(this.activeThreadId)) return
@@ -563,7 +644,9 @@ export class TriggerService {
       const index = this.queue.indexOf(item)
       if (index >= 0) this.queue.splice(index, 1)
     }
+    this.starting = group
     const launching = this.launch(group, cwd).finally(() => {
+      this.starting = []
       if (this.launching === launching) this.launching = null
       this.options.onChanged?.()
       // If there were items that could not be started, go on to the next (those that were started wait for the end of the first turn).
@@ -757,25 +840,34 @@ export class TriggerService {
       log.error('trigger.mark.unwritable', { pluginId: first.pluginId, triggerId: first.triggerId, events: items.length, ...errorFields(err) })
       for (const item of items) {
         item.notBefore = this.now() + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS)
-        this.queue.push(item)
+        this.enqueue(item)
       }
       return
     }
+    const withdrawn = (): boolean => first.epoch !== this.accountEpoch(first.pluginId)
     for (const item of items) item.attempts += 1
     let threadId: string
     try {
-      threadId = await this.runner.run({
-        pluginId: first.pluginId,
-        triggerId: first.triggerId,
-        triggerName: resolveLocalizedText(found.trigger.name, this.locale()),
-        title: items.length === 1 ? first.event.title : sanitizeTriggerTitle(`${first.event.title} (+${items.length - 1})`),
-        url: items.length === 1 ? (first.event.url ?? null) : null,
-        cwd,
-        prompt,
-        modelId: rule.modelId,
-        thinking: rule.thinking
-      })
+      threadId = await this.runner.run(
+        {
+          pluginId: first.pluginId,
+          triggerId: first.triggerId,
+          triggerName: resolveLocalizedText(found.trigger.name, this.locale()),
+          title: items.length === 1 ? first.event.title : sanitizeTriggerTitle(`${first.event.title} (+${items.length - 1})`),
+          url: items.length === 1 ? (first.event.url ?? null) : null,
+          cwd,
+          prompt,
+          modelId: rule.modelId,
+          thinking: rule.thinking
+        },
+        withdrawn
+      )
     } catch (err) {
+      if (withdrawn()) {
+        for (const item of items) this.store.mark(item.rowId, 'failed', { reason: TRIGGER_ACCOUNT_ENDED, attempt: true, dropPending: true }, this.now())
+        log.info('trigger.withdrawn', { pluginId: first.pluginId, triggerId: first.triggerId, events: items.length })
+        return
+      }
       const code = parseReason(err instanceof Error ? err.message : '')?.code ?? 'error'
       // Each event has its own attempt count (a restored row may already have used some), so each is given up or retried on its own. They are retried through the queue,
       // and a retried batch is collected again (their acceptance times are old, so it starts as soon as the retry gap has passed).
@@ -793,7 +885,7 @@ export class TriggerService {
         })
         if (!gaveUp) {
           item.notBefore = this.now() + (this.options.retryDelayMs ?? TRIGGER_RETRY_DELAY_MS)
-          this.queue.push(item)
+          this.enqueue(item)
         }
       }
       return
@@ -884,6 +976,7 @@ export class TriggerService {
           ...(stats.lastThreadId !== null && this.runner.isSandboxMissing?.(stats.lastThreadId) === true ? { lastSandboxMissing: true } : {}),
           failedRecent: stats.failedRecent,
           ...this.heldView(entry.pluginId, trigger.id, stats.folderDropped),
+          ...(stats.accountDropped === 0 ? {} : { accountDropped: stats.accountDropped }),
           carriedOver: this.isCarriedOver(entry, trigger.id, now)
         })
       }

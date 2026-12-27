@@ -11,7 +11,7 @@
  * - First words that can run anything (shells, interpreters, wrappers, tools that are paths out) never get a prefix-match row, and such rows have no effect.
  * - Paths are a directory prefix match on the realpath (the boundary is the `/` separator). The working folder is not looked at (same as T40 in 4.2.1.1).
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import {
   canAlwaysAllow,
@@ -24,7 +24,7 @@ import { EXTERNAL_DIRECTORY_TOOL } from '@shared/approval-tools.js'
 import { redactText } from '../../common/redact.js'
 import { loadOutboundVocabulary } from './outbound-vocabulary.js'
 import { basename } from './outbound.js'
-import { normalizeCommand, splitCommand } from './policy.js'
+import { commandHash, commandKey, normalizeCommand, splitCommand } from './policy.js'
 
 const VOCABULARY = loadOutboundVocabulary()
 
@@ -192,19 +192,6 @@ export interface GrantCandidate {
 
 const SUBJECT_KINDS: ReadonlySet<string> = new Set(['command-prefix', 'command-exact', 'path-prefix', 'host', 'tool'])
 
-/** Same as TODO 859: the SHA-256 (hex) of the normalized command. */
-export function grantCommandHash(command: string): string {
-  // Newlines (and CR) are separators, so they are not squashed into spaces: so that an exact-match row for `git status sh` (an argument) does not match `git status⏎sh` (a different command),
-  // normalize line by line and join with newlines (a command without newlines gets the same hash as before. Wave 91 code-review).
-  const text = command
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map(normalizeCommand)
-    .join('\n')
-    .trim()
-  return createHash('sha256').update(text).digest('hex')
-}
-
 /** Validate a row read from the storage (the same idea as `sanitizeRule`: DB contents are values from outside too). Rows that do not agree, or that cannot be made now, become null (no effect). */
 export function sanitizeGrantRow(row: RoleGrantRow): RoleGrantRow | null {
   if (typeof row.id !== 'string' || row.id === '' || typeof row.roleKey !== 'string' || row.roleKey === '') return null
@@ -311,7 +298,7 @@ function matchCommand(
   rows: readonly RoleGrantRow[],
   quietSegment: (segment: string) => boolean
 ): readonly RoleGrantRow[] | null {
-  const hash = grantCommandHash(command)
+  const hash = commandHash(command)
   const exact = rows.find((row) => row.subjectKind === 'command-exact' && row.subjectHash === hash)
   if (exact !== undefined) return [exact]
   // Compound commands (TODO 983 stage 3, 3 of 1005): a command made only of safe characters is split at separators (`&&` `||` `;` `|`) and passes **only when every part**
@@ -325,7 +312,7 @@ function matchCommand(
     // `curl … | sh`, it could execute the previous part's output, whatever it is. Wave 91 automatic security review).
     // The receiving side of a pipe (after `|`) also does not get a part-only exact match, because its input changes with the previous part (only the whole-command exact match).
     if (segmentExactOnly(segment.text)) return null
-    const segmentHash = grantCommandHash(segment.text)
+    const segmentHash = commandHash(segment.text)
     const row =
       (segmentExactAllowed(segment)
         ? rows.find((candidate) => candidate.subjectKind === 'command-exact' && candidate.subjectHash === segmentHash)
@@ -375,16 +362,16 @@ function proposeCommand(
   rows: readonly RoleGrantRow[],
   context: GrantMatchContext
 ): { readonly candidates: readonly GrantCandidate[] } | { readonly refused: 'secret' | 'none' } {
-  const normalized = normalizeCommand(command)
-  if (normalized === '') return { refused: 'none' }
-  const exactOf = (text: string, hashSource: string = text): { readonly candidates: readonly GrantCandidate[] } | { readonly refused: 'secret' } => {
+  if (normalizeCommand(command) === '') return { refused: 'none' }
+  const exactOf = (source: string): { readonly candidates: readonly GrantCandidate[] } | { readonly refused: 'secret' } => {
     // A command containing a secret does not become an exact-match row either (so the masked display and the secret's hash are not left in the table).
-    const redacted = redactText(text).text
-    if (redacted !== text) return { refused: 'secret' }
-    return { candidates: [{ subjectKind: 'command-exact', subject: redacted, subjectHash: grantCommandHash(hashSource), access: null }] }
+    // Looked for in the lines and on one line (a line continuation can keep a pattern from being seen).
+    const text = commandKey(source)
+    if (!secretFree(text) || !secretFree(normalizeCommand(source))) return { refused: 'secret' }
+    return { candidates: [{ subjectKind: 'command-exact', subject: text, subjectHash: commandHash(source), access: null }] }
   }
   // A command containing unsafe characters is not split: one exact match of the whole.
-  if (!prefixReadable(command)) return exactOf(normalized, command)
+  if (!prefixReadable(command)) return exactOf(command)
   const live = liveRows(rows, context)
   const out: GrantCandidate[] = []
   const push = (candidate: GrantCandidate): void => {
@@ -393,8 +380,8 @@ function proposeCommand(
   for (const segment of splitCommand(command)) {
     if (context.quietSegment(segment.text)) continue
     // If there is a part whose first word refuses prefix matching, do not split: one exact match of the whole command (the same line as `matchCommand` of matching).
-    if (segmentExactOnly(segment.text)) return exactOf(normalized, command)
-    const segmentHash = grantCommandHash(segment.text)
+    if (segmentExactOnly(segment.text)) return exactOf(command)
+    const segmentHash = commandHash(segment.text)
     if (segmentExactAllowed(segment) && live.some((row) => row.subjectKind === 'command-exact' && row.subjectHash === segmentHash)) continue
     if (live.some((row) => row.subjectKind === 'command-prefix' && row.subject !== null && startsWithPrefix(segment.text, row.subject))) {
       continue
@@ -402,7 +389,7 @@ function proposeCommand(
     const prefix = prefixOf(segment.text)
     if (prefix === null) {
       // The receiving side of a pipe does not get a part-only exact match (its input changes with the previous part). Go to the whole-command exact match.
-      if (!segmentExactAllowed(segment)) return exactOf(normalized, command)
+      if (!segmentExactAllowed(segment)) return exactOf(command)
       // A part that cannot be a first-word prefix match gets an exact match of just that part (the other parts stay as first words).
       const exact = exactOf(segment.text)
       if ('refused' in exact) return exact
@@ -412,7 +399,7 @@ function proposeCommand(
     if (!secretFree(prefix)) return { refused: 'secret' }
     push({ subjectKind: 'command-prefix', subject: prefix, subjectHash: null, access: null })
   }
-  return out.length === 0 ? exactOf(normalized, command) : { candidates: out }
+  return out.length === 0 ? exactOf(command) : { candidates: out }
 }
 
 /**

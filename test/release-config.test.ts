@@ -112,6 +112,10 @@ describe('Info.plist additions (copied from the shell infoPlistOps)', () => {
     expect(info['NSMicrophoneUsageDescription']).toMatch(/web pages you allow/)
   })
 
+  it('holds the Automation usage sentence with the quotes removed', () => {
+    expect(info['NSAppleEventsUsageDescription']).toMatch(/^An agent or a command running in Temoto wants to control another app/)
+  })
+
   it('a key to remove is null (electron-builder removes null keys)', () => {
     expect(info['NSHumanReadableCopyright']).toBeNull()
     expect(info['ElectronAsarIntegrity']).toBeNull()

@@ -7,6 +7,8 @@
  * Everything the renderer sees is built by main from the frozen row (no AI-written summary is trusted for the heading).
  */
 
+import { showBlanks } from './display-text.js'
+
 /** How long a proposal can be approved after it was made (owner decision 2026-12-09, Q2: 7 days, fixed for the whole app). */
 export const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60_000
 /** Proposals waiting per conversation / in the whole app (flooding guard, threat T4). */
@@ -122,21 +124,13 @@ export function checkProposalDecideInput(raw: unknown): ProposalDecideInput | nu
   return { id, hash, decision }
 }
 
-/** Control characters, bidirectional overrides / isolates, zero-width and invisible format characters. */
-/* eslint-disable no-control-regex -- the point is to catch control characters */
-const INVISIBLE = new RegExp(
-  '[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb]',
-  'g'
-)
-
 /**
  * Text that came from outside (the AI, a mail) is shown as plain text with nothing invisible in it (threat T3): each control / bidirectional /
- * zero-width character becomes a visible `‹U+XXXX›`, so an override cannot reorder the text around it and a run of blank lines cannot push the heading away.
- * Newlines and tabs stay, but more than 3 newlines in a row are folded (a long run of blank space).
+ * zero-width character becomes a visible `‹U+XXXX›`, so an override cannot reorder the text around it, and a long blank run or a run of blank-looking lines is
+ * shortened, so it cannot push what follows away. The same judgment as for a command in the approval frame (`display-text.ts`, TODO 1512).
  */
 export function sanitizeDisplay(text: string): string {
-  const visible = text.replace(INVISIBLE, (ch) => `‹U+${ch.codePointAt(0)?.toString(16).toUpperCase().padStart(4, '0') ?? '0000'}›`)
-  return visible.replace(/\r\n?/g, '\n').replace(/\n{4,}/g, '\n\n\n').replace(/[ \t]{40,}/g, (run) => `${run.slice(0, 8)}…`)
+  return showBlanks(text, { prose: true })
 }
 
 /** A single line for a heading-like field (newlines become spaces). */

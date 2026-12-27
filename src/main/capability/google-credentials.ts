@@ -9,7 +9,7 @@
  * Where the client (ID / secret) is stored is not decided here: the caller passes `getClient`.
  */
 import { log } from '../../common/logger.js'
-import type { CredentialStore } from './credentials.js'
+import type { AccountSwap, CredentialStore } from './credentials.js'
 import {
   loginWithLoopback,
   refreshAccessToken,
@@ -74,18 +74,26 @@ export interface GoogleCredentialSpec {
   readonly readOnly?: boolean
   /** TODO 1264: attached only when the request path starts with this (the host is shared by many Google APIs). */
   readonly pathPrefix?: string
+  /**
+   * TODO 1492: where main asks whose token it is, with the scope the credential already has (no extra consent), and the field that holds the address.
+   * The primary calendar's id is the address of the account.
+   */
+  readonly whose: { readonly url: string; readonly field: string }
 }
 
+const GMAIL_PROFILE = { url: `https://${GMAIL_API_HOST}/gmail/v1/users/me/profile`, field: 'emailAddress' }
+
 export const GOOGLE_CREDENTIALS: readonly GoogleCredentialSpec[] = [
-  { name: GMAIL_MODIFY_CREDENTIAL, scopes: [GMAIL_MODIFY_SCOPE], host: GMAIL_API_HOST, owner: 'aios.gmail' },
-  { name: GMAIL_READONLY_CREDENTIAL, scopes: [GMAIL_READONLY_SCOPE], host: GMAIL_API_HOST, owner: 'aios.gmail' },
+  { name: GMAIL_MODIFY_CREDENTIAL, scopes: [GMAIL_MODIFY_SCOPE], host: GMAIL_API_HOST, owner: 'aios.gmail', whose: GMAIL_PROFILE },
+  { name: GMAIL_READONLY_CREDENTIAL, scopes: [GMAIL_READONLY_SCOPE], host: GMAIL_API_HOST, owner: 'aios.gmail', whose: GMAIL_PROFILE },
   {
     name: CALENDAR_READONLY_CREDENTIAL,
     scopes: [CALENDAR_READONLY_SCOPE],
     host: CALENDAR_API_HOST,
     owner: 'aios.calendar',
     readOnly: true,
-    pathPrefix: CALENDAR_API_PATH_PREFIX
+    pathPrefix: CALENDAR_API_PATH_PREFIX,
+    whose: { url: `https://${CALENDAR_API_HOST}${CALENDAR_API_PATH_PREFIX}calendars/primary`, field: 'id' }
   }
 ]
 
@@ -117,14 +125,53 @@ export function googleRequestAllowed(name: string, method: string, url: string):
   return true
 }
 
+/** A GET with the token of the account being asked about. A redirect is an error, so the token never goes to another host. */
+export type AccountFetchFn = (
+  url: string,
+  init: { method: 'GET'; headers: Record<string, string>; redirect: 'error'; signal: AbortSignal }
+) => Promise<{ status: number; text(): Promise<string> }>
+
+/** How long the question may take: a sign-in waits for it. */
+export const GOOGLE_ACCOUNT_TIMEOUT_MS = 10_000
+
+/**
+ * TODO 1492: the address of the account an access token belongs to. **Never fails**: null when it cannot be learned (offline, a refusal, an unexpected
+ * answer), and the sign-in goes on without it. The address and the token are not logged.
+ */
+export async function googleAccountOf(name: string, accessToken: string, fetchFn: AccountFetchFn, cancel?: AbortSignal): Promise<string | null> {
+  const whose = googleCredentialSpec(name)?.whose
+  if (whose === undefined) return null
+  const timeout = AbortSignal.timeout(GOOGLE_ACCOUNT_TIMEOUT_MS)
+  try {
+    const res = await fetchFn(whose.url, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}` },
+      redirect: 'error',
+      signal: cancel === undefined ? timeout : AbortSignal.any([timeout, cancel])
+    })
+    const body: unknown = res.status === 200 ? JSON.parse(await res.text()) : null
+    const address = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)[whose.field] : undefined
+    if (typeof address === 'string' && address.trim() !== '') return address
+    log.warn('google-oauth.account.unknown', { name, status: res.status })
+  } catch {
+    // The message of a parser quotes the answer, so nothing of it is logged.
+    log.warn('google-oauth.account.unknown', { name })
+  }
+  return null
+}
+
 /** Registers how to refresh, per name. Once at startup (it may be registered even if no credentials exist yet). */
 export function registerGoogleRefresher(
   store: CredentialStore,
   name: string,
   getClient: () => OAuthClient | Promise<OAuthClient>,
-  fetchFn: FetchFn
+  fetchFn: FetchFn,
+  accountOf?: (accessToken: string) => Promise<string | null>
 ): void {
-  store.setRefresher(name, async (refreshToken) => refreshAccessToken(await getClient(), refreshToken, fetchFn))
+  store.setRefresher(name, async (refreshToken, accountUnknown) => {
+    const tokens = await refreshAccessToken(await getClient(), refreshToken, fetchFn)
+    return accountUnknown && accountOf !== undefined ? { ...tokens, account: await accountOf(tokens.accessToken) } : tokens
+  })
 }
 
 export interface SignInInput {
@@ -138,6 +185,10 @@ export interface SignInInput {
   readonly loginHint?: string
   /** TODO 1264: refuse a token whose granted scopes go beyond `scopes` (read-only credentials). */
   readonly exactScopes?: boolean
+  /** TODO 1492: whose token it is (`googleAccountOf`). Omitted = unknown. */
+  readonly accountOf?: (accessToken: string, cancel?: AbortSignal) => Promise<string | null>
+  /** TODO 1492: called in the same step as the save. */
+  readonly onSaved?: (swap: AccountSwap) => void
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
 }
@@ -168,12 +219,17 @@ export async function signInGoogle(input: SignInInput): Promise<void> {
   if (tokens.refreshToken === null) {
     throw new OAuthError('token-request-failed', 'no refresh token was returned')
   }
+  const account = (await input.accountOf?.(tokens.accessToken, input.signal)) ?? null
+  // The user may have pressed Cancel while Google was asked: nothing is saved, so the account before stays.
+  if (input.signal?.aborted === true) throw new OAuthError('cancelled', 'sign-in cancelled')
   await input.store.putOAuth(input.name, {
     host: input.host,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     expiresAt: tokens.expiresAt,
-    scope: tokens.scope
+    scope: tokens.scope,
+    account,
+    onSaved: input.onSaved
   })
 }
 
@@ -192,16 +248,21 @@ function otherGoogleCredentialsKept(store: CredentialStore, name: string): numbe
  *
  * TODO 1264 review: revocation is sent **only when this is the last Google credential of the client**. Google's revoke is expected to drop
  * the user's whole grant to the OAuth client (every scope, every token of that client), and `aios.gmail` / `aios.calendar` share one client,
- * so signing out of one would silently sign the other out too (for the same Google account). aios does not record which Google account a
- * credential belongs to, so it takes the safe side: while any other Google credential of the client is kept, only the local copy is deleted
+ * so signing out of one would silently sign the other out too (for the same Google account). The Google account of the other
+ * credential may be unknown (TODO 1492), so it takes the safe side: while any other Google credential of the client is kept, only the local copy is deleted
  * (the grant stays listed under the user's Google account permissions until the last one signs out). Google's exact behavior is not yet
  * confirmed on a real account (wave 94 notes).
  */
-export async function signOutGoogle(input: { store: CredentialStore; name: string; fetchFn: FetchFn }): Promise<void> {
+export async function signOutGoogle(input: {
+  store: CredentialStore
+  name: string
+  fetchFn: FetchFn
+  onRemoved?: (account: string | null) => void
+}): Promise<void> {
   const others = otherGoogleCredentialsKept(input.store, input.name)
   if (others > 0) {
     log.info('google-oauth.revoke.skipped', { others })
-    await input.store.remove(input.name)
+    await input.store.remove(input.name, input.onRemoved)
     return
   }
   // Revoking the refresh token also invalidates the access token.
@@ -217,5 +278,5 @@ export async function signOutGoogle(input: { store: CredentialStore; name: strin
       log.warn('google-oauth.revoke.failed', { message: err instanceof Error ? err.message : 'error' })
     }
   }
-  await input.store.remove(input.name)
+  await input.store.remove(input.name, input.onRemoved)
 }

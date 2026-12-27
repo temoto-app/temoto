@@ -55,6 +55,8 @@ let answer: () => Promise<GitChangedDiff>
 let statusOf: (withFiles: boolean) => GitStatus | null | undefined
 let recentOf: (threadId: string) => Promise<readonly ViewerRecent[]>
 let cleared: () => void
+let ownRows: boolean
+let clearedFor: string[]
 
 function fakeAios(): unknown {
   const deep = (path: string): unknown =>
@@ -66,6 +68,13 @@ function fakeAios(): unknown {
     threads: new Proxy(
       {
         viewerRecents: (threadId: string) => recentOf(threadId),
+        hasViewerRecents: async () => ownRows,
+        clearViewerHistory: async (threadId: string) => {
+          clearedFor.push(threadId)
+          ownRows = false
+          recentOf = async () => []
+          cleared()
+        },
         onViewerHistoryCleared: (listener: () => void) => {
           cleared = listener
           return () => undefined
@@ -106,6 +115,8 @@ beforeEach(async () => {
   asked = []
   answer = async () => DIFF
   recentOf = async () => []
+  ownRows = false
+  clearedFor = []
   statusOf = () => null
   ;(window as unknown as { aios: unknown }).aios = fakeAios()
   useLocale.setState({ resolved: 'en' })
@@ -127,6 +138,30 @@ afterEach(async () => {
 })
 
 describe('the start screen (TODO 1485)', () => {
+  it('with nothing open, a right-click on "recent" clears this conversation\'s rows; greyed when it has none (TODO 1511)', async () => {
+    recentOf = async () => [{ uri: 'file:///repo/a.ts', name: 'a.ts', detail: '' }]
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    await settle()
+    const rightClick = async (): Promise<HTMLElement> => {
+      const section = container.querySelector('.start-recent')!
+      await act(async () => section.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+      await settle()
+      return [...document.querySelectorAll<HTMLElement>('.context-menu [role=menuitem]')].find((e) => e.textContent === 'Clear Viewer History')!
+    }
+    const press = async (item: HTMLElement): Promise<void> => {
+      await act(async () => item.click())
+      await settle()
+    }
+    // Only another conversation's rows: nothing to clear from here.
+    await press(await rightClick())
+    expect(clearedFor).toEqual([])
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    ownRows = true
+    await press(await rightClick())
+    expect(clearedFor).toEqual(['t1'])
+    expect(headings()).toEqual(['Start'])
+  })
+
   it('outside git only the actions are there, with the assigned keys; a changed key is followed and a removed one is not shown', async () => {
     expect(headings()).toEqual(['Start'])
     const keys = (): (string | null)[] => [...container.querySelectorAll('kbd')].map((e) => e.textContent)

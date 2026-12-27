@@ -12,6 +12,7 @@ import { useUsage } from '../src/renderer/src/usageStore.js'
 import { useSchedule, resetScheduleForTest } from '../src/renderer/src/scheduleStore.js'
 import {
   LATER_LIMIT_DELAY_MS,
+  laterAfterFiveHour,
   laterAfterHours,
   laterAfterLimit,
   laterAtTimeOfDay,
@@ -114,6 +115,33 @@ describe('LaterMenu', () => {
     expect(useThreads.getState().attachments['t1']).toEqual([])
   })
 
+  it('"after the 5-hour window resets" follows the 5-hour window, not the 7-day one (TODO 1505)', async () => {
+    useThreads.setState({ drafts: { t1: 'x' } })
+    act(() => root.render(createElement(LaterMenu, { threadId: 't1' })))
+    openMenu()
+    const item = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>('button.later-five-hour')!
+    expect(item().disabled).toBe(true)
+    expect(item().textContent).toBe('5 時間枠の解除後 (時刻が不明)')
+    const fiveHour = Math.floor(Date.now() / 1000) + 3600
+    const snapshot = { status: 'allowed', usingOverage: false, receivedAt: 0 }
+    act(() =>
+      useUsage.setState({
+        snapshot: {
+          ...snapshot,
+          fiveHour: { utilization: 0.3, resetsAt: fiveHour },
+          sevenDay: { utilization: 0.1, resetsAt: fiveHour + 86_400 }
+        }
+      })
+    )
+    await act(async () => item().click())
+    expect((reserveLater.mock.calls[0]![1] as unknown as { at: number }).at).toBe(fiveHour * 1000 + LATER_LIMIT_DELAY_MS)
+    // A stale value (already passed) cannot be chosen.
+    act(() => useThreads.setState({ drafts: { t1: 'y' } }))
+    act(() => useUsage.setState({ snapshot: { ...snapshot, fiveHour: { utilization: 1, resetsAt: fiveHour - 7200 } } }))
+    openMenu()
+    expect(item().disabled).toBe(true)
+  })
+
   it('if the release time is unknown "after the limit is lifted" cannot be chosen, and if known it reserves at release + 5 minutes', async () => {
     useThreads.setState({ drafts: { t1: 'x' } })
     act(() => root.render(createElement(LaterMenu, { threadId: 't1' })))
@@ -184,6 +212,17 @@ describe('LaterList', () => {
 })
 
 describe('thread/later.ts', () => {
+  it('after the 5-hour window resets: + 5 minutes; null without a value or once the reset has passed (TODO 1505)', () => {
+    const now = 1_000_000_000
+    const at = (resetsAt: number | null) => laterAfterFiveHour({ fiveHour: { utilization: 0.2, resetsAt } }, now)
+    expect(at(now / 1000 + 60)).toBe(now + 60_000 + LATER_LIMIT_DELAY_MS)
+    expect(at(now / 1000)).toBeNull()
+    expect(at(now / 1000 - 60)).toBeNull()
+    expect(at(null)).toBeNull()
+    expect(laterAfterFiveHour(null, now)).toBeNull()
+    expect(laterAfterFiveHour({}, now)).toBeNull()
+  })
+
   it('N hours later, time, after release, display', () => {
     const now = new Date(2026, 9, 25, 10, 0, 0, 0).getTime()
     expect(laterAfterHours(now, 2)).toBe(now + 7_200_000)

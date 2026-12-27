@@ -5,11 +5,22 @@
 import { useEffect } from 'react'
 import { useT } from '../i18n/index.js'
 import { useLinkPopover } from '../linkNoticeStore.js'
+import { useViewerLayout } from '../windowLayout.js'
 
 export function LinkPopover(): React.JSX.Element | null {
   const t = useT()
   const popover = useLinkPopover((state) => state.popover)
   const clear = useLinkPopover((state) => state.clear)
+
+  // TODO 1511 (4): the link it points at is hidden once the viewer is maximized, so it closes then (and gives up its Esc).
+  // One that appears while already maximized (a link pressed inside the viewer) is shown as usual.
+  useEffect(
+    () =>
+      useViewerLayout.subscribe((state, previous) => {
+        if (state.viewerMaximized && !previous.viewerMaximized) useLinkPopover.getState().clear()
+      }),
+    []
+  )
 
   useEffect(() => {
     if (popover === null) return

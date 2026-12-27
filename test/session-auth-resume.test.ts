@@ -103,8 +103,10 @@ class FakeAdapter implements AgentAdapter {
   async listModels(): Promise<readonly { id: string; label: string }[]> {
     return []
   }
+  /** TODO 1507: what the stored status says (the re-check is `recheckLogin`). */
+  detectedLoggedIn = true
   async getStatus(): Promise<AgentStatus> {
-    return status(true)
+    return status(this.detectedLoggedIn)
   }
   supports(): boolean {
     return true
@@ -124,6 +126,7 @@ let db: Db
 let adapter: FakeAdapter
 let manager: SessionManager
 let dir: string
+let runShell: NonNullable<SessionManagerDeps['runShell']>
 let expired: Array<{ threadId: string; info: ExpiryInfo }>
 
 function build(): SessionManager {
@@ -152,6 +155,7 @@ function build(): SessionManager {
     gateway,
     gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-auth-resume-mcp',
+    runShell: (options) => runShell(options),
     events: {
       onEvents: () => undefined,
       onThreadsChanged: () => undefined,
@@ -205,6 +209,16 @@ const OK: ResultPayload = {
   authFailureKind: undefined,
   usage: { inputTokens: 1, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 0 }
 } as ResultPayload
+
+const SHELL_DONE: Awaited<ReturnType<typeof runShell>> = {
+  exitCode: 0,
+  status: 'ok',
+  stdout: 'ok',
+  stderr: '',
+  truncated: false,
+  durationMs: 1,
+  errorCode: null
+}
 
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 40))
 const toolUse = (id: string): AiosEvent['payload'] =>
@@ -358,7 +372,7 @@ describe('SessionManager + LoginRecovery end to end (TODO 1282)', () => {
         timers.push(fn)
         return timers.length
       },
-      clearTimer: () => undefined
+      clearTimer: (handle) => void timers.splice((handle as number) - 1, 1)
     })
     manager.setAuthRecovery({
       expired: (threadId, info) => recovery.noteExpired(threadId, info),
@@ -386,5 +400,190 @@ describe('SessionManager + LoginRecovery end to end (TODO 1282)', () => {
     await settle()
     expect(textsOf(aSession)).toEqual(['question a', 'question a'])
     expect(textsOf(bSession)).toEqual(['question b', 'question b'])
+  })
+})
+
+describe('sends during the wait for the login (TODO 1507)', () => {
+  let loggedIn: boolean
+  let timers: Array<() => void>
+  let recovery: LoginRecovery
+  let threadId: string
+  let session: FakeSession
+
+  /** The next poll of the login (3 s in the app). */
+  const poll = async (): Promise<void> => {
+    expect(timers).toHaveLength(1)
+    timers.shift()?.()
+    await settle()
+  }
+  /** Holds the `!` command until the returned function is called. */
+  const holdShell = (): (() => void) => {
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    runShell = async () => {
+      await gate
+      return SHELL_DONE
+    }
+    return () => release()
+  }
+  /** The login check of a send does not answer until the returned function is called with what it says. */
+  const holdSendCheck = (): ((ok: boolean) => void) => {
+    let answer: (ok: boolean) => void = () => undefined
+    adapter.detectedLoggedIn = false
+    adapter.recheckLogin.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = (ok) => resolve(status(ok))
+        })
+    )
+    return (ok) => answer(ok)
+  }
+
+  beforeEach(async () => {
+    loggedIn = false
+    timers = []
+    // Wired as in `ipc/handlers.ts`.
+    recovery = new LoginRecovery({
+      openLogin: async () => ({ opened: true }),
+      isLoggedIn: async () => loggedIn,
+      stillExpired: (id) => manager.isAuthInterrupted(id),
+      sendProgress: (id) => manager.sendProgress(id),
+      resend: (id) => manager.resendLast(id),
+      autoOpen: () => false,
+      describe: (id) => manager.authExpiryInfo(id),
+      expiredThreads: () => manager.authExpiredThreads(),
+      setTimer: (fn) => {
+        timers.push(fn)
+        return timers.length
+      },
+      clearTimer: () => undefined
+    })
+    manager.setAuthRecovery({
+      expired: (id, info) => recovery.noteExpired(id, info),
+      cleared: (id) => recovery.noteCleared(id),
+      sent: (id) => recovery.noteSent(id),
+      stop: () => recovery.stop()
+    })
+    threadId = (await manager.createThread({})).id
+    await manager.send(threadId, { text: 'plain question' })
+    session = adapter.sessions.at(-1)!
+    session.emit({ threadId, kind: 'result', payload: AUTH_FAILED })
+    await settle()
+    await recovery.start(threadId)
+  })
+
+  const finish = async (payload: ResultPayload): Promise<void> => {
+    session.emit({ threadId, kind: 'result', payload })
+    await settle()
+  }
+
+  it('"Send again" by hand that gets through is not repeated, while its turn runs or after it', async () => {
+    loggedIn = true
+    await manager.resendLast(threadId, 'human')
+    expect(manager.sendProgress(threadId)).toBe('running')
+    await poll()
+    await finish(OK)
+    expect(textsOf(session)).toEqual(['plain question', 'plain question'])
+    expect(manager.sendProgress(threadId)).toBeNull()
+    expect(recovery.state()).toMatchObject({ phase: 'recovered', resent: [], held: [] })
+  })
+
+  it('a `!` command that is running does not count: the stopped message is resent once', async () => {
+    const release = holdShell()
+    const shell = manager.send(threadId, { text: '!npm test', shell: true })
+    await settle()
+    expect(manager.sendProgress(threadId)).toBeNull()
+    loggedIn = true
+    await poll()
+    expect(recovery.state()).toMatchObject({ phase: 'recovered', resent: [threadId] })
+    release()
+    await shell
+    await settle()
+    expect(session.sent).toHaveLength(2)
+    expect(textsOf(session)[1]).toMatch(/plain question$/)
+    await finish(OK)
+    expect(session.sent).toHaveLength(2)
+    expect(manager.isAuthInterrupted(threadId)).toBe(false)
+  })
+
+  it('"Send again" pressed while a `!` runs waits in the queue; the recovery does not add a second copy', async () => {
+    const release = holdShell()
+    const shell = manager.send(threadId, { text: '!npm test', shell: true })
+    await settle()
+    expect((await manager.resendLast(threadId, 'human')).kind).toBe('queued')
+    loggedIn = true
+    await poll()
+    release()
+    await shell
+    await settle()
+    await finish(OK)
+    await settle()
+    expect(session.sent).toHaveLength(2)
+  })
+
+  it('a send that fails before it reaches the backend: the stopped message is put off, then resent once by the next check', async () => {
+    const answer = holdSendCheck()
+    const refused = expect(manager.send(threadId, { text: 'another question' }, 'human')).rejects.toThrow(/agent-not-logged-in/)
+    await settle()
+    expect(manager.sendProgress(threadId)).toBe('writing')
+    loggedIn = true
+    await poll()
+    // Neither resent nor dropped: still in the wait.
+    expect(session.sent).toHaveLength(1)
+    expect(recovery.state()).toMatchObject({ phase: 'waiting', waiting: [{ threadId, resend: true }] })
+
+    answer(false)
+    await refused
+    adapter.detectedLoggedIn = true
+    await poll()
+    await finish(OK)
+    expect(textsOf(session)).toEqual(['plain question', 'plain question'])
+    expect(recovery.state()).toMatchObject({ phase: 'recovered', resent: [threadId], held: [] })
+    expect(timers).toHaveLength(0)
+  })
+
+  it('a send that was on its way at the check and then gets through is not followed by a resend', async () => {
+    const answer = holdSendCheck()
+    const sent = manager.resendLast(threadId, 'human')
+    await settle()
+    loggedIn = true
+    await poll()
+    answer(true)
+    await sent
+    // Even when that turn is over and left the mark (stopped by the user before any content), nothing is sent by itself.
+    await finish({ ...AUTH_FAILED, authFailed: undefined, authFailureKind: undefined, interrupted: true } as ResultPayload)
+    expect(manager.isAuthInterrupted(threadId)).toBe(true)
+    await poll()
+    expect(textsOf(session)).toEqual(['plain question', 'plain question'])
+    expect(recovery.state()).toMatchObject({ phase: 'recovered', resent: [] })
+  })
+
+  it('a reservation that goes out during the wait and fails keeps its place, and the stopped message is not lost', async () => {
+    const release = holdShell()
+    const shell = manager.send(threadId, { text: '!npm test', shell: true })
+    await settle()
+    expect((await manager.send(threadId, { text: 'later' }, 'human')).kind).toBe('queued')
+    const answer = holdSendCheck()
+    release()
+    await shell
+    await settle()
+    // The reservation is on its way now, held at its login check.
+    expect(manager.sendProgress(threadId)).toBe('writing')
+    loggedIn = true
+    await poll()
+    answer(false)
+    await settle()
+    expect(session.sent).toHaveLength(1)
+
+    adapter.detectedLoggedIn = true
+    await poll()
+    await finish(OK)
+    await finish(OK)
+    const texts = textsOf(session).slice(1)
+    expect(texts).toHaveLength(2)
+    expect(texts[0]).toMatch(/later$/)
+    expect(texts[1]).toBe('plain question')
   })
 })

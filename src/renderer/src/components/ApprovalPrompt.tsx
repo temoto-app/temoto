@@ -41,6 +41,12 @@
  * - **A scheduled job the AI wants to register** (TODO 1497, reason `schedule-add`): the body is the whole job as main will write it - when, how often, folder,
  *   Model, whether the OS sandbox is on, and the prompt **in full** (it scrolls inside; nothing is cut or masked). `Always allow` is not shown.
  *
+ * **Allow / Deny are in view from the start** (TODO 1506): what is asked about (`.approval-content`) scrolls inside its own box and gives way first, so
+ * the rows never go below the fold while the cursor sits on "allow". The box says when there is more below.
+ *
+ * **A command is shown with its lines** (TODO 1509, `approval-command.ts`), in the body and in the row "do not ask about this command". Only the display:
+ * main matches and stores its own folded value.
+ *
  * **The renderer does not look at backend tool names** (it branches on `item.plan` / `item.questions` / `item.diffable`).
  * The route that sends the decision (`window.aios.approvals.decide`) and the validation of the content (main's `asDecision` / Broker) are unchanged.
  */
@@ -77,9 +83,10 @@ import { ProposalPrompt } from './ProposalPrompt.js'
 import { useProposals } from '../proposalStore.js'
 import { QuestionPrompt } from './QuestionPrompt.js'
 import { ToolInput } from './ToolInput.js'
-import { redactText } from '@shared/redact.js'
+import { showBlanks } from '@shared/display-text.js'
+import { commandForDisplay, proseForDisplay, shownCommand, valueForDisplay } from '../approval-command.js'
 import { EXTERNAL_DIRECTORY_TOOL, externalDirectoryPath } from '@shared/approval-tools.js'
-import { PROMPT_STALE_MS, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
+import { PROMPT_STALE_MS, ScrollCue, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
 
 /**
  * The Composer's place. If the thread has pending approvals (a question, a plan, or a permission request), shows the oldest one and
@@ -121,10 +128,17 @@ export function ApprovalOrComposer({
   )
 }
 
+const CODE_SLOT = '\u0000'
+/** A command up to this long, on one line, stays inside the sentence. */
+const INLINE_COMMAND_CHARS = 120
+
 /** The contents of a row. An `input` row is the input field itself (deny / "do this instead"). */
 interface PromptRow {
   readonly key: 'allow' | 'always' | 'thread' | 'role' | 'host' | 'deny' | 'proceed' | 'manual' | 'revise'
+  /** With `code`, the place of the command in it is `CODE_SLOT`. */
   readonly label: string
+  /** A command too long for a line of text (several lines, or long): shown as a block inside the label. */
+  readonly code?: string
   readonly title?: string
   readonly input?: { readonly placeholder: string; readonly aria: string }
 }
@@ -153,6 +167,7 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
   const [roleScope, setRoleScope] = useState<RoleGrantScope>('forever')
   const frameRef = useRef<HTMLDivElement>(null)
   const textRef = useRef<HTMLTextAreaElement>(null)
+  const rowRefs = useRef<(HTMLDivElement | null)[]>([])
   const held = useHeld(item.requestedAt)
   const plan = item.plan === undefined ? null : item.plan
   const outbound = item.outbound ?? null
@@ -198,9 +213,9 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
     if (canAllowForThread(item)) {
       list.push({
         key: 'thread',
-        label: t('approval.allowThread', {
-          subject: (item.threadGrant?.subjects ?? []).map((subject) => roleSubjectLabel(subject, t)).join(', ')
-        }),
+        ...grantRowLabel(item, item.threadGrant?.subjects ?? [], t, (subject, action) =>
+          t(action ? 'approval.allowThreadAction' : 'approval.allowThread', { subject })
+        ),
         title: t('approval.allowThreadHint')
       })
     }
@@ -208,12 +223,10 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
     // Stage 4: the wording follows whose row a press adds (one row only - a Teammate's job run offers the Teammate's row, not both).
     if (canAllowForRole(item) && item.roleGrant != null) {
       const teammate = item.roleGrant.roleKind === 'teammate'
+      const role = item.roleGrant.roleName
       list.push({
         key: 'role',
-        label: t(teammate ? 'approval.allowRoleTeammate' : 'approval.allowRole', {
-          role: item.roleGrant.roleName,
-          subject: item.roleGrant.subjects.map((subject) => roleSubjectLabel(subject, t)).join(', ')
-        }),
+        ...grantRowLabel(item, item.roleGrant.subjects, t, (subject) => t(teammate ? 'approval.allowRoleTeammate' : 'approval.allowRole', { role, subject })),
         title: t(teammate ? 'approval.allowRoleTeammateHint' : 'approval.allowRoleHint')
       })
     }
@@ -302,6 +315,16 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
     else if (document.activeElement === textRef.current) frameRef.current?.focus({ preventScroll: true })
   }, [onInput])
 
+  // "Details" opens at the end of the scrolling content: bring it into view.
+  useLayoutEffect(() => {
+    if (details) frameRef.current?.querySelector('.approval-input')?.scrollIntoView?.({ block: 'nearest' })
+  }, [details])
+
+  // In a very low window the rows scroll too: keep the row the keyboard is on in view.
+  useLayoutEffect(() => {
+    rowRefs.current[cursor]?.scrollIntoView?.({ block: 'nearest' })
+  }, [cursor])
+
   const hover = (index: number): void => {
     if (document.activeElement !== textRef.current) setCursor(index)
   }
@@ -347,7 +370,7 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
     <div className="question-prompt approval-prompt" role="region" aria-label={t('approval.region')}>
       <div
         ref={frameRef}
-        className={`question-frame${held > PROMPT_STALE_MS ? ' stale' : ''}`}
+        className={`question-frame prompt-fit${held > PROMPT_STALE_MS ? ' stale' : ''}`}
         tabIndex={-1}
         onKeyDown={onKeyDown}
         aria-activedescendant={`a-${item.id}-${cursor}`}
@@ -373,24 +396,26 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
         </div>
 
         <div className="question-body">
-          {reason === null ? null : (
-            <p className="approval-reason">
-              {t(reason.key, reason.params)}
-              {reason.key === 'approval.reason.strictScheduled' && jobRef !== null ? (
-                <button type="button" className="link-button" onClick={() => openJobEditor(jobRef.id)}>
-                  {t('approval.reason.editJob')}
-                </button>
-              ) : null}
-            </p>
-          )}
-          {plan !== null ? (
-            <>
-              <p className="approval-plan-heading">{t('approval.planHeading')}</p>
-              <PlanBody plan={plan} />
-            </>
-          ) : (
-            <PermissionBody item={item} details={details} />
-          )}
+          <ScrollCue className="approval-content" floor={56}>
+            {reason === null ? null : (
+              <p className="approval-reason">
+                {t(reason.key, reason.params)}
+                {reason.key === 'approval.reason.strictScheduled' && jobRef !== null ? (
+                  <button type="button" className="link-button" onClick={() => openJobEditor(jobRef.id)}>
+                    {t('approval.reason.editJob')}
+                  </button>
+                ) : null}
+              </p>
+            )}
+            {plan !== null ? (
+              <>
+                <p className="approval-plan-heading">{t('approval.planHeading')}</p>
+                <PlanBody plan={plan} />
+              </>
+            ) : (
+              <PermissionBody item={item} details={details} />
+            )}
+          </ScrollCue>
           <p className="question-text">
             {plan !== null
               ? t('approval.planProceedQuestion')
@@ -398,10 +423,13 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
                 ? t('approval.outboundProceed')
                 : t('approval.proceed')}
           </p>
-          <div className="question-choices" role="listbox" aria-label={t('approval.region')}>
+          <ScrollCue className="question-choices" floor={100} role="listbox" aria-label={t('approval.region')}>
             {rows.map((row, index) => (
               <div
                 key={row.key}
+                ref={(el) => {
+                  rowRefs.current[index] = el
+                }}
                 id={`a-${item.id}-${index}`}
                 role="option"
                 aria-selected={false}
@@ -416,7 +444,20 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
                 </span>
                 <span className="question-num">{index + 1}.</span>
                 <span className="question-choice-body">
-                  <span className="question-label">{row.label}</span>
+                  <span className="question-label">
+                    {row.code === undefined ? (
+                      row.label
+                    ) : (
+                      <>
+                        {row.label.split(CODE_SLOT)[0]}
+                        {/* Not a tab stop of its own (Chromium makes a scrolling box one): the whole command is readable in the body. */}
+                        <ScrollCue className="approval-subject" tabIndex={-1}>
+                          {row.code}
+                        </ScrollCue>
+                        {row.label.split(CODE_SLOT)[1]}
+                      </>
+                    )}
+                  </span>
                   {row.key === 'role' ? (
                     // The small expiry selector (5. of 4.2.5). Pressing it does not select the row (the rest of the row and the number key select the row).
                     <select
@@ -453,7 +494,7 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
                 </span>
               </div>
             ))}
-          </div>
+          </ScrollCue>
           {plan === null ? (
             <div className="approval-links">
               {item.diffable === true ? <DiffButton item={item} /> : null}
@@ -482,9 +523,29 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
   )
 }
 
-/** Turns one of the targets of "allow this role from now on" into a sentence (TODO 983). The value already went through redaction in main. It also goes through it for display (item 286). */
+/**
+ * The label of a "do not ask / allow from now on" row. One "this exact command" target is shown as the request's own command, with its lines (TODO 1509): as a
+ * block when it does not fit in the sentence. `sentence` gets whether the last target is an action ("writing under ...") rather than a name.
+ */
+function grantRowLabel(
+  item: ApprovalItem,
+  subjects: RoleGrantOffer['subjects'],
+  t: Translate,
+  sentence: (subject: string, action: boolean) => string
+): Pick<PromptRow, 'label' | 'code'> {
+  const [only] = subjects
+  if (subjects.length === 1 && only?.kind === 'command-exact') {
+    const shown = commandForDisplay(only.value)
+    if (shown.includes('\n') || shown.length > INLINE_COMMAND_CHARS) return { label: sentence(CODE_SLOT, false), code: shown }
+    return { label: sentence(shown, false) }
+  }
+  const last = subjects.at(-1)?.kind
+  return { label: sentence(subjects.map((subject) => roleSubjectLabel(subject, t)).join(', '), last === 'path-prefix' || last === 'host') }
+}
+
+/** Turns one of the targets of "allow this role from now on" into a sentence (TODO 983). Shown whole; main makes no row for a value that holds a secret. */
 export function roleSubjectLabel(subject: RoleGrantOffer['subjects'][number], t: Translate): string {
-  const value = redactText(subject.value).text
+  const value = valueForDisplay(subject.value)
   switch (subject.kind) {
     case 'command-prefix':
       return t('approval.roleSubject.commandPrefix', { value })
@@ -503,62 +564,63 @@ function PermissionBody({ item, details }: { item: ApprovalItem; details: boolea
   const t = useT()
   const outbound = item.outbound ?? null
   // TODO 1452 (3): the AI browser's site card is written in the display language here (main's sentence is English).
-  const shownSummary = siteConsentSummary(item, t) ?? item.summary
+  // TODO 1509: a command is shown whole and with its lines, not as main's folded one-line summary.
+  const shownSummary = shownCommand(item) ?? commandForDisplay(siteConsentSummary(item, t) ?? item.summary)
   // Confirmation of a path outside the working folder (TODO 1020): instead of the summary, "path outside the working folder: ...".
   const outside = item.toolName === EXTERNAL_DIRECTORY_TOOL ? externalDirectoryPath(item.input) : null
   if (item.reason?.kind === 'schedule-add') {
     return (
       <>
         <ScheduleBody job={item.reason.job} />
-        {details ? <ToolInput input={item.input} className="approval-input" /> : null}
+        {details ? <ToolInput input={item.input} className="approval-input" approval /> : null}
       </>
     )
   }
   if (outside !== null) {
     return (
       <>
-        <p className="approval-command" title={redactText(outside).text}>
-          {t('approval.externalDirectory', { path: redactText(outside).text })}
+        <p className="approval-command" title={valueForDisplay(outside)}>
+          {t('approval.externalDirectory', { path: valueForDisplay(outside) })}
         </p>
-        {details ? <ToolInput input={item.input} className="approval-input" /> : null}
+        {details ? <ToolInput input={item.input} className="approval-input" approval /> : null}
       </>
     )
   }
   return (
     <>
-      {outbound === null ? null : <OutboundBody outbound={outbound} />}
-      {/* Main sends the approval request without redaction (only the saving entry point applies it). It also goes through it for display (item 286). */}
+      {outbound === null ? null : <OutboundBody outbound={outbound} command={shownCommand(item)} />}
+      {/* Main sends the request as it is and nothing here masks it (TODO 1512); only what is saved is masked. */}
       {item.summary === '' || outbound?.channel === 'shell' ? null : (
-        <p className="approval-command" title={redactText(shownSummary).text}>
-          {redactText(shownSummary).text}
+        <p className="approval-command" title={shownSummary}>
+          {shownSummary}
         </p>
       )}
       {/* A readable form rather than raw JSON (item 286, the same formatting as the timeline's tool blocks). */}
-      {details ? <ToolInput input={item.input} className="approval-input" /> : null}
+      {details ? <ToolInput input={item.input} className="approval-input" approval /> : null}
     </>
   )
 }
 
 /**
  * The body of an outbound operation (TODO 959). For a shell, the whole command; for a tool, the destination, subject and body. Fields that could not be extracted are not shown,
- * and if there are none, a note says to look at "Details" (the raw arguments). Redaction also applies for display (same as item 286).
+ * and if there are none, a note says to look at "Details" (the raw arguments). Nothing is masked (TODO 1512).
  */
-function OutboundBody({ outbound }: { outbound: OutboundDetail }): React.JSX.Element {
+function OutboundBody({ outbound, command }: { outbound: OutboundDetail; command: string | null }): React.JSX.Element {
   const t = useT()
   if (outbound.channel === 'shell') {
-    return <pre className="approval-outbound-command">{redactText(outbound.command ?? '').text}</pre>
+    return <pre className="approval-outbound-command">{command ?? commandForDisplay(outbound.command ?? '')}</pre>
   }
   const rows: { key: string; label: string; value: string }[] = []
-  if (outbound.to !== null) rows.push({ key: 'to', label: t('approval.outboundTo'), value: outbound.to })
-  if (outbound.subject !== null) rows.push({ key: 'subject', label: t('approval.outboundSubject'), value: outbound.subject })
-  if (outbound.body !== null) rows.push({ key: 'body', label: t('approval.outboundBody'), value: outbound.body })
+  if (outbound.to !== null) rows.push({ key: 'to', label: t('approval.outboundTo'), value: valueForDisplay(outbound.to) })
+  if (outbound.subject !== null) rows.push({ key: 'subject', label: t('approval.outboundSubject'), value: proseForDisplay(outbound.subject) })
+  if (outbound.body !== null) rows.push({ key: 'body', label: t('approval.outboundBody'), value: proseForDisplay(outbound.body) })
   if (rows.length === 0) return <p className="approval-outbound-empty">{t('approval.outboundNoFields')}</p>
   return (
     <dl className="approval-outbound">
       {rows.map((row) => (
         <div key={row.key} className={`approval-outbound-row approval-outbound-${row.key}`}>
           <dt>{row.label}</dt>
-          <dd>{redactText(row.value).text}</dd>
+          <dd>{row.value}</dd>
         </div>
       ))}
     </dl>
@@ -566,8 +628,8 @@ function OutboundBody({ outbound }: { outbound: OutboundDetail }): React.JSX.Ele
 }
 
 /**
- * The scheduled job the AI wants to register (TODO 1497). The values are the ones main will write. **Not redacted, unlike the other bodies**: a masked part
- * could hide what the prompt says, and this is the only time a person reads it before it runs unattended.
+ * The scheduled job the AI wants to register (TODO 1497). The values are the ones main will write, not masked, like the rest of the frame:
+ * this is the only time a person reads the prompt before it runs unattended.
  */
 function ScheduleBody({ job }: { job: ApprovalScheduleDetail }): React.JSX.Element {
   const t = useT()
@@ -601,7 +663,7 @@ function ScheduleBody({ job }: { job: ApprovalScheduleDetail }): React.JSX.Eleme
       {/* The size is written so that a part below the fold is noticed. */}
       <p className="approval-plan-heading">{t('approval.schedule.prompt', { chars: job.prompt.length, lines: job.prompt.split('\n').length })}</p>
       <pre className="approval-outbound-command approval-schedule-prompt" tabIndex={0}>
-        {job.prompt}
+        {showBlanks(job.prompt, { prose: true })}
       </pre>
     </>
   )

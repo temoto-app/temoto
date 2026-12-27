@@ -231,7 +231,8 @@ describe('manifest (TODO 1264)', () => {
       host: 'www.googleapis.com',
       owner: 'aios.calendar',
       readOnly: true,
-      pathPrefix: '/calendar/v3/'
+      pathPrefix: '/calendar/v3/',
+      whose: { url: 'https://www.googleapis.com/calendar/v3/calendars/primary', field: 'id' }
     })
     expect(CALENDAR_READONLY_SCOPE).toBe('https://www.googleapis.com/auth/calendar.readonly')
     expect(credentialOwner(CALENDAR_READONLY_CREDENTIAL)).toBe('aios.calendar')

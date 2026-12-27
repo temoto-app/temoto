@@ -1175,6 +1175,38 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'login-outside-then-send',
+    ref: 'TODO 1507: the app starts logged out, the login is done outside the app, and the next send goes through without opening the settings',
+    title: 'started logged out: a send is refused with the text back in the prompt; after a login outside the app the first send again is answered, once',
+    timeoutMs: 60_000,
+    async run(d) {
+      const marker = join(d.tmpDir, 'loggedout')
+      const prompt = `hello outside login ${Date.now().toString(36)}`
+      const turns = () => (existsSync(join(d.tmpDir, 'fake.log')) ? readFileSync(join(d.tmpDir, 'fake.log'), 'utf8') : '').split('\n').filter((l) => l.includes(prompt)).length
+      try {
+        writeFileSync(marker, '1')
+        await d.restart()
+        await d.until('the app started logged out', `(async () => (await window.aios.agent.status())?.loggedIn ?? null)()`, (v) => v === false, 10_000)
+        await d.newThread('full-login-outside')
+        await d.typeAndSend(prompt)
+        await d.until('the refusal and the text back in the prompt', `(() => ({ band: !!document.querySelector('.app-error'), text: document.querySelector('textarea.composer-input')?.value ?? null }))()`, (v) => v?.band === true && v.text === prompt, 15_000)
+        if (turns() !== 0) throw new Error('the refused message reached the backend')
+        // The login is done outside the app. The adapter answers a re-check at most once per 2 s; a person takes longer than that to log in.
+        rmSync(marker, { force: true })
+        await new Promise((r) => globalThis.setTimeout(r, 2500))
+        await d.evaluate(clickSelector('.composer-send'))
+        await eventually('the first send after the login reaches the backend', async () => (turns() > 0 ? true : undefined), 10_000)
+        await d.until('the refusal is gone', `(() => !document.querySelector('.app-error'))()`, (v) => v === true, 10_000)
+        if (turns() !== 1) throw new Error(`the message reached the backend ${turns()} times`)
+      } finally {
+        rmSync(marker, { force: true })
+        await new Promise((r) => globalThis.setTimeout(r, 2500))
+        await d.evaluate(`window.aios.agent.recheckLogin()`)
+        await d.until('the login is back', `(async () => (await window.aios.agent.status())?.loggedIn ?? null)()`, (v) => v === true, 10_000)
+      }
+    }
+  },
+  {
     id: 'auth-expired-unattended-guide',
     ref: 'TODO 1282 / 1444 (1445 5): a scheduled run that stops on an expired login shows the unattended-auth guidance inside the bar',
     title: 'run now on a job whose turn stops on the login, then the login gone: the bar of the job conversation carries the unattended guide',
@@ -1636,6 +1668,56 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'viewer-heading-folds-into-more',
+    ref: 'TODO 1514-1: a narrow viewer heading keeps the address bar readable and moves the buttons into the "..." menu',
+    title: 'with an HTML file at 531 px and 280 px the bar is at least 180 px, nothing sticks out, the menu opens with the keyboard and switches to Source; at 900 px nothing is folded and Source is checked',
+    async run(d) {
+      const file = join(d.work, 'full-fold.html')
+      writeFileSync(file, '<title>fold</title><h1>fold</h1>\n')
+      await d.newThread('full-header-fold')
+      await gatewayTool(d, 'openFile', JSON.stringify({ path: file }))
+      const read = `(() => {
+        const header = document.querySelector('.viewer-pane .viewer-header')
+        const input = header?.querySelector('input.viewer-address')
+        if (!input || !input.title.endsWith('full-fold.html') || !header.querySelector('.viewer-mode-switch')) return null
+        const box = header.getBoundingClientRect()
+        const shown = [...header.querySelectorAll('button')].filter((b) => getComputedStyle(b).visibility !== 'hidden')
+        return { bar: Math.round(input.getBoundingClientRect().width), more: !!header.querySelector('.viewer-more'), outside: shown.filter((b) => b.getBoundingClientRect().right > box.right + 1).length, shown: shown.length }
+      })()`
+      const width = (px) => d.evaluate(`(() => { document.querySelector('.viewer-pane').style.flex = '${px === null ? '' : `0 0 ${px}px`}'; return true })()`)
+      const key = async (name, code, keyCode, text) => {
+        for (const type of ['rawKeyDown', ...(text ? ['char'] : []), 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: name, code, windowsVirtualKeyCode: keyCode, ...(type === 'char' ? { text } : {}) })
+      }
+      const seen = []
+      try {
+        await d.until('the HTML file is shown', read, (v) => v !== null, 15_000)
+        for (const px of [531, 280]) {
+          await width(px)
+          const got = await d.until(`the heading fits at ${px} px`, read, (v) => v !== null && v.more && v.outside === 0 && v.bar >= 180, 5_000)
+          seen.push(`${px}: bar ${got.bar}px`)
+        }
+        await d.evaluate(`(() => { document.querySelector('.viewer-header .viewer-more').focus(); return true })()`)
+        await key('Enter', 'Enter', 13, '\r')
+        const rows = await d.until('the menu has the focus', `(() => document.activeElement?.classList.contains('context-menu') ? [...document.querySelectorAll('.context-menu [role=menuitem]')].map((e) => e.textContent) : null)()`, (v) => Array.isArray(v), 5_000)
+        if (rows.length < 8) throw new Error(`the menu should list the view modes and every folded button: ${JSON.stringify(rows)}`)
+        await key('ArrowDown', 'ArrowDown', 40)
+        await key('Enter', 'Enter', 13, '\r')
+        // "Reopen With..." in the menu opens its own menu after this one has closed.
+        await d.evaluate(`(() => { document.querySelector('.viewer-header .viewer-more').click(); return true })()`)
+        await d.until('the row is pressed', `(() => { const r = [...document.querySelectorAll('.context-menu [role=menuitem]')].find((e) => /^(Reopen With|別の viewer で開く)/.test(e.textContent)); r?.click(); return !!r })()`, (v) => v === true, 5_000)
+        await d.until('the list of viewers is open and focused', `(() => document.activeElement?.classList.contains('context-menu') && [...document.querySelectorAll('.context-menu [role=menuitem]')].some((e) => e.textContent.includes('✓')) && !/Finder/.test(document.activeElement.textContent))()`, (v) => v === true, 5_000)
+        await key('Escape', 'Escape', 27)
+        await width(900)
+        await d.until('nothing is folded in a wide heading', read, (v) => v !== null && !v.more && v.outside === 0 && v.shown >= 9, 5_000)
+        // The second row of the menu was Source.
+        await d.until('Source is the current view', `document.querySelector('.viewer-header .viewer-mode-switch button:nth-child(2)')?.getAttribute('aria-checked') ?? null`, (v) => v === 'true', 5_000)
+      } finally {
+        await width(null)
+      }
+      return seen.join(', ')
+    }
+  },
+  {
     id: 'gateway-zip-entry-is-listed',
     ref: 'TODO 1094: a file opened from inside a zip is reported with the zip path and its entry',
     title: 'after opening an entry of a zip, listOpenFiles returns the zip path with entry inner.txt',
@@ -1736,6 +1818,88 @@ export const POINTS = Object.freeze([
       } finally {
         for (const job of await jobs().catch(() => [])) await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(job.id)}).then(() => true)`).catch(() => undefined)
       }
+    }
+  },
+  {
+    id: 'approval-rows-in-view-in-low-windows',
+    ref: 'TODO 1506: allow and deny are in view when the card appears, however long the content is and however low the window',
+    title: 'a 60-line scheduled job and a 60-line command: at five window sizes both rows are inside the view, the "more below" label shows, and the content scrolls to its last line',
+    timeoutMs: 60_000,
+    async run(d) {
+      const text = Array.from({ length: 60 }, (_, i) => `terraform step-${i + 1}`).join('\n')
+      const cases = [
+        ['schedule', `ptool =addSchedule ${JSON.stringify({ name: 'full-low-window', prompt: text, schedule: { kind: 'daily', times: ['09:00'] } })}`],
+        ['command', `bash ${text}`]
+      ]
+      const state = `(() => {
+        const rows = [...document.querySelectorAll('.approval-prompt .question-choice')]
+        const label = (word) => rows.find((e) => word.test(e.querySelector('.question-label').textContent))
+        const seen = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(r.left + 20, y))) }
+        const box = document.querySelector('.approval-content')
+        return { allow: seen(label(/^(Allow|許可)$/)), deny: seen(label(/^(Deny|拒否)$/)), more: box?.parentElement.querySelector('.scroll-cue-more') != null, height: innerHeight }
+      })()`
+      for (const [name, message] of cases) {
+        const id = await d.newThread(`full-low-window-${name}`)
+        await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+        await d.typeAndSend(message)
+        await eventually('the approval card appears', async () => ((await d.evaluate(`document.querySelectorAll('.approval-prompt .question-choice').length`)) > 0 ? true : undefined))
+        try {
+          for (const [width, height] of [[1280, 700], [1280, 600], [1000, 700], [760, 800], [760, 600]]) {
+            await d.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false })
+            await d.until(`${name} at ${width}x${height}: both rows are in view and the label shows`, state, (v) => v.height === height && v.allow && v.deny && v.more, 5_000)
+          }
+          await d.evaluate(`(() => { const b = document.querySelector('.approval-content'); b.scrollTop = b.scrollHeight; return true })()`)
+          await d.until(`${name}: at the end the label goes and the rows stay`, state, (v) => v.allow && v.deny && !v.more, 5_000)
+        } finally {
+          await d.send('Emulation.clearDeviceMetricsOverride', {})
+          await stopConversation(d, id)
+        }
+      }
+    }
+  },
+  {
+    id: 'approval-command-shows-its-lines',
+    ref: 'TODO 1509: a command with a newline is drawn on separate lines, in the body and in the "in this conversation" row; what that row allows is unchanged',
+    title: 'terraform plan + newline + terraform apply: two lines in both places; after the row is pressed the same command passes and the one-line form asks',
+    timeoutMs: 60_000,
+    async run(d) {
+      // Lines that only look empty are shortened (review of wave 139), and a box with something left below always says so.
+      const boxes = `(() => ['.approval-command', '.question-choice .approval-subject'].map((s) => { const el = document.querySelector(s); if (!el) return null; const box = el.closest('.approval-content') ?? el; return { text: el.innerText, left: box.scrollHeight - box.scrollTop - box.clientHeight, more: box.parentElement.querySelector(':scope > .scroll-cue-more') !== null } }))()`
+      for (const [name, cmd, long] of [
+        ['blank', `terraform plan${'\n\u00a0'.repeat(500)}\nterraform apply`, false],
+        ['long', `terraform plan${'\n\u3000'.repeat(500)}${Array.from({ length: 60 }, (_, i) => `\nterraform step-${i}`).join('')}`, true]
+      ]) {
+        const other = await d.newThread(`full-command-${name}`)
+        await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(other)}, true)`)
+        await d.typeAndSend(`bash ${cmd}`)
+        try {
+          const seen = await d.until(`${name}: the label is there exactly when something is left below`, boxes, (v) => v.every((b) => b !== null && b.more === long && b.left > 4 === long), 15_000)
+          if (!long && seen.some((b) => b.text !== 'terraform plan\n‹U+00A0›\n‹U+00A0›\nterraform apply')) throw new Error(`the blank lines were not shortened: ${JSON.stringify(seen).slice(0, 300)}`)
+        } finally {
+          await stopConversation(d, other)
+        }
+      }
+      const id = await d.newThread('full-command-lines')
+      await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+      const command = 'terraform plan\nterraform apply'
+      const before = countOccurrences(await d.evaluate(bodyText), 'Bash decision after')
+      await d.typeAndSend(`bash ${command}`)
+      const shown = await d.until(
+        'the card shows the command in the body and in the conversation row',
+        // innerText follows the drawing (a newline that is not drawn comes back as a space).
+        `(() => ({ body: document.querySelector('.approval-command')?.innerText ?? null, row: document.querySelector('.question-choice .approval-subject')?.innerText ?? null }))()`,
+        (v) => v.body !== null && v.row !== null
+      )
+      if (shown.body !== command || shown.row !== command) throw new Error(`not on separate lines: ${JSON.stringify(shown)}`)
+      await d.evaluate(`document.querySelector('.question-choice:has(.approval-subject)').click()`)
+      await d.until('the allowed command runs', bodyText, (t) => countOccurrences(t, 'Bash decision after') > before, 15_000)
+      const judged = await judgeBashRows(d, [
+        { label: 'the same two lines', cmd: command, expect: 'auto:thread' },
+        { cmd: 'terraform plan terraform apply', expect: 'queued:strict' },
+        { cmd: 'terraform apply', expect: 'queued:strict' }
+      ])
+      await turnOver(d, id)
+      return judged
     }
   },
   {
@@ -2633,6 +2797,241 @@ export const POINTS = Object.freeze([
         if (under === null || under.count !== '1' || !under.row) throw new Error(`the job conversation is not under the Teammate heading: ${JSON.stringify(under)}`)
       } finally {
         await d.evaluate(`window.aios.approvals.decide(${JSON.stringify(item.id)}, { kind: 'deny' }).then(() => true)`).catch(() => undefined)
+      }
+    }
+  },
+  // ---- Wave 138 bundle D (TODO 1250 / 1252 / 1261 / 1189): field checks that were confirmed by hand once ----
+  {
+    id: 'thread-grant-covers-same-head-and-compound',
+    ref: 'TODO 983 stage 3 / 1005 (field check 1252): "do not ask about <target> in this conversation" passes the same command head only, a compound only when every part is allowed, and turning strict off and on forgets it',
+    title: 'after allowing terraform plan for the conversation, plan -out passes, apply and plan && apply ask; with both allowed the compound passes; plan | sh asks; strict off and on asks again',
+    timeoutMs: 90_000,
+    async run(d) {
+      const id = await d.newThread(`thread-grant-${Date.now().toString(36)}`)
+      const strict = (on) => d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, ${on}).then(() => true)`)
+      const allowForConversation = async (cmd) => {
+        const before = countOccurrences(await d.evaluate(bodyText), 'Bash decision after')
+        await d.typeAndSend(`bash ${cmd}`)
+        await eventually(`the conversation row for "${cmd}" is pressed`, async () => ((await d.evaluate(`(() => { const el = [...document.querySelectorAll('.approval-prompt .question-choice')].find((e) => /この会話では|in this conversation/i.test(e.textContent)); if (!el) return false; el.click(); return true })()`)) ? true : undefined))
+        await d.until('the allowed command runs', bodyText, (t) => countOccurrences(t, 'Bash decision after') > before, 15_000)
+      }
+      await strict(true)
+      await allowForConversation('terraform plan')
+      const one = await judgeBashRows(d, [
+        { cmd: 'terraform plan -out=x', expect: 'auto:thread' },
+        { cmd: 'terraform apply', expect: 'queued:strict' },
+        { cmd: 'terraform plan && terraform apply', expect: 'queued:strict' }
+      ])
+      await allowForConversation('terraform apply')
+      const both = await judgeBashRows(d, [
+        { cmd: 'terraform plan && terraform apply', expect: 'auto:thread' },
+        { cmd: 'terraform plan | sh', expect: 'queued:strict' }
+      ])
+      await strict(false)
+      await strict(true)
+      const again = await judgeBashRows(d, [{ cmd: 'terraform plan', expect: 'queued:strict' }])
+      return `${one}; ${both}; ${again}`
+    }
+  },
+  {
+    id: 'job-grant-table-counts-and-removes',
+    ref: 'TODO 983 stage 2 (field check 1250): "Always allow for this job" adds a row to the job\'s table, a later run passes and counts, removing the row asks again, and deleting the job deletes its rows',
+    title: 'run now on a strict job: allow for the job, the next run passes with useCount 1, after the row is removed the next run asks again, and no row is left after the job is deleted',
+    timeoutMs: 90_000,
+    async run(d) {
+      const name = `grant-job-${Date.now().toString(36)}`
+      const jobs = await d.evaluate(`(async () => (await window.aios.schedule.create({ name: ${JSON.stringify(name)}, enabled: false, spec: { kind: 'interval', minutes: 60 }, action: { kind: 'prompt', prompt: 'bash terraform plan', cwdUri: ${JSON.stringify(`file://${d.work}`)}, modelId: null, thinking: null, approvalStrict: true } })).jobs.map((j) => ({ id: j.id, name: j.name })))()`)
+      const job = jobs.find((j) => j.name === name)
+      if (job === undefined) throw new Error('the job was not created')
+      const grants = () => d.evaluate(`window.aios.approvals.roleGrants(${JSON.stringify(`job:${job.id}`)}).then((r) => r.map((g) => ({ id: g.id, value: g.value, scope: g.scope, useCount: g.useCount })))`)
+      const pending = `window.aios.approvals.list().then((l) => l.filter((i) => i.toolName === 'Bash' && i.roleGrant != null).map((i) => i.id))`
+      const runs = () => d.evaluate(`(async () => (await window.aios.threads.list()).filter((s) => s.thread.scheduledJobId === ${JSON.stringify(job.id)}).map((s) => s.thread.id))()`)
+      const settle = async () => { for (const id of await runs()) await turnOver(d, id) }
+      // A job that is still running refuses "run now", so the run before has to be over.
+      const runNow = async () => { await settle(); await d.evaluate(`window.aios.schedule.runNow(${JSON.stringify(job.id)}).then(() => true)`) }
+      const decide = async (decision) => {
+        const ids = await d.until('the run of the job asks', pending, (v) => v.length > 0, 20_000)
+        await d.evaluate(`window.aios.approvals.decide(${JSON.stringify(ids[0])}, ${JSON.stringify(decision)}).then(() => true)`)
+      }
+      await runNow()
+      await decide({ kind: 'allow-role', scope: 'forever' })
+      const added = await eventually('the table has the row', async () => { const g = await grants(); return g.length === 1 ? g : undefined })
+      if (added[0].value !== 'terraform plan' || added[0].scope !== 'forever' || added[0].useCount !== 0) throw new Error(`the row is ${JSON.stringify(added)}`)
+      await runNow()
+      await eventually('the second run passes on the row and is counted', async () => ((await grants())[0]?.useCount === 1 ? true : undefined), 20_000)
+      if ((await d.evaluate(pending)).length > 0) throw new Error('the second run asked')
+      await d.evaluate(`window.aios.approvals.removeRoleGrant(${JSON.stringify(`job:${job.id}`)}, ${JSON.stringify(added[0].id)}).then(() => true)`)
+      await runNow()
+      await decide({ kind: 'allow-role', scope: 'today' })
+      await eventually('the new row is there', async () => ((await grants())[0]?.scope === 'today' ? true : undefined))
+      await settle()
+      const count = (await runs()).length
+      await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(job.id)}).then(() => true)`)
+      await eventually('deleting the job deletes its rows', async () => ((await grants()).length === 0 ? true : undefined))
+      return `${count} runs`
+    }
+  },
+  {
+    id: 'files-back-forward-keeps-viewer',
+    ref: 'TODO 1257 (field check 1261): the Files arrows walk the selected rows (a folder too) without changing the viewer; the selected row and the viewer\'s file have their own marks; the title bar arrows keep the Files mode',
+    title: 'select nav-a.md, nav-b.md and a folder: Back twice selects nav-a.md while the viewer stays on nav-b.md, Forward returns, and the title bar Back changes the conversation but not the mode',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const [a, b, dir] = [`nav-a-${tag}.md`, `nav-b-${tag}.md`, `nav-dir-${tag}`]
+      // A folder of its own: the work folder holds what the other checks made, and a long listing is cut by a "... N more" row.
+      const home = join(d.work, `files-nav-${tag}`)
+      mkdirSync(join(home, dir), { recursive: true })
+      writeFileSync(join(home, a), '# a\n')
+      writeFileSync(join(home, b), '# b\n')
+      const first = `files-nav-x-${tag}`
+      const open = async (title) => {
+        await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${home}`)}, title: ${JSON.stringify(title)} }).then(() => true)`)
+        await d.selectThread(title)
+      }
+      await open(first)
+      await delay(1300)
+      await open(`files-nav-y-${tag}`)
+      await delay(1300)
+      const rowOf = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((e) => e.innerText.split(String.fromCharCode(10)).map((x) => x.trim()).includes(${JSON.stringify(name)}))`
+      const marks = `(() => { const of = (c) => [${[a, b, dir].map((n) => JSON.stringify(n)).join(', ')}].filter((n) => [...document.querySelectorAll('[role=treeitem].' + c)].some((e) => e.innerText.includes(n))).join(); return of('selected') + '|' + of('viewer-open') })()`
+      const at = (what, want) => d.until(what, marks, (v) => v === want, 8_000)
+      const press = async (selector) => { if ((await d.evaluate(clickSelector(selector))) !== true) throw new Error(`${selector} is missing or disabled`) }
+      try {
+        await showFilesSidebar(d)
+        for (const [name, want] of [[a, `${a}|${a}`], [b, `${b}|${b}`], [dir, `${dir}|${b}`]]) {
+          await eventually(`the row ${name} is pressed`, async () => ((await d.evaluate(`(() => { const r = ${rowOf(name)}; if (!r) return false; r.click(); return true })()`)) ? true : undefined))
+          await at(`${name} is selected`, want)
+        }
+        await press('.files-back')
+        await at('Back selects b', `${b}|${b}`)
+        await press('.files-back')
+        await at('Back selects a, the viewer stays on b', `${a}|${b}`)
+        await press('.files-forward')
+        await at('Forward selects b', `${b}|${b}`)
+        await press('.nav-back')
+        await d.until('the title bar Back shows the first conversation', bodyText, (t) => t.includes(first), 8_000)
+        const mode = await d.evaluate(`(() => document.querySelector('.activity-item.active')?.getAttribute('aria-label') ?? '')()`)
+        if (!/^(Files|ファイル)/.test(mode)) throw new Error(`the mode became ${mode}`)
+      } finally {
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  // ---- Wave 138 bundle B (TODO 1343, 1364, 1313): the window layout and the address bar ----
+  {
+    id: 'hidden-viewer-opens-for-a-file-not-a-switch',
+    ref: 'TODO 1327 (field check 1343): a hidden viewer stays hidden when the conversation changes and comes back when a file is opened',
+    title: 'the title bar button hides the viewer; creating and selecting conversations leaves it hidden, and a file link shows it at its former width',
+    async run(d) {
+      const file = join(d.work, 'full-layout-open.txt')
+      writeFileSync(file, 'open me\n')
+      const width = `(() => Math.round(document.querySelector('.viewer-pane')?.getBoundingClientRect().width ?? 0))()`
+      await d.newThread('full-layout-p')
+      const before = await d.until('the viewer is shown', width, (v) => v > 0, 8_000)
+      if ((await d.evaluate(clickSelector('.layout-toggle-viewer'))) !== true) throw new Error('no viewer button in the title bar')
+      try {
+        await d.until('the viewer is hidden', width, (v) => v === 0, 8_000)
+        await d.newThread('full-layout-q')
+        await d.selectThread('full-layout-p')
+        await delay(500)
+        if ((await d.evaluate(width)) !== 0) throw new Error('switching the conversation showed the viewer')
+        await openThroughLink(d, file)
+        await d.until('the file link shows the viewer at the same width', width, (v) => v === before, 8_000)
+      } finally {
+        if ((await d.evaluate(width)) === 0) await d.evaluate(clickSelector('.layout-toggle-viewer'))
+      }
+    }
+  },
+  {
+    id: 'maximized-viewer-esc-restores-layout',
+    ref: 'TODO 1359 (field check 1364): the third title bar button makes the viewer fill the window; Esc puts every pane back at its width',
+    title: 'maximize from the title bar: the viewer is as wide as the window; Esc restores the sidebar, conversation and viewer widths',
+    async run(d) {
+      const layout = `(() => { const w = (s) => Math.round(document.querySelector(s)?.getBoundingClientRect().width ?? 0); return { side: w('.sidebar-panel'), thread: w('.thread-pane'), viewer: w('.viewer-pane'), win: innerWidth } })()`
+      const maximized = `(() => !!document.querySelector('.workspace.viewer-maximized'))()`
+      await d.newThread('full-layout-max')
+      const before = await d.evaluate(layout)
+      if ((await d.evaluate(clickSelector('.layout-toggle-maximize'))) !== true) throw new Error('no maximize button in the title bar')
+      try {
+        await d.until('the viewer fills the window', layout, (v) => v.viewer === v.win && v.side === 0 && v.thread === 0, 8_000)
+        const esc = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...esc })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...esc })
+        await d.until('Esc restores the widths', layout, (v) => JSON.stringify(v) === JSON.stringify(before), 8_000)
+      } finally {
+        if ((await d.evaluate(maximized)) === true) await d.evaluate(clickSelector('.layout-toggle-maximize'))
+      }
+    }
+  },
+  {
+    id: 'address-suggest-first-esc-keeps-text',
+    ref: 'TODO 1298 (field check 1313): the address bar list is above the viewer; the arrows move the row; the first Esc closes the list, the second drops the text',
+    title: 'type a word in the address bar over a text file: the list is on top, ArrowDown marks a row, Esc keeps the text and the next Esc puts the path back',
+    async run(d) {
+      const file = join(d.work, 'full-address-esc.txt')
+      writeFileSync(file, 'address\n')
+      await d.newThread('full-address-esc')
+      await openThroughLink(d, file)
+      const state = `(() => { const i = document.querySelector('.viewer-header input.viewer-address'); const m = document.querySelector('.viewer-address-menu'); const r = m?.getBoundingClientRect(); return { value: i?.value ?? null, focused: document.activeElement === i, open: m !== null, active: m?.querySelectorAll('li.active').length ?? 0, onTop: m ? m.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) : false } })()`
+      const press = async (key, vk) => {
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: vk })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: vk })
+      }
+      await d.until('the address bar shows the file', state, (v) => typeof v.value === 'string' && v.value.endsWith('full-address-esc.txt'), 15_000)
+      // Away from the list: a pointer resting on a row marks it.
+      await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 })
+      await d.evaluate(`(() => { const i = document.querySelector('.viewer-header input.viewer-address'); i.focus(); i.select(); return true })()`)
+      await d.send('Input.insertText', { text: 'zzsmoke' })
+      await d.until('the list opens above the viewer with no row marked', state, (v) => v.open && v.onTop && v.active === 0, 10_000)
+      await press('ArrowDown', 40)
+      await d.until('ArrowDown marks a row', state, (v) => v.active === 1, 5_000)
+      await press('Escape', 27)
+      await d.until('the first Esc closes only the list', state, (v) => !v.open && v.focused && v.value === 'zzsmoke', 5_000)
+      await press('Escape', 27)
+      await d.until('the second Esc puts the path back', state, (v) => !v.focused && v.value.endsWith('full-address-esc.txt'), 5_000)
+    }
+  },
+  {
+    id: 'files-follow-a-click-in-the-viewer',
+    ref: 'TODO 1300 (field check 1313): a click inside the viewer (its iframe) selects the shown file in Files',
+    title: 'select a folder row in Files, then click in the viewer: the shown file is selected again and the sidebar mode stays Files',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const home = join(d.work, `files-follow-${tag}`)
+      const [file, dir] = [`follow-${tag}.txt`, `follow-dir-${tag}`]
+      mkdirSync(join(home, dir), { recursive: true })
+      writeFileSync(join(home, file), 'follow me\n')
+      const title = `full-files-follow-${tag}`
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${home}`)}, title: ${JSON.stringify(title)} }).then(() => true)`)
+      await d.selectThread(title)
+      const selected = `(() => [${JSON.stringify(file)}, ${JSON.stringify(dir)}].filter((n) => [...document.querySelectorAll('[role=treeitem].selected')].some((e) => e.innerText.includes(n))).join())()`
+      const press = (name) => eventually(`the row ${name} is pressed`, async () => ((await d.evaluate(`(() => { const r = [...document.querySelectorAll('[role=treeitem]')].find((e) => e.innerText.includes(${JSON.stringify(name)})); if (!r) return false; r.click(); return true })()`)) ? true : undefined))
+      try {
+        await showFilesSidebar(d)
+        await press(file)
+        await d.untilViewer('the file is shown', 'aios.text', bodyText, (t) => typeof t === 'string' && t.includes('follow me'))
+        await press(dir)
+        await d.until('the folder is selected', selected, (v) => v === dir, 8_000)
+        const at = await d.evaluate(`(() => { const r = document.querySelector('.viewer-pane iframe').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })()`)
+        for (const type of ['mousePressed', 'mouseReleased']) await d.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+        await d.until('the shown file is selected again', selected, (v) => v === file, 8_000)
+      } finally {
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  {
+    id: 'settings-change-history-button',
+    ref: 'TODO 1186 (field check 1189): "View Release Notes" in the settings\' version section shows the bundled CHANGELOG.md in the Markdown viewer',
+    title: 'pressing the change history button opens Release Notes.md whose text starts with the Changelog heading',
+    async run(d) {
+      await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item, button')].filter((e) => /^(Settings|設定)/.test(e.getAttribute('aria-label') || '')).pop(); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
+      await eventually('the change history button is pressed', async () => ((await d.clickByText('button', ['変更履歴を見る', 'View Release Notes'])) ? true : undefined), 10_000)
+      try {
+        await d.until('the heading names the release notes', bodyText, (t) => t.includes('Release Notes.md'), 10_000)
+        await d.untilViewer('the changelog is rendered', 'aios.markdown', `document.body.innerText`, (t) => typeof t === 'string' && t.includes('Changelog') && t.includes('Keep a Changelog'))
+      } finally {
+        await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item, button')].filter((e) => /^(Settings|設定)/.test(e.getAttribute('aria-label') || '')).pop(); if (item?.classList.contains('active')) item.click(); return true })()`)
       }
     }
   },
@@ -3558,6 +3957,111 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 139 bundle C (TODO 1504 item 10, 1508, 1510) ----
+  {
+    id: 'reply-file-name-not-in-the-only-folder',
+    ref: 'TODO 1504 (10): a name put into the only folder of a reply, which is not in there, opens the file of the conversation folder',
+    title: 'pressing `<name>.txt` in a reply that names another folder opens the one in the working folder, and a path the reply wrote does not',
+    async run(d) {
+      const base = join(dirname(d.work), 'full-guess-logs')
+      const cwd = join(dirname(d.work), 'full-guess-cwd')
+      for (const dir of [base, cwd]) mkdirSync(dir, { recursive: true })
+      writeFileSync(join(cwd, 'full-guess.txt'), 'the real one\n')
+      const title = 'full-guess'
+      try {
+        await showThreadsSidebar(d)
+        await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: ${JSON.stringify(title)} }).then(() => true)`)
+        await d.selectThread(title)
+        await d.typeAndSend(`hello \`${base}/\` のログを見て \`full-guess.txt\` を直しました。 ${base}/full-written.txt`)
+        const pressed = (href) => eventually(`the link to ${href} is pressed`, async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined))
+        await pressed(encodeURI(`${base}/full-written.txt`))
+        await d.until('the written path is not found', `!!document.querySelector('.link-notice')`, (v) => v === true, 10_000)
+        await pressed(encodeURI(`${base}/full-guess.txt`))
+        await d.until('the file of the working folder is shown', `document.querySelector('.viewer-header input.viewer-address')?.title ?? ''`, (t) => t.endsWith('/full-guess-cwd/full-guess.txt'), 10_000)
+        return 'the name opened the file of the working folder'
+      } finally {
+        for (const dir of [base, cwd]) rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'source-control-view-comes-back',
+    ref: 'TODO 1508: the Source Control view names its folder in the heading and is still there after another conversation was shown and after a restart',
+    title: 'open a folder in Source Control, go to another conversation and back: the list is shown, the heading has the path and no "open in editor"; the same after a restart, and a deleted folder is named',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const home = join(d.work, `source-control-${tag}`)
+      const repo = join(home, `repo-${tag}`)
+      mkdirSync(repo, { recursive: true })
+      execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'ignore' })
+      writeFileSync(join(repo, 'full-sc-new.txt'), 'new\n')
+      const [first, second] = [`full-sc-a-${tag}`, `full-sc-b-${tag}`]
+      for (const title of [first, second]) await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${home}`)}, title: ${JSON.stringify(title)} }).then(() => true)`)
+      const listed = (label) => d.untilViewer(label, 'aios.git', bodyText, (t) => typeof t === 'string' && t.includes('full-sc-new.txt'), 15_000)
+      const heading = `(() => ({ path: document.querySelector('.viewer-header .viewer-address')?.title ?? '', editor: !!document.querySelector('.viewer-header .viewer-open-editor') }))()`
+      const named = (label) => d.until(label, heading, (h) => h.path.endsWith(`/repo-${tag}`) && !h.path.includes(':') && !h.editor, 8_000)
+      try {
+        await d.selectThread(first)
+        await showFilesSidebar(d)
+        await eventually('the menu of the folder row opens', async () => ((await d.evaluate(`(() => { const r = [...document.querySelectorAll('[role=treeitem]')].find((e) => e.innerText.includes('repo-${tag}')); if (!r) return false; const b = r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 30, clientY: b.y + 8 })); return true })()`)) ? true : undefined))
+        await eventually('Open in Source Control is pressed', async () => ((await d.clickByText('button', ['ソース管理で開く', 'Open in Source Control'])) ? true : undefined))
+        await listed('the new file is listed')
+        await named('the heading names the folder')
+        await showThreadsSidebar(d)
+        await delay(600)
+        await d.selectThread(second)
+        await d.until('the other conversation shows nothing', `document.querySelector('.viewer-pane iframe') === null`, (v) => v === true, 8_000)
+        await d.selectThread(first)
+        await listed('the list is back')
+        const { path } = await named('the heading names the folder again')
+        await d.restart()
+        await d.selectThread(second)
+        await d.selectThread(first)
+        await listed('the list is shown after a restart')
+        await d.selectThread(second)
+        rmSync(repo, { recursive: true, force: true })
+        await d.selectThread(first)
+        await d.until('a folder that is gone is named', `document.querySelector('.viewer-pane.empty')?.innerText ?? ''`, (t) => t.includes(`repo-${tag}`), 8_000)
+        return path
+      } finally {
+        await showThreadsSidebar(d)
+      }
+    }
+  },
+  {
+    id: 'files-icon-after-pressing-the-viewer',
+    ref: 'TODO 1510: opening Files with its icon right after a click in the viewer selects the shown file, with the working folder one step back',
+    title: 'with the conversation list shown, click in the viewer and press the Files icon: the file is selected, Back selects the working folder',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const [folder, file] = [`icon-${tag}`, `shown-${tag}.txt`]
+      const home = join(d.work, folder)
+      mkdirSync(home, { recursive: true })
+      writeFileSync(join(home, file), 'shown\n')
+      const title = `full-files-icon-${tag}`
+      await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${home}`)}, title: ${JSON.stringify(title)} }).then(() => true)`)
+      const selected = `(() => [${JSON.stringify(file)}, ${JSON.stringify(folder)}].filter((n) => [...document.querySelectorAll('[role=treeitem].selected')].some((e) => e.innerText.split(String.fromCharCode(10)).map((x) => x.trim()).includes(n))).join())()`
+      try {
+        await showThreadsSidebar(d)
+        await d.selectThread(title)
+        await openThroughLink(d, join(home, file))
+        await d.untilViewer('the file is shown', 'aios.text', bodyText, (t) => typeof t === 'string' && t.includes('shown'))
+        await showFilesSidebar(d)
+        await d.until('without a click in the viewer the icon selects the working folder', selected, (v) => v === folder, 8_000)
+        await showThreadsSidebar(d)
+        const at = await d.evaluate(`(() => { const r = document.querySelector('.viewer-pane iframe').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })()`)
+        for (const type of ['mousePressed', 'mouseReleased']) await d.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+        await delay(500)
+        await showFilesSidebar(d)
+        await d.until('the shown file is selected', selected, (v) => v === file, 8_000)
+        if ((await d.evaluate(clickSelector('.files-back'))) !== true) throw new Error('Files Back is disabled')
+        await d.until('one step back is the working folder', selected, (v) => v === folder, 8_000)
+        return `${file}, then ${folder}`
+      } finally {
+        await showThreadsSidebar(d)
+      }
+    }
+  },
   // ---- Wave 136 bundle F (TODO 1485) ----
   {
     id: 'start-screen-changed-file-diff',
@@ -3631,6 +4135,81 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 138 bundle A (TODO 1498) ----
+  {
+    id: 'start-screen-drop-opens-file',
+    ref: 'TODO 1485 / 1498 (2, 4): a folder outside git has no changed-files section, and a file dropped on the empty viewer opens',
+    title: 'in a folder that is not a git repository the start screen lists no changes; a file dropped on it opens in the viewer',
+    async run(d) {
+      const dir = join(dirname(d.work), 'full-start-drop')
+      mkdirSync(dir, { recursive: true })
+      const path = join(dir, 'full-dropped.txt')
+      writeFileSync(path, 'dropped body\n')
+      const INPUT = 'full-drop-input'
+      let id = null
+      try {
+        await showThreadsSidebar(d)
+        id = await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${dir}`)}, title: 'full-start-drop' })).id)()`)
+        await d.selectThread('full-start-drop')
+        await d.until('the start screen', `document.querySelector('.start-screen') !== null`, (v) => v === true, 10_000)
+        if (await d.evaluate(`document.querySelector('.start-changed') !== null`)) throw new Error('a folder outside git lists changed files')
+        // A File that knows its path can only come from the browser: DevTools puts one into a file input, and the drop event carries it.
+        await d.evaluate(`(() => { const i = document.createElement('input'); i.type = 'file'; i.id = '${INPUT}'; i.style.display = 'none'; document.body.append(i); return true })()`)
+        const { root } = await d.send('DOM.getDocument')
+        const { nodeId } = await d.send('DOM.querySelector', { nodeId: root.nodeId, selector: `#${INPUT}` })
+        await d.send('DOM.setFileInputFiles', { files: [path], nodeId })
+        const fire = (type, selector) => d.evaluate(`(() => {
+          const target = document.querySelector(${JSON.stringify(selector)})
+          if (!target) return false
+          const data = new DataTransfer()
+          data.items.add(document.getElementById('${INPUT}').files[0])
+          target.dispatchEvent(new DragEvent(${JSON.stringify(type)}, { bubbles: true, cancelable: true, dataTransfer: data }))
+          return true
+        })()`)
+        await fire('dragenter', '.start-screen')
+        await d.until('the drop frame is shown', `document.querySelector('.viewer-drop-overlay') !== null`, (v) => v === true, 5_000)
+        await fire('dragover', '.viewer-drop-overlay')
+        if (!(await fire('drop', '.viewer-drop-overlay'))) throw new Error('the drop frame went away before the drop')
+        await d.untilViewer('the dropped file is open', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('dropped body'), 15_000)
+      } finally {
+        await d.evaluate(`document.getElementById('${INPUT}')?.remove()`)
+        if (id !== null) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'ai-schedule-mark-survives-toggle',
+    ref: 'TODO 1497 / 1498 (6, 8): a job the AI registered keeps its mark when its switch goes off and on, and is outside the OS sandbox by default',
+    title: 'the row of a job registered by addSchedule shows "Set by AI" and no OS sandbox badge, also after its switch was turned off and on',
+    async run(d) {
+      const name = 'full-ai-mark'
+      const jobs = () => d.evaluate(`(async () => (await window.aios.schedule.list()).jobs.filter((j) => j.name === ${JSON.stringify(name)}))()`)
+      const row = `(() => {
+        const e = [...document.querySelectorAll('.schedule-item')].find((x) => x.innerText.includes(${JSON.stringify(name)}))
+        return e ? { on: e.querySelector('input').checked, busy: e.querySelector('input').disabled, badges: [...e.querySelectorAll('.schedule-plugin-badge')].map((b) => b.innerText) } : null
+      })()`
+      const marked = (v) => v !== null && !v.busy && v.badges.length === 1 && /AI/.test(v.badges[0])
+      const id = await d.newThread('full-ai-mark-thread')
+      try {
+        await d.typeAndSend(`ptool =addSchedule ${JSON.stringify({ name, prompt: 'say hello', schedule: { kind: 'daily', times: ['09:00'] } })}`)
+        await eventually('the approval card is answered', async () => ((await answerPending(d)) ? true : undefined))
+        await eventually('the job is registered', async () => (await jobs())[0])
+        await turnOver(d, id)
+        await d.evaluate(`(() => { const el = [...document.querySelectorAll('.activity-item')].find((b) => /(Schedule|定期実行)/.test(b.getAttribute('aria-label') || '')); if (el && !el.classList.contains('active')) el.click(); return !!el })()`)
+        await d.until('the row has the AI mark only', row, (v) => marked(v) && v.on, 10_000)
+        for (const on of [false, true]) {
+          await d.evaluate(`[...document.querySelectorAll('.schedule-item')].find((x) => x.innerText.includes(${JSON.stringify(name)})).querySelector('input').click()`)
+          await d.until(`the row is ${on ? 'on' : 'off'} and still marked`, row, (v) => marked(v) && v.on === on, 10_000)
+        }
+        const [job] = await jobs()
+        if (job.byAi !== true || job.enabled !== true) throw new Error(`the job is ${JSON.stringify(job).slice(0, 300)}`)
+      } finally {
+        for (const job of await jobs().catch(() => [])) await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(job.id)}).then(() => true)`).catch(() => undefined)
+        await showThreadsMode(d)
+      }
+    }
+  },
   {
     id: 'open-diff-small-file-far-changes',
     ref: 'TODO 1457: far-apart changes in a file of about 23 K characters stay separate',
@@ -3653,6 +4232,64 @@ export const POINTS = Object.freeze([
       await d.inViewer('aios.diff', `document.querySelector('[data-layout=unified]').click()`)
       await d.untilViewer('5 changes in 1 column too', 'aios.diff', `(() => document.querySelector('.diff-view.diff-unified, .diff-unified') ? ${POS} : '')()`, (t) => t === '1 / 5', 10_000)
       return `${chars} characters, 5 changes`
+    }
+  },
+  {
+    id: 'build-folder-hidden-only-next-to-a-marker',
+    ref: 'TODO 1324 (field check 1328 3-5): a build/ folder is hidden only when its own parent holds a project marker',
+    title: 'build/ is listed without a marker and under a monorepo package, hidden next to a package.json, and follows the marker being added and removed',
+    async run(d) {
+      const root = join(d.work, `full-marker-${Date.now().toString(36)}`)
+      const plain = join(root, 'plain')
+      const project = join(root, 'project')
+      const nested = join(root, 'project', 'packages', 'b')
+      for (const dir of [plain, project, nested]) {
+        mkdirSync(join(dir, 'build'), { recursive: true })
+        writeFileSync(join(dir, 'build', 'inside.txt'), 'inside\n')
+      }
+      writeFileSync(join(project, 'package.json'), '{}\n')
+      const listed = async (dir) => {
+        const names = await d.evaluate(`(async () => (await window.aios.fs.listDirectory(${JSON.stringify(`file://${dir}`)})).entries.map((e) => decodeURIComponent(e.uri).split('/').pop()))()`)
+        return names.includes('build')
+      }
+      const expect = async (what, dir, want) => {
+        const got = await listed(dir)
+        if (got !== want) throw new Error(`${what}: build/ is ${got ? 'listed' : 'hidden'}, expected ${want ? 'listed' : 'hidden'}`)
+      }
+      await expect('no marker', plain, true)
+      await expect('next to a package.json', project, false)
+      await expect('a package whose marker is two levels up', nested, true)
+      writeFileSync(join(plain, 'package.json'), '{}\n')
+      await eventually('the new marker hides build/', async () => ((await listed(plain)) ? undefined : true))
+      rmSync(join(plain, 'package.json'))
+      await eventually('removing the marker shows build/ again', async () => ((await listed(plain)) ? true : undefined))
+    }
+  },
+  {
+    id: 'drill-stops-lists-and-runs-once',
+    ref: 'TODO 982 (field check 1322 5 and 7): a drill stops the operation, lists it, and takes one message only',
+    title: 'a drill of a Teammate stops `terraform plan`, reports it with its command, and refuses a second message',
+    async run(d) {
+      const name = `Drill ${Date.now().toString(36)}`
+      const roles = await d.evaluate(`(async () => (await window.aios.roles.create({ name: ${JSON.stringify(name)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, instructions: '', modelId: null, thinking: null })).map((r) => ({ id: r.id, name: r.name })))()`)
+      const role = roles.find((r) => r.name === name)
+      if (role === undefined) throw new Error(`the Teammate is not in the list: ${JSON.stringify(roles)}`)
+      const id = await d.evaluate(`window.aios.drills.start(${JSON.stringify(role.id)}, null)`)
+      try {
+        await d.evaluate(`window.aios.threads.send(${JSON.stringify(id)}, { text: 'bash terraform plan' }).then(() => true)`)
+        const report = await d.until(
+          'the stopped command is in the report',
+          `window.aios.drills.report(${JSON.stringify(id)})`,
+          (r) => r !== null && r.ops.some((op) => JSON.stringify(op).includes('terraform plan')),
+          20_000
+        )
+        if (report.state !== 'ran') throw new Error(`the drill is ${report.state}, expected ran`)
+        const second = await d.evaluate(`window.aios.threads.send(${JSON.stringify(id)}, { text: 'again' }).then(() => 'accepted', (e) => e.message)`)
+        if (!second.includes('drill-locked')) throw new Error(`the second message: ${second}`)
+        return `ops ${report.ops.length}`
+      } finally {
+        await stopConversation(d, id)
+      }
     }
   },
   {

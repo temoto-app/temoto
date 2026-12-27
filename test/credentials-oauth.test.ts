@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CredentialStore, type SecretSealer, type TokenRefresher } from '../src/main/capability/credentials.js'
+import { CredentialStore, type AccountSwap, type SecretSealer, type TokenRefresher } from '../src/main/capability/credentials.js'
 import { OAuthError, type FetchFn, type OAuthClient } from '../src/main/capability/google-oauth.js'
 import { registerGoogleRefresher, signInGoogle, signOutGoogle } from '../src/main/capability/google-credentials.js'
 
@@ -144,6 +144,44 @@ describe('headerForAsync', () => {
     // The flag holds in memory (no more calls to Google), the saved value is not deleted or rewritten.
     expect(store.needsReauth(NAME)).toBe(true)
     expect(readFileSync(join(dir, 'credentials.json'), 'utf8')).toBe(before)
+  })
+
+  it('TODO 1492: a sign-in or a sign-out whose save fails leaves the row as it was, so the end of the old account is still told later', async () => {
+    const swaps: AccountSwap[] = []
+    const signIn = (account: string): Promise<void> =>
+      store.putOAuth(NAME, {
+        host: HOST,
+        accessToken: `at-${account}`,
+        refreshToken: 'rt',
+        expiresAt: NOW + 3_600_000,
+        scope: 's',
+        account,
+        onSaved: (swap) => void swaps.push(swap)
+      })
+    const blocker = join(dir, 'credentials.json.tmp')
+    await signIn('a@example.com')
+
+    mkdirSync(blocker)
+    await expect(signIn('b@example.com')).rejects.toThrow()
+    let removed = false
+    await expect(store.remove(NAME, () => void (removed = true))).rejects.toThrow()
+    expect(removed).toBe(false)
+    expect((await store.headerFor(NAME))?.value).toBe('Bearer at-a@example.com')
+    // The first sign-in of a name leaves nothing behind either.
+    await expect(store.put('basic:x', { value: 'v', host: HOST })).rejects.toThrow()
+    expect(store.names()).toEqual([NAME])
+
+    rmSync(blocker, { recursive: true })
+    await signIn('b@example.com')
+    expect(swaps.map((swap) => swap.replaced)).toEqual(['none', 'other'])
+  })
+
+  it('TODO 1492: a refresh whose save fails keeps the new tokens in memory', async () => {
+    await put(NOW - 1)
+    mkdirSync(join(dir, 'credentials.json.tmp'))
+    store.setRefresher(NAME, async () => ({ accessToken: 'at-2', refreshToken: 'rt-2', expiresAt: NOW + 3_600_000, scope: 's' }))
+    await store.headerForAsync(NAME, () => NOW).catch(() => null)
+    expect(await store.refreshTokenOf(NAME)).toBe('rt-2')
   })
 
   it('signing in again clears the reauth flag', async () => {

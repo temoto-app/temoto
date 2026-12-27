@@ -157,6 +157,7 @@ const api: AiosApi = {
     viewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadViewerHistory, threadId),
     clearViewerHistory: (threadId) => ipcRenderer.invoke(IpcChannel.threadClearViewerHistory, threadId),
     viewerRecents: (threadId) => ipcRenderer.invoke(IpcChannel.threadViewerRecents, threadId),
+    hasViewerRecents: (threadId, keptUri) => ipcRenderer.invoke(IpcChannel.threadHasViewerRecents, threadId, keptUri),
     onViewerHistoryCleared: (listener) => subscribe<string>(IpcEvent.viewerHistoryCleared, listener),
     workspaceCopyFailed: (threadId, kinds) => ipcRenderer.send(IpcChannel.threadWorkspaceCopyFailed, threadId, kinds),
     setViewerHistory: (threadId, snapshot) =>

@@ -5,11 +5,20 @@
  */
 import { useMemo } from 'react'
 import type { JsonValue } from '@shared/agent.js'
-import { toolHover, toolInputView } from '../thread/tool-input.js'
+import { approvalInputView, toolHover, toolInputView } from '../thread/tool-input.js'
 import { CopyButton } from './CopyButton.js'
 
-export function ToolInput({ input, className }: { input: JsonValue; className: string }): React.JSX.Element {
-  const view = useMemo(() => toolInputView(input), [input])
+export function ToolInput({
+  input,
+  className,
+  approval = false
+}: {
+  input: JsonValue
+  className: string
+  /** In the approval frame: nothing of what is about to run is hidden (`approvalInputView`). */
+  approval?: boolean
+}): React.JSX.Element {
+  const view = useMemo(() => (approval ? approvalInputView(input) : toolInputView(input)), [input, approval])
   if (view.kind === 'json') return <pre className={className}>{view.json}</pre>
   return (
     <div className={`${className} tool-input-view`}>

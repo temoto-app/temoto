@@ -71,7 +71,7 @@ describe('readTemporaryImage', () => {
   afterEach(() => removeTestDir(base))
 
   const read = (path: string, max = 1024): ReturnType<typeof readTemporaryImage> =>
-    readTemporaryImage(path, `file://${path}`, max, [temp])
+    readTemporaryImage(path, `file://${path}`, max, () => false, [temp])
 
   it('a PNG in the temp folder is kind: image (type from the content, name is the file name of the logical path)', async () => {
     const path = join(temp, 'NSIRD_screencaptureui_x', 'shot.jpg')

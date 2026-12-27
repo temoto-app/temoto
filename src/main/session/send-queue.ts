@@ -88,6 +88,15 @@ export interface SendQueue {
   /** TODO 1282: a `result` has arrived since `lastSent` was written (so a later auth failure belongs to another turn). */
   lastSentSettled?: boolean
   /**
+   * TODO 1507 (review): the running `dispatch` is an input for the backend (`dispatching` is also true while a `!` command runs, which
+   * never reaches it). Set and cleared together with `dispatching`.
+   */
+  sendingToBackend?: boolean
+  /** TODO 1507 (review): how many `resendLast` calls are between the press and the end of `submit` (sent, or its reservation is in `items`). */
+  resending?: number
+  /** TODO 1507 (review): the reservation that holds `lastSent` itself ("Send again" that had to wait). Stale once it is no longer in `items`. */
+  lastSentReservation?: string
+  /**
    * TODO 982 (wave 101 review fix Y): the current `dispatch` got as far as handing the input to the backend (`dispatchNow` sets it right
    * before the write to the process; `dispatch` clears it first). A drill's failed first send goes back to `ready` only when this is false
    * - nothing reached the backend. Set before the write is attempted, so a write that fails half-way counts as reached (closing side).
@@ -410,10 +419,38 @@ export class SendQueueService {
    * `by` (TODO 1289): `human` only for the button a person pressed (the IPC handler); the automatic resend after a re-login is `auto`.
    */
   async resendLast(threadId: string, by: TurnStarter = 'auto'): Promise<SendOutcome> {
-    const last = this.queues.get(threadId)?.lastSent
-    if (last === undefined) throw reasonError('resend-unavailable')
+    const queue = this.queues.get(threadId)
+    const last = queue?.lastSent
+    if (queue === undefined || last === undefined) throw reasonError('resend-unavailable')
     log.info('session.resend', { threadId, by })
-    return this.submit(threadId, last, false, by)
+    // TODO 1507 (review): the user's "Send again" is already waiting in the queue (pressed while a `!` ran, or put back after a failed
+    // send). The automatic resend only sets the queue moving; a second copy would send the same input twice.
+    const waiting = queue.items.find((item) => item.id === queue.lastSentReservation)
+    if (by === 'auto' && waiting !== undefined) {
+      if (this.setPaused(queue, false)) this.host.emitThread(threadId)
+      void this.drain(threadId)
+      return { kind: 'queued', reservationId: waiting.id }
+    }
+    queue.resending = (queue.resending ?? 0) + 1
+    try {
+      const outcome = await this.submit(threadId, last, false, by)
+      if (outcome.kind === 'queued' && queue.lastSent === last) queue.lastSentReservation = outcome.reservationId
+      return outcome
+    } finally {
+      queue.resending -= 1
+    }
+  }
+
+  /**
+   * TODO 1507: what the recovery from an expired login must know before it resends the last input by itself.
+   * `writing` = an input is on its way to the backend and may still fail before it gets there (a `!` command does not count).
+   * `running` = the turn of the last input has not ended (a turn the backend started by itself does not count). null = neither.
+   */
+  sendProgress(threadId: string): 'writing' | 'running' | null {
+    const queue = this.queues.get(threadId)
+    if (queue === undefined) return null
+    if (queue.sendingToBackend === true || (queue.resending ?? 0) > 0) return 'writing'
+    return queue.awaitingResult && queue.lastSentSettled === false ? 'running' : null
   }
 
   /**
@@ -551,6 +588,7 @@ export class SendQueueService {
   async dispatch(threadId: string, input: SendInput, by: TurnStarter): Promise<void> {
     const queue = this.of(threadId)
     queue.dispatching = true
+    queue.sendingToBackend = input.shell !== true
     // TODO 1289: marked before the write, so no tool call of this turn can be judged against the previous turn's starter.
     // `!` starts no backend turn and leaves the mark as it was.
     const before = { turnBy: queue.turnBy, turnDeadline: queue.turnDeadline }
@@ -564,9 +602,11 @@ export class SendQueueService {
         queue.lastSent = input
         queue.lastSentToolStarted = false
         queue.lastSentSettled = false
+        delete queue.lastSentReservation
       }
     } finally {
       queue.dispatching = false
+      queue.sendingToBackend = false
       // If the write failed (throw) there is no turn to interrupt, so discard the marks along with it.
       if (!written) {
         queue.interruptWhenWritten = false

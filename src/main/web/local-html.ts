@@ -12,8 +12,9 @@
  *   (`isBroadFolder`: `/`, a top-level folder, a volume root, the home folder, its ancestors and direct children such as Downloads,
  *   the temp folders, the iCloud Drive root) - files **under the same folder** whose extension is a Web resource
  *   (`LOCAL_HTML_RESOURCE_TYPES`: scripts, styles, images, fonts; not other HTML, not data). Each request is resolved again:
- *   no `..` / empty / dot-file segments, the real path (symlinks resolved) must stay under the folder, the choke point
- *   (`assertAllowed`) and the exclusion rules are passed every time, and the file is opened with `O_NOFOLLOW` and checked to be a
+ *   no `..` / empty / dot-file segments, the choke point (`assertAllowed`, the exclusion rules) is passed every time **before the real path is
+ *   looked up** (TODO 1475: a link to a stopped volume is refused without a touch) and again for the real path, which (symlinks resolved)
+ *   must stay under the folder, and the file is opened with `O_NOFOLLOW` and checked to be a
  *   regular file within the size limit (`openForServe`).
  * - **Who may ask** (`localRequestDecision`, the session's `onBeforeRequest`): a request for `aios-local:` passes only when the
  *   requesting frame's origin is that same token's origin (or it is the view's own top-level load). An `http(s)` frame inside the page,
@@ -288,9 +289,15 @@ export function resolveLocalHtmlRequest(grant: LocalHtmlGrant | null, url: strin
   if (segments.length === 0) return { ok: false, status: 404 }
   const type = LOCAL_HTML_RESOURCE_TYPES.get(extensionOf(segments[segments.length - 1] ?? ''))
   if (type === undefined) return { ok: false, status: 404 }
+  let logical: string
+  try {
+    logical = fs.assertAllowed(pathToUri(join(grant.dir, ...segments)))
+  } catch {
+    return { ok: false, status: 403 }
+  }
   let real: string
   try {
-    real = fs.realpath(join(grant.dir, ...segments))
+    real = fs.realpath(logical)
   } catch {
     return { ok: false, status: 404 }
   }

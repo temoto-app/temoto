@@ -2132,6 +2132,14 @@ describe('SessionManager - ViewerPane memory (item 63)', () => {
     expect(viewerOf(thread.id)?.lastViewerUri).toBe('https://example.com/docs?q=1')
   })
 
+  it('TODO 1508: remembers the Source Control view of a folder; one the file policy refuses or a malformed one is not written', async () => {
+    const thread = await manager.createThread({})
+    manager.setViewerState(thread.id, 'aios-git:///Users/tester/work/repo', 'term')
+    expect(viewerOf(thread.id)?.lastViewerHighlight).toBeNull()
+    for (const uri of ['aios-git:///Users/tester/excluded/repo', 'aios-git:relative', 'aios-git://']) manager.setViewerState(thread.id, uri, null)
+    expect(viewerOf(thread.id)?.lastViewerUri).toBe('aios-git:///Users/tester/work/repo')
+  })
+
   it('the search term is cut at the limit, and none if only whitespace', async () => {
     const thread = await manager.createThread({})
     manager.setViewerState(thread.id, 'file:///Users/tester/work/a.cpp', 'x'.repeat(1000))
@@ -3307,6 +3315,17 @@ describe('SessionManager - ViewerPane and the conversation (item 97)', () => {
     expect(await call(sessionId, 'closeFile', { path: 'a.ts' })).toMatchObject({ closed: false })
     expect(memoryOf(threadId)).toBe('https://example.com/a')
     expect(await call(sessionId, 'closeFile')).toMatchObject({ closed: true, url: 'https://example.com/a' })
+    expect(memoryOf(threadId)).toBeNull()
+  })
+
+  it('TODO 1508: the Source Control view of a folder is not an open file: not listed, not closed by a path, closed when none is given', async () => {
+    const { threadId, sessionId } = await started()
+    manager.openThread(threadId, 1)
+    manager.setViewerState(threadId, 'aios-git:///Users/tester/work/repo', null)
+    expect(await call(sessionId, 'listOpenFiles')).toEqual({ files: [], inView: [{ kind: 'unknown' }] })
+    expect(await call(sessionId, 'closeFile', { path: 'a.ts' })).toMatchObject({ closed: false })
+    expect(memoryOf(threadId)).toBe('aios-git:///Users/tester/work/repo')
+    expect(await call(sessionId, 'closeFile')).toMatchObject({ closed: true })
     expect(memoryOf(threadId)).toBeNull()
   })
 
@@ -5340,6 +5359,30 @@ describe("SessionManager - trigger's unattended read-only turn (TODO 1216, wave 
     expect(adapter.spawn.mock.calls[0]?.[0].readOnly).toBe(true)
     expect(adapter.sessions.at(-1)?.sent[0]?.text).toBe('[aios trigger] read-only')
     expect(manager.isUnattendedTurn(threadId)).toBe(true)
+  })
+
+  it('TODO 1492: an event taken back while its conversation is being started: no message goes, and the empty conversation is removed', async () => {
+    let asked = 0
+    // Before anything is launched.
+    await expect(manager.runTriggered(request, () => true)).rejects.toThrow()
+    expect(adapter.spawn).not.toHaveBeenCalled()
+    // While the backend is being launched.
+    const taken = (): boolean => {
+      asked += 1
+      return adapter.spawn.mock.calls.length > 0
+    }
+    await expect(manager.runTriggered(request, taken)).rejects.toThrow()
+    expect(asked).toBeGreaterThan(1)
+    expect(adapter.spawn).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(adapter.sessions.flatMap((session) => session.sent)).toEqual([])
+    expect(summaries.filter((s) => s.thread.title === request.title)).toEqual([])
+    // Once the message has gone it is not looked at any more.
+    let gone = false
+    const threadId = await manager.runTriggered(request, () => gone)
+    gone = true
+    await manager.send(threadId, { text: 'more' }, 'human')
+    expect(manager.threadAlive(threadId)).toBe(true)
   })
 
   it('unattended turn choke point: writes, shell, routes outside and side effects are refused without asking, and reads pass', async () => {

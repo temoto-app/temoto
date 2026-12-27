@@ -5,6 +5,7 @@
  * Writes come from the renderer, so **they are re-validated here** (treated the same as `setViewerState`):
  * - `file:` is `isReferenceable || isViewable` (if it hits an exclusion rule, the whole step is dropped).
  * - A web one passes `isWebViewerUrl`, and `persistableWebUrl` drops anything where a secret is visible (re-checked with the query and fragment dropped).
+ * - The Source Control view of a folder (`aios-git:`, TODO 1508) is kept when the folder is `isReferenceable`.
  * - `about:blank` (a blank tab, 522) and other schemes are not saved.
  * - A search term is cut at 200 characters and dropped if it hits the redaction table (a web step has no search term).
  * - The limit is `VIEWER_HISTORY_STORE_LIMIT` (50). The oldest steps are dropped first, and `index` is kept within the steps that remain.
@@ -21,6 +22,7 @@ import {
 } from '@shared/viewer-history.js'
 import { prunePositions, type ViewerPositionTable } from '@shared/viewer-position.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
+import { fileUriOfGitRepository, gitRepositoryUri, isGitRepositoryUri } from '@shared/plugin-git.js'
 import { replaceUriPrefix } from '@shared/uri.js'
 import { persistableWebUrl } from '@shared/web-tabs.js'
 import { log } from '../../common/logger.js'
@@ -42,6 +44,20 @@ export interface ViewerHistoryDeps {
   readonly fs: FsGate
 }
 
+/**
+ * TODO 1508: the `aios-git:` URI of a folder that may be remembered for a conversation, from what the renderer sent. null if it is
+ * malformed or the folder is refused by the file policy. A folder that is gone passes (as a file does); opening it says so.
+ */
+export function rememberableRepository(uri: string, fs: Pick<FsAccess, 'assertAllowed'>): string | null {
+  const folder = fileUriOfGitRepository(uri)
+  if (folder === null) return null
+  try {
+    return gitRepositoryUri(pathToUri(fs.assertAllowed(folder, true, 'read')))
+  } catch {
+    return null
+  }
+}
+
 /** Validates one step and turns it into a form that may be saved. null if it cannot be saved. */
 export function sanitizeStep(input: unknown, fs: FsGate): ViewerHistoryStep | null {
   if (typeof input !== 'object' || input === null) return null
@@ -51,12 +67,15 @@ export function sanitizeStep(input: unknown, fs: FsGate): ViewerHistoryStep | nu
     const persistable = persistableWebUrl(uri)
     return persistable === null ? null : { uri: persistable, highlight: null }
   }
+  const repository = isGitRepositoryUri(uri)
   let path: string
   try {
-    path = uriToPath(uri)
+    path = uriToPath(repository ? (fileUriOfGitRepository(uri) ?? uri) : uri)
   } catch {
     return null
   }
+  // By string only, like the file steps: reading a history back must not touch the disk. Opening the step checks the folder in full.
+  if (repository) return isAbsolute(path) && fs.isReferenceable(path) ? { uri: gitRepositoryUri(pathToUri(path)) ?? uri, highlight: null } : null
   if (!isAbsolute(path) || !(fs.isReferenceable(path) || fs.isViewable(path))) return null
   const trimmed = typeof highlight === 'string' ? highlight.trim() : ''
   const query =
@@ -167,7 +186,9 @@ export class ViewerHistoryService {
     }
     // What this save says was opened goes to the start screen's list too (TODO 1485).
     const { opened, replaced } = recentChange(parseStoredHistory(this.deps.store.viewerHistoryJson(threadId), this.deps.fs), snapshot)
-    if (opened.length > 0) this.deps.store.noteViewerRecents(threadId, opened, replaced, RECENTS_PER_THREAD, now)
+    // The start screen lists files and Web pages only (TODO 1508: not the Source Control view).
+    const listed = opened.filter((uri) => !isGitRepositoryUri(uri))
+    if (listed.length > 0) this.deps.store.noteViewerRecents(threadId, listed, replaced, RECENTS_PER_THREAD, now)
     // Count only (URIs and search terms are not written).
     log.info('thread.viewerHistory.saved', { threadId, steps: snapshot.entries.length })
     this.deps.store.setViewerHistoryJson(threadId, JSON.stringify(snapshot), now)

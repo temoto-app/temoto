@@ -10,7 +10,7 @@ import { viewModeGroup, type ViewerViewMode, type ViewerViewModeGroup, type View
 import { useT, type MessageKey } from '../i18n/index.js'
 import { SegmentedControl } from './SegmentedControl.js'
 
-const MODE_LABEL: Record<ViewerViewMode, MessageKey> = {
+export const VIEWER_MODE_LABEL: Record<ViewerViewMode, MessageKey> = {
   preview: 'viewer.mode.preview',
   source: 'viewer.mode.source',
   table: 'viewer.mode.table',
@@ -47,7 +47,7 @@ export function ViewerModeSwitch({
       onChange={onChange}
       options={report.modes.map((mode) => {
         const title = MODE_TITLE[mode]
-        return { value: mode, label: t(MODE_LABEL[mode]), ...(title === undefined ? {} : { title: t(title) }) }
+        return { value: mode, label: t(VIEWER_MODE_LABEL[mode]), ...(title === undefined ? {} : { title: t(title) }) }
       })}
     />
   )

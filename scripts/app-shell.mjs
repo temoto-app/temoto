@@ -196,6 +196,16 @@ export function infoPlistOps({ version, bundleId = SHELL_BUNDLE_ID }) {
       type: 'string',
       value: `"${DISPLAY_NAME} transcribes your voice input on this Mac. The audio is not saved or sent anywhere."`,
     },
+    // The Automation prompt ("Temoto wants access to control ..."). A session's child (a shell) can run osascript, and TCC attributes
+    // the Apple Event to the responsible process, this app, so the prompt carries this app's name although no feature of the app
+    // itself sends Apple Events. The sentence says who is asking (same approach as VS Code). It is paired with the
+    // automation.apple-events entitlement in build/entitlements.mac.plist.
+    {
+      op: 'set',
+      key: 'NSAppleEventsUsageDescription',
+      type: 'string',
+      value: `"An agent or a command running in ${DISPLAY_NAME} wants to control another app with AppleScript. ${DISPLAY_NAME} itself does not need this."`,
+    },
     // Declarations to receive a drop onto the Dock icon and `open -a aios.app <folder>` (item 98 (c)).
     // The role is Viewer (it only opens files, it does not edit them). It also accepts files, so public.item is listed too.
     { op: 'delete', key: 'CFBundleDocumentTypes' },

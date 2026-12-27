@@ -1968,12 +1968,15 @@ export class GatewayRequests {
       const open = thread.lastViewerUri
       if (open === null) return { closed: false, error: 'no file is open in this thread' }
       // A web page (TODO 400) is not a file: it cannot be closed by pointing at a path.
-      const openIsFile = !isWebViewerUrl(open)
+      const openIsFile = open.startsWith('file:')
       const hasPath = payload['path'] !== undefined && payload['path'] !== null && payload['path'] !== ''
       if (hasPath) {
         const path = resolveToolPath(payload['path'], cwd)
         if (path === null) return { closed: false, error: 'invalid path' }
-        if (!openIsFile) return { closed: false, error: 'a web page is open in this thread, not a file' }
+        if (!openIsFile) {
+          const what = isWebViewerUrl(open) ? 'a web page' : 'the Source Control view'
+          return { closed: false, error: `${what} is open in this thread, not a file` }
+        }
         if (foldPath(pathToUri(path)) !== foldPath(open)) {
           return { closed: false, error: 'that file is not the one open in this thread', open: uriToPath(open) }
         }
@@ -2403,8 +2406,8 @@ export class GatewayRequests {
       if (seen.has(id)) return
       seen.add(id)
       const uri = host.getThread(id)?.lastViewerUri ?? null
-      // A web page (TODO 400) is not a file, so it is not listed.
-      if (uri === null || isWebViewerUrl(uri)) return
+      // A web page (TODO 400) or the Source Control view of a folder (TODO 1508) is not a file, so it is not listed.
+      if (uri === null || !uri.startsWith('file:')) return
       const folded = foldPath(uri)
       // In view (TODO 1061): some window's ViewerPane has this file in front now (false when behind a temporary diff view or behind Web).
       const shown = views.some((viewId) => {

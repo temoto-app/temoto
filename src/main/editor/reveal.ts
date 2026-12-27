@@ -5,7 +5,7 @@
  * (a location under an exclusion, non-`file:`, a relative path), nothing is called. **Does not throw**: the answer carries the
  * reason code, so no caller can fail silently (TODO 1500). `shell.showItemInFolder` returns nothing and does nothing for a path
  * that is not there, so that case is looked for here (asynchronously) before calling it.
- * `shell.showItemInFolder` is electron's, so it is injected as `show` (tests use a fake).
+ * The OS call (`showInFileManager` in `src/main/os/`) is injected as `show` (tests use a fake).
  */
 import { lstat } from 'node:fs/promises'
 import { basename } from 'node:path'

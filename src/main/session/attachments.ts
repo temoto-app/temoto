@@ -200,7 +200,7 @@ export class AttachmentService {
     } catch {
       return null
     }
-    const result = await readTemporaryImage(path, uri, MAX_ATTACHMENT_BYTES)
+    const result = await readTemporaryImage(path, uri, MAX_ATTACHMENT_BYTES, (step) => this.host.fs.refusedPlace(step))
     if (result.kind === 'not-temporary') return null
     const resolution = result.resolution
     if (resolution.ok) {
