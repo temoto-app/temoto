@@ -3,6 +3,18 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.145.1] - 2026-12-29
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.145.0 as a build; there are no other user-visible changes.
+
+## [0.145.0] - 2026-12-29
+
+### Changed
+
+- The input on the start screen of the viewer now has a shorter placeholder ("URL or search") and no longer shows the shortcut keys at its right end. The shortcuts themselves and opening a file by typing its name work as before.
+
 ## [0.144.1] - 2026-12-28
 
 ### Changed

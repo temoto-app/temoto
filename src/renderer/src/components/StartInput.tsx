@@ -10,22 +10,17 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { webHostOf } from '@shared/web-view.js'
 import { displayPath, fullPath, uriDirname } from '@shared/uri.js'
 import { selectActiveCwd } from '../active-cwd.js'
-import { keyPlatformOf } from '../composer-keys.js'
 import { useT } from '../i18n/index.js'
 import { FileIcon } from '../icons/file-icons/FileIcon.js'
 import { SearchIcon } from '../icons/SearchIcon.js'
-import { useKeybindings } from '../keybindingStore.js'
 import { navKey } from '../list-keys.js'
 import { notify, openExternalLink, openLinkHref } from '../markdown-link.js'
 import { registerStartInput } from '../shortcut-actions.js'
-import { newWebTabKeyLabel, searchKeyLabel, UNBOUND_LABEL } from '../shortcuts.js'
 import { moveStartCursor, startIntent, startPlan, startRowKey, type StartRow } from '../start-input.js'
 import { useStore } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { useStartLookups } from '../useStartLookups.js'
 import { SiteIcon } from './SiteIcon.js'
-
-const PLATFORM = keyPlatformOf(typeof navigator === 'undefined' ? '' : navigator.platform)
 
 function openRow(row: StartRow): void {
   if (row.kind === 'file') useStore.getState().select(row.file.uri)
@@ -38,8 +33,6 @@ function openRow(row: StartRow): void {
 
 export function StartInput({ text, onText }: { readonly text: string; readonly onText: (text: string) => void }): React.JSX.Element {
   const t = useT()
-  // The key labels are read from the current assignments; this redraws them when the user changes one.
-  useKeybindings((state) => state.overrides)
   const cwdUri = useThreads(selectActiveCwd)
   const input = useRef<HTMLInputElement | null>(null)
   const listId = useId()
@@ -105,7 +98,6 @@ export function StartInput({ text, onText }: { readonly text: string; readonly o
     }
   }
 
-  const keys = [searchKeyLabel('names', PLATFORM), newWebTabKeyLabel(PLATFORM)].filter((label) => label !== UNBOUND_LABEL)
   return (
     <div className="start-input">
       <input
@@ -126,7 +118,6 @@ export function StartInput({ text, onText }: { readonly text: string; readonly o
         onBlur={() => setArmed(false)}
         onKeyDown={onKeyDown}
       />
-      {text === '' && keys.length > 0 ? <kbd>{keys.join(' / ')}</kbd> : null}
       {rows.length === 0 ? null : (
         <ul id={listId} className="start-candidates" role="listbox" aria-label={t('viewer.address.suggestions')}>
           {rows.map((row, index) => (

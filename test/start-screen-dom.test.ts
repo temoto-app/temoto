@@ -9,9 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { GitChangedDiff, GitChangedFile, GitDiffRequest, GitStatus } from '../src/shared/git.js'
 import type { ViewerRecent } from '../src/shared/viewer-recents.js'
 import { useGitStatus } from '../src/renderer/src/gitStatusStore.js'
-import { useKeybindings } from '../src/renderer/src/keybindingStore.js'
 import { useLocale } from '../src/renderer/src/localeStore.js'
-import { setKeybindings } from '../src/renderer/src/shortcuts.js'
 import { openSearch, runWebTabShortcut, closeTabOrWindow } from '../src/renderer/src/shortcut-actions.js'
 import { googleSearchUrl } from '../src/shared/web-tabs.js'
 import type { SearchHit, SearchResponse } from '../src/shared/search.js'
@@ -169,8 +167,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
-  setKeybindings({})
-  useKeybindings.setState({ overrides: {} })
   vi.restoreAllMocks()
 })
 
@@ -357,18 +353,12 @@ describe('the input of the start screen (TODO 1520)', () => {
   const active = (): string | null => container.querySelector('.start-candidates .active .start-row-name')?.textContent ?? null
   const lists = (): boolean => container.querySelector<HTMLElement>('.start-lists')!.hidden === false
 
-  it('is always there, with the assigned keys while it is empty; typing replaces the lists with candidates and Esc brings them back', async () => {
-    const keys = (): string | null => container.querySelector('.start-input kbd')?.textContent ?? null
-    expect(keys()).toBe('⌘P / ⌘T')
-    await act(async () => {
-      setKeybindings({ 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null })
-      useKeybindings.setState({ overrides: { 'search.names': 'CmdOrCtrl+Shift+J', 'web.newTab': null } })
-    })
-    expect(keys()).toBe('⇧⌘J')
+  it('is always there, with only its placeholder; typing replaces the lists with candidates and Esc brings them back', async () => {
+    expect(field().placeholder).toBe('URL or search')
+    expect(container.querySelector('.start-input kbd')).toBeNull()
     expect(lists()).toBe(true)
     await type('note')
     expect(lists()).toBe(false)
-    expect(keys()).toBeNull()
     expect(rows()).toEqual(['Search the web for “note”'])
     await key('Escape')
     expect(field().value).toBe('')

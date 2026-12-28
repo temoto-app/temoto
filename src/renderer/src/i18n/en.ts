@@ -549,7 +549,7 @@ export const en: Messages = {
   'viewer.expand': 'Show the viewer',
   // The start screen: what the viewer shows with nothing open (TODO 1485).
   'start.input.label': 'URL, search words or file name',
-  'start.input.placeholder': 'Enter a URL, search, or open a file by name',
+  'start.input.placeholder': 'URL or search',
   'start.open': 'Open {target}',
   'start.searchWeb': 'Search the web for “{query}”',
   'start.inContents': 'In contents',

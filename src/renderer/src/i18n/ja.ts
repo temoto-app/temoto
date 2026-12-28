@@ -550,7 +550,7 @@ export const ja = {
   'viewer.expand': 'ビューアを表示する',
   // The start screen: what the viewer shows with nothing open (TODO 1485).
   'start.input.label': 'URL・検索する語・ファイル名',
-  'start.input.placeholder': 'URL・検索する語・ファイル名を入力',
+  'start.input.placeholder': 'URL か検索語',
   'start.open': '{target} を開く',
   'start.searchWeb': '「{query}」を Web で検索',
   'start.inContents': '本文に一致',

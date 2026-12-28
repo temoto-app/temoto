@@ -4351,6 +4351,96 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 145 bundle B (TODO 1524 / 1527) ----
+  {
+    id: 'start-screen-ime-enter-only-commits',
+    ref: 'TODO 1524 (1): the Enter that commits an IME composition on the start screen opens nothing; the next Enter does',
+    title: 'compose a file name, commit it with Enter: the start screen stays with the file as the chosen candidate; a second Enter opens the file',
+    async run(d) {
+      const dir = join(d.work, 'full-start-ime')
+      mkdirSync(dir, { recursive: true })
+      const word = '\u8b70\u4e8b\u9332'
+      writeFileSync(join(dir, `${word}.txt`), 'opened after the composition\n')
+      const enter = { key: 'Enter', code: 'Enter' }
+      const state = `(() => ({ start: document.querySelector('.start-screen') !== null, value: document.querySelector('.start-input input')?.value ?? null, active: document.querySelector('.start-candidates .start-row.active .start-row-name')?.innerText ?? null }))()`
+      let id = null
+      try {
+        await showThreadsSidebar(d)
+        await d.evaluate(`window.aios.fs.rescan().then(() => true)`)
+        await d.until('the file is in the index', `window.aios.fs.searchFiles(${JSON.stringify(word)}, 5, null, null).then((r) => r.entries.length > 0)`, (v) => v === true, 40_000)
+        id = await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${dir}`)}, title: 'full-start-ime' })).id)()`)
+        await d.selectThread('full-start-ime')
+        await d.until('the start screen', state, (v) => v.start, 10_000)
+        await d.evaluate(`document.querySelector('.start-input input').focus()`)
+        await d.send('Input.imeSetComposition', { text: word, selectionStart: word.length, selectionEnd: word.length })
+        // The candidate is there while composing, so an Enter taken by mistake would open it.
+        await d.until('the file is the chosen candidate', state, (v) => v.active === `${word}.txt`, 10_000)
+        // 229 is the key code of a key the IME takes.
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter, windowsVirtualKeyCode: 229 })
+        await d.send('Input.insertText', { text: word })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter, windowsVirtualKeyCode: 13 })
+        await delay(800)
+        const committed = await d.evaluate(state)
+        if (!committed.start || committed.value !== word || committed.active !== `${word}.txt`) throw new Error(`after the committing Enter: ${JSON.stringify(committed)}`)
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, ...enter, windowsVirtualKeyCode: 13 })
+        await d.untilViewer('the second Enter opens the file', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes('opened after the composition'), 15_000)
+      } finally {
+        if (id !== null) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'gateway-html-to-pdf-outside-html-asks-every-time',
+    ref: 'TODO 1527 (11): in a strict conversation htmlToPdf asks with "input -> output"; a write grant covers it only while the HTML is in the working folder',
+    title: 'granting the writes for the conversation lets the next call with the HTML inside pass; an HTML outside asks again each time, without the row that remembers',
+    async run(d) {
+      // The working folder is a folder of its own, next to the one the outside HTML is in. The real path: the judgement is on resolved paths.
+      const base = join(realpathSync(d.work), 'full-pdf-strict')
+      const cwd = join(base, 'cwd')
+      const outside = join(base, 'outside')
+      for (const dir of [cwd, outside]) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'report.html'), '<!doctype html><title>r</title><p>strict</p>')
+      }
+      const pdf = join(cwd, 'report.pdf')
+      const card = `(() => { const c = document.querySelector('.approval-prompt'); return c === null ? null : { command: c.querySelector('.approval-command')?.textContent ?? null, choices: c.querySelectorAll('.question-choice').length } })()`
+      let id = null
+      try {
+        await showThreadsSidebar(d)
+        id = await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${cwd}`)}, title: 'full-pdf-strict' })).id)()`)
+        await d.selectThread('full-pdf-strict')
+        await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+        /** Runs one call; `pick` is the number of the row to press on the card, null = no card may appear. Returns how many rows the card had. */
+        const call = async (html, pick) => {
+          rmSync(pdf, { force: true })
+          const skip = d.appLog().length
+          await gatewayTool(d, 'htmlToPdf', JSON.stringify({ path: html, output: pdf }), false)
+          let rows = 0
+          if (pick !== null) {
+            const shown = await d.until('the card', card, (v) => v !== null && v.choices > 0, 15_000)
+            if (!shown.command?.includes(`${html} \u2192 ${pdf}`)) throw new Error(`the card shows ${JSON.stringify(shown)}`)
+            rows = shown.choices
+            if ((await d.evaluate(`(() => { const e = document.querySelectorAll('.approval-prompt .question-choice')[${pick - 1}]; if (!e) return false; e.click(); return true })()`)) !== true) throw new Error(`no row ${pick}`)
+          }
+          await eventually('the PDF is written', async () => (existsSync(pdf) ? true : undefined), 20_000)
+          await turnOver(d, id)
+          const queued = approvalEventsSince(d.appLog(), skip, 'mcp__aios__htmlToPdf').filter((e) => e.kind === 'queued').length
+          if (queued !== (pick === null ? 0 : 1)) throw new Error(`${html} was asked ${queued} times`)
+          return rows
+        }
+        const inside = await call(join(cwd, 'report.html'), 3)
+        await call(join(cwd, 'report.html'), null)
+        const first = await call(join(outside, 'report.html'), 1)
+        const second = await call(join(outside, 'report.html'), 1)
+        if (inside !== 3 || first !== 2 || second !== 2) throw new Error(`rows on the cards: inside ${inside}, outside ${first} and ${second}`)
+        return 'inside: granted once; outside: asked twice'
+      } finally {
+        if (id !== null) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+        rmSync(base, { recursive: true, force: true })
+      }
+    }
+  },
   {
     id: 'ai-schedule-mark-survives-toggle',
     ref: 'TODO 1497 / 1498 (6, 8): a job the AI registered keeps its mark when its switch goes off and on, and is outside the OS sandbox by default',
