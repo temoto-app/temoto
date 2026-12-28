@@ -600,3 +600,47 @@ describe('focus of createThreadInFolder (TODO 1142)', () => {
     expect(useThreads.getState().composerFocus).toBe('n')
   })
 })
+
+describe('focus of a created thread, whichever way it was made (TODO 1537)', () => {
+  async function setup(create: unknown) {
+    const { useThreads } = await load([summary('a')], {})
+    const aios = window.aios as unknown as { threads: { create: unknown; createFromDrop: unknown } }
+    aios.threads.create = create
+    aios.threads.createFromDrop = create
+    return useThreads
+  }
+
+  it('createThread (the dialog rows, Open Folder, continuing from a transcript) asks for the prompt box of the new thread', async () => {
+    const useThreads = await setup(vi.fn().mockResolvedValue({ id: 'n', title: 'n' }))
+    expect(await useThreads.getState().createThread({ scratch: true })).toBe(true)
+    expect(useThreads.getState().composerFocus).toBe('n')
+  })
+
+  it('createThreadFromDrop asks for it too', async () => {
+    const useThreads = await setup(vi.fn().mockResolvedValue({ id: 'n', title: 'n' }))
+    expect(await useThreads.getState().createThreadFromDrop(['file:///Users/tester/n'])).toBe(true)
+    expect(useThreads.getState().composerFocus).toBe('n')
+  })
+
+  it('a failed creation asks for nothing', async () => {
+    const useThreads = await setup(vi.fn().mockRejectedValue(new Error('no')))
+    expect(await useThreads.getState().createThread({ scratch: true })).toBe(false)
+    expect(await useThreads.getState().createThreadFromDrop(['file:///Users/tester/n'])).toBe(false)
+    expect(useThreads.getState().composerFocus).toBeNull()
+  })
+
+  it('a row selected while the new thread opens does not get it', async () => {
+    const useThreads = await setup(vi.fn().mockResolvedValue({ id: 'n', title: 'n' }))
+    const open = (window.aios.threads as unknown as { open: ReturnType<typeof vi.fn> }).open
+    let release: () => void = () => {}
+    open.mockImplementation((id: string) =>
+      id === 'n' ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve()
+    )
+    const pending = useThreads.getState().createThread({ scratch: true })
+    await flush()
+    await useThreads.getState().selectThread('a')
+    release()
+    await pending
+    expect(useThreads.getState().composerFocus).toBe('n')
+  })
+})

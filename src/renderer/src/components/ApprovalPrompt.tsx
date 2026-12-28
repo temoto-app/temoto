@@ -87,6 +87,7 @@ import { showBlanks } from '@shared/display-text.js'
 import { commandForDisplay, proseForDisplay, shownCommand, valueForDisplay } from '../approval-command.js'
 import { EXTERNAL_DIRECTORY_TOOL, externalDirectoryPath } from '@shared/approval-tools.js'
 import { PROMPT_STALE_MS, ScrollCue, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
+import { pointerReallyMoved } from '../pointer-moved.js'
 
 /**
  * The Composer's place. If the thread has pending approvals (a question, a plan, or a permission request), shows the oldest one and
@@ -437,7 +438,9 @@ function PromptForm({ item, waiting }: { item: ApprovalItem; waiting: number }):
                 className={`question-choice${cursor === index ? ' active' : ''}${row.input === undefined ? '' : ' other'}`}
                 onMouseDown={row.input === undefined ? (event) => event.preventDefault() : undefined}
                 onClick={row.input === undefined ? () => chooseRow(index) : () => setCursor(index)}
-                onMouseEnter={() => hover(index)}
+                onMouseMove={(event) => {
+                  if (pointerReallyMoved(event.nativeEvent)) hover(index)
+                }}
               >
                 <span className="question-pointer" aria-hidden="true">
                   {cursor === index ? '›' : ''}

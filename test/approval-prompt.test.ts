@@ -271,3 +271,34 @@ describe('ApprovalOrComposer (one at a time, hides the Composer)', () => {
     expect(host.querySelector<HTMLElement>('.composer')?.hidden).toBe(false)
   })
 })
+
+/** A mouse move at a screen position, as the browser reports it (the row's `mouseenter` is `mouseover` for React). */
+function mouse(target: Element, type: 'mousemove' | 'mouseover', x: number, y: number): void {
+  act(() => {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX: x, screenY: y }))
+  })
+}
+
+describe('ApprovalPrompt: a resting pointer does not choose a row (TODO 1533)', () => {
+  const active = (): number => [...host.querySelectorAll('.question-choice')].findIndex((r) => r.classList.contains('active'))
+
+  it('a row appearing under the pointer, or a move at the same place, leaves "Allow"; Enter allows', async () => {
+    mouse(document.body, 'mousemove', 100, 200)
+    const frame = await render()
+    const always = host.querySelectorAll('.question-choice')[1]!
+    mouse(always, 'mouseover', 100, 200)
+    mouse(always, 'mousemove', 100, 200)
+    expect(active()).toBe(0)
+    press(frame, 'Enter')
+    expect(decide).toHaveBeenCalledWith('req-1', { kind: 'allow' })
+  })
+
+  it('moving the pointer onto a row selects it', async () => {
+    mouse(document.body, 'mousemove', 100, 200)
+    const frame = await render()
+    mouse(host.querySelectorAll('.question-choice')[1]!, 'mousemove', 100, 201)
+    expect(active()).toBe(1)
+    press(frame, 'Enter')
+    expect(decide).toHaveBeenCalledWith('req-1', { kind: 'allow-always' })
+  })
+})

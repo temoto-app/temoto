@@ -750,7 +750,8 @@ describe('rendering the settings editor (item 187)', () => {
       viewerDrafts: null,
       restartCancelled: null,
       restartUnchanged: null,
-      locationBlocked: null
+      locationBlocked: null,
+      networkHold: null
     }
     const check = vi.fn(async () => ({ ...base, phase: 'up-to-date' as const, latest: '0.28.0', checkedAt: 1 }))
     ;(window as unknown as { aios: Record<string, unknown> }).aios['update'] = { check }
@@ -776,6 +777,26 @@ describe('rendering the settings editor (item 187)', () => {
     )
     expect(item('updateStatus').textContent).toContain(en['update.keychain.intro'].replace('{keychainItem}', 'Temoto Safe Storage'))
     expect(item('updateStatus').textContent).toContain(en['update.keychain.always'])
+
+    // TODO 1535: not downloaded because of the connection: the reason next to the version, and "Install" is offered although auto-update is on
+    for (const hold of ['expensive', 'constrained'] as const) {
+      await act(async () => useUpdate.setState({ status: { ...base, phase: 'available', latest: '0.29.0', networkHold: hold } }))
+      expect(item('updateStatus').textContent).toContain(en[`update.network.${hold}`])
+      expect([...item('updateStatus').querySelectorAll('button')].map((b) => b.textContent)).toContain(en['update.install'])
+    }
+
+    // TODO 1535 review: an older version is installed while the newer one waits: the "installed" line names its version (it is not the one above)
+    await act(async () =>
+      useUpdate.setState({ status: { ...base, phase: 'available', latest: '0.30.0', staged: '0.29.0', stagedAt: 1, networkHold: 'expensive' } })
+    )
+    const when = new Date(1).toLocaleString()
+    expect(item('updateStatus').textContent).toContain(en['update.stagedVersionAt'].replace('{version}', '0.29.0').replace('{when}', when))
+    expect([...item('updateStatus').querySelectorAll('button')].map((b) => b.textContent)).toEqual(
+      expect.arrayContaining([en['update.install'], en['update.restart']])
+    )
+    // Installed and nothing newer: the phase line already names it
+    await act(async () => useUpdate.setState({ status: { ...base, phase: 'staged', latest: '0.29.0', staged: '0.29.0', stagedAt: 1 } }))
+    expect(item('updateStatus').textContent).toContain(en['update.stagedAt'].replace('{when}', when))
 
     // code-review: show the hold that install-temoto.sh returned for --version
     await act(async () =>
@@ -815,7 +836,8 @@ describe('rendering the settings editor (item 187)', () => {
       viewerDrafts: { total: 5, uris: ['file:///home/me/notes/a.md', 'file:///home/me/b.txt', 'file:///tmp/c.txt'] },
       restartCancelled: null,
       restartUnchanged: null,
-      locationBlocked: null
+      locationBlocked: null,
+      networkHold: null
     }
     const previous = useStore.getState()
     const select = vi.fn()
@@ -867,7 +889,8 @@ describe('rendering the settings editor (item 187)', () => {
       viewerDrafts: null,
       restartCancelled: null,
       restartUnchanged: null,
-      locationBlocked: null
+      locationBlocked: null,
+      networkHold: null
     }
     const text = (): string => item('updateStatus').textContent ?? ''
     const fill = (template: string): string => template.replaceAll('{app}', 'Temoto')
@@ -929,7 +952,8 @@ describe('rendering the settings editor (item 187)', () => {
       viewerDrafts: null,
       restartCancelled: null,
       restartUnchanged: null,
-      locationBlocked: 'update-location-unwritable' as const
+      locationBlocked: 'update-location-unwritable' as const,
+      networkHold: null
     }
     const fill = (template: string): string => template.replaceAll('{app}', 'Temoto').replaceAll('{version}', '0.115.3')
     const guides = (): number => item('updateStatus').querySelectorAll('.update-reinstall').length
@@ -987,7 +1011,8 @@ describe('rendering the settings editor (item 187)', () => {
       viewerDrafts: null,
       restartCancelled: null,
       restartUnchanged: null,
-      locationBlocked: 'update-location-unwritable' as const
+      locationBlocked: 'update-location-unwritable' as const,
+      networkHold: null
     }
     const fill = (template: string): string => template.replaceAll('{app}', 'Temoto').replaceAll('{version}', '0.116.1')
     const text = (): string => item('updateStatus').textContent ?? ''
@@ -1028,6 +1053,7 @@ describe('rendering the settings editor (item 187)', () => {
       checkedAt: null,
       nextCheckAt: null,
       waiting: null,
+      networkHold: null,
       failure: null,
       failureParams: null,
       lastUpdate: null,
@@ -1075,7 +1101,15 @@ describe('rendering the settings editor (item 187)', () => {
     await act(async () => useAgentUpdate.setState({ status: { ...base, waiting: 'session' } }))
     expect(item('agentUpdateStatus').textContent).toContain(en['agentUpdate.waiting.hint'])
     const NEXT = Date.now() + 3_600_000
+    for (const hold of ['expensive', 'constrained'] as const) {
+      // TODO 1535: put off because of the connection: the reason and the next look, not "a conversation is running"
+      await act(async () => useAgentUpdate.setState({ status: { ...base, networkHold: hold, nextCheckAt: NEXT } }))
+      expect(item('agentUpdateStatus').textContent).toContain(en[`agentUpdate.network.${hold}`])
+      expect(item('agentUpdateStatus').textContent).not.toContain(en['agentUpdate.waiting.hint'])
+      expect([...item('agentUpdateStatus').querySelectorAll('button')].find((b) => b.textContent === en['agentUpdate.run'])?.disabled).toBe(false)
+    }
     await act(async () => useAgentUpdate.setState({ status: { ...base, nextCheckAt: NEXT } }))
+    expect(item('agentUpdateStatus').textContent).not.toContain(en['agentUpdate.network.expensive'])
     expect(item('agentUpdateStatus').textContent).toContain(
       en['agentUpdate.nextCheck'].replace('{when}', new Date(NEXT).toLocaleString())
     )

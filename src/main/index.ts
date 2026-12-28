@@ -245,6 +245,7 @@ import { currentThermalState, setDockBadge, windowChromeOptions } from './os/ele
 import { MenuBarTray } from './os/tray.js'
 import { TRAY_FOLDER_LIMIT, TRAY_RECENT_LIMIT, emptyTrayMenu, selectUpcomingJobs, type TrayAction, type TrayUsageInput } from './os/tray-model.js'
 import { gatewayRelayPath, relayProblemReporter, swiftHelperPath } from './os/helpers.js'
+import { networkHoldReader } from './os/network-cost.js'
 import { hostPlatform, isMac } from '../common/os/platform.js'
 import { DATA_NAME, LEGACY_DATA_NAME, PRODUCT_NAME } from '@shared/product.js'
 import { chooseAppIdentity, defaultInstallRootFor, homeDataDir, initAppIdentity, probeUserData } from '../common/app-identity.js'
@@ -2279,8 +2280,11 @@ async function bootstrap(): Promise<void> {
     carriedReservations?.follow()
     updates?.reservationsChanged()
   })
+  // TODO 1535: automatic downloads (the app itself and the agent CLI) wait while the connection is tethered / metered.
+  const networkHold = networkHoldReader(swiftHelperPath(app.getAppPath(), 'network-cost-helper'))
   const updateService = registerUpdateHandlers({
     settings,
+    networkHold,
     carriedDrafts,
     carriedViewerDrafts,
     carriedReservations,
@@ -2327,6 +2331,7 @@ async function bootstrap(): Promise<void> {
   // (default userData). Runs at launch and once a day when no conversation is running.
   const agentUpdateService = registerAgentUpdateHandlers({
     settings,
+    networkHold,
     unsupportedReason: detectAgentUpdateUnsupported({ defaultUserData: userDataLabel === null, env: process.env }),
     backend: adapter.selfUpdate,
     getTargets: () => windows.list().map((window) => window.webContents),

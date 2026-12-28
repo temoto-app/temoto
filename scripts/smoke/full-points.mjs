@@ -1915,6 +1915,87 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'new-thread-dialog-focuses-prompt',
+    ref: 'TODO 1537: a thread made from the New Thread dialog starts at the prompt box',
+    title: 'the New button, then the No project row (click) and Enter in the filter field: each leaves the prompt box as the focused element',
+    async run(d) {
+      const open = async () => {
+        await d.evaluate(`(() => { document.querySelector('.activity-action').click(); return true })()`)
+        await d.until('the dialog opens', `(() => document.querySelector('.new-thread-filter') !== null)()`, (v) => v === true, 10_000)
+      }
+      // `activeElement` is only read here: the harness's own "Composer has focus" helper would focus it itself.
+      const focused = `(() => ({ dialog: document.querySelector('.new-thread') !== null, prompt: document.activeElement?.matches('textarea.composer-input') === true }))()`
+      const ids = () => d.evaluate(`window.aios.threads.list().then((l) => l.map((s) => s.thread.id))`)
+      const made = []
+      for (const [name, act] of [
+        ['row', () => d.evaluate(clickSelector('.cwd-row.scratch'))],
+        ['enter', async () => {
+          const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+          await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
+          await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+        }]
+      ]) {
+        const before = await ids()
+        await open()
+        await act()
+        await d.until(`${name}: the dialog closes and the prompt box has the focus`, focused, (v) => !v.dialog && v.prompt, 10_000)
+        const after = await ids()
+        if (after.length !== before.length + 1) throw new Error(`${name}: expected one new thread, got ${after.length - before.length}`)
+        made.push(name)
+      }
+      return made.join(', ')
+    }
+  },
+  {
+    id: 'approval-card-under-a-resting-pointer',
+    ref: 'TODO 1533: a card that appears under a resting pointer keeps "Allow" selected',
+    title: 'the pointer is left where the second row will appear: Enter allows and no "Always allow" rule is made; moving it onto the row does select it',
+    async run(d) {
+      const id = await d.newThread('full-resting-pointer')
+      await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+      const second = `(() => { const r = document.querySelectorAll('.approval-prompt .question-choice')[1]?.getBoundingClientRect(); return r ? { x: Math.round(r.left + 40), y: Math.round(r.top + r.height / 2) } : null })()`
+      const active = `[...document.querySelectorAll('.approval-prompt .question-choice')].findIndex((e) => e.classList.contains('active'))`
+      const rules = () => d.evaluate(`window.aios.approvals.rules().then((r) => r.length)`)
+      const card = async () => {
+        await d.typeAndSend('rm')
+        return eventually('the approval card appears', async () => (await d.evaluate(second)) ?? undefined)
+      }
+      const enter = async () => {
+        const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+      }
+      const move = (x, y) => d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      const rulesBefore = await rules()
+      // The first card only tells where the second row is drawn.
+      const at = await card()
+      await answerPending(d)
+      await turnOver(d, id)
+      // Put the pointer there while no card is shown, then let the next card appear under it.
+      await move(5, 5)
+      await move(at.x, at.y)
+      const again = await card()
+      if (Math.abs(again.y - at.y) > 6) throw new Error(`the second row moved (${at.y} -> ${again.y}); the pointer is not on it`)
+      // Give a boundary or a synthetic move event the time to arrive before reading.
+      await delay(500)
+      const resting = await d.evaluate(active)
+      await enter()
+      await turnOver(d, id)
+      const made = (await rules()) - rulesBefore
+      if (resting !== 0 || made !== 0) throw new Error(`with a resting pointer row ${resting} was selected and ${made} rule(s) were made`)
+      // A real move does select.
+      await move(5, 5)
+      await card()
+      await move(at.x, at.y)
+      await move(at.x + 3, at.y)
+      await d.until('the row under the moved pointer is selected', active, (v) => v === 1, 5_000)
+      await answerPending(d)
+      await turnOver(d, id)
+      await move(5, 5)
+      return `resting: row 0, ${made} rules; moved: row 1`
+    }
+  },
+  {
     id: 'approval-rows-in-view-in-low-windows',
     ref: 'TODO 1506: allow and deny are in view when the card appears, however long the content is and however low the window',
     title: 'a 60-line scheduled job and a 60-line command: at five window sizes both rows are inside the view, the "more below" label shows, and the content scrolls to its last line',

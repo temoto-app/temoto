@@ -872,15 +872,18 @@ describe('WindowReveal', () => {
   /** As on macOS: `focus()` does nothing while the window is not visible. */
   function setup(options: { quiet: boolean; verification?: boolean }) {
     const state = { visible: false, focused: false }
+    const look = { opacity: 1, clickThrough: false }
     const window = {
       isVisible: () => state.visible,
       show: () => void Object.assign(state, { visible: true, focused: true }),
       showInactive: () => void (state.visible = true),
-      focus: () => void (state.focused = state.focused || state.visible)
+      focus: () => void (state.focused = state.focused || state.visible),
+      setOpacity: (opacity: number) => void (look.opacity = opacity),
+      setIgnoreMouseEvents: (ignore: boolean) => void (look.clickThrough = ignore)
     }
     const reveal = new WindowReveal<typeof window>(() => options.verification === true)
     if (options.quiet) reveal.markQuiet(window)
-    return { state, window, reveal }
+    return { state, look, window, reveal }
   }
 
   it('a window brought back by an idle restart appears without the focus; any other takes it', () => {
@@ -916,6 +919,16 @@ describe('WindowReveal', () => {
     reveal.reveal(window)
     reveal.bringForward(window)
     expect(state).toEqual({ visible: true, focused: false })
+  })
+
+  it('only the windows of a verification launch are transparent and let clicks through', () => {
+    for (const verification of [true, false]) {
+      for (const quiet of [true, false]) {
+        const { look, window, reveal } = setup({ quiet, verification })
+        reveal.reveal(window)
+        expect(look).toEqual(verification ? { opacity: 0, clickThrough: true } : { opacity: 1, clickThrough: false })
+      }
+    }
   })
 })
 

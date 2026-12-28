@@ -376,7 +376,8 @@ export const SHOW_INACTIVE_ENV = 'AIOS_SHOW_INACTIVE'
  *
  * A launch with a DevTools endpoint (`debugEndpoint`: `--remote-debugging-port` / `-pipe` survived the distributed-build guard) is
  * driven by a script, not looked at by a person, so it is inactive without the variable too: a hand-made proxy-verification launch
- * does not depend on remembering it. `AIOS_SHOW_INACTIVE=0` brings such a launch to the front for someone who wants to watch it.
+ * does not depend on remembering it. `AIOS_SHOW_INACTIVE=0` brings such a launch to the front for someone who wants to watch it
+ * (an inactive launch is also transparent, `WindowReveal`).
  */
 export function showsInactive(
   env: Readonly<Record<string, string | undefined>>,
@@ -395,6 +396,8 @@ export interface RevealableWindow {
   show(): void
   showInactive(): void
   focus(): void
+  setOpacity(opacity: number): void
+  setIgnoreMouseEvents(ignore: boolean): void
 }
 
 /**
@@ -406,7 +409,11 @@ export interface RevealableWindow {
 export class WindowReveal<W extends RevealableWindow> {
   private readonly quiet = new WeakSet<W>()
 
-  /** `verification`: a verification launch, whose windows never take the foreground (`showsInactive`). */
+  /**
+   * `verification`: a verification launch, whose windows never take the foreground (`showsInactive`). They are also fully transparent and let
+   * clicks through: such a window used to cover the owner's work with its red banner. It is still "visible" to electron and the page
+   * (`isVisible()`, `visibilityState`), so it paints, and CDP input and screenshots work; a window that is never shown would not.
+   */
   constructor(private readonly verification: () => boolean) {}
 
   /** This window comes back by itself: nobody asked for it. */
@@ -417,7 +424,11 @@ export class WindowReveal<W extends RevealableWindow> {
   /** The window can paint: show it (once). */
   reveal(window: W): void {
     if (window.isVisible()) return
-    if (this.verification() || this.quiet.has(window)) window.showInactive()
+    if (this.verification()) {
+      window.setOpacity(0)
+      window.setIgnoreMouseEvents(true)
+      window.showInactive()
+    } else if (this.quiet.has(window)) window.showInactive()
     else {
       window.show()
       window.focus()

@@ -1,7 +1,7 @@
 {
   "name": "aios",
   "productName": "aios",
-  "version": "0.145.1",
+  "version": "0.146.1",
   "description": "AI ネイティブなデスクトップシェル",
   "license": "AGPL-3.0-only",
   "private": true,
@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "sh tools/mcp-gateway/build.sh --if-stale && electron-vite dev",
     "build": "npm run typecheck && npm run build:app",
-    "build:app": "electron-vite build && npm run build:gateway && npm run build:plugins && npm run build:local-provider && npm run build:speech && npm run build:pdf && npm run build:vision && npm run build:input-source && npm run test:bundle",
+    "build:app": "electron-vite build && npm run build:gateway && npm run build:plugins && npm run build:local-provider && npm run build:speech && npm run build:pdf && npm run build:vision && npm run build:input-source && npm run build:network-cost && npm run test:bundle",
     "check": "node scripts/check.mjs",
     "check:quick": "node scripts/check.mjs --quick",
     "clean": "node scripts/clean.mjs",
@@ -34,6 +34,7 @@
     "build:pdf": "sh tools/pdf-helper/build.sh",
     "build:vision": "sh tools/vision-helper/build.sh",
     "build:input-source": "sh tools/input-source-helper/build.sh",
+    "build:network-cost": "sh tools/network-cost-helper/build.sh",
     "icon": "node scripts/make-icon.mjs",
     "app": "npm run build && node scripts/make-app.mjs",
     "release": "node scripts/release.mjs",

@@ -10,6 +10,7 @@
  * does not run is `AgentUpdateUnsupportedReason`, which the renderer dictionary (`agentUpdate.unsupported.<reason>`)
  * turns into a sentence.
  */
+import type { NetworkHold } from './network-hold.js'
 import type { ReasonCode, ReasonParams } from './reason.js'
 
 export const AGENT_UPDATE_UNSUPPORTED_REASONS = [
@@ -84,6 +85,11 @@ export interface AgentUpdateStatus {
    * Once it stops, the next tick (1 minute) runs. Null if not waiting (TODO 1143).
    */
   readonly waiting: string | null
+  /**
+   * TODO 1535: the automatic run is due but was put off because of the connection (tethering / cellular, or Low Data Mode). `nextCheckAt` is when it is looked at
+   * again; "update now" runs anyway. null if not (also when auto is OFF or on hold). Settings only: no BottomBar badge.
+   */
+  readonly networkHold: NetworkHold | null
   /** The reason for `phase === 'failed'`. */
   readonly failure: ReasonCode | null
   /** Values to fill into the `failure` sentence (exit code, version, etc.). Null if none. */

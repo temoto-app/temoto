@@ -445,7 +445,7 @@ export function Composer({
   const allowFailed = useDropNotices((state) => state.allowFailed[threadId] ?? NO_FAILED)
   const clearAllowFailed = useDropNotices((state) => state.clearAllowFailed)
   const textRef = useRef<HTMLTextAreaElement | null>(null)
-  // A thread created with "New" in the list heading (item 194, wave 14 bundle F) starts from the prompt box.
+  // A thread just created (item 194, TODO 1537) starts from the prompt box.
   const focusRequested = useThreads((state) => state.composerFocus === threadId)
   useEffect(() => {
     if (!focusRequested || textRef.current === null) return

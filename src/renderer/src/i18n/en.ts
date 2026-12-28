@@ -2383,10 +2383,15 @@ export const en: Messages = {
   'update.phase.downloading': 'Downloading version {version}…',
   'update.phase.upToDate': '{app} is up to date.',
   'update.phase.available': 'Version {version} is available.',
+  // TODO 1535: an automatic download put off because of the connection (NetworkHold)
+  'update.network.expensive': 'This Mac is on a mobile connection or tethering, so the new version was not downloaded automatically. It is downloaded at the first check after you are back on an ordinary connection. “Install” downloads it now.',
+  'update.network.constrained': 'Low Data Mode is on for this connection, so the new version was not downloaded automatically. It is downloaded at the first check after you are back on an ordinary connection. “Install” downloads it now.',
   'update.phase.staged': 'Version {version} is installed. It takes over the next time {app} quits (or while nothing is running).',
   'update.phase.stagedManual': 'Version {version} is installed. It is used from the next launch.',
   // TODO 1333: the stages (checking / downloading / installed and waiting) and when an installed version takes over
   'update.stagedAt': 'Installed {when}',
+  // TODO 1535 review: the same line while a newer version is offered above it (says which version it is about)
+  'update.stagedVersionAt': 'Version {version} was installed {when}. “Restart to Update” switches to this version.',
   'update.waiting': 'Not switched yet: {reason}.',
   // TODO 1374: what “Restart to Update” does while something holds the switch, why a press was called off, and a restart that came back on the old version
   'update.restartNow': '“Restart to Update” does not wait for this: it restarts {app} now. If a conversation is running you are asked once, and what is running stops (stopped reserved messages are not kept). The text in your prompt boxes and unsaved viewer edits are kept across the restart; only what cannot be kept is saved or asked about first, as when quitting.',
@@ -2488,6 +2493,9 @@ export const en: Messages = {
   'agentUpdate.waiting.badge': 'Update waiting',
   'agentUpdate.waiting.title': 'A check for a new agent CLI version is due. {app} updates within a minute after your conversations settle (Settings).',
   'agentUpdate.waiting.hint': 'A check is due, but a conversation is running. {app} updates automatically within a minute after conversations settle.',
+  // TODO 1535: the automatic run put off because of the connection (NetworkHold)
+  'agentUpdate.network.expensive': 'This Mac is on a mobile connection or tethering, so the agent CLI is not updated automatically. It is updated at the first check after you are back on an ordinary connection. “Update Now” updates it now.',
+  'agentUpdate.network.constrained': 'Low Data Mode is on for this connection, so the agent CLI is not updated automatically. It is updated at the first check after you are back on an ordinary connection. “Update Now” updates it now.',
   'agentUpdate.nextCheck': 'Next automatic check: {when}',
   'agentUpdate.nextCheckSoon': 'Next automatic check: soon',
   'agentUpdate.checkingNow': 'Checking now…',

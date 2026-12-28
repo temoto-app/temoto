@@ -206,3 +206,22 @@ describe('QuestionPrompt (item 166 / 895)', () => {
     expect(decide.mock.calls[0]![1]).toEqual({ kind: 'deny' })
   })
 })
+
+describe('QuestionPrompt: a resting pointer does not move the cursor (TODO 1533)', () => {
+  it('only a move to a new position selects the row under it', async () => {
+    const mouse = (target: Element, type: 'mousemove' | 'mouseover', x: number, y: number): void => {
+      act(() => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX: x, screenY: y }))
+      })
+    }
+    mouse(document.body, 'mousemove', 100, 200)
+    await render([fruit])
+    const rows = host.querySelectorAll('.question-choice')
+    const active = (): number => [...rows].findIndex((r) => r.classList.contains('active'))
+    mouse(rows[2]!, 'mouseover', 100, 200)
+    mouse(rows[2]!, 'mousemove', 100, 200)
+    expect(active()).toBe(0)
+    mouse(rows[2]!, 'mousemove', 101, 200)
+    expect(active()).toBe(2)
+  })
+})

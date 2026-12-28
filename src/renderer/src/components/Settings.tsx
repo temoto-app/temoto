@@ -1087,10 +1087,21 @@ function UpdateInfo({ status }: { status: UpdateStatus | null }): React.JSX.Elem
           {phase}
         </p>
       )}
+      {/* TODO 1535: why the version above was not downloaded by itself (tethering / cellular / Low Data Mode); "Install" below still downloads it. */}
+      {status.supported && status.networkHold !== null ? (
+        <p className="hint" aria-live="polite">
+          {t(`update.network.${status.networkHold}`)}
+        </p>
+      ) : null}
       {status.supported && status.staged !== null ? (
         <>
           {status.stagedAt === null ? null : (
-            <p className="hint">{t('update.stagedAt', { when: new Date(status.stagedAt).toLocaleString() })}</p>
+            <p className="hint">
+              {/* TODO 1535 review: while a newer version is offered above, say which one is installed. */}
+              {status.phase === 'available'
+                ? t('update.stagedVersionAt', { version: status.staged, when: new Date(status.stagedAt).toLocaleString() })
+                : t('update.stagedAt', { when: new Date(status.stagedAt).toLocaleString() })}
+            </p>
           )}
           {status.auto && status.waiting !== null ? (
             <p className="hint" aria-live="polite">
@@ -1230,6 +1241,12 @@ function AgentUpdateInfo({ status }: { status: AgentUpdateStatus | null }): Reac
       )}
       {status.supported && status.auto && status.waiting !== null ? (
         <p className="hint">{t('agentUpdate.waiting.hint')}</p>
+      ) : null}
+      {/* TODO 1535: the automatic run is put off because of the connection ("Update Now" still runs). */}
+      {status.supported && status.networkHold !== null ? (
+        <p className="hint" aria-live="polite">
+          {t(`agentUpdate.network.${status.networkHold}`)}
+        </p>
       ) : null}
       {status.supported && status.auto && status.waiting === null && status.nextCheckAt !== null ? (
         <p className="hint">{describeNextCheck(t, status.phase, status.nextCheckAt, Date.now())}</p>

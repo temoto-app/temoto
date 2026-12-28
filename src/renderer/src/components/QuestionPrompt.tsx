@@ -36,6 +36,7 @@ import { moveQuestionCursor, questionKeyAction, questionRows, type Cursor } from
 import { formatHeld } from '../thread/timeline.js'
 import { useT } from '../i18n/index.js'
 import { PROMPT_STALE_MS, ScrollCue, SubtaskLabel, useHeld, usePromptFrame } from './PromptParts.js'
+import { pointerReallyMoved } from '../pointer-moved.js'
 
 /**
  * When showing a recommended badge, strips the trailing "(Recommended)" (in Japanese or English) from the displayed label (so the badge and the text do not overlap).
@@ -160,7 +161,9 @@ function QuestionForm({
 
   /** Moves the cursor on hover. Not while typing in an "Other" field (it would steal focus from the field). */
   const hover = (q: number, row: number): void => {
-    if (document.activeElement !== activeText()) setCursor({ q, row })
+    if (document.activeElement === activeText()) return
+    // Called on every pointer move: keep the same object while the row does not change.
+    if (cursor.q !== q || cursor.row !== row) setCursor({ q, row })
   }
 
   const commitText = (): void => {
@@ -262,7 +265,9 @@ function QuestionForm({
                       className={`question-choice${active ? ' active' : ''}${picked ? ' picked' : ''}`}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => chooseRow(q, index)}
-                      onMouseEnter={() => hover(q, index)}
+                      onMouseMove={(event) => {
+                        if (pointerReallyMoved(event.nativeEvent)) hover(q, index)
+                      }}
                     >
                       {question.multiSelect ? (
                         <span className="question-check" aria-hidden="true">

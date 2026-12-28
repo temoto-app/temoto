@@ -6,6 +6,7 @@
 import { ipcMain, type WebContents } from 'electron'
 import { IpcChannel, IpcEvent } from '@shared/ipc.js'
 import type { AgentStatus } from '@shared/agent.js'
+import type { NetworkHold } from '@shared/network-hold.js'
 import type { AgentUpdateUnsupportedReason } from '@shared/agent-update.js'
 import type { AppSettingsStore } from '../../common/settings.js'
 import { guarded } from '../ipc/handlers.js'
@@ -18,6 +19,8 @@ export interface AgentUpdateWiring {
   readonly backend: AgentSelfUpdate | undefined
   readonly getTargets: () => readonly WebContents[]
   readonly blocker: () => string | null
+  /** TODO 1535: whether automatic runs must wait for another connection (null = no). */
+  readonly networkHold: () => Promise<NetworkHold | null>
   readonly redetect: () => Promise<AgentStatus>
   /** TODO 943: after raising the version, start a probe in the background. */
   readonly prewarm?: () => void
@@ -30,6 +33,7 @@ export function registerAgentUpdateHandlers(wiring: AgentUpdateWiring): AgentUpd
     unsupportedReason: wiring.unsupportedReason,
     backend: wiring.backend,
     blocker: wiring.blocker,
+    networkHold: wiring.networkHold,
     redetect: wiring.redetect,
     ...(wiring.prewarm === undefined ? {} : { prewarm: wiring.prewarm }),
     closing: wiring.closing,

@@ -36,6 +36,7 @@ import { installPluginRelease, type PluginReloader } from './plugin-install.js'
 import type { UpdatedPluginStore } from '../plugin/updated-store.js'
 import type { PluginSummary } from '@shared/plugin.js'
 import { reasonError } from '@shared/reason.js'
+import type { NetworkHold } from '@shared/network-hold.js'
 import { UpdateService } from './service.js'
 import { judgeInstallLocation, readInstallLocationFacts, type InstallLocationProbe } from './location.js'
 import { currentUid, fsEntryFacts } from '../../common/os/fs-entry.js'
@@ -75,6 +76,8 @@ export interface UpdateWiring {
   readonly hasDrafts: () => boolean
   /** TODO 1361: the files with unsaved viewer drafts over all windows (named on the settings screen). */
   readonly viewerDrafts?: () => readonly string[]
+  /** TODO 1535: whether automatic downloads must wait for another connection (null = no). */
+  readonly networkHold: () => Promise<NetworkHold | null>
   readonly systemIdleSeconds: () => number
   readonly closing: () => boolean
   /** Confirmation before "restart and update" (TODO 606). */
@@ -157,6 +160,7 @@ export function registerUpdateHandlers(wiring: UpdateWiring): UpdateService {
       layout === null
         ? { kind: 'unknown', step: 'unsupported', errno: null }
         : judgeInstallLocation(readInstallLocationFacts(layout.link, layout.versionsDir, nodeInstallLocationProbe)),
+    networkHold: wiring.networkHold,
     // Only in the real-copy form: the running bundle's path is then the install location, which now holds the new version. In the legacy symlink form the
     // running process is the old version's directory, so registering from here would pin the old one; the next launch does it (index.ts).
     ...(wiring.afterSwap === undefined ? {} : { afterSwap: () => (launchedAsBundle ? wiring.afterSwap?.() : undefined) }),

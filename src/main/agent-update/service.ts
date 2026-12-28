@@ -21,6 +21,7 @@ import {
   type SettingKey
 } from '../../common/settings-keys.js'
 import { parseReason, reasonError, type ReasonCode, type ReasonParams } from '@shared/reason.js'
+import type { NetworkHold } from '@shared/network-hold.js'
 import type { AgentStatus } from '@shared/agent.js'
 import type {
   AgentUpdatePhase,
@@ -36,6 +37,11 @@ export const FIRST_RUN_DELAY_MS = 2 * 60_000
 export const RUN_INTERVAL_MS = 24 * 60 * 60_000
 /** Initial retry interval for a transient failure (network, timeout, another update in progress). Doubles each time and stops at `RUN_INTERVAL_MS`. */
 export const RETRY_BASE_MS = 30 * 60_000
+/**
+ * TODO 1535: while a due run is put off because of the connection (tethering / cellular / Low Data Mode) or waits for a conversation, how often the connection is looked at again. Each look starts a
+ * small helper process, so not every tick.
+ */
+export const NETWORK_RECHECK_MS = 30 * 60_000
 /** Time until a hold set after reverting is released automatically (owner decision 2026-10-12). "Update now" can release it earlier. */
 export const HOLD_TTL_MS = 7 * 24 * 60 * 60_000
 /**
@@ -73,6 +79,12 @@ export interface AgentUpdateServiceDeps {
    * minus what a restart merely loses (drafts, `!` results).
    */
   readonly blocker: () => string | null
+  /**
+   * TODO 1535: whether the connection is one an automatic run must not download over (`networkHoldReader` in `src/main/os/network-cost.ts`; null = ordinary, or
+   * could not tell). Checking and downloading are one subcommand of the backend, so the whole automatic run waits. Never asked for "update now" or a revert.
+   * If omitted (or it rejects), runs go on as before.
+   */
+  readonly networkHold?: () => Promise<NetworkHold | null>
   /** After raising or reverting, re-detect the feature table and distribute it to all windows (`SessionManager.agentStatus(true)`). */
   readonly redetect: () => Promise<AgentStatus>
   /**
@@ -146,6 +158,13 @@ export class AgentUpdateService {
   private lastHold: string | null = null
   /** TODO 1143: the reason the run is due but is waiting because a conversation etc. is active (the `activityBlocker` value). null if not waiting. */
   private waiting: string | null = null
+  /** TODO 1535: the last answer about the connection for the due run (null = ordinary), and when it was given (null = not asked for this run yet). */
+  private networkHold: NetworkHold | null = null
+  private networkAskedAt: number | null = null
+  /** The connection is being asked about (ticks do not ask again). */
+  private askingNetwork = false
+  /** The last connection hold written to the log (so the same reason is not written at every look). */
+  private networkLogged: NetworkHold | null = null
 
   constructor(private readonly deps: AgentUpdateServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -197,6 +216,7 @@ export class AgentUpdateService {
       checkedAt: this.checkedAt,
       nextCheckAt: this.nextCheckAt(),
       waiting: this.auto && this.phase !== 'updating' ? this.waiting : null,
+      networkHold: this.nextCheckAt() === null ? null : this.networkHold,
       failure: this.failure,
       failureParams: this.failureParams,
       lastUpdate: this.lastUpdate,
@@ -270,18 +290,82 @@ export class AgentUpdateService {
       this.setWaiting(null)
       return
     }
-    const hold = this.autoHold()
-    if (hold !== null) {
-      if (hold !== this.lastHold) log.info('agentUpdate.held', { reason: hold })
-      this.lastHold = hold
-      // A hold means "wait", not "skip": `checkedAt` is not advanced, so when it clears the run happens at the next tick (1 minute) (TODO 1143).
-      // The reverted hold and the backend setting have their own text in the settings screen, so only a wait for conversations etc. becomes `waiting`.
-      this.setWaiting(hold === 'reverted' || hold === 'backend-setting' ? null : hold)
+    const stopped = this.autoStopped()
+    if (stopped !== null) {
+      this.waitFor(stopped)
+      return
+    }
+    const ask = this.deps.networkHold
+    const active = this.deps.blocker()
+    if (ask !== undefined) {
+      if (this.askingNetwork) return
+      const fresh = this.networkAskedAt !== null && now - this.networkAskedAt < NETWORK_RECHECK_MS
+      // TODO 1535: put off because of the connection. Not `waiting`: that one says "updates once the conversations settle" and shows a badge in the BottomBar.
+      if (fresh && this.networkHold !== null) return
+      // Asked before waiting for a conversation as well, so that promise is only made on a connection that keeps it; then once more right before the run.
+      if (active === null || !fresh) {
+        if (active === null) this.setWaiting(null)
+        void this.askNetworkThenRun(ask).catch(() => undefined)
+        return
+      }
+    }
+    if (active !== null) {
+      this.waitFor(active)
       return
     }
     this.lastHold = null
     this.setWaiting(null)
     void this.runUpdate('auto').catch(() => undefined)
+  }
+
+  /**
+   * Due, but something stops the run. A hold means "wait", not "skip": `checkedAt` is not advanced, so when it clears the run happens at the next tick
+   * (1 minute) (TODO 1143). The reverted hold and the backend setting have their own text in the settings screen, so only a wait for conversations etc.
+   * becomes `waiting`.
+   */
+  private waitFor(hold: string): void {
+    if (hold !== this.lastHold) log.info('agentUpdate.held', { reason: hold })
+    this.lastHold = hold
+    this.setWaiting(hold === 'reverted' || hold === 'backend-setting' ? null : hold)
+  }
+
+  /**
+   * TODO 1535: ask about the connection once, then put the run off, wait for a conversation, or run. Everything the tick looked at is looked at again: the
+   * answer takes a moment. The previous answer stays in the status until this one arrives.
+   */
+  private async askNetworkThenRun(ask: () => Promise<NetworkHold | null>): Promise<void> {
+    const checkedAt = this.checkedAt
+    this.askingNetwork = true
+    const network = await ask().catch(() => null)
+    this.askingNetwork = false
+    // `checkedAt` moved = "update now" ran meanwhile, so the run is no longer due.
+    if (this.stopped || this.deps.closing() || !this.auto || this.busy !== null || this.checkedAt !== checkedAt) return
+    const changed = network !== this.networkHold
+    this.networkHold = network
+    this.networkAskedAt = this.now()
+    if (network !== null) {
+      if (network !== this.networkLogged) log.info('agentUpdate.deferred', { reason: network })
+      this.networkLogged = network
+      this.waiting = null
+      // Also when nothing but `nextCheckAt` moved.
+      this.emit()
+      return
+    }
+    this.networkLogged = null
+    const hold = this.autoHold()
+    if (hold === null) {
+      this.lastHold = null
+      await this.runUpdate('auto')
+      return
+    }
+    const waitingBefore = this.waiting
+    this.waitFor(hold)
+    if (changed && this.waiting === waitingBefore) this.emit()
+  }
+
+  private clearNetworkHold(): void {
+    this.networkHold = null
+    this.networkAskedAt = null
   }
 
   private setWaiting(next: string | null): void {
@@ -295,6 +379,7 @@ export class AgentUpdateService {
     if (!this.supported || !this.auto || this.heldFrom !== null || this.deps.backend?.autoBlockedByBackend() === true) {
       return null
     }
+    if (this.networkHold !== null && this.networkAskedAt !== null) return this.networkAskedAt + NETWORK_RECHECK_MS
     return this.checkedAt === null ? this.startedAt + FIRST_RUN_DELAY_MS : this.checkedAt + this.nextDelayMs()
   }
 
@@ -334,9 +419,14 @@ export class AgentUpdateService {
 
   /** What stops the automatic run. null if none. */
   private autoHold(): string | null {
+    return this.autoStopped() ?? this.deps.blocker()
+  }
+
+  /** What stops automatic runs altogether, whatever is active: the hold from reverting, the backend's own setting. */
+  private autoStopped(): string | null {
     if (this.heldFrom !== null) return 'reverted'
     if (this.deps.backend?.autoBlockedByBackend() === true) return 'backend-setting'
-    return this.deps.blocker()
+    return null
   }
 
   /**
@@ -375,6 +465,7 @@ export class AgentUpdateService {
     const backend = this.deps.backend
     if (backend === undefined) return
     this.phase = 'updating'
+    this.clearNetworkHold()
     this.failure = null
     this.failureParams = null
     this.emit()

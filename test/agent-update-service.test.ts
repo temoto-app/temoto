@@ -8,6 +8,7 @@ import {
   AgentUpdateService,
   FIRST_RUN_DELAY_MS,
   HOLD_TTL_MS,
+  NETWORK_RECHECK_MS,
   RETRY_BASE_MS,
   RUN_INTERVAL_MS,
   UPDATE_WAIT_CAP_MS,
@@ -65,6 +66,7 @@ function harness(
     blocker?: string | null
     unsupported?: AgentUpdateServiceDeps['unsupportedReason']
     autoBlocked?: boolean
+    networkHold?: AgentUpdateServiceDeps['networkHold']
   } = {}
 ) {
   let now = 1_000_000
@@ -92,6 +94,7 @@ function harness(
     unsupportedReason: opts.unsupported ?? null,
     backend,
     blocker: () => blocker,
+    ...(opts.networkHold === undefined ? {} : { networkHold: opts.networkHold }),
     redetect,
     prewarm,
     closing: () => false,
@@ -504,5 +507,171 @@ describe('AgentUpdateService', () => {
     await job
     expect(h.settings.raw.has(AGENT_UPDATE_LAST.key)).toBe(false)
     expect(h.redetect).not.toHaveBeenCalled()
+  })
+})
+
+describe('TODO 1535: the automatic run waits while the connection is tethered / metered', () => {
+  type Hold = Awaited<ReturnType<NonNullable<AgentUpdateServiceDeps['networkHold']>>>
+
+  it.each(['expensive', 'constrained'] as const)('%s: not run, the reason and the next look are in the status, and no "waiting" badge', async (hold) => {
+    const networkHold = vi.fn(async (): Promise<Hold> => hold)
+    const h = harness({ networkHold })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    expect(h.update).not.toHaveBeenCalled()
+    expect(h.changes.at(-1)).toMatchObject({ networkHold: hold, waiting: null, checkedAt: null, phase: 'idle', failure: null })
+    expect(h.service.status().nextCheckAt).toBe(1_000_000 + FIRST_RUN_DELAY_MS + NETWORK_RECHECK_MS)
+    // Not asked at every tick
+    h.advance(NETWORK_RECHECK_MS - 1)
+    h.service.tick()
+    await settle()
+    expect(networkHold).toHaveBeenCalledTimes(1)
+  })
+
+  it('back on an ordinary connection: the next look runs it', async () => {
+    let hold: Hold = 'expensive'
+    const h = harness({ networkHold: async () => hold })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    hold = null
+    h.advance(NETWORK_RECHECK_MS)
+    h.service.tick()
+    await settle()
+    expect(h.update).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ phase: 'updated', networkHold: null })
+  })
+
+  it('"Update now" runs without asking about the connection and clears the reason', async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({ networkHold })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    networkHold.mockClear()
+    await h.service.updateNow()
+    expect(networkHold).not.toHaveBeenCalled()
+    expect(h.update).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ networkHold: null, phase: 'updated' })
+  })
+
+  it('an ordinary connection or an answer that rejects: runs as before', async () => {
+    for (const networkHold of [async (): Promise<Hold> => null, () => Promise.reject(new Error('helper'))]) {
+      const h = harness({ networkHold })
+      h.advance(FIRST_RUN_DELAY_MS)
+      h.service.tick()
+      await settle()
+      expect(h.update).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('what changed while asking is looked at again: a conversation, auto OFF, "update now", quitting', async () => {
+    const changes: ReadonlyArray<readonly [(h: ReturnType<typeof harness>) => unknown, number]> = [
+      [(h) => h.setBlocker('session'), 0],
+      [(h) => h.service.setAuto(false), 0],
+      [(h) => h.service.updateNow(), 1],
+      [(h) => h.service.stop(), 0]
+    ]
+    for (const [change, runs] of changes) {
+      let answer: (hold: Hold) => void = () => undefined
+      const networkHold = vi.fn(() => new Promise<Hold>((resolve) => (answer = resolve)))
+      const h = harness({ networkHold })
+      h.advance(FIRST_RUN_DELAY_MS)
+      h.service.tick()
+      // A tick while asking does not ask twice
+      h.service.tick()
+      expect(networkHold).toHaveBeenCalledTimes(1)
+      await change(h)
+      answer(null)
+      await settle()
+      expect(h.update).toHaveBeenCalledTimes(runs)
+    }
+  })
+
+  it('due while a conversation runs on a held connection: the connection is the reason from the start, never "waiting"', async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({ networkHold, blocker: 'session' })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    expect(h.service.status()).toMatchObject({ waiting: null, networkHold: 'expensive' })
+    expect(h.service.setAuto(false).networkHold).toBeNull()
+  })
+
+  it('the put-off runs out while a conversation runs: still held means no "waiting" at any moment, and it is not asked about more often', async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({ networkHold })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    h.setBlocker('session')
+    h.changes.length = 0
+    // Two hours of one-minute ticks
+    for (let i = 0; i < 120; i += 1) {
+      h.advance(60_000)
+      h.service.tick()
+      expect(h.service.status()).toMatchObject({ waiting: null, networkHold: 'expensive' })
+      await settle()
+    }
+    expect(h.changes.every((status) => status.waiting === null && status.networkHold === 'expensive')).toBe(true)
+    expect(networkHold).toHaveBeenCalledTimes(1 + (120 * 60_000) / NETWORK_RECHECK_MS)
+    expect(h.update).not.toHaveBeenCalled()
+  })
+
+  it('back on an ordinary connection while a conversation runs: it waits for the conversation, then updates', async () => {
+    let hold: Hold = 'expensive'
+    const networkHold = vi.fn(async (): Promise<Hold> => hold)
+    const h = harness({ networkHold })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    h.setBlocker('session')
+    hold = null
+    h.advance(NETWORK_RECHECK_MS)
+    h.service.tick()
+    await settle()
+    expect(h.changes.at(-1)).toMatchObject({ waiting: 'session', networkHold: null })
+    // Not asked at every tick while it waits
+    h.advance(60_000)
+    h.service.tick()
+    await settle()
+    expect(networkHold).toHaveBeenCalledTimes(2)
+    expect(h.update).not.toHaveBeenCalled()
+    // Settled: asked once more right before the run
+    h.setBlocker(null)
+    h.advance(60_000)
+    h.service.tick()
+    await settle()
+    expect(networkHold).toHaveBeenCalledTimes(3)
+    expect(h.update).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ waiting: null, networkHold: null, phase: 'updated' })
+  })
+
+  it('tethered while waiting for a conversation: put off when the conversation settles, or at the next look', async () => {
+    for (const settled of [true, false]) {
+      let hold: Hold = null
+      const h = harness({ networkHold: async () => hold, blocker: 'session' })
+      h.advance(FIRST_RUN_DELAY_MS)
+      h.service.tick()
+      await settle()
+      expect(h.service.status().waiting).toBe('session')
+      hold = 'expensive'
+      if (settled) h.setBlocker(null)
+      h.advance(settled ? 60_000 : NETWORK_RECHECK_MS)
+      h.service.tick()
+      await settle()
+      expect(h.update).not.toHaveBeenCalled()
+      expect(h.changes.at(-1)).toMatchObject({ waiting: null, networkHold: 'expensive' })
+    }
+  })
+
+  it("stopped by the backend's own setting: the connection is not asked about", async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({ networkHold, autoBlocked: true })
+    h.advance(FIRST_RUN_DELAY_MS)
+    h.service.tick()
+    await settle()
+    expect(networkHold).not.toHaveBeenCalled()
   })
 })

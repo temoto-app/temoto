@@ -33,6 +33,7 @@ import {
   type UpdateUnsupportedReason,
   type UpdateViewerDrafts
 } from '@shared/update.js'
+import type { NetworkHold } from '@shared/network-hold.js'
 import type { InstallDetection } from './layout.js'
 import type { InstallLocationVerdict } from './location.js'
 import type { RestartTrigger } from './relaunch-args.js'
@@ -106,6 +107,11 @@ export interface UpdateServiceDeps {
    * a thrown exception all go on as before. If omitted, not asked.
    */
   readonly checkLocation?: () => InstallLocationVerdict
+  /**
+   * TODO 1535: whether the connection is one an automatic download must not use (`networkHoldReader` in `src/main/os/network-cost.ts`; null = ordinary, or
+   * could not tell). Asked once right before an automatic download, never for "install". If omitted (or it rejects), downloads go on as before.
+   */
+  readonly networkHold?: () => Promise<NetworkHold | null>
   /**
    * TODO 1374: where this copy runs and what the install location is (paths, a kind and versions only), for the log line of a restart that came back on
    * the old version. If omitted, nothing is added.
@@ -267,6 +273,10 @@ export class UpdateService {
   private locationBlocked: ReasonCode | null = null
   /** TODO 1397: the last verdict logged (`kind` + code), so the log gets a line when it changes, not at every check. */
   private locationLogged: string | null = null
+  /** TODO 1535: why the last check did not download by itself (`UpdateStatus.networkHold`). Separate from `locationBlocked`: it goes away with the connection. */
+  private networkHold: NetworkHold | null = null
+  /** TODO 1535: the last put-off download logged (version + reason), so the log gets a line when it changes, not at every check. */
+  private networkLogged: string | null = null
 
   constructor(private readonly deps: UpdateServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -342,7 +352,8 @@ export class UpdateService {
       viewerDrafts: this.staged === null || !this.auto ? null : this.viewerDraftsNow(),
       restartCancelled: this.restartCancelled,
       restartUnchanged: this.restartUnchanged,
-      locationBlocked: this.supported ? this.locationBlocked : null
+      locationBlocked: this.supported ? this.locationBlocked : null,
+      networkHold: this.auto && this.phase === 'available' ? this.networkHold : null
     }
   }
 
@@ -377,6 +388,7 @@ export class UpdateService {
   /**
    * Check for the latest version ("check for updates" and the periodic query). If there is a newer version and auto-update is ON (or `install`),
    * fetch and place it. If OFF it stops at `available`. If one is already running, it waits for the same job.
+   * TODO 1535: it also stops at `available` on a tethered / metered connection, unless `install` ("check for updates" is not a request to download).
    */
   check(options: { readonly install?: boolean } = {}): Promise<void> {
     if (!this.supported) return Promise.reject(reasonError('update-unsupported'))
@@ -496,6 +508,8 @@ export class UpdateService {
   private async runCheck(install: boolean): Promise<void> {
     this.phase = 'checking'
     this.failure = null
+    // TODO 1535 review: it says what this check found, so an earlier reason never outlives it (a check with auto-update OFF does not ask).
+    this.networkHold = null
     // TODO 1397: looked at again on every check, so the note goes away once the location was fixed (or the app reinstalled elsewhere).
     this.refreshLocation()
     this.emit()
@@ -559,7 +573,31 @@ export class UpdateService {
       this.emit()
       return
     }
+    if (!install && (await this.heldByNetwork(latest))) return
     await this.runStage(tag, latest)
+  }
+
+  /**
+   * TODO 1535: whether the automatic download of `version` is put off because of the connection. true = the check ends at `available` ("Install" works, and an
+   * `install()` waiting for this check goes on to download). Also true when auto-update was turned off or the app began to quit while asking.
+   */
+  private async heldByNetwork(version: string): Promise<boolean> {
+    if (this.deps.networkHold === undefined) return false
+    // Before the question: whatever ends the check here leaves a version that can be installed, not a stuck `checking`.
+    this.phase = 'available'
+    const hold = await this.deps.networkHold().catch(() => null)
+    if (this.stopped) return true
+    this.networkHold = hold
+    if (hold === null) {
+      this.networkLogged = null
+      if (this.auto) return false
+    } else {
+      const key = `${version}:${hold}`
+      if (key !== this.networkLogged) log.info('update.download.deferred', { version, reason: hold })
+      this.networkLogged = key
+    }
+    this.emit()
+    return true
   }
 
   private async runStage(tag: string, version: string): Promise<void> {

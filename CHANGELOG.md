@@ -3,6 +3,24 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.146.1] - 2026-12-29
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.146.0 as a build; there are no other user-visible changes.
+
+## [0.146.0] - 2026-12-29
+
+### Changed
+
+- A conversation created from the New Thread dialog now starts with the cursor in the prompt box, whichever way you create it (a folder in the list, "No project", Open Folder, dropping a folder, or continuing a transcript).
+
+- Updates of Temoto and of the agent CLI are no longer downloaded automatically while the Mac is on a personal hotspot, a mobile connection, or a network in Low Data Mode. The update settings say why, and the Install / Update now buttons still download right away. Automatic downloads resume on the next check after you are back on a regular network.
+
+### Fixed
+
+- When a permission prompt or a question appeared under a mouse pointer that was not moving, the row under the pointer became the selection, so pressing Enter could choose "Always allow" instead of "Allow". A row is now selected only when you actually move the pointer onto it.
+
 ## [0.145.1] - 2026-12-29
 
 ### Changed

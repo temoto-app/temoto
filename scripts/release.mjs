@@ -224,7 +224,8 @@ for (const helper of [
   'speech-helper/speech-helper',
   'pdf-helper/pdf-helper',
   'vision-helper/vision-helper',
-  'input-source-helper/input-source-helper'
+  'input-source-helper/input-source-helper',
+  'network-cost-helper/network-cost-helper'
 ]) {
   // If swiftc is missing, the helpers are not made, with a warning (build:speech / build:input-source). The distributed version must not lack them.
   if (!existsSync(join(root, 'out', helper))) die(`helper not found: out/${helper} (swiftc from the Command Line Tools is required)`)
@@ -404,6 +405,7 @@ try {
     'out/pdf-helper/pdf-helper',
     'out/vision-helper/vision-helper',
     'out/input-source-helper/input-source-helper',
+    'out/network-cost-helper/network-cost-helper',
     'compat/backend-paths.json',
     // TODO 1174: the bundled Help.
     'resources/help/index.html',

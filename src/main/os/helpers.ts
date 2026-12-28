@@ -1,5 +1,5 @@
 /**
- * OS layer (TODO 986 stage 2): the binary paths of the Swift helpers (voice input, PDF, input source under `tools/`).
+ * OS layer (TODO 986 stage 2): the binary paths of the Swift helpers (voice input, PDF, input source, network cost under `tools/`).
  * `npm run build:speech` and the like build them at `out/<name>/<name>` (macOS only. The Windows version uses different helpers, TODO 899).
  */
 import { accessSync, constants, existsSync, statSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { log } from '../../common/logger.js'
 
 /** The helper's name (the same as the directory name under `tools/`). */
-export type SwiftHelperName = 'speech-helper' | 'pdf-helper' | 'input-source-helper' | 'vision-helper'
+export type SwiftHelperName = 'speech-helper' | 'pdf-helper' | 'input-source-helper' | 'vision-helper' | 'network-cost-helper'
 
 /** The absolute path of the helper under `appPath` (`app.getAppPath()`). */
 export function swiftHelperPath(appPath: string, name: SwiftHelperName): string {

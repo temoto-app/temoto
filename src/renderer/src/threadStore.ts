@@ -237,9 +237,11 @@ interface ThreadState {
   refreshBackends(): Promise<void>
   /** Jumps from a search result to the matching message (6.1). */
   jumpToEvent(threadId: string, eventId: string): Promise<void>
-  /** From the create dialog (T5). A failure is put in `error`. Returns true on success. */
-  /** `onCreated`: receives the id of the created thread before open (TODO 1142. Even if the selection moves during open, the created one can still be pointed to). */
-  createThread(input: CreateThreadInput, onCreated?: (threadId: string) => void): Promise<boolean>
+  /**
+   * From the create dialog (T5). A failure is put in `error`. Returns true on success.
+   * The created thread gets the prompt box focus (TODO 1537), also when another row was selected while it was opening (TODO 1142).
+   */
+  createThread(input: CreateThreadInput): Promise<boolean>
   /**
    * From a folder Drop (item 98). Main decides whether it is a folder and the count. A failure (two or more folders,
    * hitting an exclusion, etc.) is put in `error`. On success, opens the created thread and returns true.
@@ -380,7 +382,7 @@ interface ThreadState {
    * Selects the created thread and moves focus to the prompt box. Returns true on success.
    */
   createThreadInRole(roleId: string): Promise<boolean>
-  /** The thread that should get focus moved to the prompt box (item 194). The Composer resets it to null when it takes it. */
+  /** The thread that should get focus moved to the prompt box (item 194, TODO 1537). The Composer resets it to null when it takes it. */
   composerFocus: string | null
   takeComposerFocus(threadId: string): boolean
   /**
@@ -870,7 +872,7 @@ export const useThreads = create<ThreadState>((set, get) => {
     }
   },
 
-  async createThread(input, onCreated): Promise<boolean> {
+  async createThread(input): Promise<boolean> {
     let thread
     try {
       thread = await window.aios.threads.create(input)
@@ -880,8 +882,10 @@ export const useThreads = create<ThreadState>((set, get) => {
     }
     // Item 141: clear it so the band of a previous failure does not stay on after the next success.
     set({ error: null })
-    onCreated?.(thread.id)
     await openCreated(thread)
+    // TODO 1537: every way of creating a thread starts at the prompt box. The id is the created one (TODO 1142), so a row
+    // selected while it was opening does not take the focus.
+    set({ composerFocus: thread.id })
     return true
   },
 
@@ -896,6 +900,7 @@ export const useThreads = create<ThreadState>((set, get) => {
     // Item 141: clear it so the band of a previous Drop failure does not stay on after the next Drop success.
     set({ error: null })
     await openCreated(thread)
+    set({ composerFocus: thread.id })
     return true
   },
 
@@ -1267,13 +1272,7 @@ export const useThreads = create<ThreadState>((set, get) => {
     // The default backend is the head of main's list (`primary`). Same as the create dialog's fallback.
     const backend = get().backends?.[0]
     if (backend === undefined) return false
-    // TODO 1142: focus goes to the thread that was created. Even if another row is selected during open, it is not given to that one.
-    let createdId: string | null = null
-    const ok = await get().createThread(folderCreateInput(uri, backend, get().settings), (id) => {
-      createdId = id
-    })
-    if (ok && createdId !== null) set({ composerFocus: createdId })
-    return ok
+    return get().createThread(folderCreateInput(uri, backend, get().settings))
   },
 
   async createThreadInRole(roleId): Promise<boolean> {
@@ -1282,12 +1281,7 @@ export const useThreads = create<ThreadState>((set, get) => {
     if (get().backends === null) await get().refreshBackends()
     const backend = get().backends?.[0]
     if (backend === undefined) return false
-    let createdId: string | null = null
-    const ok = await get().createThread(roleCreateInput(role, backend, get().settings), (id) => {
-      createdId = id
-    })
-    if (ok && createdId !== null) set({ composerFocus: createdId })
-    return ok
+    return get().createThread(roleCreateInput(role, backend, get().settings))
   },
 
   takeComposerFocus(threadId): boolean {

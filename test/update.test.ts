@@ -2404,3 +2404,167 @@ describe('TODO 1416: the held line says what held the idle restart', () => {
     }
   })
 })
+
+describe('TODO 1535: automatic downloads wait while the connection is tethered / metered', () => {
+  type Hold = Awaited<ReturnType<NonNullable<UpdateServiceDeps['networkHold']>>>
+  const due = async (h: ReturnType<typeof harness>, ms = CHECK_INTERVAL_MS): Promise<void> => {
+    h.advance(ms)
+    h.tick()
+    await h.settle()
+  }
+
+  it.each(['expensive', 'constrained'] as const)('%s: the check goes on, nothing is downloaded, and the reason is in the status', async (hold) => {
+    const h = harness({ networkHold: async () => hold })
+    h.service.start()
+    await due(h, FIRST_CHECK_DELAY_MS)
+    expect(h.latestTag).toHaveBeenCalledTimes(1)
+    expect(h.stage).not.toHaveBeenCalled()
+    expect(h.statuses.at(-1)).toMatchObject({ phase: 'available', latest: '0.29.0', staged: null, failure: null, locationBlocked: null, networkHold: hold })
+    // Checks keep their normal interval (it is not a failure).
+    await due(h, CHECK_INTERVAL_MS - 1)
+    expect(h.latestTag).toHaveBeenCalledTimes(1)
+    await due(h, 1)
+    expect(h.latestTag).toHaveBeenCalledTimes(2)
+  })
+
+  it('back on an ordinary connection: the next check downloads and the reason goes away', async () => {
+    let hold: Hold = 'expensive'
+    const h = harness({ networkHold: async () => hold })
+    h.service.start()
+    await due(h, FIRST_CHECK_DELAY_MS)
+    expect(h.stage).not.toHaveBeenCalled()
+    hold = null
+    await due(h)
+    expect(h.stage).toHaveBeenCalledTimes(1)
+    expect(h.service.status()).toMatchObject({ phase: 'staged', staged: '0.29.0', networkHold: null })
+  })
+
+  it('"Check for updates" is not a request to download, "Install" is: it downloads without asking about the connection', async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({ networkHold })
+    h.service.start()
+    await h.service.check()
+    expect(h.stage).not.toHaveBeenCalled()
+    networkHold.mockClear()
+    await h.service.install()
+    expect(networkHold).not.toHaveBeenCalled()
+    expect(h.stage).toHaveBeenCalledWith('v0.29.0', '0.29.0')
+    expect(h.service.status()).toMatchObject({ phase: 'staged', networkHold: null })
+  })
+
+  it('"Install" pressed while an automatic check asks about the connection is not lost', async () => {
+    let answer: (hold: Hold) => void = () => undefined
+    const h = harness({ networkHold: () => new Promise((resolve) => (answer = resolve)) })
+    h.service.start()
+    const checking = h.service.check()
+    await h.settle()
+    const installing = h.service.install()
+    answer('expensive')
+    await checking
+    await installing
+    expect(h.stage).toHaveBeenCalledTimes(1)
+    expect(h.service.status().phase).toBe('staged')
+  })
+
+  it('an ordinary connection, an answer that rejects, or no way to ask: downloads as before', async () => {
+    for (const networkHold of [async (): Promise<Hold> => null, () => Promise.reject(new Error('helper')), undefined]) {
+      const h = harness(networkHold === undefined ? {} : { networkHold })
+      h.service.start()
+      await h.service.check()
+      expect(h.stage).toHaveBeenCalledTimes(1)
+      expect(h.service.status()).toMatchObject({ phase: 'staged', networkHold: null })
+    }
+  })
+
+  it('does not ask when there is nothing to download: up to date, held, already installed, or auto-update OFF', async () => {
+    const off = new MemorySettings()
+    off.writeTyped(UPDATE_AUTO, false)
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const cases = [
+      harness({ networkHold, latestTag: async () => 'v0.28.0' }),
+      harness({ networkHold, heldVersion: () => '0.29.0' }),
+      harness({ networkHold }, off)
+    ]
+    const placed = harness({ networkHold })
+    placed.setLinked('0.29.0')
+    for (const h of [...cases, placed]) {
+      h.service.start()
+      await h.service.check()
+      expect(h.service.status().networkHold).toBeNull()
+    }
+    expect(networkHold).not.toHaveBeenCalled()
+  })
+
+  it('separate from locationBlocked (1397): an unswappable location is told first, and "Install" is not offered', async () => {
+    const networkHold = vi.fn(async (): Promise<Hold> => 'expensive')
+    const h = harness({
+      networkHold,
+      checkLocation: () => ({ kind: 'blocked', code: 'update-location-unwritable', step: 'bundle', errno: 'EACCES', path: 'link', ownedByOther: true })
+    })
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status()).toMatchObject({ phase: 'blocked', locationBlocked: 'update-location-unwritable', networkHold: null })
+    expect(networkHold).not.toHaveBeenCalled()
+  })
+
+  it('auto-update turned off while asking: not downloaded even on an ordinary connection', async () => {
+    let answer: (hold: Hold) => void = () => undefined
+    const h = harness({ networkHold: () => new Promise((resolve) => (answer = resolve)) })
+    h.service.start()
+    const checking = h.service.check()
+    await h.settle()
+    h.service.setAuto(false)
+    answer(null)
+    await checking
+    expect(h.stage).not.toHaveBeenCalled()
+    expect(h.service.status()).toMatchObject({ phase: 'available', networkHold: null })
+  })
+
+  it('a reason from an earlier check does not come back: checked with auto-update OFF on an ordinary connection, then turned ON', async () => {
+    let hold: Hold = 'expensive'
+    const h = harness({ networkHold: async () => hold })
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status().networkHold).toBe('expensive')
+    h.service.setAuto(false)
+    hold = null
+    await h.service.check()
+    expect(h.service.setAuto(true)).toMatchObject({ phase: 'available', networkHold: null })
+  })
+
+  it('a version installed earlier still takes over when idle while a newer one waits', async () => {
+    const h = harness({ networkHold: async () => 'expensive', latestTag: async () => 'v0.30.0' })
+    h.setLinked('0.29.0')
+    h.service.start()
+    await h.service.check()
+    expect(h.service.status()).toMatchObject({ phase: 'available', latest: '0.30.0', staged: '0.29.0', networkHold: 'expensive' })
+    h.setIdle(IDLE_RESTART_SECONDS)
+    h.tick()
+    expect(h.relaunch).toHaveBeenCalledWith('0.29.0', 'idle')
+  })
+
+  it('logs the same reason once, and again after an ordinary connection in between', async () => {
+    const info = vi.spyOn(log, 'info')
+    const warn = vi.spyOn(log, 'warn')
+    try {
+      let hold: Hold = 'expensive'
+      let latest = 'v0.29.0'
+      const h = harness({ networkHold: async () => hold, latestTag: async () => latest })
+      const deferred = (): unknown[] => info.mock.calls.filter(([event]) => event === 'update.download.deferred').map(([, fields]) => fields)
+      h.service.start()
+      await h.service.check()
+      await h.service.check()
+      expect(deferred()).toEqual([{ version: '0.29.0', reason: 'expensive' }])
+      hold = null
+      await h.service.check()
+      hold = 'expensive'
+      latest = 'v0.30.0'
+      await h.service.check()
+      expect(deferred()).toHaveLength(2)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      info.mockRestore()
+      warn.mockRestore()
+    }
+  })
+})

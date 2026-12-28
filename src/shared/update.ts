@@ -8,6 +8,7 @@
  * It holds no wording (main does not know the language, 7.4.4). A failure is a reason code (`update-*` in `reason.ts`), and
  * for why it does not run, the renderer's dictionary (`update.unsupported.<reason>`) turns `UpdateUnsupportedReason` into text.
  */
+import type { NetworkHold } from './network-hold.js'
 import type { ReasonCode } from './reason.js'
 
 /** Why auto-update does not run. */
@@ -38,7 +39,7 @@ export type UpdatePhase =
   | 'downloading'
   /** Using the latest */
   | 'up-to-date'
-  /** A new version exists (not fetched because auto-update is OFF) */
+  /** A new version exists (not fetched because auto-update is OFF, or automatic downloads wait for another connection: `networkHold`) */
   | 'available'
   /** A new version exists but it is not installed because it is `held` or below (reverted with `--version` of install-temoto.sh; code-review) */
   | 'held'
@@ -110,6 +111,11 @@ export interface UpdateStatus {
    * null when the location is fine or could not be told (then updating goes on as before).
    */
   readonly locationBlocked: ReasonCode | null
+  /**
+   * TODO 1535: the newer version (`phase === 'available'`) was not downloaded by itself because of the connection at the last check (tethering / cellular, or
+   * Low Data Mode). "Install" still downloads it, and the next check looks at the connection again. null otherwise (also when auto-update is OFF).
+   */
+  readonly networkHold: NetworkHold | null
 }
 
 /** TODO 1374: a restart into a new version that came back on the old one. */

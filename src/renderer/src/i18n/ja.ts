@@ -2383,10 +2383,15 @@ export const ja = {
   'update.phase.downloading': '版 {version} を取っています…',
   'update.phase.upToDate': '最新の版です。',
   'update.phase.available': '版 {version} があります。',
+  // TODO 1535: an automatic download put off because of the connection (NetworkHold)
+  'update.network.expensive': 'モバイル通信かテザリングでつながっているので、新しい版を自動では取っていません。通常の回線に戻った後の確認で取ります。「入れる」を押すと今すぐ取ります。',
+  'update.network.constrained': 'この回線は省データモードなので、新しい版を自動では取っていません。通常の回線に戻った後の確認で取ります。「入れる」を押すと今すぐ取ります。',
   'update.phase.staged': '版 {version} を入れました。次に終了したとき (または何も動いていない間) に切り替わります。',
   'update.phase.stagedManual': '版 {version} を入れました。次に起動したときから使われます。',
   // TODO 1333: the stages (checking / downloading / installed and waiting) and when an installed version takes over
   'update.stagedAt': '{when} に入れました',
+  // TODO 1535 review: the same line while a newer version is offered above it (says which version it is about)
+  'update.stagedVersionAt': '版 {version} は {when} に入れてあります。「再起動して更新」で切り替わるのはこの版です。',
   'update.waiting': 'まだ切り替わっていません: {reason}。',
   // TODO 1374: what “Restart to Update” does while something holds the switch, why a press was called off, and a restart that came back on the old version
   'update.restartNow': '「再起動して更新」はこれを待ちません。押すとすぐ {app} を再起動します。会話が動いていれば 1 回だけ確認し、動いているものは止まります (止まった予約は残りません)。プロンプト欄の書きかけとビューアの未保存の編集は再起動をまたいで残し、残せないときだけ終了するときと同じく先に保存するか聞きます。',
@@ -2486,6 +2491,9 @@ export const ja = {
   'agentUpdate.waiting.badge': '更新待ち',
   'agentUpdate.waiting.title': 'エージェント CLI の新しい版の確認の時期です。会話が落ち着いたら 1 分以内に自動で更新します (設定)。',
   'agentUpdate.waiting.hint': '確認の時期ですが、会話が動いています。会話が落ち着いたら 1 分以内に自動で更新します。',
+  // TODO 1535: the automatic run put off because of the connection (NetworkHold)
+  'agentUpdate.network.expensive': 'モバイル通信かテザリングでつながっているので、エージェント CLI を自動では更新していません。通常の回線に戻った後の確認で更新します。「今すぐ更新」は使えます。',
+  'agentUpdate.network.constrained': 'この回線は省データモードなので、エージェント CLI を自動では更新していません。通常の回線に戻った後の確認で更新します。「今すぐ更新」は使えます。',
   'agentUpdate.nextCheck': '次の自動確認: {when}',
   'agentUpdate.nextCheckSoon': '次の自動確認: まもなく',
   'agentUpdate.checkingNow': '確認中…',
