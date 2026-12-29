@@ -1,23 +1,26 @@
 /**
  * Names of backup generations and which ones to delete (TODO 1306, ARCHITECTURE 8.7). Pure functions, independent of electron.
  *
- * - A finished generation is `backup-YYYYMMDD-HHMMSSZ-<owner>.aiosdata` (UTC). `<owner>` is the profile's random id (16 hex digits,
+ * - A finished generation is `backup-YYYYMMDD-HHMMSSZ-<owner>.temotodata` (UTC). `<owner>` is the profile's random id (16 hex digits,
  *   `ownerId` in `service.ts`; no machine or user name), so two machines / profiles sharing one folder never rotate out, list or restore
  *   each other's generations.
- * - A file being written is `.backup-YYYYMMDD-HHMMSSZ-<owner>-<nonce>.aiosdata.partial` (`<nonce>` = 16 random hex digits, so the name
+ * - A file being written is `.backup-YYYYMMDD-HHMMSSZ-<owner>-<nonce>.temotodata.partial` (`<nonce>` = 16 random hex digits, so the name
  *   cannot be predicted and planted in advance), created exclusively and renamed to the final name only after it is complete, so a
  *   crash midway never leaves a broken generation.
+ * - **The former extension `.aiosdata` is still ours** (TODO 1545), for finished generations and leftovers alike: old and new names
+ *   form one list (rotation counts them together, the restore picks the newest of both). Only `.temotodata` is written.
  * - **Only names of exactly this shape are ours.** Rotation and the cleanup of leftovers never touch any other file in the folder
  *   (the folder may be one the user chose, holding their own files), nor another owner's generations.
  * - **A generation stamped further in the future than `futureMs` (the clock went back) is ordered after every other one**: it is
  *   neither "the newest" (for the schedule and the restore) nor protected by rotation, so it is pushed out first.
  */
-import { DATA_TRANSFER_EXTENSION } from '@shared/data-transfer.js'
+import { DATA_TRANSFER_EXTENSION, DATA_TRANSFER_READABLE_EXTENSIONS } from '@shared/data-transfer.js'
 
 const ID_RE_SOURCE = '[0-9a-f]{16}'
 const OWNER_RE = new RegExp(`^${ID_RE_SOURCE}$`)
-const FINAL_RE = new RegExp(`^backup-(\\d{8})-(\\d{6})Z-(${ID_RE_SOURCE})\\.${DATA_TRANSFER_EXTENSION}$`)
-const PARTIAL_RE = new RegExp(`^\\.backup-(\\d{8})-(\\d{6})Z-(${ID_RE_SOURCE})-${ID_RE_SOURCE}\\.${DATA_TRANSFER_EXTENSION}\\.partial$`)
+const EXT_RE_SOURCE = `(?:${DATA_TRANSFER_READABLE_EXTENSIONS.join('|')})`
+const FINAL_RE = new RegExp(`^backup-(\\d{8})-(\\d{6})Z-(${ID_RE_SOURCE})\\.${EXT_RE_SOURCE}$`)
+const PARTIAL_RE = new RegExp(`^\\.backup-(\\d{8})-(\\d{6})Z-(${ID_RE_SOURCE})-${ID_RE_SOURCE}\\.${EXT_RE_SOURCE}\\.partial$`)
 
 /** A valid owner id / nonce (16 lowercase hex digits). */
 export function isBackupId(value: unknown): value is string {

@@ -13,7 +13,12 @@
 import { BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { IpcChannel } from '@shared/ipc.js'
-import { DATA_TRANSFER_EXTENSION, type DataExportResult, type DataImportResult } from '@shared/data-transfer.js'
+import {
+  DATA_TRANSFER_EXTENSION,
+  DATA_TRANSFER_READABLE_EXTENSIONS,
+  type DataExportResult,
+  type DataImportResult
+} from '@shared/data-transfer.js'
 import type { Locale } from '@shared/locale.js'
 import { guarded } from '../ipc/handlers.js'
 import { nativeText } from '../i18n-native.js'
@@ -27,13 +32,13 @@ export interface DataTransferIpcDeps extends DataTransferDeps {
 
 function exportFileName(now: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0')
-  return `aios-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.${DATA_TRANSFER_EXTENSION}`
+  return `temoto-data-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.${DATA_TRANSFER_EXTENSION}`
 }
 
 export function registerDataTransferHandlers(deps: DataTransferIpcDeps): DataTransfer {
   const transfer = new DataTransfer(deps)
-  const filters = (): Electron.FileFilter[] => [
-    { name: nativeText(deps.locale(), 'dialog.dataTransfer.filter'), extensions: [DATA_TRANSFER_EXTENSION] }
+  const filters = (extensions: readonly string[]): Electron.FileFilter[] => [
+    { name: nativeText(deps.locale(), 'dialog.dataTransfer.filter'), extensions: [...extensions] }
   ]
 
   ipcMain.handle(
@@ -47,7 +52,7 @@ export function registerDataTransferHandlers(deps: DataTransferIpcDeps): DataTra
         const options = {
           title: nativeText(deps.locale(), 'dialog.dataExport.title'),
           defaultPath: join(deps.defaultDir(), exportFileName(new Date())),
-          filters: filters(),
+          filters: filters([DATA_TRANSFER_EXTENSION]),
           properties: ['createDirectory' as const, 'showOverwriteConfirmation' as const]
         }
         const result = owner === null ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(owner, options)
@@ -67,7 +72,7 @@ export function registerDataTransferHandlers(deps: DataTransferIpcDeps): DataTra
         const options = {
           title: nativeText(deps.locale(), 'dialog.dataImport.title'),
           defaultPath: deps.defaultDir(),
-          filters: filters(),
+          filters: filters(DATA_TRANSFER_READABLE_EXTENSIONS),
           properties: ['openFile' as const]
         }
         const result = owner === null ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(owner, options)

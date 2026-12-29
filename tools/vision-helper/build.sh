@@ -19,7 +19,8 @@ if ! xcode-select -p >/dev/null 2>&1 || ! command -v swiftc >/dev/null 2>&1; the
 fi
 
 mkdir -p "$out"
-swiftc -O -o "$out/vision-helper" "$here/vision-helper.swift"
+# Without -target the binary asks for the macOS it was built on. 13.0 is the oldest one the bundled Electron runs on.
+swiftc -O -target "$(uname -m)-apple-macos13.0" -o "$out/vision-helper" "$here/vision-helper.swift"
 codesign --force --sign "${AIOS_SIGN_IDENTITY:--}" --identifier local.aios.vision-helper "$out/vision-helper" >/dev/null 2>&1 || \
   echo "build:vision: codesign failed (it may not run)" >&2
 echo "build:vision: $out"

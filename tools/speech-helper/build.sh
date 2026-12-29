@@ -22,7 +22,9 @@ if ! xcode-select -p >/dev/null 2>&1 || ! command -v swiftc >/dev/null 2>&1; the
 fi
 
 mkdir -p "$out"
-swiftc -O -parse-as-library \
+# Without -target the binary asks for the macOS it was built on. 13.0 is the oldest one the bundled Electron runs on.
+# The macOS 26 recognizer (SpeechAnalyzer) is behind `#available` in the source, so older systems take the SFSpeechRecognizer path.
+swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/Info.plist" \
   -o "$out/speech-helper" "$here/speech-helper.swift"
 # Ad-hoc signing. Even when the identifier is fixed, under ad-hoc the cdhash is the identity (remaking it may make TCC ask for permission again; TODO 227).

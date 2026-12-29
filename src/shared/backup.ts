@@ -2,7 +2,7 @@
  * Automatic backup of conversations and settings, and recovery when the DB is broken (TODO 1306, ARCHITECTURE 8.7).
  * The types at the main / renderer boundary.
  *
- * - A backup is the export file of TODO 1088 (`*.aiosdata`, passphrase -> scrypt -> AES-256-GCM), written once a day while idle,
+ * - A backup is the export file of TODO 1088 (`*.temotodata`, passphrase -> scrypt -> AES-256-GCM), written once a day while idle,
  *   keeping the newest `BACKUP_KEEP` generations. The passphrase is decided once by the user and kept sealed by the OS keychain
  *   (`safeStorage`) in main. **It is never handed back to the renderer.**
  * - The renderer may see the backup folder's path for display (the renderer is not a trust boundary). It never sends a path: the folder

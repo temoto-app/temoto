@@ -250,12 +250,18 @@ describe('TODO 1516: long inputs stay linear', () => {
     'curl ', 'curl "\\', 'curl \\\n', 'curl "', "curl '", 'curl "\\', "curl '\"", 'curl -u ', 'curl -u a', 'curl -u a:', 'curl -u "a:', 'curl -u"', ' -u', ' -u a:$b', 'curl\\', '-curl ', `curl ${'"\\'.repeat(300)}`, `curl ${' -u a'.repeat(300)}`,
     '--password', '--password ', '--password\\ ', ' --password\\', 'curl\\curl ', '--password \\\n', '--password "', "--password 'a'\\''", '--password (', '--password "\\', 'psql -a b --password ', 'psql ', ' -a', 'psql -a --password '
   ]
+  // TODO 1544
+  const UNITS_1544 = [
+    'password="', "password='", 'password="a b" ', "password='a", 'password="a ', 'password=\\"', 'password="\\', '\\"password\\":\\"', '\\', '\\\\', '"', "'", "'a'", '"a"b', 'password=$`', 'password=$(a)`', '"password": ")$(', '(password=\\"',
+    'password: string$(', 'password="$(', 'password=\\"mysql ', 'password="password="', 'password="a",', 'password="a"<', 'password="a b"c`', 'password=a\\ '
+  ]
   const HEADS: [string, string[]][] = [
     ...['', 'https://u:', '-----BEGIN PRIVATE KEY-----', 'mysql \\\n'].map((head): [string, string[]] => [head, UNITS]),
-    ...['', 'curl ', 'PGPASSWORD="', '--password "'].map((head): [string, string[]] => [head, UNITS_1531])
+    ...['', 'curl ', 'PGPASSWORD="', '--password "'].map((head): [string, string[]] => [head, UNITS_1531]),
+    ...['', 'password="', "password='", 'password=\\"'].map((head): [string, string[]] => [head, UNITS_1544])
   ]
   for (const [head, units] of HEADS) {
-    it(`after ${JSON.stringify(head)} (${units === UNITS ? 'older forms' : 'TODO 1531'})`, async () => {
+    it(`after ${JSON.stringify(head)} (${units === UNITS ? 'older forms' : units === UNITS_1531 ? 'TODO 1531' : 'TODO 1544'})`, async () => {
       for (const unit of units) {
         const text = head + unit.repeat(Math.ceil(SIZE / unit.length))
         const start = performance.now()
@@ -522,6 +528,141 @@ describe('TODO 1531: PGPASSWORD, curl -u and --password with a space', () => {
       expect(byRanges(input)).toBe(input)
     })
   }
+})
+
+describe('TODO 1544: a quoted value of password= is masked to its end', () => {
+  const raw = String.raw
+  const hidden: [string, string][] = [
+    ['login --password="S E C" -h x', 'login --password="[redacted]" -h x'],
+    ["password='a b'", "password='[redacted]'"],
+    ['PASSWORD="a b"', 'PASSWORD="[redacted]"'],
+    ['db_password = "a b"', 'db_password = "[redacted]"'],
+    ["DB_PASSWORD='a b'\nX=\"y z\"", "DB_PASSWORD='[redacted]'\nX=\"y z\""],
+    ["password: 'a b'\nuser: \"c d\"", "password: '[redacted]'\nuser: \"c d\""],
+    ['{"password": "a b", "user": "c d"}', '{"password": "[redacted]", "user": "c d"}'],
+    ['{"password":"a b","user":"c d"}', '{"password":"[redacted]","user":"c d"}'],
+    ['connect(password="a b",user="c d")', 'connect(password="[redacted]",user="c d")'],
+    ['--password "S E C"', '--password "[redacted]"'],
+    ['https://h/?password=a%20b&x=1', 'https://h/?password=[redacted]&x=1'],
+    // One word made of several pieces.
+    ['--password="a b"c x', '--password=[redacted] x'],
+    [raw`password="a\" b" x`, 'password="[redacted]" x'],
+    [`password='a b'"c d" x`, 'password=[redacted] x'],
+    [raw`password='it'\''s me' x`, "password='[redacted]' x"],
+    [`password=''"a b" x`, 'password=[redacted] x'],
+    [raw`password=a\ b x`, 'password=[redacted] x'],
+    ['password=$(cat f)SEC x', 'password=[redacted] x'],
+    // Inside another string.
+    [raw`bash -c "password=\"a b\" psql"`, 'bash -c "password=[redacted] psql"'],
+    [raw`bash -c "password=\"SEC\" psql"`, 'bash -c "password=[redacted] psql"'],
+    [raw`curl -d "{\"password\":\"a b\",\"u\":\"c d\"}"`, raw`curl -d "{\"password\":\"[redacted]\",\"u\":\"c d\"}"`],
+    // The first word looks like code, the value does not.
+    ['password="string theory"', 'password="[redacted]"'],
+    ['password="(abc d"', 'password="[redacted]"'],
+    // What the pattern masked in part before: a reference, a stand-in.
+    ['password="$(cat f)" x', 'password="[redacted]" x'],
+    ['password="<your password>"', 'password="[redacted]"'],
+    // The text around the value stays.
+    ['<ds password="a b">text "c d"</ds>', '<ds password="[redacted]">text "c d"</ds>'],
+    ['<ds password="a b"/>', '<ds password="[redacted]"/>'],
+    ['password="a b"\u3092\u4f7f\u3046', 'password="[redacted]"\u3092\u4f7f\u3046'],
+    ['password="a b".encode() x', 'password="[redacted]".encode() x'],
+    ['**password="a b"** and password="c d".', '**password="[redacted]"** and password="[redacted]".'],
+    // A quote that does not close on its line: the first word, as before.
+    ['password="a b', 'password="[redacted] b'],
+    ['password="a\nb"', 'password="[redacted]\nb"'],
+    ['password=\\"SEC TAIL', 'password=[redacted] TAIL'],
+    // The other patterns see the text as it was: `mysql` inside the value still leads to the `-p`.
+    ['x password="a mysql " -pSEC', 'x password="[redacted]" -p[redacted]']
+  ]
+  for (const [input, expected] of hidden) {
+    it(`redacts: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(input).hits).toContain(input.startsWith('--password ') ? 'cli-password-option' : 'password')
+      expect(byRanges(input)).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  // As before this change, whatever that was.
+  const same: [string, string][] = [
+    ['the password="\u2026" example "x y"', 'the password="[redacted]" example "x y"'],
+    ['password="$DB_PASS" x', 'password="[redacted]" x'],
+    ['password="${X}" x', 'password="[redacted]" x'],
+    ['password=$(cat f) x', 'password=[redacted](cat f) x'],
+    ['"x password=SEC".format("a b")', '"x password=[redacted]".format("a b")'],
+    ['<a href="?password=x">Text "y z"</a>', '<a href="?password=[redacted]">Text "y z"</a>'],
+    ['password=ab"c d"', 'password=[redacted]"c d"'],
+    // A line continuation after the sign, and the same command folded to one line: the two are masked alike.
+    ['x password= \\\n  cmd', 'x password= [redacted]\n  cmd'],
+    ['x password= \\ cmd', 'x password= [redacted] cmd']
+  ]
+  for (const [input, expected] of same) {
+    it(`redacts no more than before: ${input}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    'password="[redacted]"', "password='[redacted]' x", 'password=[redacted] "x y"', 'password=""', 'password="" x="a b"', "password=''", 'password="{{ db_password }}"', 'password="string"', 'password: string; x: "a b"',
+    `'password="' + pw + '"'`, `"password='" + pw + "'"`, `'password=' + pw + ' x'`, `'password="'.$pw.'"'`, 'password: os.environ.get("DB PASS")', '<input type="password" id="x y">', 'password "a b"',
+    raw`{\"password\":\"$PW\"}`, raw`{\"password\":\"\"}`
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${input}`, () => {
+      expect(redactText(input)).toEqual({ text: input, hits: [] })
+      expect(byRanges(input).replaceAll('[redacted]', '')).toBe(input.replaceAll('[redacted]', ''))
+    })
+  }
+
+  it('also in a page of a document that begins or ends inside the value', () => {
+    const doc = 'a\npassword="first second third"\nb\n'
+    const at = doc.indexOf('second') + 3
+    const none = { before: '', after: '', moreBefore: false, moreAfter: false }
+    expect(redactSlice(doc.slice(0, at), { ...none, after: doc.slice(at) }).text).toBe('a\npassword="[redacted]')
+    expect(redactSlice(doc.slice(at), { ...none, before: doc.slice(0, at) }).text).toBe('[redacted]"\nb\n')
+  })
+
+  it('only adds to the pattern alone, and is stable when masked again (random)', () => {
+    // The pattern as it was before, on its own. (Against the whole older file: `docs/notes/wave149.md`.)
+    const before = /(?<![A-Za-z0-9])(pass(?:wd|word)?|pwd)(["']?\s*[:=]\s*["']?)((?:[^\s(){}[\]"'&;,]|\([^\s()]*\)|\[[^\s[\]]*\]|\{[^\s{}]*\})+)/gi
+    // The type names, and what ends in a call or an index.
+    const code = /^(?:string|None)$|[)\]]$/
+    let seed = 1544
+    const int = (max: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+      return (seed >>> 8) % max
+    }
+    const PIECES = [
+      'password=', 'password="', "password='", '"password": "', 'pwd: ', 'password=\\"', '\\"password\\":\\"', '--password ', '"', '"', "'", "'", '\\"', '\\', '$(', ')', '(', '[', ']', '{', '}', '`', ',', ';', '&', '<', '>', '.f(', '+', ':',
+      ' ', ' ', '\n', '$X', 'string', 'None', 'token=', 'mysql ', ' -p', 'curl -u u:', '[redacted]', '\u3067\u3059'
+    ]
+    let masked = 0
+    let added = 0
+    for (let i = 0; i < 20_000; i += 1) {
+      const values: string[] = []
+      let text = ''
+      for (let n = 2 + int(8); n > 0; n -= 1) {
+        text += PIECES[int(PIECES.length)]!
+        if (int(2) === 0) {
+          values.push(`V${i}q${n}Z`)
+          text += values.at(-1)!
+        }
+      }
+      const now = redactText(text).text
+      const alone = text.replace(before, (m, key: string, sep: string, value: string) => (code.test(value) ? m : `${key}${sep}[redacted]`))
+      for (const value of values) {
+        if (!alone.includes(value)) {
+          masked += 1
+          if (now.includes(value)) throw new Error(JSON.stringify([text, alone, now]))
+        } else if (!now.includes(value)) added += 1
+      }
+      if (redactText(now).text !== now) throw new Error(JSON.stringify([text, now, redactText(now).text]))
+    }
+    expect(masked).toBeGreaterThan(5_000)
+    expect(added).toBeGreaterThan(1_000)
+  })
 })
 
 describe('TODO 1531: a value is one word of the command line (review)', () => {

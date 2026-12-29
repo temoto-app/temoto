@@ -8,7 +8,7 @@
  *   ciphertext is on disk (the sealer's output), the data is fsynced through the one descriptor before it is closed, and a failure, a
  *   stop or a quit removes what was written (`discard`) - never the target, and never anything that replaced our file at the path
  *   (the device / inode is compared first). A crash midway can leave the hidden temporary file; its name ends in `.partial`, so it is
- *   never offered by the import dialog (`.aiosdata`) nor taken for a backup generation (`generations.ts` matches exact names only).
+ *   never offered by the import dialog (`.temotodata` / `.aiosdata`) nor taken for a backup generation (`generations.ts` matches exact names only).
  * - **`replace` keeps what overwriting in place used to give** (review X of TODO 1318): a chosen path that is a symlink is resolved
  *   once and the file it points to is replaced (the link stays, e.g. one into a synced folder); an existing file keeps its permission
  *   bits (a new one is 0600, as before); and when no temporary file can be created beside the target (a folder without the right to
@@ -49,7 +49,7 @@ export interface TransferFiles {
 }
 
 /**
- * The name of `replace`'s temporary file: hidden, random (not plantable in advance), not ending in `.aiosdata`, and of a fixed length
+ * The name of `replace`'s temporary file: hidden, random (not plantable in advance), not ending in an export extension, and of a fixed length
  * (the chosen name is not repeated, so a long one cannot push it over the file system's name limit).
  */
 export function temporaryPathFor(path: string): string {

@@ -250,15 +250,18 @@ function maskWord(word: string, afterColon = false): string | null {
     }
   }
   if (!holdsSecret(value)) return null
-  const first = value[0]!
-  const last = value[value.length - 1]!
-  if (first.quote !== '' && first.quote === last.quote) {
-    shown += first.quote
-    tail = first.quote
-  } else if (/^\\?["']$/.test(first.text) && !word.slice(shown.length + first.text.length).includes(first.text.slice(-1))) {
-    shown += first.text
-  }
+  const kept = quotesKept(value, word.slice(shown.length))
+  shown += kept.open
+  tail = kept.close
   return `${shown}${MASK}${tail}`
+}
+
+/** The quotes around a masked value that stay: a pair, or an opening one that nothing in the value answers. */
+function quotesKept(value: readonly WordPiece[], text: string): { readonly open: string; readonly close: string } {
+  const first = value[0]!
+  if (first.quote !== '' && first.quote === value[value.length - 1]!.quote) return { open: first.quote, close: first.quote }
+  const alone = /^\\?["']$/.test(first.text) && !text.slice(first.text.length).includes(first.text.slice(-1))
+  return { open: alone ? first.text : '', close: '' }
 }
 
 /** The blank between two words of one command, with line continuations. In a folded line a continuation is `\` + a blank. */
@@ -283,6 +286,9 @@ const PROSE_AFTER_OPTION = new Set(
   ).split(' ')
 )
 const USAGE_NAMES = new Set(['PASSWORD', 'Password', 'PASS', 'PASSWD', 'VALUE', 'STRING', 'TEXT'])
+
+const PASSWORD_KEY = 'pass(?:wd|word)?|pwd'
+const PASSWORD_VALUE = balancedValuePattern('"\'&;,')
 
 /**
  * Patterns crush only "the key's value" and keep the surrounding context.
@@ -320,14 +326,14 @@ const PATTERNS: readonly Pattern[] = [
     re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
     replace: (m, end = '') => (end === '' ? m : `-----BEGIN PRIVATE KEY----- ${MASK} -----END PRIVATE KEY-----`)
   },
-  // password= / passwd= / pwd=
+  // password= / passwd= / pwd=. How far a value with quotes or escapes goes is read by `passwordWords` (TODO 1544).
   // TODO 752 (b)/761: remove unpaired ( ) , ; { } [ ] from the value's character class, keep paired brackets
   // (`Pa(ss)w0rd!`) as part of the value, and still stop at the closing bracket of the calling statement (the `)` of `password: str)`)
   // (`balancedValuePattern`). (a): do not apply when the captured value is a type name or an expression (code shape,
   // `isCodeLikeValue`) (`password: string` / `password: str`).
   {
     name: 'password',
-    re: new RegExp(`${KEY_START}(pass(?:wd|word)?|pwd)(["']?\\s*[:=]\\s*["']?)(${balancedValuePattern('"\'&;,')})`, 'gi'),
+    re: new RegExp(`${KEY_START}(${PASSWORD_KEY})(["']?\\s*[:=]\\s*["']?)(${PASSWORD_VALUE})`, 'gi'),
     replace: (m, key = '', sep = '', value = '') => (isCodeLikeValue(value) ? m : `${key}${sep}${MASK}`)
   },
   // -p<password> of the mysql family. Crushing `-p` unconditionally would also catch `git log -p` and
@@ -474,30 +480,187 @@ const PATTERNS: readonly Pattern[] = [
   }
 ]
 
+/** The key and the sign of `password`. In a JSON text inside a string the quote of the key is escaped (`{\\"password\\":\\"…\\"}`). */
+const PASSWORD_HEAD_RE = new RegExp(String.raw`${KEY_START}(?:${PASSWORD_KEY})(?:\\?["'])?\s*[:=]\s*`, 'gi')
+const PASSWORD_VALUE_AT_RE = new RegExp(`["']?(${PASSWORD_VALUE})`, 'iy')
+const PASSWORD_REST_RE = new RegExp(PASSWORD_VALUE, 'iy')
+const SECRET_WORD_AT_RE = new RegExp(SECRET_WORD, 'y')
+/**
+ * What ends the value right after a closed string, though a shell would read on: markup (`<a password="…">text`), a method call, a sentence in
+ * another script (no blank would end it), and punctuation before a blank.
+ */
+const AFTER_STRING_RE = /\/?>|<|[\u0080-\uffff]|\.[A-Za-z_]\w*\(|[.:!?*/=~-]+(?=[\s"']|$)/y
+/** An unquoted part up to a `,`: it separates entries here, as in the `password` pattern (`connect(password="a b",user="c")`). */
+const UP_TO_COMMA_RE = /^(?:\$\([^()\n]{0,200}\)|\\[\s\S]|[^,])*/
+
+/** The part of a word (`SECRET_WORD`) at `at` that is the value of `password=`. */
+function passwordPieces(input: string, at: number, word: string): WordPiece[] {
+  const pieces = splitWord(word)
+  const out: WordPiece[] = []
+  let end = at
+  for (const piece of pieces) {
+    const before = out[out.length - 1]
+    const inside = piece.quote !== '' || /^\\?["']$/.test(piece.text)
+    if (before !== undefined) {
+      // Only a value that begins with a closed string goes on over quotes: elsewhere the next quote mostly closes one around the word.
+      if (inside && out[0]!.quote === '') break
+      AFTER_STRING_RE.lastIndex = end
+      if (before.quote !== '' && AFTER_STRING_RE.test(input)) break
+    }
+    const text = inside ? piece.text : UP_TO_COMMA_RE.exec(piece.text)![0]
+    if (text !== '') out.push({ text, quote: piece.quote })
+    if (text !== piece.text) break
+    end += text.length
+  }
+  return out
+}
+
+/**
+ * TODO 1544: the values of `password=` that go on after what the `password` pattern takes, which stops at the first blank or quote (`password="a b"`,
+ * `password='a b'"c d"`, `password=a\ b`). A value is one word, read as in the patterns of TODO 1531.
+ * Whether a value is masked is mostly the pattern's decision, and this one says how far. On its own it adds quoted values the pattern does not see
+ * or takes for code by their first word (`password="string theory"`), unless they are references, stand-ins or the seam of a concatenation.
+ */
+function passwordWords(input: string): RedactionRange[] {
+  const out: RedactionRange[] = []
+  PASSWORD_HEAD_RE.lastIndex = 0
+  for (let head = PASSWORD_HEAD_RE.exec(input); head !== null; head = PASSWORD_HEAD_RE.exec(input)) {
+    const at = PASSWORD_HEAD_RE.lastIndex
+    SECRET_WORD_AT_RE.lastIndex = at
+    const word = SECRET_WORD_AT_RE.exec(input)?.[0]
+    // `\` and a blank right after the sign is a line continuation in a folded line: what follows is the next word, as it is in the unfolded one.
+    if (word === undefined || /^\\\s/.test(word)) continue
+    PASSWORD_VALUE_AT_RE.lastIndex = at
+    const value = PASSWORD_VALUE_AT_RE.exec(input)
+    // Everything read is passed over, whatever comes of it (linear).
+    PASSWORD_HEAD_RE.lastIndex = at + Math.max(word.length, value?.[0].length ?? 0)
+    const pieces = passwordPieces(input, at, word)
+    if (!pieces.some((piece) => bodyOf(piece) !== '' && !/^\\?["']$/.test(piece.text))) continue
+    const text = pieces.map((piece) => piece.text).join('')
+    // With an escaped quote after the key the pattern does not match at all.
+    const seen = /\\["']\s*[:=]\s*$/.test(head[0]) ? undefined : value?.[1]
+    const masked = seen !== undefined && !isCodeLikeValue(seen)
+    const quoted = pieces[0]!.quote !== ''
+    if (!quoted && (!masked || REFERENCE_RE.test(text))) continue
+    if (!masked && (!holdsSecret(pieces) || /^(?:\\?["']|\{\{.*\}\}$)/.test(bodyOf(pieces[0]!)))) continue
+
+    // The pattern has taken the backslash of a `\\"` for the value: the quotes go with it, or half of a pair would be left.
+    const kept = masked && seen!.startsWith('\\') ? { open: '', close: '' } : quotesKept(pieces, text)
+    let end = at + text.length
+    if (kept.close === '') {
+      // Without a closing quote the pattern would read on after the mask the next time.
+      PASSWORD_REST_RE.lastIndex = end
+      end += PASSWORD_REST_RE.exec(input)?.[0].length ?? 0
+    }
+    out.push({ start: at + kept.open.length, end: end - kept.close.length })
+    PASSWORD_HEAD_RE.lastIndex = Math.max(PASSWORD_HEAD_RE.lastIndex, end)
+  }
+  return out
+}
+
+/** The part of a match that its replacement hides, from the start of the match: without the head and the tail it keeps. `maskAt` is where the mask is. */
+function hiddenPart(whole: string, replaced: string, maskAt: number): RedactionRange {
+  if (maskAt >= 0) {
+    const tail = replaced.slice(maskAt + MASK.length)
+    if (whole.startsWith(replaced.slice(0, maskAt)) && whole.endsWith(tail) && maskAt + tail.length < whole.length) {
+      return { start: maskAt, end: whole.length - tail.length }
+    }
+  }
+  return { start: 0, end: whole.length }
+}
+
+interface Edit extends RedactionRange {
+  /** The length of what now stands there. */
+  readonly length: number
+}
+
+/** Where `ranges` are after `edits` (both in order). An end inside an edited part moves to the edge of it, so the range covers all of it. */
+function moveRanges(ranges: readonly RedactionRange[], edits: readonly Edit[]): RedactionRange[] {
+  let next = 0
+  let shift = 0
+  const move = (at: number, isStart: boolean): number => {
+    for (; next < edits.length && edits[next]!.end <= at; next += 1) shift += edits[next]!.length - (edits[next]!.end - edits[next]!.start)
+    const edit = edits[next]
+    if (edit === undefined || at <= edit.start) return at + shift
+    return edit.start + shift + (isStart ? 0 : edit.length)
+  }
+  return mergeRanges(ranges.map((range) => ({ start: move(range.start, true), end: move(range.end, false) })))
+}
+
 export interface RedactionResult {
   readonly text: string
   /** Names of the patterns that matched. Used for the log and the UI's "N items masked". The values themselves are not kept. */
   readonly hits: readonly string[]
 }
 
-/** Applies redaction to one string. */
+/** How often `redactText` reads its own result again. Real texts are settled by the second reading; the limit is for made-up ones. */
+const MAX_ROUNDS = 8
+
+/**
+ * Applies redaction to one string.
+ * A mask can take half of a pair of quotes, or bring a `-p` closer to its command, so when a value of `passwordWords` was masked, or shows up only
+ * now, the result is read again until nothing changes: what is stored may be masked once more and has to stay the same.
+ */
 export function redactText(input: string): RedactionResult {
+  const hits = new Set<string>()
   let text = input
+  let words = passwordWords(input)
+  for (let round = 0; round < MAX_ROUNDS; round += 1) {
+    const result = redactOnce(text, words)
+    for (const hit of result.hits) hits.add(hit)
+    if (result.text === text) break
+    text = result.text
+    words = passwordWords(text)
+    if (!result.extended && words.every((range) => text.slice(range.start, range.end) === MASK)) break
+  }
+  return { text, hits: [...hits] }
+}
+
+/**
+ * One reading. `found` are the ranges of `passwordWords`, found in the text as it came, and masked after all the patterns: those see the same text
+ * as without them, so they only hide more.
+ */
+function redactOnce(input: string, found: readonly RedactionRange[]): RedactionResult & { readonly extended: boolean } {
+  let text = input
+  let words = found
+  let extended = false
   const hits: string[] = []
   for (const pattern of PATTERNS) {
     pattern.re.lastIndex = 0
     if (!pattern.re.test(text)) continue
     pattern.re.lastIndex = 0
     const before = text
+    const edits: Edit[] = []
     text = text.replace(pattern.re, (...args) => {
       const groups = args.slice(0, -2).map((g) => (typeof g === 'string' ? g : ''))
-      return pattern.replace(...groups)
+      const whole = groups[0]!
+      const replaced = pattern.replace(...groups)
+      if (words.length > 0 && replaced !== whole) {
+        // The last one: the head may hold the mask of an earlier pattern.
+        const part = hiddenPart(whole, replaced, replaced.lastIndexOf(MASK))
+        const at = Number(args[args.length - 2])
+        edits.push({ start: at + part.start, end: at + part.end, length: replaced.length - (whole.length - (part.end - part.start)) })
+      }
+      return replaced
     })
+    if (edits.length > 0) words = moveRanges(words, edits)
     // TODO 752: when code shape (isCodeLikeValue) is hit, replace returns the original whole match
     // unchanged. It looks like a match but nothing was actually masked, so it is not counted as a hit.
     if (text !== before) hits.push(pattern.name)
   }
-  return { text, hits }
+  if (words.length > 0) {
+    let out = ''
+    let cursor = 0
+    for (const range of words) {
+      out += text.slice(cursor, range.start) + MASK
+      cursor = range.end
+    }
+    out += text.slice(cursor)
+    extended = out !== text
+    if (extended && !hits.includes('password')) hits.push('password')
+    text = out
+  }
+  return { text, hits, extended }
 }
 
 /** The range of a hit of `redactionRanges` (UTF-16 positions, `[start, end)`). */
@@ -527,7 +690,7 @@ export function redactionRanges(
   input: string,
   opts: { readonly openStart?: boolean; readonly openEnd?: boolean } = {}
 ): RedactionRange[] {
-  const ranges: RedactionRange[] = []
+  const ranges: RedactionRange[] = [...passwordWords(input)]
   for (const pattern of PATTERNS) {
     if (pattern.name === 'private-key') continue
     for (const m of input.matchAll(pattern.re)) {
@@ -536,14 +699,8 @@ export function redactionRanges(
       const replaced = pattern.replace(...groups)
       if (replaced === whole) continue
       const at = m.index ?? 0
-      const maskAt = replaced.indexOf(MASK)
-      const head = maskAt < 0 ? '' : replaced.slice(0, maskAt)
-      const tail = maskAt < 0 ? '' : replaced.slice(maskAt + MASK.length)
-      if (maskAt >= 0 && whole.startsWith(head) && whole.endsWith(tail) && head.length + tail.length < whole.length) {
-        ranges.push({ start: at + head.length, end: at + whole.length - tail.length })
-      } else {
-        ranges.push({ start: at, end: at + whole.length })
-      }
+      const part = hiddenPart(whole, replaced, replaced.indexOf(MASK))
+      ranges.push({ start: at + part.start, end: at + part.end })
     }
   }
   // PEM private key: pair BEGIN and END in position order (the same pairing as `redactText`'s shortest match).

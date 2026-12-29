@@ -13,8 +13,12 @@ export const DATA_TRANSFER_MIN_PASSPHRASE = 8
 /** The maximum passphrase length (the upper limit of the IPC value main accepts). */
 export const DATA_TRANSFER_MAX_PASSPHRASE = 1024
 
-/** The extension (for the dialog filter and the default name). */
-export const DATA_TRANSFER_EXTENSION = 'aiosdata'
+/** The extension of every file written now: manual exports and backup generations (TODO 1545). */
+export const DATA_TRANSFER_EXTENSION = 'temotodata'
+/** The former extension. Only read (import, restore, rotation, cleanup of leftovers), never written. The contents are the same. */
+export const DATA_TRANSFER_LEGACY_EXTENSION = 'aiosdata'
+/** Every extension that is accepted when reading. */
+export const DATA_TRANSFER_READABLE_EXTENSIONS: readonly string[] = [DATA_TRANSFER_EXTENSION, DATA_TRANSFER_LEGACY_EXTENSION]
 
 /**
  * The reasons for failure. The renderer's dictionary (`settings.transfer.error.<code>`) turns them into sentences.

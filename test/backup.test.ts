@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AiosEvent } from '../src/shared/agent.js'
@@ -55,16 +55,20 @@ const OTHER = 'fedcba9876543210'
 const NONCE = 'aaaaaaaaaaaaaaaa'
 const ORDER = { now: T0, futureMs: DAY }
 const name = (ms: number, owner: string = OWNER): string => backupFileName(ms, owner)
+/** The names written before TODO 1545. */
+const legacyName = (ms: number, owner: string = OWNER): string => name(ms, owner).replace(/\.temotodata$/, '.aiosdata')
+const legacyPartial = (ms: number, owner: string = OWNER): string =>
+  partialFileName(ms, owner, NONCE).replace(/\.temotodata\.partial$/, '.aiosdata.partial')
 const OK_CHECK: DbQuickCheckResult = { ok: true, tables: 3, damaged: [], stopped: false, ms: 1, slowest: { table: 'threads', ms: 1 } }
 
 // ---------------------------------------------------------------------------
 
 describe('generation names (generations.ts)', () => {
   it('round-trips the time and the owner, and is UTC with seconds', () => {
-    expect(name(T0)).toBe(`backup-20261122-030000Z-${OWNER}.aiosdata`)
+    expect(name(T0)).toBe(`backup-20261122-030000Z-${OWNER}.temotodata`)
     expect(generationTime(name(T0))).toBe(T0)
     expect(parseGenerationName(name(T0, OTHER))).toEqual({ at: T0, owner: OTHER })
-    expect(partialFileName(T0, OWNER, NONCE)).toBe(`.backup-20261122-030000Z-${OWNER}-${NONCE}.aiosdata.partial`)
+    expect(partialFileName(T0, OWNER, NONCE)).toBe(`.backup-20261122-030000Z-${OWNER}-${NONCE}.temotodata.partial`)
     expect(() => backupFileName(T0, 'alice-macbook')).toThrow()
   })
 
@@ -99,6 +103,27 @@ describe('generation names (generations.ts)', () => {
     expect(generationsToPrune(names, 3, OWNER, ORDER)).toEqual([name(T0 - 3 * DAY)])
     expect(generationsToPrune(names, 10, OWNER, ORDER)).toEqual([])
     expect(generationsOf(names, OTHER, ORDER).map((g) => g.name)).toEqual([name(T0 - 5 * DAY, OTHER)])
+  })
+
+  it('TODO 1545: the former extension is still a generation, rotated in one list with the new one', () => {
+    expect(parseGenerationName(legacyName(T0))).toEqual({ at: T0, owner: OWNER })
+    const names = [legacyName(T0 - 3 * DAY), name(T0), legacyName(T0 - DAY), name(T0 - 2 * DAY), 'temoto-data-2026-11-22.temotodata']
+    expect(generationsOf(names, OWNER, ORDER).map((g) => g.name)).toEqual([
+      name(T0),
+      legacyName(T0 - DAY),
+      name(T0 - 2 * DAY),
+      legacyName(T0 - 3 * DAY)
+    ])
+    expect(generationsToPrune(names, 3, OWNER, ORDER)).toEqual([legacyName(T0 - 3 * DAY)])
+    expect(generationsToPrune(names, 1, OWNER, ORDER)).toEqual([legacyName(T0 - DAY), name(T0 - 2 * DAY), legacyName(T0 - 3 * DAY)])
+  })
+
+  it('TODO 1545: partial files of both extensions are swept', () => {
+    const hour = 60 * 60 * 1000
+    const old = partialFileName(T0 - 2 * hour, OWNER, NONCE)
+    const legacy = legacyPartial(T0 - 3 * hour)
+    const young = legacyPartial(T0 - 60 * 1000)
+    expect(partialsToSweep([old, legacy, young, legacyPartial(T0 - 2 * hour, OTHER)], OWNER, T0, hour)).toEqual([old, legacy])
   })
 
   it('generations from the future go last, and the one just written is always kept', () => {
@@ -436,6 +461,20 @@ describe('BackupService: writing a generation', () => {
     expect(readdirSync(h.dir)).toEqual([name(T0 - DAY)])
     expect(h.records.failure).toEqual({ at: T0, reason: 'io' })
     expect(service.status().lastFailure).toEqual({ at: T0, reason: 'io' })
+  })
+
+  it('TODO 1545: rotation and the sweep take the former extension along, in one list', async () => {
+    const h = harness('legacy')
+    h.passphrase.value = PASS
+    seed(h)
+    mkdirSync(h.dir, { recursive: true })
+    for (let i = 1; i <= 4; i += 1) writeFileSync(join(h.dir, legacyName(T0 - i * DAY)), 'old')
+    writeFileSync(join(h.dir, legacyPartial(T0 - 3 * 60 * 60 * 1000)), 'x')
+    writeFileSync(join(h.dir, 'aios-data-2026-11-01.aiosdata'), 'mine')
+    expect(await h.service().runNow()).toEqual({ kind: 'done' })
+    expect(readdirSync(h.dir).sort()).toEqual(
+      ['aios-data-2026-11-01.aiosdata', name(T0), legacyName(T0 - DAY), legacyName(T0 - 2 * DAY)].sort()
+    )
   })
 
   it('a partial left by an earlier crash is swept by the next success (only an old one of ours)', async () => {
@@ -875,6 +914,28 @@ describe('BackupService: damaged DB and restore', () => {
     const prepared = await service.prepareRestore(PASS)
     expect(prepared).toMatchObject({ ok: true, value: { fileName: name(T0), fromUser: true } })
     expect(readRestoreMarker(h.userData)).toBeNull()
+  })
+
+  it('TODO 1545: the restore picks the newest generation across both extensions', async () => {
+    const h = harness('restore-legacy')
+    h.passphrase.value = PASS
+    seed(h)
+    expect(await h.service().runNow()).toEqual({ kind: 'done' })
+    // What an earlier version left: the same file under the former extension.
+    renameSync(join(h.dir, name(T0)), join(h.dir, legacyName(T0)))
+    writeFileSync(join(h.dir, name(T0 - DAY)), 'older')
+    const service = h.service({ initialHealth: 'unopenable' })
+    const prepared = await service.prepareRestore(PASS)
+    expect(prepared).toMatchObject({ ok: true, value: { fileName: legacyName(T0), at: T0 } })
+    // The marker left for the restart accepts a generation of either extension.
+    for (const file of [legacyName(T0), name(T0)]) {
+      writeRestoreMarker(h.userData, { version: 1, file: join(h.dir, file), moveKey: false, phase: 'move', createdAt: T0 })
+      expect(readRestoreMarker(h.userData)?.file).toBe(join(h.dir, file))
+    }
+    h.now = T0 + DAY
+    writeFileSync(join(h.dir, name(T0 + DAY)), 'newer')
+    await service.refresh()
+    expect(service.status().generations.map((g) => g.fileName)).toEqual([name(T0 + DAY), legacyName(T0), name(T0 - DAY)])
   })
 
   it('a DB that could not be opened with no backup has nothing to restore', async () => {

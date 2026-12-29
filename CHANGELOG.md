@@ -3,6 +3,18 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.149.1] - 2026-12-29
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.149.0 as a build; there are no other user-visible changes.
+
+## [0.149.0] - 2026-12-29
+
+### Changed
+
+- Exports and automatic backups are now saved as `.temotodata` files (the default name of an export starts with `temoto-data-`). Existing `.aiosdata` files can still be imported and restored, and old backup generations are rotated out as before. Older versions of Temoto cannot select or restore `.temotodata` files.
+
 ## [0.148.1] - 2026-12-29
 
 ### Changed
