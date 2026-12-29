@@ -89,6 +89,8 @@ export const REASON_CODES = [
   // Working-directory history (CwdHistoryEntry.reason)
   'cwd-not-directory',
   'cwd-not-found',
+  // TODO 1542: the conversation's working folder is gone at launch time (deleted, moved, or its disk is not connected).
+  'working-folder-missing',
   // Mirror of `FsAccess.assertAllowed` (`PathDenied.reason` in `common/fs-policy.ts`) (item 141).
   // The cwd history, the list for continuing from a CLI conversation, a folder drop and "choose another folder..."
   // land here when they hit the exclusion list etc. `pathDenialCode` in `common/fs-policy.ts` converts them.

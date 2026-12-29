@@ -156,6 +156,18 @@ describe('OpenCode SSE to AiosEvent (fixture)', () => {
     expect(summarizeToolInput('todowrite', { todos: [] })).toBe('todowrite')
     expect(summarizeToolInput('shell', { command: 'x'.repeat(300) })).toHaveLength(201)
   })
+
+  it('summarizeToolInput masks a multi-line command before cutting it (TODO 1531)', () => {
+    const summary = (command: string): string => summarizeToolInput('shell', { command })
+    expect(summary('cd a\nPGPASSWORD=SEC \\\n  psql -h db')).toBe('cd a PGPASSWORD=[redacted] \\ psql -h db')
+    expect(summary('curl -s \\\n  -u \\\n  user:SEC \\\n  https://a.test')).toBe('curl -s \\ -u \\ user:[redacted] \\ https://a.test')
+    expect(summary('login \\\n  --password \\\n  "S E C"')).toBe('login \\ --password \\ "[redacted]"')
+    expect(summary('cd a\nmysqladmin -u root \\\n  -pSEC ping')).toBe('cd a mysqladmin -u root \\ -p[redacted] ping')
+    // The value crosses the cut.
+    for (const head of ["PGPASSWORD='", "curl -u 'user:", "login --password '"]) {
+      expect(summary(`${'x'.repeat(170)}; ${head}${'S3cret word '.repeat(10)}' b`)).not.toContain('S3cret')
+    }
+  })
 })
 
 /**

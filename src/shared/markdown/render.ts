@@ -12,22 +12,13 @@
  */
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-import { EXTERNAL_PROTOCOLS } from '../open-external.js'
-import { hasScheme } from '../link.js'
+import { ALLOWED_URI_REGEXP, BAD_PROTO, gateAnchor, gateOtherUris } from './anchor-gate.js'
 import { highlightCode } from './highlight.js'
 import { cjkEmphasisPlugin } from './cjk-emphasis.js'
 import { linkPathsPlugin } from './link-paths.js'
 import { linkRedminePlugin } from './link-redmine.js'
 import { fillMathSlots, mathPlugin, type MathEnv } from './math.js'
 import { normalizeRedmineBase } from '../redmine-link.js'
-
-/**
- * markdown-it's default `validateLink` rejects `file:` and `data:` together.
- * ARCHITECTURE.md 5.1 requires file paths and `@path` to become links that open in the ViewerPane,
- * so only `file:` and `thread:` are let through, while
- * `javascript:` / `vbscript:` / `data:` are still rejected.
- */
-const BAD_PROTO = /^(?:javascript|vbscript|data):/i
 
 function createMarkdownIt(highlight: boolean): InstanceType<typeof MarkdownIt> {
   const md = new MarkdownIt({
@@ -39,6 +30,8 @@ function createMarkdownIt(highlight: boolean): InstanceType<typeof MarkdownIt> {
     breaks: false,
     highlight: highlight ? highlightCode : null
   })
+  // markdown-it's default `validateLink` rejects `file:` and `data:` together. ARCHITECTURE.md 5.1 requires file paths and `@path` to become
+  // links that open in the ViewerPane, so only `file:` and `thread:` are let through, while `javascript:` / `vbscript:` / `data:` are still rejected.
   md.validateLink = (url: string): boolean => !BAD_PROTO.test(url.trim())
   // TODO 892: emphasis that ends / starts with full-width symbols does not become bold next to Japanese (flanking is relaxed next to CJK).
   cjkEmphasisPlugin(md)
@@ -142,52 +135,9 @@ const renderers = {
   highlighted: createMarkdownIt(true)
 } as const
 
-/**
- * Schemes allowed in `href`. `file:` and `thread:` are interpreted on the ViewerPane side, and only
- * `EXTERNAL_PROTOCOLS` (`http:` / `https:` / `mailto:`) is handed to the external browser;
- * this table and main's re-validation look at the same constant (5.1 "external links").
- */
-const SAFE_PROTOCOLS = [...EXTERNAL_PROTOCOLS, 'file:', 'thread:']
-
-/**
- * DOMPurify's default URI allow rule has neither `file:` nor `thread:`, so it is widened.
- * What was widened is checked again in the `afterSanitizeAttributes` hook above.
- */
-const ALLOWED_URI_REGEXP =
-  /^(?:(?:https?|mailto|file|thread):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$)|[^:/?#]+:\d+(?::\d+)?(?:#.*)?$)/i
-
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  if (!(node instanceof HTMLAnchorElement)) return
-  const href = node.getAttribute('href')
-  if (href === null) return
-  let protocol: string | null = null
-  const trimmed = href.trim()
-  if (BAD_PROTO.test(trimmed)) {
-    node.removeAttribute('href')
-  } else if (!hasScheme(trimmed)) {
-    // Relative (`memory/x.md`, `src/a.ts:42`) and the `name.extension:line` form (`README.md:42`, item 280-1).
-    // `new URL('note.txt:2', 'file:///')` reads `note.txt:` as a scheme, so it is not let through; it is kept as "no scheme"
-    // by the same decision as `linkAction` / `hasScheme` on the click side (main's `fs.resolveLink` does the opening).
-  } else {
-    try {
-      const url = new URL(href, 'file:///')
-      if (SAFE_PROTOCOLS.includes(url.protocol)) protocol = url.protocol
-      else node.removeAttribute('href')
-    } catch {
-      node.removeAttribute('href')
-    }
-  }
-  // An external link is handed to main by the host on click, and main re-validates it and passes it to the OS browser
-  // (5.1 "external links"). `rel` is insurance in case `target` is added; DOMPurify's default
-  // allowed attributes include `rel` / `title` (test/markdown.test.ts checks this).
-  node.setAttribute('rel', 'noopener noreferrer')
-  // It is an outward action, so the href is shown in `title` so the destination is visible before clicking.
-  // The Markdown title (`[x](url "title")`) is overwritten: if the author could decide both the displayed text and the title,
-  // the destination could be disguised.
-  if (protocol !== null && EXTERNAL_PROTOCOLS.includes(protocol)) {
-    node.setAttribute('title', href)
-  }
-})
+// Which links may stay (`file:` / `thread:` are let through on top of DOMPurify's default) is shared with `aios.office` (`anchor-gate.ts`).
+DOMPurify.addHook('afterSanitizeAttributes', gateAnchor)
+DOMPurify.addHook('afterSanitizeAttributes', (node) => gateOtherUris(node, { localImages: true }))
 
 export interface RenderedMarkdown {
   readonly html: string

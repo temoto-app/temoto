@@ -3,6 +3,44 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.148.1] - 2026-12-29
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.148.0 as a build; there are no other user-visible changes.
+
+## [0.148.0] - 2026-12-29
+
+### Fixed
+
+- The "Backup failed" badge in the bottom bar was white text on a light background in the light theme and could not be read. Right after restoring from a backup, the badge now says that the backup passphrase is not set instead of saying that a backup failed.
+
+- When a backend is not installed, the Model menu showed an internal code as the reason. It now shows the same sentence as the settings.
+
+- Sending in a conversation whose working folder no longer exists (deleted, moved, or on a disk that is not connected) showed only "spawn … ENOENT", which read as if the agent CLI were missing. It now says that the working folder was not found, with its path.
+
+- "Open log" on an error notice did nothing when there was no log file. It now says that the log could not be opened and where the folder is.
+
+- When address bar suggestions or a context menu appeared under a mouse pointer that was not moving, the item under the pointer became the selection, so pressing Enter could choose it. An item is now selected only when you actually move the pointer onto it.
+
+- Password-protected ZIP files could not be opened: neither the Open button nor Enter did anything in the password field. Both work now, and a wrong password says so.
+
+- Jumping to a page of a PDF (a page number in a link, or the page box) scrolled a little too far, so the top of the page was hidden behind the toolbar.
+
+- Links to files and to conversations inside Word documents did nothing when clicked. They now open like the same links in Markdown.
+
+- Opening a PDF from a search that used a filter such as `ext:pdf` put the filter into the viewer's find box, which then found nothing. Only the search words are carried over now, from the sidebar search and from the start screen.
+
+- Opening a CSV file from a search hit that lies below the rows shown in the table did not show the match. The file now opens as text at that line; a hit inside the table still opens the table.
+
+- Passwords written as `PGPASSWORD=…`, `curl -u user:…`, `--password …` (separated by a space) and `mysqladmin -p…` are now masked before a conversation is saved, including quoted and escaped forms.
+
+## [0.147.0] - 2026-12-29
+
+### Changed
+
+- No user-visible changes. This version adds automated checks for behavior that was previously verified by hand.
+
 ## [0.146.1] - 2026-12-29
 
 ### Changed

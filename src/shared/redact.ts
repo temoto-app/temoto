@@ -20,7 +20,7 @@ export const REDACTION_MASK = MASK
 
 /**
  * The maximum number of bytes by which, per mask, the masked body can be **longer** than before masking (TODO 855).
- * For patterns whose value minimum is 1 character (`password` / `cli-password-flag` and its continued form) it is `[redacted]` (10) - 1 = 9,
+ * For patterns whose value minimum is 1 character (`password` / `cli-password-flag` and its continued form / those of TODO 1531) it is `[redacted]` (10) - 1 = 9,
  * and `private-key` goes from the shortest key (only the BEGIN/END lines, 52) to the replacement (64), so 12. Others have a value minimum of 8 or more, so 2 or less.
  * Used when the gateway cuts a body containing masks, to underestimate the bytes advanced in the canonical copy.
  * **Revisit it when a pattern is added** (`test/gateway-respond.test.ts` checks every pattern).
@@ -153,6 +153,138 @@ const CONTINUED_STEPS = ((): { readonly plain: string; readonly quoted: string }
 })()
 
 /**
+ * TODO 1531: one word of a command line that holds a secret, for the patterns below, read as a shell reads it: closed strings, a backslash with
+ * the character after it, a command substitution and plain characters, one after the other, up to a blank or a separator (`user:"a b"c`).
+ * - A quote that is followed by a blank, the end or the punctuation of a list closes a string opened before the word (`-e "PGPASSWORD=x" -e …`,
+ *   `'PGPASSWORD=' + pw + ' psql'`): the word ends there. Any other quote that is never closed is a character (a text may be cut there).
+ * - `\"…\"` and `\'…\'` are strings inside an outer one (`bash -c "PGPASSWORD=\"a b\" psql"`).
+ * Every count is bounded or stands where nothing after it can fail, so there is nothing to retry (linear).
+ */
+const WORD_PIECES = ((): { readonly strings: string; readonly plain: string; readonly substitution: string } => {
+  const substitution = String.raw`\$\([^()\n]{0,200}\)`
+  return {
+    substitution,
+    strings:
+      String.raw`"(?:${substitution}|(?!${substitution})[^"\\\n]|\\[^\n]){0,400}"|'[^'\n]{0,400}'|` +
+      String.raw`\\"(?:[^"\\\n]|\\\\\\"|(?!\\\\\\")\\[^"\n]){0,400}\\"|\\'[^'\\\n]{0,400}\\'`,
+    // A `,` before a blank, a quote or the end belongs to the list around the word.
+    plain:
+      String.raw`(?:[^\s(){}\[\]"'\\&;|\x60,$]|\$(?!\([^()\n]{0,200}\))|,(?![\s"'\\]|$)|\([^\s()]*\)|\[[^\s\[\]]*\]|\{[^\s{}]*\})+`
+  }
+})()
+const SECRET_WORD = ((): string => {
+  const { strings, plain, substitution } = WORD_PIECES
+  const closing = String.raw`(?:\s|$|[,;)\]}|&<>+:](?:[\s,;)\]}"'\\<]|$)|\/>)`
+  return String.raw`((?:(?!\\?["']${closing})(?:${strings}|\\?["'])|${substitution}|\\[^"'\r\n]|${plain}){1,400})`
+})()
+/** An unquoted secret does not begin with a redirection or Japanese text (prose about the option). */
+const NOT_A_VALUE = String.raw`[<>\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]`
+const NOT_A_VALUE_RE = new RegExp(`^${NOT_A_VALUE}`)
+
+/**
+ * TODO 1531: a value that only refers to the secret (`$PASS`, `${PASS}`, `$(…)`, `${{ secrets.X }}`, `{pass}`, `%s`). `${PASS:-value}` is not one: it
+ * holds a value.
+ */
+const REFERENCE_RE =
+  /^(?:\$[A-Za-z_]\w*|\$env:\w+|\$\d|\$\{[\w.]+(?:\[\w+\])?\}|\$\{\{[^{}]*\}\}|\$\([^()]*(?:\)|$)|`[^`]*`)+$|^(?:\$|\{[\w.]*\}|%s|%\w+%)$/
+/** TODO 1531: a stand-in in a description (`<password>`, `[password]`, `...`) or a redirection. */
+const STAND_IN_RE = /^(?:<.*>|\[[^\]]*\]|[\s.,:=/#\u2026-]+|\d?>.*)$/
+
+interface WordPiece {
+  readonly text: string
+  /** The quote of a closed string (`"`, `'`, `\"`, `\'`), or '' for anything else. */
+  readonly quote: string
+}
+
+const WORD_PIECE_RE = new RegExp(String.raw`(${WORD_PIECES.strings})|(?:${WORD_PIECES.substitution}|\\[^"'\r\n]|\\(?!["'])|${WORD_PIECES.plain})+|\\?["']|[\s\S]`, 'g')
+
+function splitWord(word: string): WordPiece[] {
+  return [...word.matchAll(WORD_PIECE_RE)].map((m) => ({
+    text: m[0],
+    quote: m[1] === undefined ? '' : m[1].startsWith('\\') ? m[1].slice(0, 2) : m[1].slice(0, 1)
+  }))
+}
+
+const bodyOf = (piece: WordPiece): string => piece.text.slice(piece.quote.length, piece.text.length - piece.quote.length)
+
+/** Whether the pieces of a value hold something to hide. What stands in single quotes is the value itself, whatever it looks like. */
+function holdsSecret(value: readonly WordPiece[]): boolean {
+  const parts = value.filter((piece) => bodyOf(piece) !== '' && !/^\\?["']$/.test(piece.text))
+  if (parts.length === 0) return false
+  if (value[0]!.quote === '' && NOT_A_VALUE_RE.test(value[0]!.text)) return false
+  const literal = (piece: WordPiece): boolean => piece.quote.endsWith("'")
+  // Only references: each piece is judged alone, because `"$X"abc` is a reference and a text.
+  if (parts.every((piece) => !literal(piece) && REFERENCE_RE.test(bodyOf(piece)))) return false
+  if (parts.length > 1 || literal(parts[0]!)) return true
+  const only = bodyOf(parts[0]!)
+  return !STAND_IN_RE.test(only) && !isCodeLikeValue(only)
+}
+
+/**
+ * TODO 1531: masks the secret of a word read by `SECRET_WORD`: all of it, or with `afterColon` what follows the user name (`"user":"a b"`). The
+ * quotes around the secret stay when they are a pair. Null when there is nothing to hide.
+ */
+function maskWord(word: string, afterColon = false): string | null {
+  let shown = ''
+  let tail = ''
+  let value = splitWord(word)
+  if (afterColon) {
+    const at = /^(?:\$env:\w+|\$\{\w+:[-?][^}]*\}|[^:])*:/.exec(word)?.[0].length ?? 0
+    if (at === 0) return null
+    let start = 0
+    const index = value.findIndex((piece) => (start += piece.text.length) >= at)
+    const piece = value[index]!
+    const rest = value.slice(index + 1)
+    const inside = piece.text.slice(piece.text.length - (start - at), piece.text.length - piece.quote.length)
+    if (piece.quote === '') {
+      shown = word.slice(0, at)
+      value = inside === '' ? rest : [{ text: inside, quote: '' }, ...rest]
+    } else if (inside === '') {
+      shown = word.slice(0, at) + piece.quote
+      value = rest
+    } else {
+      // The colon stands inside a string. When more follows the string, no pair of quotes would be left around the user name: nothing of the word is kept.
+      value = [{ text: `${piece.quote}${inside}${piece.quote}`, quote: piece.quote }, ...rest]
+      if (!holdsSecret(value)) return null
+      return rest.length > 0 ? MASK : `${word.slice(0, at)}${MASK}${piece.quote}`
+    }
+  }
+  if (!holdsSecret(value)) return null
+  const first = value[0]!
+  const last = value[value.length - 1]!
+  if (first.quote !== '' && first.quote === last.quote) {
+    shown += first.quote
+    tail = first.quote
+  } else if (/^\\?["']$/.test(first.text) && !word.slice(shown.length + first.text.length).includes(first.text.slice(-1))) {
+    shown += first.text
+  }
+  return `${shown}${MASK}${tail}`
+}
+
+/** The blank between two words of one command, with line continuations. In a folded line a continuation is `\` + a blank. */
+const WORD_GAP = String.raw`(?:[^\S\n]|\\\r?\n|\\(?=[^\S\n]))`
+
+/**
+ * TODO 1531: what may stand between `curl` and its `-u`: the rest of the same command, over line continuations and whole strings (a body or a
+ * header may hold separators and line breaks). It stops at a separator, a backquote and at the next `curl`, so two searches rarely read the same
+ * stretch. Quotes that do not pair up can hide the next `curl` (`curl '\''` repeated), so the number of steps is bounded as well.
+ */
+const CURL_STEPS = ((): string => {
+  const string = String.raw`(?:"(?:[^"\\]|\\[\s\S]){0,1000}"|'[^']{0,1000}')`
+  return String.raw`(?:(?!\bcurl[\s\\])[^\n\\|;&"'\x60]|${string}|(?!${string})["']|&(?![&\s])|\\(?:\r?\n|(?!curl[\s\\])[^\r\n])){0,1000}?`
+})()
+
+/** TODO 1531: words that follow `--password` in a sentence or in a usage text, where it is not a command being run. */
+const PROSE_AFTER_OPTION = new Set(
+  (
+    'a an the to is are was were be will would can could must should may might does do did has have had and or but nor not so if then than when while where which that this it ' +
+    'as at by for from in into of on onto via with without instead before after because only also already always never now here ' +
+    'flag flags option options argument arguments arg args parameter parameters param switch field value values takes accepts requires expects needs sets reads prompts asks means support supports given set used handling again works mandatory twice entirely interactively whenever safe optional'
+  ).split(' ')
+)
+const USAGE_NAMES = new Set(['PASSWORD', 'Password', 'PASS', 'PASSWD', 'VALUE', 'STRING', 'TEXT'])
+
+/**
  * Patterns crush only "the key's value" and keep the surrounding context.
  * Erasing the context makes the conversation unreadable and defeats the storage purpose of 4.3.1 (restore and search).
  */
@@ -271,14 +403,74 @@ const PATTERNS: readonly Pattern[] = [
   {
     name: 'cli-password-flag-continued',
     re: new RegExp(
-      String.raw`\b(mysql|mysqldump|mariadb)\b(?=[\s\\<>])((?:` +
-        String.raw`(?<=(?:${COMMAND_POSITION.plain})(?:mysql|mysqldump|mariadb))${CONTINUED_STEPS.plain}|` +
-        String.raw`(?<=(?:${COMMAND_POSITION.quoted})(?:mysql|mysqldump|mariadb))${CONTINUED_STEPS.quoted}` +
+      String.raw`\b(mysql|mysqldump|mariadb|mysqladmin)\b(?=[\s\\<>])((?:` +
+        String.raw`(?<=(?:${COMMAND_POSITION.plain})(?:mysql|mysqldump|mariadb|mysqladmin))${CONTINUED_STEPS.plain}|` +
+        String.raw`(?<=(?:${COMMAND_POSITION.quoted})(?:mysql|mysqldump|mariadb|mysqladmin))${CONTINUED_STEPS.quoted}` +
         String.raw`)-p(?<=\s-p))(${balancedValuePattern('')})`,
       'g'
     ),
     replace: (m, cmd = '', head = '', value = '') =>
       !head.includes('\n') || isCodeLikeValue(value) || /^\d+:\d+$/.test(value) ? m : `${cmd}${head}${MASK}`
+  },
+  // The ones of TODO 1531 come after all the older ones, so that those see the same text as before and these only hide more.
+  // `mysqladmin … -p<password>` on one line. Apart from `cli-password-flag`, because it is held to its own command: no separator before the `-p`,
+  // and a `-p` that is a port (`-p3306:3306`) or an option of `find` / `mkdir` (`find / -name mysqladmin -print`) is passed over.
+  {
+    name: 'cli-password-flag-admin',
+    re: new RegExp(
+      String.raw`\b(mysqladmin\b[^\n|;&]{0,80}?\s-p(?!(?:(?:[\d.]+:)?\d+:\d+(?:\/\w+)?|rint[0f]?|rune|ath|erm|arents)(?!\S))(?=[^\s|;&]))` +
+        String.raw`(${balancedValuePattern('')})`,
+      'g'
+    ),
+    replace: (m, head = '', value = '') => (isCodeLikeValue(value) ? m : `${head}${MASK}`)
+  },
+  // `PGPASSWORD=…`, which `password` does not see (a letter stands before the key). With `:`, or with blanks around the sign, it is a setting in a
+  // file or in code: the value is quoted, or the only word up to the end of the entry (else it is a sentence about the variable).
+  {
+    name: 'pg-password',
+    re: new RegExp(
+      String.raw`(?<![A-Za-z0-9$])(PGPASSWORD(?:=|["']?[^\S\n]*(?:=>|[:=])[^\S\n]*(?=\\?["'])|` +
+        String.raw`["']?:[^\S\n]+(?=[^\s"'\x60&;|,(){}<>]{1,400}[^\S\n]*(?:[,}#\r\n]|[\w-]{1,60}:(?:\s|$)|$))))(?!${NOT_A_VALUE})${SECRET_WORD}`,
+      'gi'
+    ),
+    replace: (m, head = '', word = '') => {
+      const masked = maskWord(word)
+      return masked === null ? m : `${head}${masked}`
+    }
+  },
+  // `curl -u user:…` / `--user user:…`. The user name stays. `1000:1000` is a user and group id (`docker run --name curl -u 1000:1000`).
+  {
+    name: 'curl-user',
+    re: new RegExp(
+      String.raw`(?<![\w-])(curl(?=[\s\\])${CURL_STEPS}(?<=\s)(?:-[#0-46fgGiIjJkLlnNOpqRsSvZ]{0,10}u|--user(?=[\s=\\])=?)${WORD_GAP}{0,200})` +
+        // A word with a colon in it; else the search goes on to a later `-u`.
+        String.raw`(?!-)(?=(?:[^\s:"'\\\x60|;&]|\\[^\n]|"[^":\n]{0,200}(?:"|(?=:))|'[^':\n]{0,200}(?:'|(?=:))){0,200}:)${SECRET_WORD}`,
+      'g'
+    ),
+    replace: (m, head = '', word = '') => {
+      if (/^(?:(["']?)\d+:\d+\1|"?<.*>"?)$|^["']?[a-z]+:\/\//.test(word)) return m
+      const masked = maskWord(word, true)
+      return masked === null ? m : `${head}${masked}`
+    }
+  },
+  // `--password …` with a blank (`password` needs `=` or `:`). The PostgreSQL clients take no value here: what follows is the database.
+  // A word there does not end in a backslash: that one belongs to the gap, and with two readings of it every step would double the work.
+  {
+    name: 'cli-password-option',
+    re: new RegExp(
+      String.raw`(?<![\w-])(--password(?<!\b(?:psql|pg_dump|pg_dumpall|pg_restore|pg_basebackup|createdb|dropdb|createuser|dropuser|vacuumdb|reindexdb)` +
+        String.raw`(?:${WORD_GAP}{1,20}-[^\s|;&]{1,100}(?<!\\)(?:${WORD_GAP}{1,20}[^\s|;&\\-][^\s|;&]{0,100}(?<!\\))?){0,10}${WORD_GAP}{1,20}--password)` +
+        // The text to look for, not an option (`grep -rn -- --password src`, `git log -S --password`).
+        String.raw`(?<!\b(?:(?:grep|rg|ag|ack)(?:[^\S\n]+-[^\s|;&]{1,100}){0,6}[^\S\n]+(?:--|-e)|git[^\S\n]+(?:log|diff|show|grep)(?:[^\S\n]+-[^\s|;&]{1,100}){0,6}[^\S\n]+-[SGe])[^\S\n]+--password)` +
+        // What follows the word tells a sentence (`--password a)`) from a value that goes on.
+        String.raw`${WORD_GAP}{1,200})(?![-\u2013\u2014(]|${NOT_A_VALUE})${SECRET_WORD}(?=(\S{0,4}))`,
+      'g'
+    ),
+    replace: (m, head = '', word = '', next = '') => {
+      if (USAGE_NAMES.has(word) || (/^[)\].,:;!?"'`]*$/.test(next) && PROSE_AFTER_OPTION.has(word.replace(/[.,:!?]+$/, '').toLowerCase()))) return m
+      const masked = maskWord(word)
+      return masked === null ? m : `${head}${masked}`
+    }
   }
 ]
 

@@ -11,6 +11,9 @@
  */
 import type { ViewerSheetMode } from '@shared/viewer-view-mode.js'
 import type { CsvDelimiter } from '../../_shared/csv.js'
+import { findTextRanges } from '../../_shared/dom-highlight.js'
+import { splitHighlightTerms } from '../../_shared/highlight.js'
+import type { SheetWindow } from '../../_shared/sheet.js'
 
 export type SheetMode = ViewerSheetMode
 
@@ -37,4 +40,31 @@ export function delimiterOf(name: string): CsvDelimiter | null {
 /** Whether to insert a dropped path (TODO 366 / 407). Not inserted while the table is shown (the host makes drop fall back to "open"). */
 export function sheetAcceptsInsert(mode: SheetMode | null): boolean {
   return mode !== 'table'
+}
+
+/**
+ * The line (1-based) of a search match that the table does not show, or null when the table is enough (TODO 1542).
+ *
+ * The table draws only the first rows and columns ("show more" adds the rest), so a file opened from a search hit further down showed no match at
+ * all. For every term of the host's search term: if it is in the drawn cells, the table shows it; if it is only elsewhere in `text`, that place is
+ * the answer (the earliest one when several terms are out of sight). A term that is nowhere in the text does not count - Text would not show it either.
+ */
+export function lineOfHiddenHit(
+  text: string,
+  rows: readonly (readonly string[])[],
+  view: SheetWindow,
+  query: string | null
+): number | null {
+  const terms = splitHighlightTerms(query)
+  if (terms.length === 0) return null
+  // One cell per line: like the table's own highlight, a match does not cross cells (a term holds no white space).
+  const drawn = rows
+    .slice(0, view.shownRows)
+    .map((row) => row.slice(0, view.shownColumns).join('\n'))
+    .join('\n')
+  const missing = terms.filter((term) => findTextRanges(drawn, [term], 1).length === 0)
+  const at = findTextRanges(text, missing, 1)[0]?.from
+  if (at === undefined) return null
+  // Counted the way the editor splits lines (CRLF is one break).
+  return text.slice(0, at).split(/\r\n|\r|\n/).length
 }

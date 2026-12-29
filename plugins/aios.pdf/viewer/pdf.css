@@ -16,8 +16,10 @@
 .pdf-find { width: 14em; }
 .pdf-find-count { min-width: 5em; font-size: 12px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 
-/* The surface around the paper is one step sunken. It changes with the theme. */
-.pdf-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--bg-raised); outline: none; }
+/* The surface around the paper is one step sunken. It changes with the theme.
+   `position: relative` makes this the `offsetParent` of the pages, so their `offsetTop` is a position inside the scroll area (`scrollToPage` and
+   `updatePageIndicator` use it as one). Without it the toolbar's height is added and a page jump lands that much too far (TODO 1542). */
+.pdf-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--bg-raised); outline: none; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px;
   width: max-content; min-width: 100%; box-sizing: border-box; }
 .pdf-page { position: relative; flex: none; background: var(--bg); border: 1px solid var(--line);

@@ -366,6 +366,17 @@ describe('the input of the start screen (TODO 1520)', () => {
     expect(rows()).toEqual([])
   })
 
+  it('a contents row carries the word without the file-name filters (TODO 1542)', async () => {
+    names = async () => found([])
+    contents = async () => ({ hits: [hit('/repo/c.pdf', 'a note here')], total: 1, truncated: false, tookMs: 1 })
+    await type('note ext:pdf')
+    await wait(400)
+    await key('ArrowUp')
+    expect(active()).toBe('c.pdf')
+    await key('Enter')
+    expect(useStore.getState()).toMatchObject({ selectedUri: 'file:///repo/c.pdf', highlightQuery: 'note' })
+  })
+
   it('shows file names, then contents, then the Web search; Enter opens the first file and the arrows reach the others', async () => {
     names = async () => found(['/repo/note.md', '/repo/b/note.ts'])
     contents = async () => ({ hits: [hit('/repo/note.md', 'x'), hit('/repo/c.txt', 'a note here')], total: 2, truncated: false, tookMs: 1 })

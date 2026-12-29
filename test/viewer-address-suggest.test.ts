@@ -270,6 +270,33 @@ describe('ViewerAddressBar drop-down (TODO 1298, jsdom)', () => {
     expect(searchFiles).not.toHaveBeenCalled()
   })
 
+  describe('a resting pointer does not pick a row (TODO 1539)', () => {
+    const picked = (): string[] =>
+      Array.from(container.querySelectorAll('.viewer-address-menu li[aria-selected="true"]')).map((li) => li.textContent ?? '')
+
+    async function pointer(target: Element, type: 'mousemove' | 'mouseover', x: number, y: number): Promise<void> {
+      await act(async () => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX: x, screenY: y }))
+      })
+    }
+
+    it('a list appearing under the pointer, or a move at the same place, picks nothing; a real move does', async () => {
+      await mount(CWD)
+      await pointer(document.body, 'mousemove', 100, 200)
+      await type('app')
+      const second = container.querySelectorAll('.viewer-address-menu li')[1]!
+      await pointer(second, 'mouseover', 100, 200)
+      await pointer(second, 'mousemove', 100, 200)
+      expect(picked()).toEqual([])
+      await press('Enter')
+      expect(resolveLink).toHaveBeenCalledWith(expect.objectContaining({ href: 'app', baseUri: FILE }))
+
+      await type('app')
+      await pointer(container.querySelectorAll('.viewer-address-menu li')[1]!, 'mousemove', 100, 201)
+      expect(picked()).toEqual(['app.csssrc'])
+    })
+  })
+
   describe('a single file row is picked automatically (TODO 1362)', () => {
     const picked = (): string[] =>
       Array.from(container.querySelectorAll('.viewer-address-menu li[aria-selected="true"]')).map((li) => li.textContent ?? '')

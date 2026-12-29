@@ -148,6 +148,8 @@ const STATE_PAIRS: readonly [string, string, number][] = [
   ['--danger', '--bg', 3],
   // Wave 26 bundle B (TODO 525): BottomBar when the network is down or the model cannot connect. White text on red ground, 4.5:1 or higher.
   ['--error-fg', '--error-bg', 4.5],
+  // TODO 1541: the "backup failed" / "passphrase not set" badge: error-colored text on the BottomBar (--activity-bg).
+  ['--danger-fg', '--activity-bg', 4.5],
   // Wave 17 bundle G (item 321): the vertical line and the marks (✓ / ✕ / ■ / ⏸) of a child block's state. No new token is added; the existing state colors are used.
   // The marks are readable characters on the surface (--bg) (checked by the 4.5:1 pair above), and 3:1 or higher on the highlighted block (--bg-raised) that jumps to it.
   ['--ok-fg', '--bg-raised', 3],
@@ -300,6 +302,33 @@ describe('color theme (7.4.1)', () => {
         const ratio = contrast(mixed, vars['--bg']!)
         expect(ratio, `${theme} --rainbow-${n} → ${mixed} = ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
       }
+    })
+  }
+
+  // TODO 1541: the badge's own rule is read, so that pointing it back at a color meant for a red ground is caught.
+  for (const theme of ['light', 'dark'] as const) {
+    it(`styles.css ${theme}: the backup badge's text is legible on the BottomBar, normally and when the bar is red`, () => {
+      const css = stripComments(readFileSync(join(repoRoot, 'src/renderer/src/styles.css'), 'utf8'))
+      const vars = tokenBlocks(css)[theme]
+      const tokenOf = (selector: string, property: string): string => {
+        const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const rule = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css)
+        const token = new RegExp(`(?:^|[;{\\s])${property}:\\s*var\\((--[\\w-]+)\\)`).exec(rule?.[1] ?? '')
+        expect(token, `${selector} { ${property} }`).not.toBeNull()
+        return token![1]!
+      }
+      const check = (fg: string, bg: string): void => {
+        const ratio = contrast(vars[fg]!, vars[bg]!)
+        expect(ratio, `${theme} ${fg} on ${bg} = ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
+      }
+      check(
+        tokenOf('.bottom-bar-right > .build-badge.backup-notice-badge.failed .build-badge-updated', 'color'),
+        tokenOf('.bottom-bar', 'background')
+      )
+      check(
+        tokenOf('.bottom-bar.offline .bottom-bar-right > .build-badge .build-badge-updated', 'color'),
+        tokenOf('.bottom-bar.offline', 'background')
+      )
     })
   }
 

@@ -228,6 +228,47 @@ describe('ContextMenu (jsdom)', () => {
     expect(document.querySelector('.context-menu')).toBeNull()
   })
 
+  it('a menu opening under a resting pointer leaves the first item chosen; a real move picks the row (TODO 1539)', async () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const items = [
+      { key: 'a', label: 'first', onSelect: first },
+      { key: 'b', label: 'second', onSelect: second }
+    ]
+    const pointer = async (target: Element, type: 'mousemove' | 'mouseover', y: number): Promise<void> => {
+      await act(async () => {
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, screenX: 100, screenY: y }))
+      })
+    }
+    const open = async (): Promise<HTMLElement> => {
+      await act(async () => {
+        host.querySelector('[data-testid="target"]')!.dispatchEvent(new MouseEvent('contextmenu', contextMenuEvent()))
+      })
+      return document.querySelector<HTMLElement>('.context-menu')!
+    }
+    const enter = async (menu: HTMLElement): Promise<void> => {
+      await act(async () => {
+        menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+    }
+    await act(async () => {
+      root.render(createElement(Harness, { items }))
+    })
+    await pointer(document.body, 'mousemove', 200)
+    let menu = await open()
+    const row = document.querySelectorAll('.context-menu-item')[1]!
+    await pointer(row, 'mouseover', 200)
+    await pointer(row, 'mousemove', 200)
+    await enter(menu)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+
+    menu = await open()
+    await pointer(document.querySelectorAll('.context-menu-item')[1]!, 'mousemove', 201)
+    await enter(menu)
+    expect(second).toHaveBeenCalledTimes(1)
+  })
+
   it('closes with Esc', async () => {
     await act(async () => {
       root.render(createElement(Harness, { items: [{ key: 'a', label: 'x', onSelect: vi.fn() }] }))

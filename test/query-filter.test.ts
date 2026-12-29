@@ -5,7 +5,7 @@ import {
   isPlainQuery,
   likeContains,
   parseQueryFilter
-} from '../src/index-kernel/query-filter.js'
+} from '../src/shared/query-filter.js'
 
 describe('parseQueryFilter (TODO 813)', () => {
   it('a query without a filter is left as it is', () => {

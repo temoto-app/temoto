@@ -86,6 +86,20 @@ export function longDocx(paragraphs) {
   })
 }
 
+/** TODO 1542: a minimal .docx with one paragraph per link: `[text, target][]` (external relationships, as Word writes a hyperlink). */
+export function linkDocx(links) {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const esc = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+  const body = links.map(([text], i) => `<w:p><w:hyperlink r:id="rId${i + 1}"><w:r><w:t>${esc(text)}</w:t></w:r></w:hyperlink></w:p>`).join('')
+  const rels = links.map(([, target], i) => `<Relationship Id="rId${i + 1}" Type="${OOXML_REL}/hyperlink" Target="${esc(target)}" TargetMode="External"/>`).join('')
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    '_rels/.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}"><Relationship Id="rId1" Type="${OOXML_REL}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    'word/_rels/document.xml.rels': `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}">${rels}</Relationships>`,
+    'word/document.xml': `${OOXML}<w:document xmlns:w="${W}" xmlns:r="${OOXML_REL}"><w:body>${body}</w:body></w:document>`
+  })
+}
+
 /** TODO 1441: a minimal .xlsx with two sheets ("First" / "Second") of `rows` rows each; column A says which sheet (`second-1`, ...). */
 export function twoSheetXlsx(rows) {
   const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -115,6 +129,25 @@ export function longPatch(lines) {
   const out = ['diff --git a/long.txt b/long.txt', '--- a/long.txt', '+++ b/long.txt', `@@ -1,${lines} +1,${lines} @@`]
   for (let i = 0; i < lines; i++) out.push(i % 10 === 5 ? `-old ${i}\n+new ${i}` : ` line ${i}`)
   return `${out.join('\n')}\n`
+}
+
+/** TODO 1542: a PDF with one A4 page per text (Helvetica, near the top of the page; ASCII without parentheses or backslashes). */
+export function textPdf(pages) {
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}]>>`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
+  pages.forEach((text, i) => {
+    const content = `BT /F1 24 Tf 72 780 Td (${text}) Tj ET`
+    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 3 0 R>>>>/Contents ${5 + i * 2} 0 R>>`)
+    objects.push(`<</Length ${content.length}>>\nstream\n${content}\nendstream`)
+  })
+  let out = '%PDF-1.4\n'
+  const offsets = objects.map((body, i) => {
+    const at = out.length
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}`
+  return Buffer.from(`${out}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
 }
 
 /** A unified diff with one file and one changed line (what `aios.diff` shows for a `.patch` file). */

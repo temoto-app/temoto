@@ -242,13 +242,27 @@ describe('TODO 1516: long inputs stay linear', () => {
     'docker run -e mysql ', 'docker run --a mysql ', 'xargs -n mysql ', '\n> - run: # mysql ', '\nRUN --a mysql ',
     '\nmysql "', "\nmysql '", '\nmysql " \\" \\" ', `;mysql ${'" '.repeat(81)}`, `;mysql "${"'".repeat(399)}`, `;mysql '${'"\\'.repeat(200)}`, `\\\n${' '.repeat(3000)}mysql `, 'token=', 'token ', 'api_key=a(', 'authorization: ', 'bearer ', 'sk--', 'xoxb-', '?sig=', 'process.env.'
   ]
-  for (const head of ['', 'https://u:', '-----BEGIN PRIVATE KEY-----', 'mysql \\\n']) {
-    it(`after ${JSON.stringify(head)}`, () => {
-      for (const unit of UNITS) {
+  // TODO 1531
+  const UNITS_1531 = [
+    'mysqladmin ', 'mysqladmin -p', 'mysqladmin -p1:1 ', 'mysqladmin \\\n -p', '\nmysqladmin \\\n',
+    "curl '\\''", "'\\''curl ", "curl {'\\''", `"curl " '${'x'.repeat(600)}' '${'x'.repeat(600)}' `, "curl '\\'' -u a:",
+    'PGPASSWORD', 'PGPASSWORD=', 'PGPASSWORD="', 'PGPASSWORD="\\', 'PGPASSWORD=\\"', "PGPASSWORD='a'\\''", 'PGPASSWORD=(', 'PGPASSWORD: a', 'PGPASSWORD: ', `PGPASSWORD: ${'a'.repeat(390)} `, 'PGPASSWORD=a[',
+    'curl ', 'curl "\\', 'curl \\\n', 'curl "', "curl '", 'curl "\\', "curl '\"", 'curl -u ', 'curl -u a', 'curl -u a:', 'curl -u "a:', 'curl -u"', ' -u', ' -u a:$b', 'curl\\', '-curl ', `curl ${'"\\'.repeat(300)}`, `curl ${' -u a'.repeat(300)}`,
+    '--password', '--password ', '--password\\ ', ' --password\\', 'curl\\curl ', '--password \\\n', '--password "', "--password 'a'\\''", '--password (', '--password "\\', 'psql -a b --password ', 'psql ', ' -a', 'psql -a --password '
+  ]
+  const HEADS: [string, string[]][] = [
+    ...['', 'https://u:', '-----BEGIN PRIVATE KEY-----', 'mysql \\\n'].map((head): [string, string[]] => [head, UNITS]),
+    ...['', 'curl ', 'PGPASSWORD="', '--password "'].map((head): [string, string[]] => [head, UNITS_1531])
+  ]
+  for (const [head, units] of HEADS) {
+    it(`after ${JSON.stringify(head)} (${units === UNITS ? 'older forms' : 'TODO 1531'})`, async () => {
+      for (const unit of units) {
         const text = head + unit.repeat(Math.ceil(SIZE / unit.length))
         const start = performance.now()
         redactText(text)
         expect(performance.now() - start, unit).toBeLessThan(LIMIT_MS)
+        // The worker has to answer the runner in between: a minute without a turn of the event loop is an error of the whole run.
+        await new Promise((resolve) => setTimeout(resolve, 0))
       }
     }, 120_000)
   }
@@ -272,18 +286,18 @@ describe('TODO 1516: long inputs stay linear', () => {
   })
 })
 
-describe('TODO 1530: -p after a line continuation', () => {
-  /** What the ranges mask, written like `redactText` writes it. */
-  const byRanges = (input: string): string => {
-    let out = ''
-    let at = 0
-    for (const range of redactionRanges(input)) {
-      out += `${input.slice(at, range.start)}[redacted]`
-      at = range.end
-    }
-    return out + input.slice(at)
+/** What the ranges mask, written like `redactText` writes it. */
+const byRanges = (input: string): string => {
+  let out = ''
+  let at = 0
+  for (const range of redactionRanges(input)) {
+    out += `${input.slice(at, range.start)}[redacted]`
+    at = range.end
   }
+  return out + input.slice(at)
+}
 
+describe('TODO 1530: -p after a line continuation', () => {
   const hidden: [string, string][] = [
     ['mysql \\\n  -phunter2 db', 'mysql \\\n  -p[redacted] db'],
     ['mysql \\\r\n\t-phunter2 db', 'mysql \\\r\n\t-p[redacted] db'],
@@ -380,8 +394,8 @@ describe('TODO 1530: -p after a line continuation', () => {
   }
 
   it('only adds: whatever is masked without the new pattern is still masked (random)', () => {
-    // Last, so the other patterns see the text they saw before it existed.
-    expect(REDACTION_PATTERN_NAMES.at(-1)).toBe('cli-password-flag-continued')
+    // After the older patterns, so they see the text they saw before it existed. The ones of TODO 1531 come after it for the same reason.
+    expect(REDACTION_PATTERN_NAMES.slice(-5)).toEqual(['cli-password-flag-continued', 'cli-password-flag-admin', 'pg-password', 'curl-user', 'cli-password-option'])
     let seed = 1530
     const int = (max: number): number => {
       seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
@@ -416,6 +430,185 @@ describe('TODO 1530: -p after a line continuation', () => {
     expect(before).toBeGreaterThan(5_000)
     expect(added).toBeGreaterThan(50)
   })
+})
+
+describe('TODO 1531: PGPASSWORD, curl -u and --password with a space', () => {
+  const hidden: [string, string][] = [
+    ['PGPASSWORD=SEC psql -h db', 'PGPASSWORD=[redacted] psql -h db'],
+    ['export PGPASSWORD=SEC', 'export PGPASSWORD=[redacted]'],
+    ['env PGPASSWORD=SEC psql', 'env PGPASSWORD=[redacted] psql'],
+    ["PGPASSWORD='a b' psql", "PGPASSWORD='[redacted]' psql"],
+    ['PGPASSWORD="a \\"b" psql', 'PGPASSWORD="[redacted]" psql'],
+    ["PGPASSWORD='it'\\''s me' psql", "PGPASSWORD='[redacted]' psql"],
+    ['PGPASSWORD="a b', 'PGPASSWORD="[redacted] b'],
+    ['PGPASSWORD=Pa(ss)w0rd! psql', 'PGPASSWORD=[redacted] psql'],
+    ['x=$(PGPASSWORD=SEC psql)', 'x=$(PGPASSWORD=[redacted] psql)'],
+    ['docker run -e "PGPASSWORD=SEC" -e "A=b" img', 'docker run -e "PGPASSWORD=[redacted]" -e "A=b" img'],
+    ['["PGPASSWORD=SEC", "A=b"]', '["PGPASSWORD=[redacted]", "A=b"]'],
+    ['bash -c "PGPASSWORD=\\"a b\\" psql"', 'bash -c "PGPASSWORD=\\"[redacted]\\" psql"'],
+    ['cd a &&\\\n  PGPASSWORD=SEC \\\n  psql', 'cd a &&\\\n  PGPASSWORD=[redacted] \\\n  psql'],
+    ['  PGPASSWORD: SEC\n  A: b', '  PGPASSWORD: [redacted]\n  A: b'],
+    ['environment: PGPASSWORD: SEC A: b', 'environment: PGPASSWORD: [redacted] A: b'],
+    ['{"PGPASSWORD": "a b", "x": 1}', '{"PGPASSWORD": "[redacted]", "x": 1}'],
+    ["env = { PGPASSWORD: 'SEC' }", "env = { PGPASSWORD: '[redacted]' }"],
+    ['PGPASSWORD = "SEC"', 'PGPASSWORD = "[redacted]"'],
+    // Single quotes and a default: the text is the value itself.
+    ["PGPASSWORD='$ecret' psql", "PGPASSWORD='[redacted]' psql"],
+    ['PGPASSWORD=${PGPASSWORD:-SEC} psql', 'PGPASSWORD=[redacted] psql'],
+    ['PGPASSWORD=pa$word psql', 'PGPASSWORD=[redacted] psql'],
+
+    ['curl -u user:SEC https://a.test', 'curl -u user:[redacted] https://a.test'],
+    ['curl -uuser:SEC https://a.test', 'curl -uuser:[redacted] https://a.test'],
+    ['curl -sSu user:SEC https://a.test', 'curl -sSu user:[redacted] https://a.test'],
+    ['curl --user user:SEC https://a.test', 'curl --user user:[redacted] https://a.test'],
+    ['\\curl -u user:SEC', '\\curl -u user:[redacted]'],
+    ['curl --user=user:SEC', 'curl --user=user:[redacted]'],
+    ['curl -u "me@a.test:S E:C" https://a.test', 'curl -u "me@a.test:[redacted]" https://a.test'],
+    ["curl -u 'user:S E' https://a.test", "curl -u 'user:[redacted]' https://a.test"],
+    ['curl -u "user:SEC', 'curl -u "user:[redacted]'],
+    ['curl -u :SEC https://a.test', 'curl -u :[redacted] https://a.test'],
+    ['curl -u "$USER:SEC" https://a.test', 'curl -u "$USER:[redacted]" https://a.test'],
+    ['/usr/bin/curl -s "https://a.test/?a=1&b=2" -H "A: b; c" -u user:SEC', '/usr/bin/curl -s "https://a.test/?a=1&b=2" -H "A: b; c" -u user:[redacted]'],
+    ['curl https://a.test/?a=1&b=2 -u user:SEC', 'curl https://a.test/?a=1&b=2 -u user:[redacted]'],
+    ["curl -d '{\n  \"a\": 1\n}' -u user:SEC", "curl -d '{\n  \"a\": 1\n}' -u user:[redacted]"],
+    ['curl -s \\\n  -u user:SEC \\\n  https://a.test', 'curl -s \\\n  -u user:[redacted] \\\n  https://a.test'],
+    ['curl \\\r\n  --user \\\r\n  user:SEC', 'curl \\\r\n  --user \\\r\n  user:[redacted]'],
+    ['curl -u a:SEC x; curl -u b:SEC y', 'curl -u a:[redacted] x; curl -u b:[redacted] y'],
+    [`curl ${'-H "X-Long: value" '.repeat(40)}-u user:SEC`, `curl ${'-H "X-Long: value" '.repeat(40)}-u user:[redacted]`],
+
+    ['login --password SEC --host x', 'login --password [redacted] --host x'],
+    ['login --password "S E C" --host x', 'login --password "[redacted]" --host x'],
+    ["login --password 'S E C'", "login --password '[redacted]'"],
+    ['login --password "S E C', 'login --password "[redacted] E C'],
+    ['login --password \\\n  SEC \\\n  --host x', 'login --password \\\n  [redacted] \\\n  --host x'],
+    ['login --password \\ SEC \\ --host x', 'login --password \\ [redacted] \\ --host x'],
+    ['login --password "-SEC"', 'login --password "[redacted]"'],
+    ['login --password SEC; ls', 'login --password [redacted]; ls'],
+    // Not a value for this client, but typed by mistake it is the password.
+    ['mysql -u root --password SEC db', 'mysql -u root --password [redacted] db'],
+    // Another command after a folded line break.
+    ['psql --version az login --password SEC', 'psql --version az login --password [redacted]']
+  ]
+  for (const [input, expected] of hidden) {
+    it(`redacts: ${JSON.stringify(input.slice(0, 80))}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(byRanges(input)).toBe(expected)
+      // What is stored may be masked again.
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    'PGPASSWORD=$PGPASSWORD psql', 'PGPASSWORD="$DB_PASS" psql', 'PGPASSWORD=${DB_PASS} psql', 'PGPASSWORD=$(cat /run/secret) psql', 'PGPASSWORD="$(jq -r ".pw" a.json)" psql', 'PGPASSWORD=`cat f` psql',
+    'PGPASSWORD= psql', 'PGPASSWORD="" psql "x y"', 'PGPASSWORD=<password> psql', 'PGPASSWORD=... psql', 'PGPASSFILE=/a/b psql', 'PGPASSWORD_FILE=/a/b', 'unset PGPASSWORD; psql', '[ "$PGPASSWORD" = "x" ]',
+    'PGPASSWORD= \u3092\u8a2d\u5b9a\u3059\u308b', 'PGPASSWORD=\u5024 \u306e\u5f62', 'PGPASSWORD: \u63a5\u7d9a\u7528', 'PGPASSWORD: the variable psql reads', 'interface Env { PGPASSWORD: string }', 'PGPASSWORD: process.env.PGPASSWORD,',
+    "const c = 'PGPASSWORD=' + pw + ' psql'", 'docker run -e "PGPASSWORD=" -e "A=b"', '["PGPASSWORD=", "A=b"]', 'docker run -e PGPASSWORD img',
+
+    'curl -u user https://a.test', 'curl -u "$USER:$PASS" https://a.test', 'curl -u ${U}:${P} https://a.test', 'curl -u user:$(pass show a) https://a.test', 'curl -u "user:$(pass show a)" https://a.test', 'curl -u user: https://a.test',
+    'curl -u <user:password> https://a.test', 'curl --user-agent a:b https://a.test', 'curl http://host:8080 -v', 'curl -u http://host:8080', 'curl -s https://a.test | sort -u file:name', 'curl a && rsync -u a:b c', 'curl a & rsync -u a:b c',
+    'curl a; rsync -u a:b c', 'curl a\nrsync -u a:b c', 'rsync -u a:b c', 'sort -u file:name', 'git log -u', 'du -u', 'git push -u origin a:b', 'docker run -u 1000:1000 img', 'docker run --name curl -u 1000:1000 img', 'docker run -u app:app curlimages/curl a',
+    'curl -u \u306f user:pass \u3092\u6e21\u3059', 'libcurl -u a:b', '`curl -s` and `rsync -u a:b`', 'curl-config -u a:b', 'curl.sh -u a:b',
+
+    'login --password --host x', 'login --password', 'login --password\nls', 'login --password-file path', 'login --password-stdin', 'login --password $PW', 'login --password "${PW}"', 'login --password $(cat f)', 'login --password $1',
+    'login --password < f', 'login --password 2>&1', 'login --password | tee a', 'login --password && ls', 'login --password <password>', '  --password PASSWORD  the password', '  -p, --password string   Password', 'login --password [password]',
+    'Use --password to log in.', 'The --password flag, if any', 'option --password requires an argument', 'pass --password or --token', '`--password` SEC', "add_argument('--password', help='x')", '--password \u30aa\u30d7\u30b7\u30e7\u30f3',
+    "run('login --password ' + pw + ' -h x')", 'x---password SEC', 'login --password={{ pw }}',
+    // These only ask for a prompt.
+    'psql -U me --password mydb', 'pg_dump -h db \\\n  --password mydb', 'psql --no-password mydb'
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(input)
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+})
+
+describe('TODO 1531: a value is one word of the command line (review)', () => {
+  const raw = String.raw
+  // Every form with each of the three heads: [word, what is left of it].
+  const words: [string, string][] = [
+    [raw`a\ SEC`, '[redacted]'], [raw`a\&SEC`, '[redacted]'], [raw`a\;SEC`, '[redacted]'], [raw`a\|SEC`, '[redacted]'], [raw`a\"SEC`, '[redacted]'], [raw`a\'SEC`, '[redacted]'], [raw`a\(SEC`, '[redacted]'],
+    ['"ab"SEC', '[redacted]'], ["'ab'SEC", '[redacted]'], ['ab"S EC"', '[redacted]'], [`"ab"'S EC'`, '[redacted]'], ['"$X"SEC', '[redacted]'], ['$X"SEC"', '[redacted]'], ['$(cat f)SEC', '[redacted]'],
+    ['"SEC"', '"[redacted]"'], ["'S EC'", "'[redacted]'"], [raw`\"SEC\$TAIL\"`, raw`\"[redacted]\"`], [raw`\"SE\\\"C TAIL\"`, raw`\"[redacted]\"`], [raw`\'SEC TAIL\'`, raw`\'[redacted]\'`],
+    // In single quotes a stand-in or a reference is the value itself.
+    ["'<SEC>'", "'[redacted]'"], ["'[SEC]'", "'[redacted]'"], ["'{SEC}'", "'[redacted]'"], ["'>SEC'", "'[redacted]'"], ["'$SEC'", "'[redacted]'"]
+  ]
+  const hidden: [string, string][] = ['PGPASSWORD=', 'curl -u user:', 'curl -u "$USER":', "curl --user 'user':", 'login --password '].flatMap((head) =>
+    words.map(([word, left]): [string, string] => [`${head}${word} -h x`, `${head}${left} -h x`])
+  )
+  hidden.push(
+    ['curl -u "user:"SEC https://a.test', 'curl -u "user:"[redacted] https://a.test'],
+    ['curl --user=user:"SEC" https://a.test', 'curl --user=user:"[redacted]" https://a.test'],
+    // No pair of quotes would be left around the user name.
+    ['curl -u "user:SEC"TAIL https://a.test', 'curl -u [redacted] https://a.test'],
+    ['curl -u user -u a:SEC x', 'curl -u user -u a:[redacted] x'],
+    [raw`bash -c "PGPASSWORD=\"SEC\$TAIL\" psql"`, raw`bash -c "PGPASSWORD=\"[redacted]\" psql"`],
+    [raw`bash -c "curl -u \"user:SE\$C TAIL\" x"`, raw`bash -c "curl -u \"user:[redacted]\" x"`],
+    [raw`bash -c "curl -u \"user:SEC TAIL`, raw`bash -c "curl -u \"user:[redacted] TAIL`],
+    [raw`PGPASSWORD=\"SEC psql`, raw`PGPASSWORD=\"[redacted] psql`],
+    [raw`bash -c 'PGPASSWORD='\''S EC'\'' psql'`, raw`bash -c 'PGPASSWORD=[redacted]' psql'`],
+    // The list or the string around the word stays.
+    ['{"cmd":"PGPASSWORD=SEC","x":"y"}', '{"cmd":"PGPASSWORD=[redacted]","x":"y"}'],
+    ['{"PGPASSWORD":"S EC","x":"y"}', '{"PGPASSWORD":"[redacted]","x":"y"}'],
+    ['<x cmd="PGPASSWORD=SEC"/><a b="c">', '<x cmd="PGPASSWORD=[redacted]"/><a b="c">'],
+    [raw`"docker run -e \"PGPASSWORD=SEC\" -e \"A=b\""`, raw`"docker run -e \"PGPASSWORD=[redacted]\" -e \"A=b\""`],
+    ['{ PGPASSWORD: opts.password, PGUSER: u }', '{ PGPASSWORD: [redacted], PGUSER: u }'],
+    // After a `--` of another tool it is an option; `a` is a word of a sentence only when it ends there.
+    ['npm run x -- --password SEC', 'npm run x -- --password [redacted]'],
+    ['login --password a)b', 'login --password [redacted])b']
+  )
+  for (const [input, expected] of hidden) {
+    it(`redacts: ${input}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(byRanges(input)).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    'Make --password optional', 'the --password handling', 'use --password again.', '--password works.', 'is --password safe?', '--password is mandatory', 'type --password twice', '(or --password again)', '--password \u2014 the', '--password \u2013 the', '--password (optional)',
+    'grep -rn -- --password src', 'rg -e --password src', 'git log -S --password src/main.ts',
+    'login --password "<password>"', 'login --password %s', 'login --password %PW%', 'login --password {pass}', 'login --password $env:PW', 'curl -u $env:U:$env:P x', 'login --password "${{ secrets.X }}"', 'PGPASSWORD=${cfg.pw} psql', 'PGPASSWORD="${A[0]}" psql',
+    'curl -u "${USER}:${this.pass}" x', 'curl -u "$A":"$B" x', 'PGPASSWORD="$A"$B psql', 'dropdb -U me --password mydb', 'vacuumdb --password mydb', "'curl -u user:' + pw + ' x'", '["PGPASSWORD=","A=b"]'
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(input)
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+})
+
+describe('TODO 1531: mysqladmin -p', () => {
+  const hidden: [string, string][] = [
+    ['mysqladmin -pSEC status', 'mysqladmin -p[redacted] status'],
+    ['mysqladmin -u root -h db -pS3cr[et]99 ping', 'mysqladmin -u root -h db -p[redacted] ping'],
+    ["/usr/bin/mysqladmin -u root -p'S;E&C' ping", '/usr/bin/mysqladmin -u root -p[redacted] ping'],
+    ['mysqladmin ping; mysqladmin -pSEC status', 'mysqladmin ping; mysqladmin -p[redacted] status'],
+    ['mysqladmin \\\n  -u root \\\n  -pSEC \\\n  ping', 'mysqladmin \\\n  -u root \\\n  -p[redacted] \\\n  ping'],
+    ['docker exec db mysqladmin \\\n  -pSEC ping', 'docker exec db mysqladmin \\\n  -p[redacted] ping'],
+    // Each `-p` is judged by itself.
+    ['mysqladmin -p3306:3306 -pSEC x', 'mysqladmin -p3306:3306 -p[redacted] x'],
+    ['cd a mysqladmin \\ -u root \\ -pSEC', 'cd a mysqladmin \\ -u root \\ -p[redacted]']
+  ]
+  for (const [input, expected] of hidden) {
+    it(`redacts: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(byRanges(input)).toBe(expected)
+    })
+  }
+  const kept = [
+    'mysqladmin -u root -p ping', 'mysqladmin -u root -p; ls', 'mysqladmin -P3306 --protocol=tcp ping', 'mysqladmin ping && mkdir -pv a', 'mysqladmin ping; git log -p1', 'mysqladmin ping | git log -pfoo', 'mysqladmin\n  -pfoo',
+    'docker run --name mysqladmin -p3306:3306 img', 'docker run --name mysqladmin \\\n  -p3306:3306 img', 'find / -name mysqladmin -print', 'find / -name mysqladmin -print0 | xargs ls', 'find / -name mysqladmin \\\n  -print', 'phpmyadmin -pfoo',
+    'mysqladmin -p3306:3306/tcp x', 'mysqladmin -p127.0.0.1:3306:3306 x', "find / -name mysqladmin -printf '%p'", 'find / -name mysqladmin -prune', 'find / -name mysqladmin -path a', 'find / -name mysqladmin -perm 755', 'mkdir mysqladmin -parents'
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(input)
+      expect(byRanges(input)).toBe(input)
+    })
+  }
 })
 
 describe('TODO 1530: masking only the beginning of a long text', () => {

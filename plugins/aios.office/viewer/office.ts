@@ -12,6 +12,7 @@
  */
 import mammoth from 'mammoth'
 import DOMPurify from 'dompurify'
+import { ALLOWED_URI_REGEXP, gateAnchor, gateOtherUris } from '@shared/markdown/anchor-gate.js'
 import { readWorkbook as readXlsx, type Workbook } from './workbook.js'
 
 export type OfficeKind = 'docx' | 'xlsx'
@@ -47,10 +48,22 @@ export interface DocxResult {
  * - `style` elements and attributes are not emitted by mammoth, but are dropped just in case (so they cannot override the theme colors).
  * - Parts such as `form` / `input` are not emitted by mammoth either, but are dropped so they would not work even if they appeared.
  * - A data URL is allowed only on `<img>` (DOMPurify's default. `<a href="data:…">` is dropped).
+ * - Links: the same range as the Markdown renderer (`@shared/markdown/anchor-gate.js`, TODO 1542). DOMPurify's default drops `file:` and `thread:`, so
+ *   those links did nothing when pressed.
  */
 const PURIFY_CONFIG = {
+  ALLOWED_URI_REGEXP,
   FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'],
   FORBID_ATTR: ['style']
+}
+/** An instance of its own, so that these hooks and the Markdown renderer's (which keeps local images) never mix. */
+const purifier = DOMPurify(window)
+purifier.addHook('afterSanitizeAttributes', gateAnchor)
+purifier.addHook('afterSanitizeAttributes', (node) => gateOtherUris(node, { localImages: false }))
+
+/** What mammoth made, with only what the viewer may show. Exported for the tests: mammoth itself never emits most of what is dropped here. */
+export function sanitizeDocumentHtml(html: string): string {
+  return purifier.sanitize(html, PURIFY_CONFIG)
 }
 
 export async function convertDocx(bytes: ArrayBuffer): Promise<DocxResult> {
@@ -68,7 +81,7 @@ export async function convertDocxInput(input: Parameters<typeof mammoth.convertT
     // Do not go read external files (linked images). The browser build cannot read them anyway, but state it explicitly.
     { externalFileAccess: false }
   )
-  const html = DOMPurify.sanitize(result.value, PURIFY_CONFIG)
+  const html = sanitizeDocumentHtml(result.value)
   return { html, warnings: result.messages.length }
 }
 

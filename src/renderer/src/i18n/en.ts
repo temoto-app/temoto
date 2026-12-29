@@ -747,6 +747,7 @@ export const en: Messages = {
   'reason.export-md-failed': 'Could not save the Markdown',
   'reason.cwd-not-directory': 'Not a directory',
   'reason.cwd-not-found': 'Not found',
+  'reason.working-folder-missing': 'Cannot start because the working folder was not found: {path}. Put the folder back where it was, or connect its disk if it is on an external one, then send again.',
   // Item 141: reason codes for `assertAllowed` (`PathDenied`)
   'reason.path-invalid-uri': 'Invalid URI',
   'reason.path-not-absolute': 'Not an absolute path',
@@ -2624,6 +2625,8 @@ export const en: Messages = {
   'backup.banner.notice': 'Set a passphrase to start automatic backups of your conversations.',
   'backup.badge.text': 'Backup off',
   'backup.badge.failed': 'Backup failed',
+  'backup.badge.noPassphrase': 'Backup passphrase not set',
+  'backup.badge.noPassphraseTitle': 'No backup is being made because the passphrase is not set. Click to open the backup settings.',
   'backup.badge.failedTitle': 'Automatic backup is failing: {reason}. Click to open the backup settings.',
   'backup.badge.stale': 'No backup for {days} days',
   'backup.badge.staleTitle': 'No backup has been made for {days} days: automatic backup does not run while a conversation is running. Click to open the backup settings and choose Back Up Now.',

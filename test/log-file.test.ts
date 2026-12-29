@@ -13,7 +13,7 @@ import { LogFile, isLogFileName, logFileName, pruneLogFiles } from '../src/commo
 import { log, setLogProc, setLogSink, writeLogLine } from '../src/common/logger.js'
 import { LineSplitter, createRelay, relayLine } from '../src/common/log-relay.js'
 import { logDirectoryFor } from '../src/main/log-file.js'
-import { revealLogFile } from '../src/main/editor/reveal.js'
+import { isPathMissing, revealLogFile } from '../src/main/editor/reveal.js'
 
 let dir: string
 
@@ -230,15 +230,29 @@ describe("relaying a child process's lines", () => {
 })
 
 describe('revealLogFile (Settings "open the log folder" button)', () => {
-  it('selects the current file in Finder; false if there is none, and does not throw', () => {
+  const there = async (): Promise<boolean> => false
+
+  it('selects the current file in Finder; false if there is none, and does not throw', async () => {
     const show = vi.fn()
-    expect(revealLogFile({ path: '/L/aios/aios-20261003-120000.log', show })).toBe(true)
+    expect(await revealLogFile({ path: '/L/aios/aios-20261003-120000.log', isMissing: there, show })).toBe(true)
     expect(show).toHaveBeenCalledWith('/L/aios/aios-20261003-120000.log')
-    expect(revealLogFile({ path: null, show })).toBe(false)
+    expect(await revealLogFile({ path: null, isMissing: there, show })).toBe(false)
     const fails = (): void => {
       throw new Error('no')
     }
-    expect(revealLogFile({ path: '/x', show: fails })).toBe(false)
+    expect(await revealLogFile({ path: '/x', isMissing: there, show: fails })).toBe(false)
+  })
+
+  it('is false when the log file is gone (TODO 1542): the OS call would do nothing and say nothing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reveal-log-'))
+    const path = join(dir, 'aios-20261003-120000.log')
+    const show = vi.fn()
+    writeFileSync(path, 'x')
+    expect(await revealLogFile({ path, isMissing: isPathMissing, show })).toBe(true)
+    rmSync(path)
+    expect(await revealLogFile({ path, isMissing: isPathMissing, show })).toBe(false)
+    expect(show).toHaveBeenCalledTimes(1)
+    rmSync(dir, { recursive: true, force: true })
   })
 })
 

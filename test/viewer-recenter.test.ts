@@ -48,6 +48,20 @@ describe('renderer: re-center of store.select (TODO 446)', () => {
     })
   })
 
+  it('the file-name filters are not part of the highlighted term, whoever calls it (TODO 1542)', () => {
+    for (const [query, term] of [
+      ['narwhal ext:pdf', 'narwhal'],
+      ['name:report  big narwhal *.md', 'big narwhal'],
+      ['ext:pdf', null],
+      ['a:b next:x', 'a:b next:x']
+    ] as const) {
+      useStore.getState().select('file:///a', { highlight: query })
+      expect(useStore.getState().highlightQuery).toBe(term)
+      // Only filters: there is nothing to go back to either.
+      expect(useStore.getState().viewerRecenter === null).toBe(term === null)
+    }
+  })
+
   it('selecting the same file and search terms again advances the number even if the resource is the same (samePush)', () => {
     useStore.getState().select('file:///a', { highlight: 'foo' })
     const first = useStore.getState()

@@ -164,6 +164,12 @@ describe('the recorded summary of an approval (TODO 1516)', () => {
     expect(new Set(await recorded())).toEqual(new Set(['mysql \\ -h db.example \\ -p[redacted] app']))
   })
 
+  it('the forms of TODO 1531 on several lines: neither the summary nor the stored arguments keep them', async () => {
+    const command = `PGPASSWORD=${SECRET} \\\n  psql -h db\ncurl -s \\\n  -u user:${SECRET} \\\n  https://a.test\nlogin --password \\\n  "${SECRET} b"`
+    await ask('approve', { toolName: 'Bash', toolUseId: 'tu-1', input: { command } })
+    expect(new Set(await recorded())).toEqual(new Set(['PGPASSWORD=[redacted] \\ psql -h db curl -s \\ -u user:[redacted] \\ https://a.test login --password \\ "[redacted]"']))
+  })
+
   it('whatever masking a folded line of up to 200 characters hides, the recorded summary hides (random)', () => {
     let seed = 1516
     const int = (max: number): number => {

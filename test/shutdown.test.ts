@@ -230,6 +230,8 @@ describe('SessionManager shutdown (item 79)', () => {
     } as unknown as GatewayServer
     const threadLists: number[] = []
     const manager = new SessionManager({
+      // The conversations here use made-up folders (TODO 1542 has its own test).
+      isWorkingFolderMissing: async () => false,
       db: sessionDb,
       adapters: [adapter],
       fs: fsAccess,
@@ -335,6 +337,8 @@ describe('SessionManager shutdown (item 79)', () => {
       return between(id, floor, ceil)
     }
     const manager = new SessionManager({
+      // The conversations here use made-up folders (TODO 1542 has its own test).
+      isWorkingFolderMissing: async () => false,
       db: sessionDb,
       store,
       adapters: [new QuitAdapter()],

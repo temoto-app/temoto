@@ -748,6 +748,7 @@ export const ja = {
   'reason.export-md-failed': 'Markdown を保存できませんでした',
   'reason.cwd-not-directory': 'ディレクトリではありません',
   'reason.cwd-not-found': '見つかりません',
+  'reason.working-folder-missing': '作業フォルダが見つからないので起動できません: {path}。フォルダを元の場所に戻すか、外付けのディスクならつないでから、もう一度送ってください。',
   // Item 141: reason codes of `assertAllowed` (`PathDenied`)
   'reason.path-invalid-uri': '不正な URI です',
   'reason.path-not-absolute': '絶対パスではありません',
@@ -2623,6 +2624,8 @@ export const ja = {
   'backup.banner.notice': 'パスフレーズを決めると、会話の自動バックアップが始まります。',
   'backup.badge.text': 'バックアップ未設定',
   'backup.badge.failed': 'バックアップ失敗',
+  'backup.badge.noPassphrase': 'バックアップのパスフレーズ未設定',
+  'backup.badge.noPassphraseTitle': 'パスフレーズが設定されていないので、バックアップしていません。押すとバックアップの設定を開きます。',
   'backup.badge.failedTitle': '自動バックアップが失敗しています: {reason}。押すとバックアップの設定を開きます。',
   'backup.badge.stale': '{days} 日バックアップなし',
   'backup.badge.staleTitle': '{days} 日間バックアップできていません: 会話が動いている間は自動バックアップが走りません。押すとバックアップの設定を開くので、「今すぐバックアップ」を押してください。',

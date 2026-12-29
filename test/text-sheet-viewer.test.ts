@@ -37,12 +37,13 @@ interface FakeEditor {
   onChange: (next: string) => void
   setValueCalls: number
   revealed: number[]
+  highlights: Array<[string | null, number | undefined]>
 }
 let editors: FakeEditor[] = []
 
 vi.mock('../plugins/_shared/editor.js', () => ({
   createEditor: (_host: HTMLElement, options: { value: string; onChange: (next: string) => void }) => {
-    const state: FakeEditor = { value: options.value, onChange: options.onChange, setValueCalls: 0, revealed: [] }
+    const state: FakeEditor = { value: options.value, onChange: options.onChange, setValueCalls: 0, revealed: [], highlights: [] }
     editors.push(state)
     return {
       getValue: () => state.value,
@@ -53,7 +54,7 @@ vi.mock('../plugins/_shared/editor.js', () => ({
       setReadOnly: () => undefined,
       setFilename: () => undefined,
       setTheme: () => undefined,
-      setHighlight: () => undefined,
+      setHighlight: (query: string | null, fromLine?: number) => void state.highlights.push([query, fromLine]),
       setEditorKeys: () => undefined,
       revealLine: (line: number) => void state.revealed.push(line),
       restoreTopLine: () => undefined,
@@ -67,14 +68,14 @@ vi.mock('../plugins/_shared/editor.js', () => ({
 }))
 
 let revision = 0
-function open(name: string, text: string, extra: { draft?: string | null; truncated?: boolean; uri?: string } = {}): void {
+function open(name: string, text: string, extra: { draft?: string | null; truncated?: boolean; uri?: string; highlight?: string | null } = {}): void {
   revision++
   handlers.onResource?.({
     uri: extra.uri ?? `file:///tmp/${name}`,
     label: name,
     editable: true,
     theme: 'light',
-    highlightQuery: null,
+    highlightQuery: extra.highlight ?? null,
     draft: extra.draft ?? null,
     revision,
     editorKeys: null,
@@ -274,6 +275,88 @@ describe('.csv / .tsv of aios.text (TODO 1215)', () => {
     setMode('text')
     open('b.csv', 'x,y\n')
     expect(editorHidden()).toBe(false)
+  })
+
+  describe('opened from a search hit (TODO 1542)', () => {
+    /** Line 1 is the header; `needle` is on line `at`. */
+    const long = (at: number): string => ['name,qty', ...Array.from({ length: 400 }, (_, i) => (i + 2 === at ? 'Needle,1' : `item,${i}`))].join('\n')
+
+    it('a match below the drawn rows opens as Text at that match, for this file only', () => {
+      open('a.csv', long(301), { highlight: 'needle' })
+      expect(editorHidden()).toBe(false)
+      expect(root.querySelector('.office-sheet')).toBeNull()
+      expect(lastViewModes()?.[2]).toBe('text')
+      expect(editors[0]?.highlights.at(-1)).toEqual(['needle', 301])
+      open('b.csv', 'name,qty\nplum,7')
+      expect(editorHidden()).toBe(true)
+      expect(lastViewModes()?.[2]).toBe('table')
+    })
+
+    it('a match among the drawn rows, and a term that is nowhere, stay a table', () => {
+      open('a.csv', long(20), { highlight: 'needle' })
+      expect(editorHidden()).toBe(true)
+      expect(root.querySelectorAll('mark').length).toBe(1)
+      open('b.csv', long(301), { highlight: 'absent' })
+      expect(editorHidden()).toBe(true)
+    })
+
+    it('one term in the header does not hide that the other one is out of sight', () => {
+      open('a.csv', long(301), { highlight: 'qty needle' })
+      expect(editors[0]?.highlights.at(-1)).toEqual(['qty needle', 301])
+      expect(editorHidden()).toBe(false)
+    })
+
+    it('a second search in the same open file is looked at again; a resend of the same one is not', () => {
+      const text = long(301)
+      open('a.csv', text)
+      expect(editorHidden()).toBe(true)
+      open('a.csv', text, { highlight: 'needle' })
+      expect(editorHidden()).toBe(false)
+      setMode('table')
+      open('a.csv', text, { highlight: 'needle' }) // Theme or language: the person's choice stays.
+      expect(editorHidden()).toBe(true)
+      handlers.onRecenter?.(undefined as never) // The same hit pressed again.
+      expect(editorHidden()).toBe(false)
+      expect(editors[0]?.highlights.at(-1)).toEqual(['needle', 301])
+    })
+
+    it('the next search in the same file is judged from the preferred view again', () => {
+      const text = long(301).replace('item,0', 'early,0')
+      open('a.csv', text, { highlight: 'needle' })
+      expect(editorHidden()).toBe(false)
+      open('a.csv', text) // The term was only cleared (typing in the file name search): the view stays.
+      expect(editorHidden()).toBe(false)
+      open('a.csv', text, { highlight: 'early' })
+      expect(editorHidden()).toBe(true)
+      expect(lastViewModes()?.[2]).toBe('table')
+      expect([...root.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['early'])
+      open('a.csv', text, { highlight: 'needle' })
+      expect(editorHidden()).toBe(false)
+    })
+
+    it('Text chosen by the person is kept for the next search', () => {
+      const text = long(301).replace('item,0', 'early,0')
+      open('a.csv', text, { highlight: 'needle' })
+      setMode('text')
+      open('a.csv', text, { highlight: 'early' })
+      expect(editorHidden()).toBe(false)
+      expect(editors[0]?.highlights.at(-1)).toEqual(['early', undefined])
+    })
+
+    it('pressing the same hit again stays at the match that opened Text, also after an edit above it', () => {
+      open('a.csv', long(301), { highlight: 'qty needle' })
+      handlers.onRecenter?.(undefined as never)
+      expect(editors[0]?.highlights.at(-1)).toEqual(['qty needle', 301])
+      editors[0]!.value = `new,1\n${editors[0]!.value}`
+      handlers.onRecenter?.(undefined as never)
+      expect(editors[0]?.highlights.at(-1)).toEqual(['qty needle', 302])
+    })
+
+    it('a match in a column that is not drawn counts as out of sight, and line numbers follow CRLF', () => {
+      const wide = [Array.from({ length: 400 }, (_, i) => `c${i}x`).join(','), 'a', `${','.repeat(399)}needle`].join('\r\n')
+      open('a.csv', wide, { highlight: 'needle' })
+      expect(editors[0]?.highlights.at(-1)).toEqual(['needle', 3])
+    })
   })
 
   it('ignores a reveal addressed to a different URI (addressed to the previous file)', () => {

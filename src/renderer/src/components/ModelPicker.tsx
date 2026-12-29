@@ -10,7 +10,7 @@
  */
 import type { ModelChoice } from '@shared/agent.js'
 import type { BackendChoice } from '@shared/thread.js'
-import { useT } from '../i18n/index.js'
+import { describeReason, useT } from '../i18n/index.js'
 import {
   compactModelPicker,
   groupedModelLabel,
@@ -81,8 +81,9 @@ export function ModelPicker({
           ...(entry.unavailable ? { disabled: true } : {}),
           ...(entry.checked ? { checked: true } : {}),
           // TODO 1026: a row of an unusable backend gets a reason attached (a generic sentence if there is no message).
+          // TODO 1542: main sends a reason code, so it is turned into a sentence here.
           ...(entry.backendReason !== undefined
-            ? { hint: entry.backendReason ?? t('composer.backendUnavailable') }
+            ? { hint: describeReason(t, entry.backendReason) || t('composer.backendUnavailable') }
             : entry.kind === 'fork'
               ? { hint: t('composer.modelNewThread') }
               : {}),

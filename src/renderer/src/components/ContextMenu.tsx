@@ -12,6 +12,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ContextMenuItem } from '../path-context-menu.js'
+import { pointerReallyMoved } from '../pointer-moved.js'
 
 export type { ContextMenuItem } from '../path-context-menu.js'
 
@@ -180,7 +181,10 @@ export function ContextMenu({
           className={`context-menu-item${index === active ? ' active' : ''}`}
           disabled={item.disabled === true}
           aria-disabled={item.disabled === true ? true : undefined}
-          onMouseEnter={() => setActive(index)}
+          // TODO 1539: only a real move picks an item. A menu opening under a resting pointer must not decide what Enter does.
+          onMouseMove={(event) => {
+            if (pointerReallyMoved(event.nativeEvent)) setActive(index)
+          }}
           onClick={() => {
             item.onSelect()
             onClose()

@@ -11,6 +11,7 @@ import type { DiffLayout, DiffPayload, DiffSide, ViewerScrollPosition } from '@s
 import type { DraftConflictNotice } from './draft-conflict.js'
 import type { TransientFileView } from './transient-file.js'
 import { helpUri } from '@shared/help.js'
+import { parseQueryFilter } from '@shared/query-filter.js'
 import type { Locale } from '@shared/locale.js'
 import { withDraft, withoutDraft, type DraftTable, type StoredDraft } from './viewer-drafts.js'
 import type { ViewerHistory } from './viewer-history.js'
@@ -684,7 +685,9 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   select(uri: string | null, options?: SelectOptions): void {
-    const highlight = options?.highlight?.trim() ?? ''
+    // Without the file-name filters (`ext:pdf` / `name:x` / `*.md`): they are not in the document, and the PDF viewer searches the whole string
+    // (TODO 1542). Done here so that every place that opens a hit (and a term remembered earlier) gets it. Only filters: no highlight.
+    const highlight = parseQueryFilter(options?.highlight ?? '').text
     const line =
       viewerLineRequest(uri, options, viewerLineNonce + 1) ??
       viewerPageRequest(uri, options, viewerLineNonce + 1) ??

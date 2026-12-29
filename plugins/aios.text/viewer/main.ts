@@ -22,7 +22,7 @@ import { tableRowsOf, type CsvDelimiter } from '@pluginshared/csv.js'
 import { initialWindow, isNumericTextCell, sheetExtent, type SheetWindow } from '@pluginshared/sheet.js'
 import { renderSheetFooter, renderSheetTable } from '@pluginshared/sheet-view.js'
 import { isViewerSheetMode } from '@shared/viewer-view-mode.js'
-import { INITIAL_SHEET_MODE, SHEET_VIEW_MODES, delimiterOf, sheetAcceptsInsert, type SheetMode } from './sheet-mode.js'
+import { INITIAL_SHEET_MODE, SHEET_VIEW_MODES, delimiterOf, lineOfHiddenHit, sheetAcceptsInsert, type SheetMode } from './sheet-mode.js'
 
 const bridge = connect('aios.text')
 const root = document.getElementById('root')
@@ -44,6 +44,11 @@ let received: ReceivedResource | null = null
 let preferredSheetMode: SheetMode = INITIAL_SHEET_MODE
 /** The view currently shown for the file being shown. Moving to another file returns it to `preferredSheetMode`. */
 let sheetMode: SheetMode = INITIAL_SHEET_MODE
+/**
+ * The line of the search match for which Text was shown although the table is the view to use (TODO 1542). null when the current view has another
+ * reason. It belongs to this file and this search term: the next term is judged from the preferred view again.
+ */
+let hiddenHit: number | null = null
 /** The delimiter of the file being shown. null for files that are not shown as a table. */
 let delimiter: CsvDelimiter | null = null
 /** The host passed only the head (the table drops the last row, which may be cut off). */
@@ -250,6 +255,14 @@ function syncSheet(name: string, isTruncated: boolean, newFile: boolean, fresh: 
     sheetText = null
     // Another file opens with the view the user last chose (do not carry over the Text that a jump to a line in the previous file produced).
     sheetMode = preferredSheetMode
+    hiddenHit = null
+  } else if (fresh && highlightQuery !== null && hiddenHit !== null) {
+    // Another search term: Text was only for the previous one. (Clearing the term is not a request to change the view.)
+    hiddenHit = null
+    if (sheetMode !== preferredSheetMode) {
+      sheetMode = preferredSheetMode
+      if (uri !== '') bridge.reportSelection(uri, null)
+    }
   }
   if (next === null) {
     delimiter = null
@@ -259,11 +272,26 @@ function syncSheet(name: string, isTruncated: boolean, newFile: boolean, fresh: 
     return
   }
   delimiter = next
+  // Opened from a search hit that the table would not show (TODO 1542): Text at that line instead, like a link with a line.
+  const hidden = fresh && sheetMode === 'table' ? hiddenHitLine() : null
+  if (hidden !== null) {
+    hiddenHit = hidden
+    sheetMode = 'text'
+  }
   applySheetMode(fresh)
+  if (hidden !== null) editor?.setHighlight(highlightQuery, hidden)
+}
+
+/** The line of a match of the host's search term that the table does not show (whichever view is current). */
+function hiddenHitLine(): number | null {
+  if (delimiter === null || highlightQuery === null) return null
+  const text = editor?.getValue() ?? ''
+  const view = prepareRows(text)
+  return lineOfHiddenHit(text, sheetRows, view, highlightQuery)
 }
 
 /**
- * If the table is shown, switch to Text (jumping to a line and restoring a line position are possible only in the editor).
+ * If the table is shown, switch to Text (jumping to a line, to a match the table does not draw, and restoring a line position are possible only in the editor).
  * **Only for this file's view** — the memory of the user's choice (`preferredSheetMode`) is not changed, so the next `.csv` stays a table.
  */
 function showTextForLine(): void {
@@ -377,10 +405,18 @@ bridge.onRestorePosition((event) => {
 // The same search hit was pressed again (TODO 446). Applying the current search term again makes the first match in the document the current match and centers it.
 bridge.onRecenter(() => {
   if (tableShown()) {
-    if (!find.isOpen()) tableHits?.apply(highlightQuery)
+    // The person went back to the table and pressed the hit again: the match is still not among the drawn rows (TODO 1542).
+    const hidden = hiddenHitLine()
+    if (hidden !== null) {
+      showTextForLine()
+      hiddenHit = hidden
+      editor?.setHighlight(highlightQuery, hidden)
+    } else if (!find.isOpen()) tableHits?.apply(highlightQuery)
     return
   }
-  editor?.setHighlight(received?.highlightQuery ?? null)
+  // Text was opened for a match further down: go back to that one, not to the first of the document. Looked up again, because the text may have been edited.
+  if (hiddenHit !== null) hiddenHit = hiddenHitLine() ?? hiddenHit
+  editor?.setHighlight(received?.highlightQuery ?? null, hiddenHit ?? undefined)
 })
 
 // The raw full path of a dropped file (TODO 366 / 407. The format is decided by the host). Inserted at the caret.
@@ -417,6 +453,7 @@ bridge.onSetViewMode((next) => {
     return
   }
   sheetMode = next
+  hiddenHit = null
   if (uri !== '') bridge.reportSelection(uri, null)
   applySheetMode(true)
 })

@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
-import { MAX_OFFICE_BYTES, convertDocxInput, officeKindOf, readWorkbook } from '../plugins/aios.office/viewer/office.js'
+// @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
+import { linkDocx } from '../scripts/smoke/full-lib.mjs'
+import { gateAnchor } from '../src/shared/markdown/anchor-gate.js'
+import { renderMarkdown } from '../src/shared/markdown/render.js'
+import { MAX_OFFICE_BYTES, convertDocxInput, officeKindOf, readWorkbook, sanitizeDocumentHtml } from '../plugins/aios.office/viewer/office.js'
 import {
   WorkbookError,
   excelSerialToDate,
@@ -88,6 +92,81 @@ describe('convertDocx (mammoth → DOMPurify)', () => {
     const hrefs = Array.from(box.querySelectorAll('a')).map((a) => a.getAttribute('href'))
     expect(hrefs).toContain('https://example.com/')
     expect(hrefs.some((h) => h !== null && h.toLowerCase().startsWith('javascript:'))).toBe(false)
+  })
+
+  describe('links keep the same range as Markdown (TODO 1542)', () => {
+    /** The `href`s left after the conversion (null = dropped), in order. */
+    const hrefsOf = async (targets: readonly string[]): Promise<(string | null)[]> => {
+      const { html } = await convertDocxInput({ buffer: Buffer.from(linkDocx(targets.map((t, i) => [`link ${i}`, t]))) })
+      const box = document.createElement('div')
+      box.innerHTML = html
+      return Array.from(box.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+    }
+
+    it('file:, thread://, relative and external links keep their target', async () => {
+      const kept = ['file:///Users/x/a%20b.txt', 'thread://t1/e1', 'docs/a.md', 'note.txt:42', 'https://example.com/', 'mailto:a@example.com']
+      expect(await hrefsOf(kept)).toEqual(kept)
+    })
+
+    it('script, data and every other scheme lose it, also in disguise', async () => {
+      const bad = [
+        'javascript:alert(1)',
+        'JavaScript:alert(1)',
+        ' javascript:alert(1)',
+        'javascript:42',
+        'vbscript:x',
+        'data:text/html,x',
+        'aios-res://x/y',
+        'aios-local://x',
+        'blob:x',
+        'ftp://example.com/',
+        'tel:123x'
+      ]
+      expect(await hrefsOf(bad)).toEqual(bad.map(() => null))
+    })
+
+    it('a scheme split by characters a browser ignores is still that scheme', () => {
+      // XML turns a raw line break in an attribute into a space, so these are given to the hook itself.
+      for (const href of ['java\tscript:42', 'java\nscript:42', '\u0001javascript:42']) {
+        const a = document.createElement('a')
+        a.setAttribute('href', href)
+        gateAnchor(a)
+        expect(a.getAttribute('href')).toBeNull()
+      }
+    })
+
+    it('only the href of a link was widened: any other URI attribute loses file: and thread:', () => {
+      const box = document.createElement('div')
+      box.innerHTML = sanitizeDocumentHtml(
+        [
+          '<img src="file:///etc/x.png" alt="file: a note">',
+          '<img src=" FI\tLE:///etc/x.png">',
+          '<img src="thread://t1/e1">',
+          '<img src="aios-res:42">',
+          '<video src="file:///x.mp4" poster="file:///x.png"></video>',
+          '<svg><image href="file:///x.png"></image></svg>',
+          '<map><area href="file:///x"></map>',
+          '<blockquote cite="file:///x">q</blockquote>'
+        ].join('')
+      )
+      const left = Array.from(box.querySelectorAll('*')).flatMap((e) => Array.from(e.attributes).map((a) => `${a.name}=${a.value}`))
+      expect(left).toEqual(['alt=file: a note'])
+      const kept = '<img src="data:image/png;base64,AAAA"><a href="file:///x">x</a>'
+      expect(sanitizeDocumentHtml(kept)).toContain('src="data:image/png;base64,AAAA"')
+      expect(sanitizeDocumentHtml(kept)).toContain('href="file:///x"')
+    })
+
+    it('the Markdown renderer keeps a local image (main resolves it) but no thread: one', () => {
+      expect(renderMarkdown('![a](file:///x/a.png)').html).toContain('src="file:///x/a.png"')
+      expect(renderMarkdown('![a](thread://t1/e1)').html).not.toContain('thread:')
+    })
+
+    it('the Markdown renderer gives the same answers', async () => {
+      const targets = ['file:///Users/x/a.txt', 'thread://t1/e1', 'docs/a.md', 'https://example.com/', 'ftp://example.com/', 'aios-res://x/y', 'blob:x']
+      const box = document.createElement('div')
+      box.innerHTML = targets.map((t, i) => renderMarkdown(`[link ${i}](${t})`).html).join('')
+      expect(await hrefsOf(targets)).toEqual(Array.from(box.querySelectorAll('a')).map((a) => a.getAttribute('href')))
+    })
   })
 
   it('rejects a byte string that is not a zip (the viewer shows the ja "cannot open" text)', async () => {

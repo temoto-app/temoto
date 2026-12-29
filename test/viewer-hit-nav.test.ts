@@ -243,3 +243,47 @@ describe('hit box of createEditor', () => {
     editor.destroy()
   })
 })
+
+describe('setHighlight from a line (TODO 1542)', () => {
+  it('the first match at or after the line is the current one; past the last match the line itself is marked', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const editor = createEditor(host, { value: 'qty\nplain\nneedle qty\nqty', filename: 'a.txt', readOnly: true, theme: 'light', onChange: () => undefined })
+    const lineOfCurrent = (): number => {
+      const lines = [...host.querySelectorAll('.cm-line')]
+      return lines.findIndex((line) => line.querySelector('.cm-searchHit-current') !== null) + 1
+    }
+    editor.setHighlight('qty needle')
+    expect(lineOfCurrent()).toBe(1)
+    editor.setHighlight('qty needle', 2)
+    expect(lineOfCurrent()).toBe(3)
+    expect(host.querySelector('.cm-searchHit-current')?.textContent).toBe('needle')
+    editor.setHighlight('needle qty', 4)
+    expect(lineOfCurrent()).toBe(4)
+    editor.setHighlight('needle', 4)
+    expect(host.querySelectorAll('.cm-searchHit')).toHaveLength(1)
+    editor.destroy()
+    host.remove()
+  })
+
+  it('a line past the lit matches (the limit) is centered itself, also when the size settles later, until the box is used', () => {
+    FakeResizeObserver.instances = []
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const value = [...Array.from({ length: 6000 }, () => 'a'), 'needle'].join('\n')
+    const editor = createEditor(host, { value, filename: 'a.csv', readOnly: true, theme: 'light', onChange: () => undefined })
+    const last = (): unknown => scroll.mock.calls.at(-1)?.[0]
+    editor.setHighlight('a needle', 6001)
+    expect(last()).toBe(12_000)
+    FakeResizeObserver.fire(host.querySelector('.cm-scroller')!)
+    expect(last()).toBe(12_000)
+    editor.setHighlight('a needle')
+    expect(last()).toBe(0)
+    editor.destroy()
+    host.remove()
+    scroll.mockRestore()
+    vi.unstubAllGlobals()
+  })
+})

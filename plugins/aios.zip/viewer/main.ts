@@ -288,8 +288,11 @@ function paintPrompt(focus: boolean): void {
   host.textContent = ''
   const state = pending
   if (state === null) return
-  const form = document.createElement('form')
-  form.className = 'zip-password'
+  // Not a <form> (TODO 1540): the viewer's iframe is `sandbox="allow-scripts"` without `allow-forms`, so the browser drops every form submission
+  // before a `submit` event is fired. The button's click and the field's Enter are taken directly instead.
+  const box = document.createElement('div')
+  box.className = 'zip-password'
+  box.setAttribute('role', 'group')
   const label = document.createElement('label')
   label.className = 'zip-password-label'
   label.textContent = vt('zipPasswordLabel', { name: displayName(state.entry.baseName) })
@@ -316,7 +319,7 @@ function paintPrompt(focus: boolean): void {
     input.focus()
   })
   const ok = document.createElement('button')
-  ok.type = 'submit'
+  ok.type = 'button'
   ok.textContent = vt(state.busy ? 'zipPasswordChecking' : 'zipPasswordOk')
   ok.disabled = state.busy
   const cancel = document.createElement('button')
@@ -329,14 +332,13 @@ function paintPrompt(focus: boolean): void {
     paintPrompt(false)
   }
   cancel.addEventListener('click', close)
-  form.addEventListener('keydown', (event) => {
+  box.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault()
       close()
     }
   })
-  form.addEventListener('submit', (event) => {
-    event.preventDefault()
+  const submit = (): void => {
     if (state.busy || state.draft === '') return
     const password = state.draft
     state.busy = true
@@ -346,16 +348,24 @@ function paintPrompt(focus: boolean): void {
       pending = { entry: state.entry, draft: '', error: vt('zipPasswordWrong'), busy: false, reveal: state.reveal }
       paintPrompt(true)
     })
+  }
+  ok.addEventListener('click', submit)
+  // Only on the field: Enter on a focused button is that button's own click.
+  input.addEventListener('keydown', (event) => {
+    // The Enter that commits an IME conversion is not "open" (keyCode 229, the same gate as `symbol-picker.ts`).
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+    event.preventDefault()
+    submit()
   })
-  form.append(label, toggle, ok, cancel)
+  box.append(label, toggle, ok, cancel)
   if (state.error !== null) {
     const error = document.createElement('div')
     error.className = 'zip-password-error'
     error.setAttribute('role', 'alert')
     error.textContent = state.error
-    form.append(error)
+    box.append(error)
   }
-  host.append(form)
+  host.append(box)
   if (focus) input.focus()
 }
 

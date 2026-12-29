@@ -33,6 +33,7 @@ import {
   type AddressSuggestion
 } from '../viewer-address-suggest.js'
 import { elideAddressHead } from '../viewer-address-elide.js'
+import { pointerReallyMoved } from '../pointer-moved.js'
 
 /** Delay from the last keystroke to the lookup (same as the `@` completion). */
 const SUGGEST_DEBOUNCE_MS = 120
@@ -271,7 +272,10 @@ export function ViewerAddressBar({
                 event.preventDefault()
                 choose(suggestion)
               }}
-              onMouseEnter={() => setUserCursor({ cursor: index, moved: true })}
+              // TODO 1539: only a real move picks a row. The list appearing under a resting pointer must not decide what Enter opens.
+              onMouseMove={(event) => {
+                if (pointerReallyMoved(event.nativeEvent)) setUserCursor({ cursor: index, moved: true })
+              }}
             >
               {suggestion.kind === 'file' ? (
                 <>

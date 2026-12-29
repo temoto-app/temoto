@@ -312,8 +312,10 @@ export interface Editor {
    * Search-term highlight (TODO 56). Pass the search-field string as is - it is split into terms on whitespace,
    * the matches of each term are lit, and **the first match in the document is centered** (TODO 431). `null` / an empty string clears it.
    * With 2 or more matches a hit box appears at the bottom right (the editor owns the box; the caller need not do anything).
+   * With `fromLine` (1-based, TODO 1542) the first match at or after that line is the current one instead. Only the first matches of the document
+   * are lit (`findHighlightRanges` has a limit); if none of them is that far down, the line itself is centered and marked like `revealLine`.
    */
-  setHighlight(query: string | null): void
+  setHighlight(query: string | null, fromLine?: number): void
   /**
    * Jump to a line (item 273). Clamps the 1-based `line` (and `column`) to the body, centers that line,
    * places the cursor and marks the line. It does not select a range (a selection would become item 97's candidate attachment).
@@ -476,8 +478,15 @@ export function createEditor(
   options.onCursorLine?.(view.state.doc.lineAt(view.state.selection.main.head).number)
   view.dom.append(hitNav.element)
 
+  /** The position to keep centered instead of the current match: a line asked for by `setHighlight` that is past the last lit match (TODO 1542). */
+  let pinnedPos: number | null = null
   /** Centers the current match. */
   const centerCurrent = (): void => {
+    if (pinnedPos !== null) {
+      const pos = Math.min(pinnedPos, view.state.doc.length)
+      view.dispatch({ effects: [...unfoldEffectsAt(view.state, pos, pos), centerOn(pos)] })
+      return
+    }
     const hit = view.state.field(highlightField).current
     // If the match is inside a fold, unfold it before centering (TODO 467).
     if (hit !== null) view.dispatch({ effects: [...unfoldEffectsAt(view.state, hit.from, hit.to), centerOn(hit.from)] })
@@ -500,6 +509,7 @@ export function createEditor(
 
   /** The box was pressed (TODO 431). Makes the destination match the current match and centers it. Does not move the selection or cursor (item 97). */
   function goToHit(step: HitStep): void {
+    pinnedPos = null
     const { ranges, index } = hitPosition(view.state)
     const target = stepTarget(step, index, ranges.length)
     const hit = target === null ? undefined : ranges[target - 1]
@@ -554,11 +564,21 @@ export function createEditor(
     setTheme(next) {
       view.dispatch({ effects: theme.reconfigure(themes[next]) })
     },
-    setHighlight(query) {
+    setHighlight(query, fromLine) {
+      pinnedPos = null
       view.dispatch({ effects: setHighlightTerms.of(splitHighlightTerms(query)) })
+      if (fromLine !== undefined) {
+        const { lineFrom } = revealPosition(view.state.doc, fromLine, null)
+        const hit = hitPosition(view.state).ranges.find((range) => range.from >= lineFrom)
+        if (hit !== undefined) view.dispatch({ effects: setCurrentHit.of(hit) })
+        else {
+          pinnedPos = lineFrom
+          view.dispatch({ selection: { anchor: lineFrom }, effects: setRevealedLine.of(lineFrom) })
+        }
+      }
       // A highlight off screen goes unnoticed, so center the first match in the document (= the current match, TODO 431 (a)), and
       // re-center after the size settles / changes (TODO 431 (b)).
-      if (view.state.field(highlightField).current === null) {
+      if (pinnedPos === null && view.state.field(highlightField).current === null) {
         recenter.disarm()
         return
       }

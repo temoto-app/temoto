@@ -18,10 +18,11 @@
  */
 import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { approvalEventsSince, checkerPng, countOccurrences, FILE_TIP_STATE, longDocx, longPatch, manyEntryZip, NAME_ORDER_FILES, ptoolResultsIn, samplePatch, treeRowCenterExpr, twoSheetXlsx } from './full-lib.mjs'
+import { approvalEventsSince, checkerPng, countOccurrences, FILE_TIP_STATE, linkDocx, longDocx, longPatch, manyEntryZip, NAME_ORDER_FILES, ptoolResultsIn, samplePatch, textPdf, treeRowCenterExpr, twoSheetXlsx } from './full-lib.mjs'
+import { ROOT } from './harness.mjs'
 
 
 /** A 3 s 320x240 H.264 mp4 made with ffmpeg (TODO 1449). The checks that play a video need it installed; they say so when it is not. */
@@ -183,6 +184,47 @@ async function hoverFileRow(d, name, ready, settleMs = 0) {
   await d.until(`the bubble of ${name}`, FILE_TIP_STATE, (t) => t !== null && t.lines[0] === name && ready(t), 8_000)
   if (settleMs > 0) await delay(settleMs)
   return d.evaluate(FILE_TIP_STATE)
+}
+
+/** The center of the first element matching `selector` inside the viewer iframe, in page coordinates (null when it is not there). */
+async function viewerPoint(d, pluginId, selector) {
+  const frame = await d.evaluate(`(() => { const r = document.querySelector('iframe.viewer-frame')?.getBoundingClientRect(); return r ? { x: r.left, y: r.top } : null })()`)
+  const inner = await d.inViewer(pluginId, `(() => { const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null })()`)
+  return frame === null || !inner.ok || inner.value === null ? null : { x: frame.x + inner.value.x, y: frame.y + inner.value.y }
+}
+
+/** A real press (CDP mouse events, not `el.click()`) on an element inside the viewer iframe: the browser decides what the press does. */
+async function pressInViewer(d, pluginId, selector) {
+  const at = await eventually(`${selector} is in the ${pluginId} frame`, async () => (await viewerPoint(d, pluginId, selector)) ?? undefined, 10_000)
+  await d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at })
+  for (const type of ['mousePressed', 'mouseReleased']) await d.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+}
+
+/** A real Enter for whatever has the focus (inside this app's own page only). */
+async function pressEnter(d) {
+  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 }
+  await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key })
+  await d.send('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...key })
+  await d.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+}
+
+/**
+ * TODO 1542: search the files' text for `query` in the search screen and open the hit named `name` with a click on its row. The index must know the file
+ * first, so it is asked over the IPC until it answers. `clearFileSearch` afterwards (the next checks share the screen).
+ */
+async function openContentHit(d, query, name) {
+  await eventually(`the index has the text of ${name}`, async () => ((await d.evaluate(`(async () => (await window.aios.search.query(${JSON.stringify(query)}, 'files', 20, null, null, null)).hits.some((h) => h.title === ${JSON.stringify(name)}))()`)) ? true : undefined), 40_000)
+  await d.evaluate(`(() => { const i = [...document.querySelectorAll('.activity-item')].find((e) => /^(Search|検索)/.test(e.getAttribute('aria-label') || '')); if (!i.classList.contains('active')) i.click(); return true })()`)
+  await d.until('the text search field is focused', `(() => { const e = document.querySelector('.search-header .search-input'); if (!e || e.disabled) return false; e.focus(); e.select(); return document.activeElement === e })()`, (v) => v === true, 10_000)
+  await d.send('Input.insertText', { text: query })
+  await eventually(`the hit ${name} is pressed`, async () => ((await d.evaluate(`(() => { const row = [...document.querySelectorAll('.search-hit')].find((e) => e.querySelector('.search-hit-name')?.textContent === ${JSON.stringify(name)}); if (!row) return false; row.click(); return true })()`)) ? true : undefined), 15_000)
+}
+
+async function clearFileSearch(d) {
+  await d.evaluate(`(() => { const e = document.querySelector('.search-header .search-input'); if (e) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ''); e.dispatchEvent(new Event('input', { bubbles: true })) } return true })()`)
+  // The old rows go only after the input's pause: the next search for the same file would press one of them, with no term.
+  await d.until('the old hits are gone', `(() => document.querySelectorAll('.search-hit').length)()`, (n) => n === 0, 8_000)
+  await showThreadsMode(d)
 }
 
 const PRESS_CLOSE = async (d) => {
@@ -661,6 +703,171 @@ export const POINTS = Object.freeze([
       )
       const kind = await d.inViewer('aios.text', `(() => ({ table: document.querySelectorAll('table').length, grid: document.querySelectorAll('[role="grid"], .sheet, .sheet-view').length }))()`)
       if (!kind.ok || (kind.value.table === 0 && kind.value.grid === 0)) throw new Error(`no table markup in the frame: ${JSON.stringify(kind)}`)
+    }
+  },
+  {
+    id: 'csv-line-link-opens-as-text',
+    ref: 'TODO 1215 (1219): a .csv opened at a line shows Text at that line for this file only; the next .csv is a table again',
+    title: 'a link to line 301 of a .csv shows that line in the editor, and the next .csv opens as a table',
+    async run(d) {
+      const marker = `row${Date.now().toString(36)}`
+      const long = join(d.work, 'full-line.csv')
+      writeFileSync(long, `name,qty\n${Array.from({ length: 400 }, (_, i) => (i === 299 ? `${marker},1` : `item,${i}`)).join('\n')}\n`)
+      const next = join(d.work, 'full-line-next.csv')
+      writeFileSync(next, 'name,qty\nplum,7\n')
+      const seen = `(() => {
+        const table = document.querySelector('table')
+        const line = [...document.querySelectorAll('.cm-line')].find((e) => e.textContent.includes(${JSON.stringify(marker)}))
+        const box = line?.getBoundingClientRect()
+        return { table: table !== null && table.getBoundingClientRect().height > 0, line: box !== undefined && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight, text: document.body.innerText.includes('plum') }
+      })()`
+      await d.newThread('full-csv-line')
+      await openThroughLink(d, `${long}#L301`)
+      await d.untilViewer('the line is on screen in the editor, not a table', 'aios.text', seen, (v) => v?.line === true && v.table === false)
+      await openThroughLink(d, next)
+      await d.untilViewer('the next file is a table', 'aios.text', seen, (v) => v?.table === true && v.text === true)
+    }
+  },
+  {
+    id: 'zip-password-by-button-and-enter',
+    ref: 'TODO 1540 (field check 1159, 1151): the password field of an encrypted zip works with the real button and the real Enter',
+    title: 'an AES zip: a wrong password typed and sent with the button says it is wrong; the right one sent with Enter opens the entry',
+    async run(d) {
+      // Synthetic `submit` events are worthless here: the iframe has no `allow-forms`, so the browser itself drops a form submission.
+      const zip = join(d.work, `full-aes-${Date.now().toString(36)}.zip`)
+      copyFileSync(join(ROOT, 'test', 'fixtures', 'zip-aes256-pw-secret123.zip'), zip)
+      const id = await d.newThread('full-zip-password')
+      await openThroughLink(d, zip)
+      await turnOver(d, id)
+      const state = `(() => { const i = document.querySelector('.zip-password-input'); return { there: i !== null, focused: i !== null && document.activeElement === i, value: i?.value ?? null, disabled: i?.disabled ?? null, error: document.querySelector('.zip-password-error')?.textContent ?? '' } })()`
+      const type = async (password) => {
+        await pressInViewer(d, 'aios.zip', '.zip-password-input')
+        await d.untilViewer('the password field has the focus', 'aios.zip', state, (v) => v?.focused === true && v.disabled === false, 8_000)
+        await d.send('Input.insertText', { text: password })
+        await d.untilViewer('the password is in the field', 'aios.zip', state, (v) => v?.value === password, 5_000)
+      }
+      await pressInViewer(d, 'aios.zip', '.zip-open')
+      await d.untilViewer('the password field appears', 'aios.zip', state, (v) => v?.there === true, 8_000)
+      await type('wrong-one')
+      await pressInViewer(d, 'aios.zip', '.zip-password button:nth-of-type(2)')
+      await d.untilViewer('the wrong password is said to be wrong, in an empty field', 'aios.zip', state, (v) => v !== null && v.error !== '' && v.value === '', 10_000)
+      await type('secret123')
+      await pressEnter(d)
+      await d.untilViewer('the entry is shown', 'aios.text', bodyText, (t) => typeof t === 'string' && t.includes('hello encrypted zip'), 10_000)
+    }
+  },
+  {
+    id: 'pdf-page-jump-shows-the-page-top',
+    ref: 'TODO 1542 (3) (field check 1095, 1091): openFile with a page and the page field put the top of that page in view, not under the toolbar',
+    title: 'page 3 through the gateway, then 2 in the page field: the page top is just below the frame top; the page number follows the scroll',
+    async run(d) {
+      const file = join(d.work, `full-pages-${Date.now().toString(36)}.pdf`)
+      writeFileSync(file, textPdf(['First page', 'Second page', 'Third page', 'Fourth page']))
+      const id = await d.newThread('full-pdf-page')
+      await gatewayTool(d, 'openFile', JSON.stringify({ path: file, page: 3 }))
+      await turnOver(d, id)
+      // How far each page's top edge is below the top of the scroll area, and what the page field says.
+      const state = `(() => { const s = document.querySelector('.pdf-scroll'); if (!s) return null; const top = s.getBoundingClientRect().top; return { tops: [...document.querySelectorAll('.pdf-page')].map((p) => Math.round(p.getBoundingClientRect().top - top)), page: document.querySelector('.pdf-page-input')?.value ?? null, third: Math.round(s.clientHeight / 3) } })()`
+      const atTop = (index) => (v) => v !== null && v.tops.length === 4 && v.tops[index] >= 0 && v.tops[index] <= 16 && v.page === String(index + 1)
+      const three = await d.untilViewer('the top of page 3 is in view', 'aios.pdf', state, atTop(2))
+      await pressInViewer(d, 'aios.pdf', '.pdf-page-input')
+      await d.inViewer('aios.pdf', `(() => { document.querySelector('.pdf-page-input').select(); return true })()`)
+      await d.send('Input.insertText', { text: '2' })
+      await pressEnter(d)
+      await d.untilViewer('the top of page 2 is in view', 'aios.pdf', state, atTop(1), 8_000)
+      // The page number is that of the page at 1/3 of the frame: page 3's top 20 px above that line is page 3, 20 px below it still page 2.
+      for (const [offset, page] of [[-20, '3'], [20, '2']]) {
+        await d.inViewer('aios.pdf', `(() => { const s = document.querySelector('.pdf-scroll'); s.focus(); const p = document.querySelectorAll('.pdf-page')[2]; s.scrollTop += p.getBoundingClientRect().top - s.getBoundingClientRect().top - s.clientHeight / 3 - (${offset}); return true })()`)
+        await d.untilViewer(`the page number says ${page}`, 'aios.pdf', state, (v) => v !== null && Math.abs(v.tops[2] - v.third - offset) <= 2 && v.page === page, 5_000)
+      }
+      return `page 3 at ${three.tops[2]} px`
+    }
+  },
+  {
+    id: 'docx-file-and-thread-links-open',
+    ref: 'TODO 1542 (4) (field check 1167, 1164): file: and thread:// links in a Word document go where the same links in Markdown go',
+    title: 'a real press on a file: link in a .docx opens that file, on a thread:// link selects that conversation; a javascript: link has no target',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const target = await d.newThread(`docx-target-${tag}`)
+      await sendAndExpect(d, `hello ${tag}`, `Short reply to: hello ${tag}`)
+      await turnOver(d, target)
+      const note = join(d.work, `docx-note-${tag}.txt`)
+      writeFileSync(note, `note body ${tag}\n`)
+      const docx = join(d.work, `docx-links-${tag}.docx`)
+      writeFileSync(docx, linkDocx([['bad link', 'javascript:alert(1)'], ['the note', `file://${note}`], ['the message', `thread://${target}`]]))
+      const source = await d.newThread(`docx-source-${tag}`)
+      await openThroughLink(d, docx)
+      await turnOver(d, source)
+      const hrefs = `(() => [...document.querySelectorAll('a')].map((a) => a.getAttribute('href')))()`
+      await d.untilViewer('the links are drawn, the bad one without a target', 'aios.office', hrefs, (v) => JSON.stringify(v) === JSON.stringify([null, `file://${note}`, `thread://${target}`]))
+      await pressInViewer(d, 'aios.office', 'a[href^="file:"]')
+      await d.untilViewer('the note is shown', 'aios.text', bodyText, (t) => typeof t === 'string' && t.includes(`note body ${tag}`), 10_000)
+      await d.evaluate(clickLinkTo(docx))
+      await d.untilViewer('the document is back', 'aios.office', hrefs, (v) => v?.length === 3, 10_000)
+      await pressInViewer(d, 'aios.office', 'a[href^="thread:"]')
+      await d.until('the target conversation is selected', `(() => [...document.querySelectorAll('.thread-row.active')].map((e) => e.textContent).join())()`, (t) => t.includes(`docx-target-${tag}`), 10_000)
+    }
+  },
+  {
+    id: 'pdf-search-hit-carries-the-word-only',
+    ref: 'TODO 1542 (5) (field check 1093, 2): a PDF opened from a text search with a file-name filter searches for the word, not for "word ext:pdf"',
+    title: 'searching "<word> ext:pdf" and pressing the hit opens page 2 with the word (and only the word) in the viewer search field, and it is found',
+    timeoutMs: 90_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const word = `narwhal${tag}`
+      const name = `full-hit-${tag}.pdf`
+      await d.newThread(`full-pdf-hit-${tag}`)
+      writeFileSync(join(d.work, name), textPdf(['Nothing here', `A ${word} swims`, 'Nothing either']))
+      try {
+        await openContentHit(d, `${word} ext:pdf`, name)
+        const state = `(() => ({ find: document.querySelector('.pdf-find')?.value ?? null, count: document.querySelector('.pdf-find-count')?.textContent ?? '', page: document.querySelector('.pdf-page-input')?.value ?? null }))()`
+        await d.untilViewer('the word is in the search field and found on page 2', 'aios.pdf', state, (v) => v?.find === word && /^1 (?:\/|of) 1$/.test(v.count.trim()) && v.page === '2')
+      } finally {
+        await clearFileSearch(d)
+      }
+    }
+  },
+  {
+    id: 'csv-search-hit-below-the-table-opens-as-text',
+    ref: 'TODO 1542 (6) (field check 1219, 1215): a .csv opened from a text search shows the match even when the table would not draw its row',
+    title: 'a hit on line 301 of a .csv opens as text with the word lit and on screen, also when pressed again; a hit on line 3 (same file, another file) is lit in the table',
+    timeoutMs: 90_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const [far, near] = [`narfar${tag}`, `narnear${tag}`]
+      const early = `narearly${tag}`
+      const rows = (words) => `name,qty\n${Array.from({ length: 400 }, (_, i) => (words[i + 2] !== undefined ? `${words[i + 2]},1` : `item,${i}`)).join('\n')}\n`
+      await d.newThread(`full-csv-hit-${tag}`)
+      writeFileSync(join(d.work, `far-${tag}.csv`), rows({ 3: early, 301: far }))
+      writeFileSync(join(d.work, `near-${tag}.csv`), rows({ 3: near }))
+      const seen = (word) => `(() => {
+        // While the table is shown the hidden editor holds the same mark, without a size.
+        const lit = [...document.querySelectorAll('.cm-searchHit')].filter((e) => e.textContent === ${JSON.stringify(word)}).map((e) => e.getBoundingClientRect()).some((box) => box.height > 0 && box.top >= 0 && box.bottom <= innerHeight)
+        return { table: document.querySelector('.office-sheet') !== null, lit }
+      })()`
+      try {
+        // "item" is all over the drawn rows: the match that matters is still the other one.
+        await openContentHit(d, `item ${far}`, `far-${tag}.csv`)
+        await d.untilViewer('the far match is lit on screen, as text', 'aios.text', seen(far), (v) => v?.lit === true && v.table === false)
+        // Once the size has settled the editor centers the current match again: it must still be this one.
+        await delay(800)
+        const still = await d.inViewer('aios.text', seen(far))
+        if (!still.ok || !still.value.lit) throw new Error(`the far match did not stay on screen: ${JSON.stringify(still)}`)
+        await openContentHit(d, `item ${far}`, `far-${tag}.csv`)
+        await delay(800)
+        const again = await d.inViewer('aios.text', seen(far))
+        if (!again.ok || !again.value.lit || again.value.table) throw new Error(`pressing the same hit again left the match: ${JSON.stringify(again)}`)
+        await clearFileSearch(d)
+        await openContentHit(d, early, `far-${tag}.csv`)
+        await d.untilViewer('another match of the same file, near the top, is lit in the table again', 'aios.text', seen(early), (v) => v?.lit === true && v.table === true)
+        await clearFileSearch(d)
+        await openContentHit(d, near, `near-${tag}.csv`)
+        await d.untilViewer('the near match is lit in the table', 'aios.text', seen(near), (v) => v?.lit === true && v.table === true)
+      } finally {
+        await clearFileSearch(d)
+      }
     }
   },
   {
@@ -1349,6 +1556,29 @@ export const POINTS = Object.freeze([
         await d.evaluate(`(() => { const input = [...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('⌘P')); if (input) { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })) } return true })()`)
         await showThreadsMode(d)
         rmSync(join(d.work, 'zzzoom-sample-folder-with-a-fairly-long-name'), { recursive: true, force: true })
+      }
+    }
+  },
+  {
+    id: 'name-search-opens-first-hit-while-typing',
+    ref: 'TODO 1244 (1247): typing in the file name search shows the first hit in the viewer without taking the focus or the text',
+    title: 'typing a file name opens the first hit in the viewer, and the input keeps its focus and its word',
+    async run(d) {
+      const word = `autohit${Date.now().toString(36)}`
+      writeFileSync(join(d.work, `${word}.txt`), `body of ${word}\n`)
+      await eventually('the index knows the file', async () => ((await d.evaluate(`(async () => JSON.stringify(await window.aios.fs.searchFiles(${JSON.stringify(word)}, 5, null, null)))()`)).includes(word) ? true : undefined), 40_000)
+      const input = `[...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('⌘P'))`
+      const opened = await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Search|検索/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (!item) return false; item.click(); return true })()`)
+      if (opened !== true) throw new Error('no Search item in the activity bar')
+      try {
+        await eventually('the file name input takes the focus', async () => ((await d.evaluate(`(() => { const i = ${input}; if (!i || i.disabled) return false; i.focus(); return document.activeElement === i })()`)) ? true : undefined), 10_000)
+        await d.send('Input.insertText', { text: word })
+        await d.untilViewer('the first hit is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`body of ${word}`))
+        const kept = await d.evaluate(`(() => { const i = ${input}; return { value: i.value, focused: document.activeElement === i } })()`)
+        if (kept.value !== word || !kept.focused) throw new Error(`the input lost its word or its focus: ${JSON.stringify(kept)}`)
+      } finally {
+        await d.evaluate(`(() => { const i = ${input}; if (i) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })) } return true })()`)
+        await showThreadsMode(d)
       }
     }
   },
@@ -2088,13 +2318,15 @@ export const POINTS = Object.freeze([
       const message = tl.events.find((e) => e.kind === 'user_text')
       if (!message) throw new Error('the first message has no event id')
       const href = `thread://${aId}/${message.id}`
-      await d.newThread('full-link-source')
+      const source = await d.newThread('full-link-source')
       await d.typeAndSend(`link ${href}`)
       await eventually('the link is clicked', async () => ((await d.evaluate(clickLinkTo(href))) ? true : undefined), 15_000)
       await eventually('the target conversation is selected and the message is highlighted', async () => {
         const state = await d.evaluate(`(() => ({ selected: [...document.querySelectorAll('.thread-row.active')].some((e) => e.textContent.includes('full-link-target')), marked: document.querySelectorAll('.timeline-item.highlighted').length }))()`)
         return state.selected && state.marked > 0 ? true : undefined
       }, 10_000)
+      // The reply is still streaming when its link is pressed: without this a quit right after the check asks (seen in wave 148).
+      await turnOver(d, source)
       await d.evaluate(`window.aios.threads.remove(${JSON.stringify(aId)})`)
       await d.selectThread('full-link-source')
       await eventually('the deleted-conversation band appears', async () => {
@@ -2769,6 +3001,35 @@ export const POINTS = Object.freeze([
     }
   },
   {
+    id: 'handoff-carries-the-conversation',
+    ref: 'TODO 961 / 992 (991 / 1183): "lighten and continue in a new conversation" sends the earlier words with the first plain message, after a slash command too',
+    title: 'the hand-off button opens a new conversation; a first /command goes out alone and the next message carries the earlier text',
+    timeoutMs: 60_000,
+    async run(d) {
+      const marker = join(d.tmpDir, 'cache-read')
+      const secret = `pineapple ${Date.now().toString(36)}`
+      const timeline = `(() => document.querySelector('.thread-body')?.innerText ?? '')()`
+      try {
+        await d.evaluate(`(() => { const real = window.__smokeRealNow ?? Date.now; window.__smokeRealNow = real; Date.now = () => real.call(Date) + 3 * 3600 * 1000; return true })()`)
+        writeFileSync(marker, '200000')
+        const from = await d.newThread('full-handoff')
+        await sendAndExpect(d, secret, `Short reply to: ${secret}`)
+        await eventually('the hand-off button is pressed', async () => ((await d.evaluate(clickSelector('.cache-bar-button'))) ? true : undefined), 20_000)
+        await d.until('the new, empty conversation is open', timeline, (t) => !t.includes(secret), 15_000)
+        await sendAndExpect(d, '/review now', 'Short reply to: /review now')
+        if ((await d.evaluate(timeline)).includes(secret)) throw new Error('the earlier text went out with the slash command')
+        await d.typeAndSend('and now a plain message')
+        await d.until('the message carried the earlier words', timeline, (t) => t.includes('Earlier conversation') && t.includes(secret) && t.includes('and now a plain message'), 20_000)
+        const to = await d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.title === 'full-handoff' && s.thread.id !== ${JSON.stringify(from)})?.thread.id ?? null)()`)
+        if (to === null) throw new Error('the new conversation is not in the list')
+        await turnOver(d, to)
+      } finally {
+        rmSync(marker, { force: true })
+        await d.evaluate(`(() => { if (window.__smokeRealNow) Date.now = window.__smokeRealNow; return true })()`)
+      }
+    }
+  },
+  {
     id: 'decision-scrolls-to-bottom-only-when-spoken',
     ref: 'TODO 906 (911 2): an ordinary Allow leaves the reading position alone; a refusal with a message (the user speaking) brings a long timeline to the bottom',
     title: 'in a long conversation, Allow keeps the scrolled-up position while the turn runs, and Deny with text jumps to the bottom',
@@ -2984,6 +3245,142 @@ export const POINTS = Object.freeze([
         await d.evaluate(`window.aios.approvals.decide(${JSON.stringify(item.id)}, { kind: 'deny' }).then(() => true)`).catch(() => undefined)
       }
       await turnOver(d, item.thread)
+    }
+  },
+  // ---- Wave 147 bundle A (TODO 1104 / 1287 / 1290): field checks that were confirmed by hand once ----
+  {
+    id: 'conversation-search-working-folder-first',
+    ref: 'TODO 1096 (field check 1104): the conversation search puts the hits of this conversation\'s working folder first, and says so when there are none',
+    title: 'a word said in two folders is listed under "this working folder" first; from a third folder the section has a one-line note and the hits come below it',
+    timeoutMs: 60_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const word = `wombat${tag}`
+      const ids = {}
+      for (const key of ['here', 'there', 'none']) {
+        const dir = join(d.work, `region-${key}-${tag}`)
+        mkdirSync(dir, { recursive: true })
+        const title = `region-${key}-${tag}`
+        ids[key] = await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${dir}`)}, title: ${JSON.stringify(title)} }).then((t) => t.id)`)
+        await showThreadsMode(d)
+        await d.selectThread(title)
+        const said = key === 'none' ? `nothing ${tag}` : `${word} ${key}`
+        await sendAndExpect(d, said, `Short reply to: ${said}`)
+        await turnOver(d, ids[key])
+      }
+      // The rows are positioned absolutely, so their order on screen is their `translateY`, not the DOM order.
+      const rows = `(() => [...document.querySelectorAll('.search-region, .search-region-note, .search-hit')]
+        .map((e) => ({ kind: e.classList.contains('search-region') ? 'region' : e.classList.contains('search-region-note') ? 'note' : 'hit', text: e.textContent, top: e.getBoundingClientRect().top }))
+        .sort((a, b) => a.top - b.top))()`
+      const search = async (key) => {
+        await showThreadsMode(d)
+        await d.selectThread(`region-${key}-${tag}`)
+        await d.evaluate(`(() => { const i = [...document.querySelectorAll('.activity-item')].find((e) => /^(Search|検索)/.test(e.getAttribute('aria-label') || '')); if (!i.classList.contains('active')) i.click(); return true })()`)
+        await d.until('the conversation search field is focused and empty', `(() => { const e = [...document.querySelectorAll('.search-header .search-input')].at(-1); if (!e || e.disabled) return false; e.focus(); e.select(); return document.activeElement === e })()`, (v) => v === true, 10_000)
+        await d.send('Input.insertText', { text: word })
+        // An earlier point can leave a word in the name or content field, and those sections list their own regions above
+        // the conversations. Read from the last heading of this working folder down: that is the conversation section.
+        const own = (v) => v.slice(Math.max(0, v.findLastIndex((r) => r.kind === 'region' && r.text.includes(`region-${key}-${tag}`))))
+        const seen = await d.until(`the hits seen from ${key}`, rows, (v) => {
+          const t = own(v)
+          if (t.filter((r) => r.kind === 'region').length !== 2 || !t[0].text.includes(`region-${key}-${tag}`)) return false
+          // The two sections fill in one after the other: wait until the first one shows as many hits as its heading counts.
+          const split = t.findLastIndex((r) => r.kind === 'region')
+          const counted = Number(/\((\d+)\)\s*$/.exec(t[0].text)?.[1] ?? NaN)
+          // Until the conversations answer, the last such heading is the name section's own (0): the folder that said the word must count some.
+          if (key !== 'none' && !(counted > 0)) return false
+          return t.slice(0, split).filter((r) => r.kind === 'hit').length === counted && t.slice(split).some((r) => r.kind === 'hit' && r.text.includes(`region-there-${tag}`))
+        }, 15_000)
+        return own(seen)
+      }
+      try {
+        const here = await search('here')
+        if (here[0].kind !== 'region' || !here[0].text.includes(`region-here-${tag}`)) throw new Error(`the first row is not this working folder: ${JSON.stringify(here[0])}`)
+        const split = here.findLastIndex((r) => r.kind === 'region')
+        const first = here.slice(0, split).filter((r) => r.kind === 'hit')
+        if (first.length === 0 || first.some((r) => !r.text.includes(`region-here-${tag}`))) throw new Error(`the first section holds other hits: ${JSON.stringify(first)}`)
+        if (!here.slice(split).some((r) => r.kind === 'hit' && r.text.includes(`region-there-${tag}`))) throw new Error('the other folder\'s hit is not below')
+        const none = await search('none')
+        if (none[1].kind !== 'note') throw new Error(`no note for a folder without hits: ${JSON.stringify(none.slice(0, 3))}`)
+      } finally {
+        await d.evaluate(`(() => { const e = [...document.querySelectorAll('.search-header .search-input')].at(-1); e?.focus(); e?.select(); return true })()`)
+        await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 })
+        await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 })
+        await showThreadsMode(d)
+      }
+    }
+  },
+  {
+    id: 'ai-reminder-registers-and-unattended-is-refused',
+    ref: 'TODO 1265 (field check 1287): a reminder the AI sets is a one-time job marked as the AI\'s, and an unattended run cannot set one',
+    title: 'addReminder from a conversation adds one reminder with the AI mark; the same call from a run of a scheduled job is refused and adds nothing',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const list = () => d.evaluate(`window.aios.schedule.list().then((o) => o.jobs.map((j) => ({ id: j.id, name: j.name, kind: j.action.kind, byAi: j.byAi === true, enabled: j.enabled, next: j.nextRunAt })))`)
+      const made = []
+      try {
+        const id = await d.newThread(`reminder-${tag}`)
+        await gatewayTool(d, 'addReminder', JSON.stringify({ message: `tea ${tag}`, inMinutes: 120 }))
+        await turnOver(d, id)
+        const row = (await list()).find((j) => j.name === `tea ${tag}`)
+        if (row === undefined) throw new Error('the reminder is not in the list')
+        made.push(row.id)
+        const minutes = (row.next - Date.now()) / 60_000
+        if (row.kind !== 'reminder' || !row.byAi || !row.enabled || minutes < 118 || minutes > 122) throw new Error(`the reminder: ${JSON.stringify({ ...row, minutes })}`)
+        const jobName = `reminder-job-${tag}`
+        const prompt = `ptool =addReminder ${JSON.stringify({ message: `no ${tag}`, inMinutes: 120 })}`
+        await d.evaluate(`window.aios.schedule.create({ name: ${JSON.stringify(jobName)}, enabled: false, spec: { kind: 'interval', minutes: 60 }, action: { kind: 'prompt', prompt: ${JSON.stringify(prompt)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, modelId: null, thinking: null, approvalStrict: false, roleId: null } }).then(() => true)`)
+        const job = (await list()).find((j) => j.name === jobName)
+        if (job === undefined) throw new Error('the job was not created')
+        made.push(job.id)
+        await d.evaluate(`window.aios.schedule.runNow(${JSON.stringify(job.id)}).then(() => true)`)
+        await eventually('the unattended call is refused', async () => (/runs unattended/.test(JSON.stringify(gatewayJson(d))) ? true : undefined), 20_000)
+        if ((await list()).some((j) => j.name === `no ${tag}`)) throw new Error('the refused reminder is in the list')
+        const run = await d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.scheduledJobId === ${JSON.stringify(job.id)})?.thread.id ?? null)()`)
+        if (run !== null) await turnOver(d, run)
+      } finally {
+        for (const id of made) await d.evaluate(`window.aios.schedule.remove(${JSON.stringify(id)}).then(() => true)`).catch(() => undefined)
+      }
+    }
+  },
+  {
+    id: 'teammate-move-from-the-row-menu',
+    ref: 'TODO 1288 (field check 1290): the row menu moves a conversation to a Teammate and out again, and refuses while it runs',
+    title: 'right-click > move to the Teammate puts the row under its heading, "remove" takes it out, and the entry is disabled while the conversation is running',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const name = `Mover ${tag}`
+      const roles = await d.evaluate(`(async () => (await window.aios.roles.create({ name: ${JSON.stringify(name)}, cwdUri: ${JSON.stringify(`file://${d.work}`)}, instructions: '', modelId: null, thinking: null })).map((r) => ({ id: r.id, name: r.name })))()`)
+      const roleId = roles.find((r) => r.name === name).id
+      const title = `move-row-${tag}`
+      const id = await d.newThread(title)
+      const roleOf = `(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.thread.roleId ?? null)()`
+      const openMenu = async () => {
+        await d.until('the row menu opens', `(() => {
+          if (document.querySelector('.context-menu-item') !== null) return true
+          const row = [...document.querySelectorAll('.thread-row')].find((e) => e.textContent.includes(${JSON.stringify(title)}))
+          if (row === undefined) return false
+          const b = row.getBoundingClientRect()
+          row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 30, clientY: b.y + 10 }))
+          return false
+        })()`, (v) => v === true, 10_000)
+      }
+      const entry = (part) => `(() => { const e = [...document.querySelectorAll('.context-menu-item')].find((x) => x.textContent.includes(${JSON.stringify(part)})); return e === undefined ? null : { disabled: e.disabled || e.getAttribute('aria-disabled') === 'true' } })()`
+      const press = (re) => d.evaluate(`(() => { const e = [...document.querySelectorAll('.context-menu-item')].find((x) => ${re}.test(x.textContent)); if (!e) return false; e.click(); return true })()`)
+      await openMenu()
+      if (!(await press(`/${name}/`))) throw new Error('the menu has no entry for the Teammate')
+      await d.until('the conversation belongs to the Teammate', roleOf, (v) => v === roleId, 10_000)
+      await openMenu()
+      if (!(await press('/チームメイトから外す|Remove from Teammate/i'))) throw new Error('the menu has no entry to take it out')
+      await d.until('the conversation belongs to nobody', roleOf, (v) => v === null, 10_000)
+      await d.typeAndSend('slow 4')
+      await d.until('the conversation runs', `(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`, (v) => v !== 'idle', 10_000)
+      await openMenu()
+      const busy = await d.evaluate(entry(name))
+      if (busy === null || !busy.disabled) throw new Error(`the entry while running: ${JSON.stringify(busy)}`)
+      await d.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      await d.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
+      await turnOver(d, id)
     }
   },
   // ---- Wave 138 bundle D (TODO 1250 / 1252 / 1261 / 1189): field checks that were confirmed by hand once ----

@@ -56,6 +56,7 @@ import type { FsAccess } from '../src/main/fs/access.js'
 import type { IndexClient } from '../src/main/index/client.js'
 import type { GatewayServer } from '../src/main/approval/server.js'
 import { scratchCwd, scratchRoot } from '../src/main/session/scratch.js'
+import { isWorkingFolderMissing } from '../src/main/session/working-folder.js'
 import { parseEvent } from '../src/main/session/adapter/parse.js'
 import { makeTestDir } from './helpers/tmp.js'
 
@@ -311,6 +312,8 @@ function build(
     revokeToken: () => undefined
   } as unknown as GatewayServer
   const deps: SessionManagerDeps = {
+    // The conversations here use made-up folders (TODO 1542 has its own tests below).
+    isWorkingFolderMissing: async () => false,
     db,
     adapters,
     fs,
@@ -651,6 +654,67 @@ describe('SessionManager - messages that could not be sent are not kept (B-3)', 
     expect(userTexts).toHaveLength(1)
     expect(summaries.find((s) => s.thread.id === thread.id)?.thread.title).toBe('same message')
     expect(indexed.filter((e) => e.threadId === thread.id)).toHaveLength(1)
+  })
+})
+
+describe('SessionManager - a working folder that is gone (TODO 1542)', () => {
+  let top = ''
+
+  /** The real check: the made-up folders of this file normally switch it off (see `build`). */
+  async function withRealCheck(): Promise<void> {
+    top = makeTestDir('cwd-missing')
+    await manager.stop()
+    manager = build([adapter], top, { isWorkingFolderMissing: isWorkingFolderMissing })
+  }
+
+  afterEach(() => {
+    if (top !== '') rmSync(top, { recursive: true, force: true })
+  })
+
+  async function refused(threadId: string, path: string): Promise<void> {
+    const before = adapter.sessions.length
+    await expect(manager.send(threadId, { text: 'hello' })).rejects.toThrow(formatReason('working-folder-missing', { path }))
+    await settle()
+    expect(adapter.sessions).toHaveLength(before)
+    const events = (await manager.timeline(threadId)).events
+    expect(events.filter((e) => e.kind === 'user_text')).toHaveLength(0)
+    expect(events.filter((e) => e.kind === 'error')).toHaveLength(1)
+  }
+
+  it('refuses to launch with a sentence that names the folder, and keeps the conversation readable', async () => {
+    await withRealCheck()
+    const folder = join(top, 'project')
+    mkdirSync(folder)
+    const thread = await manager.createThread({ cwdUri: pathToUri(folder) })
+    rmSync(folder, { recursive: true })
+    await refused(thread.id, folder)
+  })
+
+  it('treats a file in place of the folder the same way', async () => {
+    await withRealCheck()
+    const folder = join(top, 'project')
+    mkdirSync(folder)
+    const thread = await manager.createThread({ cwdUri: pathToUri(folder) })
+    rmSync(folder, { recursive: true })
+    writeFileSync(folder, '')
+    await refused(thread.id, folder)
+  })
+
+  it('starts again once the folder is back', async () => {
+    await withRealCheck()
+    const folder = join(top, 'project')
+    const thread = await manager.createThread({ cwdUri: pathToUri(folder) })
+    await expect(manager.send(thread.id, { text: 'hello' })).rejects.toThrow()
+    mkdirSync(folder)
+    await manager.send(thread.id, { text: 'hello' })
+    expect(adapter.sessions).toHaveLength(1)
+  })
+
+  it('leaves a conversation without a project alone: its own folder is made before the check', async () => {
+    await withRealCheck()
+    const thread = await manager.createThread({ scratch: true })
+    await manager.send(thread.id, { text: 'hello' })
+    expect(adapter.sessions).toHaveLength(1)
   })
 })
 

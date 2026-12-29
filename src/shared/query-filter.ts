@@ -1,5 +1,6 @@
 /**
  * Syntax for filtering by file name in the search box (TODO 813, owner decision 2026-10-19). **Pure functions only**.
+ * Shared: the index process parses the query with it, and the renderer takes the filters out of the term it highlights in the viewer (TODO 1542).
  *
  * - `ext:md` / `ext:.md` / `ext:MD`: files whose extension is `md` (case is folded, a leading dot is ignored).
  *   When several are written (`ext:md ext:txt`) or listed with `,` (`ext:md,txt`), they are ORed.

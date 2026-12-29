@@ -37,7 +37,7 @@ import {
 import vocabulary from '../src/common/image-labels/vocabulary.json' with { type: 'json' }
 import appleVision from '../src/common/image-labels/apple-vision.json' with { type: 'json' }
 import type { ImageAnalyzeOptions, ImageAnalyzer, ImageLabel } from '../src/common/os/image-analysis.js'
-import { isPlainQuery, parseQueryFilter } from '../src/index-kernel/query-filter.js'
+import { isPlainQuery, parseQueryFilter } from '../src/shared/query-filter.js'
 import { isImageHit } from '../src/renderer/src/components/SearchMode.js'
 import { makeTestDir, removeTestDir } from './helpers/tmp.js'
 

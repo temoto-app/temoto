@@ -135,6 +135,8 @@ function build(adapter: FakeAdapter): SessionManager {
     revokeToken: () => undefined
   } as unknown as GatewayServer
   const manager = new SessionManager({
+    // The conversations here use made-up folders (TODO 1542 has its own test).
+    isWorkingFolderMissing: async () => false,
     db,
     adapters: [adapter],
     fs,
@@ -330,6 +332,8 @@ describe('push of the deleted list (item 222, wave 14 bundle L)', () => {
       revokeToken: () => undefined
     } as unknown as GatewayServer
     const manager = new SessionManager({
+      // The conversations here use made-up folders (TODO 1542 has its own test).
+      isWorkingFolderMissing: async () => false,
       db,
       adapters: [adapter],
       fs,

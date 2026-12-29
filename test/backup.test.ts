@@ -636,10 +636,10 @@ describe('the BottomBar badge (TODO 1318)', () => {
     expect(backupBadge({ ...base, passphraseSet: false, noticeDismissed: false })).toEqual({ kind: 'notice' })
     // Never set and the notice closed: nothing more to say.
     expect(backupBadge({ ...base, passphraseSet: false, noticeDismissed: true })).toBeNull()
-    // There are backups of ours, but the passphrase can no longer be read (a lost keychain item): backups stopped silently before.
+    // There are backups of ours, but the passphrase can no longer be read (a lost keychain item, or right after a restore):
+    // backups stopped silently before. It is not a failed backup (TODO 1541).
     expect(backupBadge({ ...base, passphraseSet: false, noticeDismissed: true, generations: [generation] })).toEqual({
-      kind: 'failed',
-      reason: 'no-passphrase'
+      kind: 'no-passphrase'
     })
   })
 

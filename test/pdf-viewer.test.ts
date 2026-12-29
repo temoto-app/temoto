@@ -247,6 +247,13 @@ describe('manifest, CSP and bundled files', () => {
     )
   })
 
+  it('the scroll area is the offsetParent of the pages (TODO 1542: jsdom has no layout, so the rule itself is checked)', () => {
+    const css = readFileSync(join(pluginDir, 'viewer', 'pdf.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(/\.pdf-scroll\s*\{([^}]*)\}/.exec(css)?.[1]).toMatch(/position:\s*relative/)
+    // A positioned wrapper in between would take the pages' `offsetTop` over.
+    expect(/\.pdf-pages\s*\{([^}]*)\}/.exec(css)?.[1]).not.toMatch(/position:/)
+  })
+
   it('pdf.css has no hard-coded colors (7.4.1, colors only from viewer.css variables)', () => {
     const css = readFileSync(join(pluginDir, 'viewer', 'pdf.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)

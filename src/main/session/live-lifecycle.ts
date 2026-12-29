@@ -205,6 +205,8 @@ export interface LiveLifecycleHost {
   adapterFor(thread: Thread): AgentAdapter
   scratchPathOf(thread: Thread): string | null
   workingCwdForSpawn(thread: Thread): Promise<string>
+  /** TODO 1542: whether there is no directory at the folder a launch would start in (`isWorkingFolderMissing`). */
+  isWorkingFolderMissing(path: string): Promise<boolean>
   /**
    * TODO 1352: the reference scope actually passed at this launch (the protected-folder deferral drops the deferred places from the
    * recorded default scope; `src/main/fs/tcc-deferral.ts`). Omitted means the recorded scope as it is.
@@ -531,6 +533,8 @@ export class LiveLifecycle {
         : null
       const launchWorktree = resumeBackendSessionId === null ? this.host.launchWorktreeName(thread.id) : null
       const spawnCwd = await this.host.workingCwdForSpawn(thread)
+      // TODO 1542: Node reports a missing `cwd` as `spawn <executable> ENOENT`, which reads as if the backend were not installed.
+      if (await this.host.isWorkingFolderMissing(spawnCwd)) throw reasonError('working-folder-missing', { path: spawnCwd })
       const recordedDirs = thread.allowedDirUris.map(uriToPath)
       live.session = await adapter.spawn(
         {

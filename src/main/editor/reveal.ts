@@ -123,15 +123,24 @@ export async function revealInFolder(deps: RevealDeps, uri: unknown, asDirectory
 /**
  * Selects and shows the log file currently being written in Finder (TODO 376, "About" in settings).
  * The path was decided by main (nothing comes from the renderer), so `assertAllowed` is not applied -
- * `~/Library` is an excluded location, so applying it would always refuse. If there is no file (could not open), `false`.
+ * `~/Library` is an excluded location, so applying it would always refuse. `false` if there is nothing to show: no file was
+ * created, or it is gone since (TODO 1542 - the OS call does nothing for a path that is not there, so it is looked for first).
  */
-export function revealLogFile(deps: { readonly path: string | null; readonly show: (path: string) => void }): boolean {
+export async function revealLogFile(deps: {
+  readonly path: string | null
+  readonly isMissing: (path: string) => Promise<boolean>
+  readonly show: (path: string) => void
+}): Promise<boolean> {
   if (deps.path === null) return false
   try {
+    if (await deps.isMissing(deps.path)) {
+      log.info('reveal.logs.missing', { path: deps.path })
+      return false
+    }
     deps.show(deps.path)
     return true
-  } catch {
-    log.warn('reveal.logs.failed')
+  } catch (err) {
+    log.warn('reveal.logs.failed', { path: deps.path, ...errorFields(err) })
     return false
   }
 }

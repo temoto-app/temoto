@@ -596,6 +596,22 @@ describe('ThreadStore — what may and may not be saved', () => {
     expect(all).toContain(' to try')
   })
 
+  it('TODO 1531: PGPASSWORD, curl -u, --password and mysqladmin -p are masked in a message, an answer and the arguments of a tool', () => {
+    const command = 'PGPASSWORD="S3cret a"b psql; curl -s \\\n  -u me:"S3cret" https://a.test; login --password S3cret\\ x; mysqladmin -pS3cret ping'
+    store.appendEvents(thread, 'session-1', [
+      event({ id: 'u', kind: 'user_text', payload: { text: `run ${command}` } }),
+      event({ id: 'a', kind: 'assistant_text', payload: { text: `I ran ${command}` } }),
+      event({ id: 't', kind: 'tool_use', payload: { toolUseId: 't1', name: 'Bash', summary: command, input: { command, list: [command] }, truncated: false } })
+    ])
+    const rows = db.prepare(`SELECT payload FROM thread_events`).all() as { payload: string }[]
+    expect(rows).toHaveLength(3)
+    for (const { payload } of rows) {
+      expect(payload).not.toContain('S3cret')
+      expect(payload).toContain('PGPASSWORD=[redacted] psql; curl -s')
+      expect(payload).toContain('login --password [redacted]; mysqladmin -p[redacted] ping')
+    }
+  })
+
   it('TODO 403: does not save the child model (subagentModel) specified by the parent (runtime only)', () => {
     store.appendEvents(thread, 'session-1', [
       event({

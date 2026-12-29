@@ -691,7 +691,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   )
   // The log folder (TODO 376). The path is main's own, so no choke point is needed. Selects and reveals the current file.
   ipcMain.handle(IpcChannel.revealLogs, () =>
-    revealLogFile({ path: currentLogFilePath(), show: showInFileManager })
+    revealLogFile({ path: currentLogFilePath(), isMissing: isPathMissing, show: showInFileManager })
   )
   // TODO 1308: the problem report (masked logs + version, written to a file, shown in Finder). Nothing comes from the renderer.
   ipcMain.handle(IpcChannel.reportProblem, () => reportProblem())

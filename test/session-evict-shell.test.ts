@@ -182,6 +182,8 @@ function build(): void {
     revokeToken: () => undefined
   } as unknown as GatewayServer
   manager = new SessionManager({
+    // The conversations here use made-up folders (TODO 1542 has its own test).
+    isWorkingFolderMissing: async () => false,
     db,
     adapters: [adapter],
     fs,

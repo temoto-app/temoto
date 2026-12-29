@@ -137,6 +137,7 @@ import {
 } from './scratch.js'
 import type { AgentAdapter, TranscriptSessionInfo } from './types.js'
 import { MAX_VIEWER_HIGHLIGHT, checkSelection, resolveToolPath } from './viewer-tools.js'
+import { isWorkingFolderMissing } from './working-folder.js'
 import { runShellCommand, type ShellRunner } from './shell-run.js'
 import { folderNotice } from './folder-notice.js'
 import { cwdMatchKey } from './cwd-match.js'
@@ -534,6 +535,8 @@ export interface SessionManagerDeps {
    * Whether the working folder is inside a git working copy (bundle conversation, TODO 633 stage 3). If omitted, the real git. Tests pass a fake.
    */
   readonly isGitWorkTree?: (cwdPath: string) => Promise<boolean>
+  /** TODO 1542: the check made before a launch. If omitted, the real one (`working-folder.ts`). Tests with made-up folders pass a fake. */
+  readonly isWorkingFolderMissing?: (cwdPath: string) => Promise<boolean>
   /**
    * Cleanup of worktrees that a conversation created (TODO 633 stage 1). If omitted, the real one
    * (`git/worktree-cleanup.ts`, the real git). Tests pass a throwaway repo or a fake.
@@ -1190,6 +1193,7 @@ export class SessionManager {
       adapterFor: (thread) => this.adapterFor(thread),
       scratchPathOf: (thread) => this.scratchPathOf(thread),
       workingCwdForSpawn: (thread) => this.workingCwdForSpawn(thread),
+      isWorkingFolderMissing: (path) => (this.deps.isWorkingFolderMissing ?? isWorkingFolderMissing)(path),
       referenceDirsForLaunch: (dirs, cwds) => this.deps.tccDeferral?.launchDirs(dirs, cwds) ?? dirs,
       launchWorktreeName: (threadId) => this.bundles.launchWorktreeName(threadId),
       roleInstructionsOf: (thread) => this.roleInstructionsOf(thread),

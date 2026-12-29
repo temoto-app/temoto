@@ -3,18 +3,19 @@
  *
  * - "Backup off": the one-time notice that automatic backups wait for a passphrase. Pressing it opens the backup item in settings and
  *   dismisses the notice for good (`backup.noticeDismissed`, all windows); settings can still set the passphrase later.
- * - "Backup failed" (TODO 1318): backups are not being made, and until then that was only visible in the settings item:
- *   - the last automatic / manual backup failed and none has succeeded since (`BackupStatus.lastFailure`, which main already limits to
- *     failures after the newest generation). It goes away with the next backup that succeeds (the next attempt is at most an hour later);
- *   - or there are backups of ours but no usable passphrase any more (the keychain item was lost): nothing runs and nothing is recorded
- *     as a failure, and the one-time notice may have been dismissed long ago.
- *   The tooltip says why; pressing it opens the backup item. It cannot be dismissed.
+ * - "Backup failed" (TODO 1318): backups are not being made, and until then that was only visible in the settings item. The last
+ *   automatic / manual backup failed and none has succeeded since (`BackupStatus.lastFailure`, which main already limits to failures
+ *   after the newest generation). It goes away with the next backup that succeeds (the next attempt is at most an hour later).
+ * - "Passphrase not set" (TODO 1541): there are backups of ours but no usable passphrase (the keychain item was lost, or the app has
+ *   just restored from a backup): nothing runs and nothing is recorded as a failure, and the one-time notice may have been dismissed
+ *   long ago. Same error color as a failure, but it does not claim that a backup failed.
+ *   For both, the tooltip says why; pressing it opens the backup item. Neither can be dismissed.
  * - "No backup for N days" (TODO 1331 item 2): automatic backup waits while any conversation is running and records no failure then, so
  *   main reports `BackupStatus.stale` once the newest generation is 3 days old. The renderer does not read a clock. Goes away with the
  *   next success ("Back Up Now" in settings works at once).
  * - "Backup incomplete" (TODO 1331 item 3): the newest generation is a success but could not hold some events (a line hit its size limit);
  *   `BackupStatus.skipped`. Not called a failure.
- *   Only one shows at a time: failed > stale > incomplete. Both new ones are unobtrusive and open the backup item.
+ *   Only one shows at a time: passphrase / failed > stale > incomplete. Both new ones are unobtrusive and open the backup item.
  *
  * It used to be a band at the top of the window; that stole the title bar's drag region and did not match the rest of the UI. It has
  * the same unobtrusive shape as the agent CLI update notice (`AgentUpdateNotice`), next to the version badge.
@@ -32,6 +33,7 @@ import { Tooltip } from './Tooltip.js'
 export type BackupBadge =
   | { readonly kind: 'notice' }
   | { readonly kind: 'failed'; readonly reason: BackupFailure }
+  | { readonly kind: 'no-passphrase' }
   | { readonly kind: 'stale'; readonly days: number }
   | { readonly kind: 'skipped'; readonly events: number; readonly threads: number; readonly reasons?: ExportSkipCounts }
 
@@ -40,7 +42,7 @@ export function backupBadge(status: BackupStatus | null): BackupBadge | null {
   if (backupBannerKind(status) === 'notice') return { kind: 'notice' }
   if (status === null || !status.supported) return null
   if (status.passphraseSet && status.lastFailure !== null) return { kind: 'failed', reason: status.lastFailure.reason }
-  if (!status.passphraseSet && status.generations.length > 0) return { kind: 'failed', reason: 'no-passphrase' }
+  if (!status.passphraseSet && status.generations.length > 0) return { kind: 'no-passphrase' }
   if (status.stale !== null) return { kind: 'stale', days: status.stale.days }
   if (status.skipped !== null) {
     return status.skipped.reasons === undefined
@@ -80,14 +82,17 @@ export function BackupNoticeBadge(): React.JSX.Element | null {
   useEffect(() => initBackup(), [])
   const badge = backupBadge(status)
   if (badge === null) return null
-  if (badge.kind === 'failed') {
-    const title = t('backup.badge.failedTitle', {
-      reason: t(`settings.backup.error.${badge.reason}`, { min: DATA_TRANSFER_MIN_PASSPHRASE })
-    })
+  if (badge.kind === 'failed' || badge.kind === 'no-passphrase') {
+    const title =
+      badge.kind === 'failed'
+        ? t('backup.badge.failedTitle', {
+            reason: t(`settings.backup.error.${badge.reason}`, { min: DATA_TRANSFER_MIN_PASSPHRASE })
+          })
+        : t('backup.badge.noPassphraseTitle')
     return (
       <Tooltip content={title}>
         <button type="button" className="build-badge backup-notice-badge failed" aria-label={title} onClick={() => jumpToSetting('backup')}>
-          <span className="build-badge-updated">{t('backup.badge.failed')}</span>
+          <span className="build-badge-updated">{badge.kind === 'failed' ? t('backup.badge.failed') : t('backup.badge.noPassphrase')}</span>
         </button>
       </Tooltip>
     )

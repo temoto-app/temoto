@@ -74,7 +74,7 @@ import {
   type SearchRow,
   type UpsertedRow
 } from './store.js'
-import { asTextTerms, isPlainQuery, likeContains, parseQueryFilter } from './query-filter.js'
+import { asTextTerms, isPlainQuery, likeContains, parseQueryFilter } from '@shared/query-filter.js'
 import {
   buildMatchQuery,
   detectLanguage,

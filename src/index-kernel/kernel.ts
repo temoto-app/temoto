@@ -21,7 +21,7 @@
  */
 import type { Database } from 'better-sqlite3-multiple-ciphers'
 import type { PluginDocumentInput } from '@shared/plugin.js'
-import { asNameTerms, parseQueryFilter } from './query-filter.js'
+import { asNameTerms, parseQueryFilter } from '@shared/query-filter.js'
 import type { SearchScope } from '@shared/search.js'
 import type { IndexOpenParams } from '@shared/index-rpc.js'
 import { asListDirectoryOptions } from '@shared/types.js'
