@@ -286,6 +286,8 @@ interface AppState {
 }
 
 export interface SelectOptions {
+  /** TODO 1564: the selection is only corrected behind a temporary view (a Web page that did not come): that view stays in front. */
+  readonly keepTransient?: boolean
   /** The in-file search term (TODO 56). */
   readonly highlight?: string
   /** Line to jump to (1-based, item 273). One-shot, not kept in the memory. */
@@ -713,8 +715,7 @@ export const useStore = create<AppState>((set, get) => ({
       // `replace` step (redirect, in-page move) is not a request to show.
       viewerOpens: uri !== null && options?.replace !== true ? state.viewerOpens + 1 : state.viewerOpens,
       // Choosing a file closes the temporary view (item 104). It would be a problem if what was chosen were not visible.
-      transient: null,
-      transientSelection: null,
+      ...(options?.keepTransient === true ? {} : { transient: null, transientSelection: null }),
       // When switching to another file, do not attach the previous file's selection (item 97).
       viewerSelection: state.selectedUri === uri ? state.viewerSelection : null,
       viewerPage: state.selectedUri === uri ? state.viewerPage : null,

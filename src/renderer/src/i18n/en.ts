@@ -748,6 +748,7 @@ export const en: Messages = {
   'reason.cwd-not-directory': 'Not a directory',
   'reason.cwd-not-found': 'Not found',
   'reason.working-folder-missing': 'Cannot start because the working folder was not found: {path}. Put the folder back where it was, or connect its disk if it is on an external one, then send again.',
+  'reason.working-folder-unreadable': 'Cannot start because the working folder could not be read: {path}. Check its permissions and its disk, then send again.',
   // Item 141: reason codes for `assertAllowed` (`PathDenied`)
   'reason.path-invalid-uri': 'Invalid URI',
   'reason.path-not-absolute': 'Not an absolute path',
@@ -892,7 +893,7 @@ export const en: Messages = {
   'reason.rewind-not-user-message': 'Only your own messages can be a rewind point',
   'reason.rewind-unsupported': 'This backend version cannot rewind',
   'reason.rewind-no-checkpoint': 'No checkpoint is recorded for this message',
-  'reason.rewind-no-branch-point': 'The response before this message has no identifier, so the conversation cannot branch there',
+  'reason.rewind-no-branch-point': 'The response before this message cannot be identified, so the conversation cannot branch there',
   'reason.rewind-failed': 'The backend could not rewind the files',
   // Bundle D (items 114/116)
   'composer.atMenu': 'File suggestions',

@@ -103,6 +103,13 @@ class FakeTranscripts implements TranscriptStore {
     if (!this.sessions.some((s) => s.id === fileId)) return null
     return this.history.map((event) => ({ ...event, threadId: ctx.threadId, sessionId: ctx.sessionId }) as AiosEvent)
   }
+  /** The answer of `lastResponseId` (the real one is tested in `transcript-sessions.test.ts`) and what it was asked. */
+  lastResponse: string | null = null
+  lastResponseReads: { fileId: string; limit: number }[] = []
+  async lastResponseId(fileId: string, limit: number): Promise<string | null> {
+    this.lastResponseReads.push({ fileId, limit })
+    return this.lastResponse
+  }
 }
 
 class FakeAdapter implements AgentAdapter {
@@ -514,6 +521,28 @@ describe('SessionManager - startup and timeline of a continued thread (item 111)
     const page4 = await manager.timelineBefore(thread.id, page3.oldestSeq!, 2)
     expect(page4.events).toEqual([])
     expect(page4.oldestSeq).toBeNull()
+  })
+
+  it.each([false, true])('TODO 1563: rewinding to the first message sent here branches from the last reply of the past part (fork: %s)', async (fork) => {
+    adapter.transcripts.lastResponse = 'p-2'
+    const thread = await manager.createThread({ transcript: { sessionId: SID, fork } })
+    await manager.send(thread.id, { text: 'Continue' })
+    startSession(thread.id, fork ? 'sid-new' : SID)
+    await settle()
+    const sent = (await manager.timeline(thread.id)).events.filter((e) => e.kind === 'user_text').at(-1)!
+    const again = await manager.rewind(thread.id, sent.id, { files: false })
+    await manager.send(again.id, { text: 'Differently' })
+    expect(adapter.spawnOptions.at(-1)).toMatchObject({
+      threadId: again.id,
+      resumeBackendSessionId: SID,
+      resumeAtMessageId: 'p-2',
+      forkSession: true
+    })
+    // Only up to where the conversation was continued.
+    expect(adapter.transcripts.lastResponseReads).toEqual([{ fileId: `-proj/${SID}.jsonl`, limit: 4321 }])
+    // The last reply cannot be determined: refused.
+    adapter.transcripts.lastResponse = null
+    await expect(manager.rewind(thread.id, sent.id, { files: false })).rejects.toThrow('rewind-no-branch-point')
   })
 
   it("an ordinary thread's timeline does not change (does not read the transcript)", async () => {

@@ -10,7 +10,7 @@
  * - `describeUri`: can be turned back into the file from an index hit's `uri`.
  * - `filterOwnedTranscript`: conversations aios owns are not included / up to the read-through point.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,6 +80,58 @@ function writeTranscript(project: string, sid: string, lines: readonly string[],
 
 const CWD = '/Users/tester/work/app'
 const SID = '11111111-1111-4111-8111-111111111111'
+
+describe('the last response of the past part (TODO 1563 review)', () => {
+  const FILE = `-Users-tester-work-app/${SID}.jsonl`
+  const reply = (uuid: string, text = 'ok', options: LineOptions = {}): string =>
+    assistantLine(SID, CWD, uuid, [{ type: 'text', text }], options)
+  const bytes = (lines: readonly string[]): number => Buffer.byteLength(lines.join('\n') + '\n')
+
+  it('is the last one up to the limit, also when the transcript is larger than what is read for display (16 MB)', async () => {
+    const lines: string[] = []
+    for (let i = 0; i < 200; i += 1) lines.push(userLine(SID, CWD, `u${i}`, 'q'), reply(`a${i}`, 'x'.repeat(100_000)))
+    const limit = bytes(lines)
+    expect(limit).toBeGreaterThan(16 * 1024 * 1024)
+    writeTranscript('-Users-tester-work-app', SID, [...lines, userLine(SID, CWD, 'later', 'q'), reply('after-the-limit')])
+    const reader = new TranscriptReader(home)
+    expect(await reader.lastResponseId(FILE, limit)).toBe('a199')
+    // What is read for display ends earlier: its last response must not be taken for the last one.
+    const shown = await reader.readHistory(FILE, { threadId: 't1', sessionId: SID }, limit)
+    const last = shown!.filter((e) => e.kind === 'assistant_text').at(-1)!
+    expect(last.id).not.toContain('a199')
+  })
+
+  it('looks further back when the end is one long message, and gives up (null) when no response is within reach', async () => {
+    const far = [reply('a1'), userLine(SID, CWD, 'u2', 'y'.repeat(1024 * 1024))]
+    writeTranscript('-Users-tester-work-app', SID, far)
+    expect(await new TranscriptReader(home).lastResponseId(FILE, bytes(far))).toBe('a1')
+    const tooFar = [reply('a1'), ...Array.from({ length: 17 }, (_, i) => userLine(SID, CWD, `u${i}`, 'y'.repeat(1024 * 1024)))]
+    writeTranscript('-Users-tester-work-app', SID, tooFar)
+    expect(await new TranscriptReader(home).lastResponseId(FILE, bytes(tooFar))).toBeNull()
+  })
+
+  it('counts a tool call, not a child, an internal or an empty line; null without a response, an identifier or the file', async () => {
+    const lines = [
+      reply('a1'),
+      assistantLine(SID, CWD, 'a2', [{ type: 'tool_use', id: 't', name: 'Read', input: {} }]),
+      reply('child', 'x', { sidechain: true }),
+      reply('blank', '  '),
+      userLine(SID, CWD, 'u1', 'q')
+    ]
+    writeTranscript('-Users-tester-work-app', SID, lines)
+    const reader = new TranscriptReader(home)
+    expect(await reader.lastResponseId(FILE, bytes(lines))).toBe('a2')
+    // Shorter than at the time of continuing: it was rewritten, so its end is not where the conversation was continued.
+    expect(await reader.lastResponseId(FILE, bytes(lines) + 1)).toBeNull()
+    expect(await reader.lastResponseId('nope/x.jsonl', 10)).toBeNull()
+    const noId = [reply('a1'), JSON.stringify({ ...(JSON.parse(reply('x')) as object), uuid: undefined })]
+    writeTranscript('-Users-tester-work-app', SID, noId)
+    expect(await reader.lastResponseId(FILE, bytes(noId))).toBeNull()
+    const asked = [userLine(SID, CWD, 'u1', 'q')]
+    writeTranscript('-Users-tester-work-app', SID, asked)
+    expect(await reader.lastResponseId(FILE, bytes(asked))).toBeNull()
+  })
+})
 
 describe('transcript list (item 111)', () => {
   it('a secret across the cut of the first message is masked before the cut, because the message becomes a title (TODO 1530)', async () => {
@@ -260,5 +312,81 @@ describe('excluding conversation transcripts that aios owns from the index (item
       skip: false,
       messages: messages.slice(0, 2)
     })
+  })
+})
+
+describe('a transcript whose first lines are bigger than the head that is read (TODO 1568)', () => {
+  const image = (bytes: number): unknown => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(bytes) } })
+  const big = (bytes: number): unknown[] => [image(bytes), { type: 'text', text: 'What is in this picture?' }]
+  const answer = (): string => assistantLine(SID, CWD, 'a1', [{ type: 'text', text: 'A cat' }], { model: 'claude-opus-5' })
+
+  it.each([100 * 1024, 3 * 1024 * 1024])('is listed with its first message when the first message holds %i bytes of image', async (bytes) => {
+    writeTranscript('-Users-tester-work-app', SID, [userLine(SID, CWD, 'u1', big(bytes)), answer()], Date.now())
+    const reader = new TranscriptReader(home)
+    const [found] = await reader.listSessions()
+    expect(found).toMatchObject({ sessionId: SID, cwd: CWD, firstPrompt: 'What is in this picture?', model: 'claude-opus-5' })
+    expect(await reader.findSession(SID)).not.toBeNull()
+  })
+
+  it('finds it behind small lines that are not conversation, and with no newline at the end', async () => {
+    const queued = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', sessionId: SID, content: 'x'.repeat(200 * 1024) })
+    const file = writeTranscript('-Users-tester-work-app', SID, ['{"type":"mode"}', queued, userLine(SID, CWD, 'u1', big(10))])
+    writeFileSync(file, ['{"type":"mode"}', queued, userLine(SID, CWD, 'u1', big(10))].join('\n'))
+    const [found] = await new TranscriptReader(home).listSessions()
+    expect(found).toMatchObject({ sessionId: SID, firstPrompt: 'What is in this picture?' })
+  })
+
+  it('a big child transcript is still left out, and so is one whose first conversation line is past the limit', async () => {
+    writeTranscript('-Users-tester-work-app', SID, [userLine(SID, CWD, 'u1', big(100 * 1024), { sidechain: true })])
+    writeTranscript('-Users-tester-work-app', '22222222-2222-4222-8222-222222222222', [
+      userLine('22222222-2222-4222-8222-222222222222', CWD, 'u1', big(17 * 1024 * 1024))
+    ])
+    expect(await new TranscriptReader(home).listSessions()).toEqual([])
+  })
+})
+
+describe('what listing many big transcripts costs (TODO 1568, review)', () => {
+  const sidOf = (i: number): string => `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`
+  const picture = (sid: string, bytes: number): string =>
+    userLine(sid, CWD, 'u1', [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(bytes) } },
+      { type: 'text', text: 'What is in this picture?' }
+    ])
+  const write = (count: number): void => {
+    for (let i = 0; i < count; i += 1) writeTranscript('-Users-tester-work-app', sidOf(i), [picture(sidOf(i), 3 * 1024 * 1024)], 1_700_000_000_000 + i * 1000)
+  }
+
+  it('lists 50 conversations that begin with 3 MB of image without parsing the image', async () => {
+    write(50)
+    const parse = vi.spyOn(JSON, 'parse')
+    const started = performance.now()
+    const list = await new TranscriptReader(home).listSessions()
+    const elapsed = performance.now() - started
+    const longest = Math.max(...parse.mock.calls.map(([text]) => String(text).length))
+    parse.mockRestore()
+    expect(list).toHaveLength(50)
+    expect(list.every((s) => s.firstPrompt === 'What is in this picture?')).toBe(true)
+    // The tail that is read (64 KB) is the most that is parsed.
+    expect(longest).toBeLessThanOrEqual(64 * 1024)
+    expect(elapsed).toBeLessThan(10_000)
+  }, 30_000)
+
+  it('reads only so much per listing, the newest first, and gets to the rest the next time', async () => {
+    write(6)
+    const reader = new TranscriptReader(home, { listScanBytes: 7 * 1024 * 1024 })
+    const first = await reader.listSessions()
+    expect(first.map((s) => s.sessionId)).toEqual([sidOf(5), sidOf(4)])
+    expect(await reader.listSessions()).toHaveLength(4)
+    expect(await reader.listSessions()).toHaveLength(6)
+    // Asking for one conversation is not cut off by the budget of a listing.
+    expect(await new TranscriptReader(home, { listScanBytes: 1 }).findSession(sidOf(0))).not.toBeNull()
+  })
+
+  it('leaves a data string with escaped quotes, and a long text, as they are', async () => {
+    const data = `${'x'.repeat(4000)}\\"${'y'.repeat(4000)}`
+    const line = `{"type":"user","sessionId":"${SID}","cwd":"${CWD}","uuid":"u","message":{"role":"user","content":[{"type":"other","data":"${data}"},{"type":"text","text":"${'t'.repeat(80 * 1024)}"}]}}`
+    writeTranscript('-Users-tester-work-app', SID, [line])
+    const [found] = await new TranscriptReader(home).listSessions()
+    expect(found?.firstPrompt.startsWith('tttt')).toBe(true)
   })
 })

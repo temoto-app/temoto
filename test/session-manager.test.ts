@@ -37,6 +37,8 @@ import {
   type SessionManagerDeps
 } from '../src/main/session/manager.js'
 import { ThreadStore } from '../src/main/session/store.js'
+import { JobScheduler } from '../src/main/schedule/scheduler.js'
+import { ScheduledJobStore } from '../src/main/schedule/store.js'
 import { SCHEDULE_UNATTENDED_MESSAGE, SETTING_UNATTENDED_MESSAGE } from '../src/main/session/gateway-requests.js'
 import { AiScheduleGate } from '../src/main/schedule/ai-schedules.js'
 import type { ScheduledJobInput } from '../src/shared/schedule.js'
@@ -4141,6 +4143,74 @@ describe('SessionManager - rewind to here (item 113)', () => {
     expect(options?.forkSession).not.toBe(true)
   })
 
+  it('TODO 1563: rewind, say it differently, rewind that again: the new conversation still resumes up to the original branch point', async () => {
+    const thread = await manager.createThread({})
+    await turn(thread.id, 'first', 1)
+    const second = await turn(thread.id, 'second', 2)
+    const fork = await manager.rewind(thread.id, second.userId, { files: false })
+    const other = await turn(fork.id, 'said differently', 3)
+    const again = await manager.rewind(fork.id, other.userId, { files: false })
+    expect(again.forkedFrom).toEqual({ threadId: fork.id, eventId: other.userId, files: false })
+    await manager.send(again.id, { text: 'third try' })
+    expect(adapter.spawn.mock.calls.at(-1)?.[0]).toMatchObject({
+      resumeBackendSessionId: `b-${thread.id.slice(0, 4)}`,
+      resumeAtMessageId: 'a-1',
+      forkSession: true
+    })
+  })
+
+  it('TODO 1563: rewinding to the first message of a hand-over gives the text of the source conversation again', async () => {
+    const thread = await manager.createThread({})
+    await turn(thread.id, 'first', 1)
+    const handed = await manager.handoff(thread.id)
+    const asked = await turn(handed.id, 'go on', 2)
+    const again = await manager.rewind(handed.id, asked.userId, { files: false })
+    await manager.send(again.id, { text: 'go on differently' })
+    expect(adapter.spawn.mock.calls.at(-1)?.[0]?.resumeBackendSessionId).toBeNull()
+    const sent = adapter.sessions.at(-1)!.sent[0]?.text ?? ''
+    expect(sent).toContain('answer 1')
+    expect(sent).toContain('go on differently')
+    // The source is deleted: there is nothing left to hand over.
+    await manager.remove(thread.id)
+    await expect(manager.rewind(handed.id, asked.userId, { files: false })).rejects.toThrow('rewind-no-branch-point')
+  })
+
+  it.each([false, true])('TODO 1563 code-review: that text ends where the hand-over began, not where the source is now (/clear after it: %s)', async (cleared) => {
+    const source = await manager.createThread({})
+    await turn(source.id, 'first', 1)
+    const live = adapter.sessions.at(-1)!
+    const handed = await manager.handoff(source.id)
+    const asked = await turn(handed.id, 'go on', 2)
+    const original = adapter.sessions.at(-1)!.sent[0]!.text
+    if (cleared) live.emit({ threadId: source.id, kind: 'conversation_reset', payload: {} })
+    await manager.send(source.id, { text: 'much later' })
+    live.emit({ threadId: source.id, kind: 'assistant_text', payload: { text: 'answer 9', messageId: 'a-9' } })
+    live.emit({ threadId: source.id, kind: 'result', payload: RESULT })
+    await settle()
+
+    const again = await manager.rewind(handed.id, asked.userId, { files: false })
+    await manager.send(again.id, { text: 'go on' })
+    const session = adapter.sessions.at(-1)!
+    // The same text as the first time, word for word.
+    expect(session.sent[0]!.text).toBe(original)
+    expect(original).toContain('answer 1')
+    session.emit({ threadId: again.id, kind: 'user_replay', payload: { messageId: 'u-3', text: 'go on' } })
+    session.emit({ threadId: again.id, kind: 'result', payload: RESULT })
+    await settle()
+    // Again from there: still the same place.
+    const rows = (await manager.timeline(again.id)).events
+    const third = await manager.rewind(again.id, rows.find((e) => e.kind === 'user_text')!.id, { files: false })
+    await manager.send(third.id, { text: 'go on' })
+    expect(adapter.sessions.at(-1)!.sent[0]!.text).toBe(original)
+    // An ordinary hand-over made now takes the source as it is now.
+    const fresh = await manager.handoff(source.id)
+    await manager.send(fresh.id, { text: 'go on' })
+    expect(adapter.sessions.at(-1)!.sent[0]!.text).toContain('answer 9')
+    // The message the text ended at is gone (retention): refused rather than guessed.
+    db.prepare(`DELETE FROM thread_events WHERE thread_id = ? AND kind = 'user_text' AND payload LIKE '%first%'`).run(source.id)
+    await expect(manager.rewind(handed.id, asked.userId, { files: false })).rejects.toThrow('rewind-no-branch-point')
+  })
+
   it('conversation and files: has the original session rewind to the checkpoint and then branches. If it cannot rewind, it does not create', async () => {
     const thread = await manager.createThread({})
     await turn(thread.id, 'first', 1)
@@ -6752,5 +6822,121 @@ describe('TODO 1378 (review): a missing gateway relay shows as a degradation of 
     expect((await manager.agentStatus()).degradations).toEqual([])
     manager = build([adapter], '/Users/tester', { gatewayCommandProblem: () => null })
     expect((await manager.agentStatus()).degradations).toEqual([])
+  })
+})
+
+describe('SessionManager - scheduled runs that come due together at the concurrency limit (TODO 1553)', () => {
+  it('the second run is not a failure: it starts at a later tick once a slot is free, and its "once" is not used up', async () => {
+    manager.setSettings({ maxConcurrent: 1 })
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'aios-1553-')))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const jobs = new ScheduledJobStore(db)
+    let clock = new Date(2026, 9, 5, 7, 0).getTime()
+    const started: Promise<string>[] = []
+    const scheduler = new JobScheduler(
+      jobs,
+      {
+        run: (job) => {
+          const run = manager.runScheduledJob({
+            jobId: job.id,
+            name: job.name,
+            prompt: job.action.prompt,
+            cwd: job.action.cwd,
+            modelId: job.action.modelId,
+            thinking: job.action.thinking,
+            approvalStrict: job.action.approvalStrict
+          })
+          started.push(run)
+          return run
+        },
+        resume: async () => undefined,
+        sendLater: async () => undefined,
+        isThreadInterrupted: () => false,
+        isThreadBusy: (threadId) => manager.isThreadBusy(threadId),
+        hasRoom: () => manager.hasSessionRoom()
+      },
+      { autoRun: true, now: () => clock, schedule: () => () => undefined }
+    )
+    const input = (name: string, spec: ScheduledJobInput['spec']): ScheduledJobInput => ({
+      name,
+      enabled: true,
+      spec,
+      action: { kind: 'prompt', prompt: name, cwdUri: pathToUri(folder), modelId: null, thinking: null, approvalStrict: false }
+    })
+    jobs.create(input('a', { kind: 'daily', times: ['08:00'] }), clock)
+    const second = jobs.create(input('b', { kind: 'once', at: '2026-10-05T08:00' }), clock)
+    clock = new Date(2026, 9, 5, 8, 0).getTime()
+    scheduler.tick()
+    await Promise.allSettled(started)
+    await settle()
+    expect(jobs.get(second.id)).toMatchObject({ enabled: true, lastOutcome: null, lastRunAt: null, runCount: 0 })
+
+    // The first conversation's turn ends, so it can be evicted and the waiting run starts.
+    const first = adapter.sessions.at(-1)!
+    first.emit({ threadId: (await started[0])!, kind: 'result', payload: RESULT })
+    await settle()
+    clock += 30_000
+    expect(scheduler.tick().get(second.id)).toBe('run')
+    await Promise.all(started.slice(1))
+    await settle()
+    expect(jobs.get(second.id)).toMatchObject({ enabled: false, lastOutcome: 'started', runCount: 1 })
+    expect(adapter.sessions.at(-1)?.sent.map((i) => i.text)).toEqual(['b'])
+    await scheduler.stop()
+  })
+})
+
+describe('SessionManager - more scheduled runs due than there are free slots (TODO 1553, review)', () => {
+  it('makes no conversation for a run that has to wait, so nothing lands among the deleted ones', async () => {
+    manager.setSettings({ maxConcurrent: 1 })
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'aios-1553r-')))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const jobs = new ScheduledJobStore(db)
+    let clock = new Date(2026, 9, 5, 7, 0).getTime()
+    const started: Promise<string>[] = []
+    const scheduler = new JobScheduler(
+      jobs,
+      {
+        run: (job) => {
+          const run = manager.runScheduledJob({
+            jobId: job.id,
+            name: job.name,
+            prompt: job.action.prompt,
+            cwd: job.action.cwd,
+            modelId: job.action.modelId,
+            thinking: job.action.thinking,
+            approvalStrict: job.action.approvalStrict
+          })
+          started.push(run)
+          return run
+        },
+        resume: async () => undefined,
+        sendLater: async () => undefined,
+        isThreadInterrupted: () => false,
+        isThreadBusy: (threadId) => manager.isThreadBusy(threadId),
+        hasRoom: () => manager.hasSessionRoom()
+      },
+      { autoRun: true, now: () => clock, schedule: () => () => undefined }
+    )
+    for (const name of ['a', 'b', 'c']) {
+      jobs.create(
+        {
+          name,
+          enabled: true,
+          spec: { kind: 'daily', times: ['08:00'] },
+          action: { kind: 'prompt', prompt: name, cwdUri: pathToUri(folder), modelId: null, thinking: null, approvalStrict: false }
+        },
+        clock
+      )
+    }
+    clock = new Date(2026, 9, 5, 8, 0).getTime()
+    for (let i = 0; i < 4; i += 1) {
+      scheduler.tick()
+      await Promise.allSettled(started)
+      await settle()
+      clock += 30_000
+    }
+    expect(started).toHaveLength(1)
+    expect((db.prepare('SELECT count(*) AS n FROM threads').get() as { n: number }).n).toBe(1)
+    await scheduler.stop()
   })
 })

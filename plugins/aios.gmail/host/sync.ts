@@ -11,6 +11,7 @@
  *      If the historyId is too old (404) -> fetch everything again from the new historyId.
  *   2. Fetch `pendingIds` in a batch and store them (drafts, spam and trash are dropped = tombstone).
  *   3. Full: `messages.list` newest first, one page (100 messages) at a time. `fullPageToken` advances only after the page is stored (so it resumes after a stop).
+ *      Ids of the page that could not be fetched go to `pendingIds` and are retried like those of step 2.
  * On 429 / a rate limit -> `retryAfterMs` doubles from 30 seconds (up to 15 minutes). On a Google 5xx -> 1 minute. On sign-out, main clears the state.
  */
 import type { PluginApi, PluginTaskArg, PluginTaskResult, PluginTaskState } from '@shared/plugin.js'
@@ -402,7 +403,15 @@ async function store(
       await removeDocument(api, item.id)
       continue
     }
-    const document = messageToDocument(item.message)
+    let document: ReturnType<typeof messageToDocument>
+    try {
+      document = messageToDocument(item.message)
+    } catch {
+      // The same message would fail the same way every round and hold the import at this position: give it up.
+      logLine('gmail.message.unreadable', {})
+      handled.add(item.id)
+      continue
+    }
     if (document === null) await removeDocument(api, item.id)
     else {
       await api.index.put(document)
@@ -517,12 +526,23 @@ async function fetchPending(api: PluginApi, budget: Budget, work: Work, now: () 
   }
 }
 
-/** Store one page of the full ingestion. Advance the page only after it is stored. */
+/**
+ * Store one page of the full ingestion. Advance the page only after it is stored. An id that could not be fetched goes to `pending`
+ * (this try counts as its first failure), where `fetchPending` retries it up to `MAX_FETCH_FAILURES`; the page does not come back.
+ */
 async function syncFullPage(api: PluginApi, budget: Budget, work: Work): Promise<void> {
   const list = await getJson<MessageList>(api, budget, listUrl(work.fullPageToken, LIST_PAGE))
   const ids = (list.messages ?? []).map((message) => message.id).filter((id): id is string => id !== undefined && isMessageId(id))
   for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-    work.fetched += (await store(api, budget, ids.slice(i, i + BATCH_SIZE))).stored
+    const batch = ids.slice(i, i + BATCH_SIZE)
+    const { stored, handled } = await store(api, budget, batch)
+    work.fetched += stored
+    for (const id of batch) {
+      // Already pending (from the diff, or this page run again after a rate limit): its own count stands.
+      if (handled.has(id) || work.pending.includes(id)) continue
+      work.failures[id] = 1
+      addPending(work, id)
+    }
   }
   if (list.nextPageToken === undefined) {
     work.fullDone = true
@@ -582,7 +602,8 @@ export async function runSync(
     // Fix V: resend carried-over notices after the diff (deletions and label changes) has been applied (no Gmail requests are used).
     await retryCarried(api, work, now())
     await fetchPending(api, budget, work, now)
-    while (!work.fullDone && budget.left >= PAGE_COST) await syncFullPage(api, budget, work)
+    // A page can add up to LIST_PAGE ids to retry: while a backlog is waiting, drain it before taking the next one (the state is limited to 16 KB).
+    while (!work.fullDone && budget.left >= PAGE_COST && work.pending.length <= BATCH_SIZE) await syncFullPage(api, budget, work)
   } catch (err) {
     if (err instanceof NotSignedIn) return { state: toTaskState(snapshot(work)), more: false }
     if (err instanceof RateLimited) {

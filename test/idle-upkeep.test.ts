@@ -14,6 +14,7 @@ import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import { runMigrations } from '../src/common/migrations.js'
 import { AppSettingsStore } from '../src/common/settings.js'
 import {
+  INDEX_CHUNK_CAP_CURSOR,
   INDEX_FTS_ORPHAN_CURSOR,
   INDEX_FTS_REBUILD_CURSOR,
   INDEX_LOSSY_BACKFILL_CURSOR
@@ -21,7 +22,7 @@ import {
 import { IndexStore } from '../src/index-kernel/store.js'
 import { IndexService } from '../src/index-kernel/service.js'
 import { FsIndexer } from '../src/index-kernel/indexer.js'
-import { FTS_SWEEP_BATCH, FTS_SWEEP_MAX_DELETES, IdleUpkeep, UPKEEP_DONE } from '../src/index-kernel/upkeep.js'
+import { CAPPED_MAX_DOCS, FTS_SWEEP_BATCH, FTS_SWEEP_MAX_DELETES, IdleUpkeep, UPKEEP_DONE, type BuildAnswer } from '../src/index-kernel/upkeep.js'
 import { makeTestDir, removeTestDir } from './helpers/tmp.js'
 
 vi.mock('@parcel/watcher', () => ({
@@ -84,7 +85,9 @@ const matches = (term: string): number[] =>
 const ftsCount = (): number => db.prepare(`SELECT COUNT(*) FROM chunk_fts`).pluck().get() as number
 const chunkCount = (): number => db.prepare(`SELECT COUNT(*) FROM chunks`).pluck().get() as number
 
-function upkeepWith(options: { shouldYield?: () => boolean; ftsBatch?: number; now?: () => number } = {}): IdleUpkeep {
+function upkeepWith(
+  options: { shouldYield?: () => boolean; ftsBatch?: number; now?: () => number; answer?: (path: string) => BuildAnswer } = {}
+): IdleUpkeep {
   let queue: Promise<void> = Promise.resolve()
   return new IdleUpkeep({
     store,
@@ -96,6 +99,7 @@ function upkeepWith(options: { shouldYield?: () => boolean; ftsBatch?: number; n
     },
     shouldYield: options.shouldYield ?? (() => false),
     readGate: () => async () => true,
+    buildGate: () => async (path) => options.answer?.(path) ?? 'ok',
     ftsBatch: options.ftsBatch,
     now: options.now
   })
@@ -376,4 +380,113 @@ describe('TODO 946: lossy backfill for indexed non-UTF-8 files', () => {
     await expect(step).resolves.toBeUndefined()
     expect(upkeep.finished()).toBe(false)
   }, 30_000)
+})
+
+describe('TODO 1566: documents that stopped at the old limit of 260 chunks', () => {
+  let home: string
+  beforeEach(() => {
+    home = makeTestDir('upkeep-cap')
+  })
+  afterEach(() => {
+    removeTestDir(home)
+  })
+
+  it('are indexed again once, and the word at the end of the file is found', async () => {
+    // About 200 KB of 520 character lines: the old limit stopped at two thirds of it.
+    writeFileSync(join(home, 'long.log'), `${Array.from({ length: 390 }, (_, i) => `${i} ${'x '.repeat(258)}`).join('\n')}\ntailword\n`)
+    writeFileSync(join(home, 'short.md'), 'tailword in a short note\n')
+    const fs = new FsIndexer(db, { onScanStatus: () => {}, onFileChanges: () => {} }, store, home, [home])
+    const index = new IndexService({
+      db,
+      store,
+      conversation: { readEventText: async () => null, threadTitle: async () => null },
+      transcripts: null,
+      fsRules: () => fs.exclusionRules,
+      onStatus: () => {}
+    })
+    const found = async (): Promise<string[]> => (await index.search('tailword', 'files')).hits.map((hit) => hit.title).sort()
+    try {
+      await fs.scan()
+      await index.build()
+      expect(await found()).toEqual(['long.log', 'short.md'])
+      const idOf = (name: string): number => db.prepare(`SELECT id FROM documents WHERE name = ?`).pluck().get(name) as number
+      // The row as the old version left it: nothing after chunk 260.
+      const dropped = db.prepare(`SELECT id FROM chunks WHERE document_id = ? AND seq >= 260`).pluck().all(idOf('long.log')) as number[]
+      expect(dropped.length).toBeGreaterThan(50)
+      for (const id of dropped) {
+        db.prepare(`DELETE FROM chunk_fts WHERE rowid = ?`).run(id)
+        db.prepare(`DELETE FROM chunks WHERE id = ?`).run(id)
+      }
+      expect(await found()).toEqual(['short.md'])
+      const stateOf = (name: string): string => db.prepare(`SELECT index_state FROM documents WHERE name = ?`).pluck().get(name) as string
+
+      const upkeep = upkeepWith()
+      for (let i = 0; i < 20 && !upkeep.finished(); i += 1) await upkeep.step()
+      expect(upkeep.finished()).toBe(true)
+      expect(settings.readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+      expect(stateOf('long.log')).toBe('pending')
+      expect(stateOf('short.md')).toBe('indexed')
+      await index.build()
+      expect(await found()).toEqual(['long.log', 'short.md'])
+
+      // It has more than 260 chunks now, and the next launch leaves it alone.
+      const again = upkeepWith()
+      for (let i = 0; i < 20 && !again.finished(); i += 1) await again.step()
+      expect(again.finished()).toBe(true)
+      expect(stateOf('long.log')).toBe('indexed')
+    } finally {
+      await index.stop()
+      await fs.stop()
+    }
+  })
+
+  /** Indexed documents with exactly `chunks` chunks each. */
+  function documentsOf(count: number, chunks: number): number[] {
+    const parent = store.ensureDirectory('/tmp/aios-upkeep-cap', 1)
+    return Array.from({ length: count }, (_, n) => {
+      const { id } = store.upsertFsEntry({ parentId: parent, name: `c${chunks}-${n}.txt`, isDirectory: false, ext: 'txt', size: 10, mtimeMs: 1, seenAt: 1 })
+      store.replaceChunks(id, Array.from({ length: chunks }, (_, i) => ({ shadow: 'w', byteStart: i, byteEnd: i + 1, chars: 1 })), {
+        state: 'indexed',
+        contentHash: 'h',
+        lang: null
+      })
+      return id
+    })
+  }
+  const pending = (): number[] => db.prepare(`SELECT id FROM documents WHERE index_state = 'pending' ORDER BY id`).pluck().all() as number[]
+  /** Steps until the pass has moved (the earlier cleanups take a step or two when they have nothing to do). */
+  async function stepUntilCapped(upkeep: IdleUpkeep): Promise<void> {
+    const before = pending().length
+    for (let i = 0; i < 10 && pending().length === before && !upkeep.finished(); i += 1) await upkeep.step()
+  }
+
+  it('go on in the next step and after a restart, a few documents at a time, and only those cut exactly at the old limit', async () => {
+    const capped = documentsOf(CAPPED_MAX_DOCS * 2 + 3, 260)
+    documentsOf(1, 259)
+    documentsOf(1, 261)
+    const first = upkeepWith({ now: () => 0 })
+    await stepUntilCapped(first)
+    expect(pending()).toEqual(capped.slice(0, CAPPED_MAX_DOCS))
+    expect(settings.readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(capped[CAPPED_MAX_DOCS - 1])
+    await first.step()
+    expect(pending()).toEqual(capped.slice(0, CAPPED_MAX_DOCS * 2))
+
+    const second = upkeepWith({ now: () => 0 })
+    await stepUntilCapped(second)
+    expect(pending()).toEqual(capped)
+    for (let i = 0; i < 5 && !second.finished(); i += 1) await second.step()
+    expect(settings.readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+  })
+
+  it('one on a disk that is away is not forgotten when the app quits in the middle of the pass', async () => {
+    const capped = documentsOf(CAPPED_MAX_DOCS + 5, 260)
+    const first = upkeepWith({ now: () => 0, answer: (path) => (path.endsWith('/c260-0.txt') ? 'away' : 'ok') })
+    await stepUntilCapped(first)
+    expect(pending()).toEqual(capped.slice(1, CAPPED_MAX_DOCS + 1))
+    // Quit here. The next launch can read it.
+    const second = upkeepWith({ now: () => 0 })
+    for (let i = 0; i < 10 && !second.finished(); i += 1) await second.step()
+    expect(pending()).toEqual(capped)
+    expect(settings.readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+  })
 })

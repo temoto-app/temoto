@@ -62,6 +62,9 @@ class FakeTranscripts implements TranscriptStore {
   async readHistory(): Promise<readonly AiosEvent[] | null> {
     return null
   }
+  async lastResponseId(): Promise<null> {
+    return null
+  }
 }
 
 class FakeAdapter implements AgentAdapter {

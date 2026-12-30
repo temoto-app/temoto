@@ -34,6 +34,11 @@ export function isSearchRoleCode(value: string): value is SearchRoleCode {
 export interface SearchHit {
   /** Stable ID of `documents`. Passed to `getDocument` etc. */
   readonly id: string
+  /**
+   * The chunk the snippet was cut from (`chunks.id`, a different number from `id`). `getChunk` takes this one (TODO 1562).
+   * Absent when no chunk was matched: a search by filter only (`ext:md`) and the file-name search.
+   */
+  readonly chunkId?: string
   /** URI of the viewer / jump target (`file://` `thread://` `transcript://`). */
   readonly uri: string
   readonly title: string

@@ -8,6 +8,7 @@ import { SHUTDOWN_TIMEOUT_MS } from '../src/main/shutdown.js'
 import { showsInactive, SHOW_INACTIVE_ENV } from '../src/main/windows.js'
 // @ts-expect-error -- untyped .mjs (scripts/ is outside tsconfig)
 import * as lib from '../scripts/smoke/lib.mjs'
+import { looksLikeGuiLaunch } from '../src/main/path-env.js'
 
 const {
   REQUIRED_BUILD_FILES,
@@ -54,11 +55,13 @@ describe('smoke - launch arguments and environment', () => {
     expect(args).toContain('--remote-debugging-address=127.0.0.1')
   })
 
-  it('drops ELECTRON_RUN_AS_NODE, puts the fake backend first on PATH and keeps HOME as it is', () => {
-    const base = { ELECTRON_RUN_AS_NODE: '1', PATH: '/usr/bin:/bin', HOME: '/Users/me' }
+  it('drops ELECTRON_RUN_AS_NODE, replaces PATH with the fake backend and the system directories, and keeps HOME as it is', () => {
+    const base = { ELECTRON_RUN_AS_NODE: '1', PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/Users/me' }
     const env = smokeEnv(base, { fakeBinDir: '/tmp/s/bin', fixturesDir: '/repo/test/fixtures', fakeLog: '/tmp/s/fake.log' })
     expect('ELECTRON_RUN_AS_NODE' in env).toBe(false)
-    expect(env.PATH).toBe('/tmp/s/bin:/usr/bin:/bin')
+    expect(env.PATH).toBe('/tmp/s/bin:/usr/bin:/bin:/usr/sbin:/sbin')
+    // Not launchd's default alone: the app must not ask a login shell to widen it again (`src/main/path-env.ts`).
+    expect(looksLikeGuiLaunch(env.PATH)).toBe(false)
     expect(env.HOME).toBe('/Users/me')
     expect(env.AIOS_FIXTURES).toBe('/repo/test/fixtures')
     expect(env.AIOS_FAKE_LOG).toBe('/tmp/s/fake.log')

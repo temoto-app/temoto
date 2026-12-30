@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -20,7 +20,9 @@ import {
   recreateWorktree,
   isDirectWorktreeOf,
   lockPid,
-  parseWorktreeList
+  lockReason,
+  parseWorktreeList,
+  runGitFile
 } from '../src/main/git/worktree-cleanup.js'
 import { WORKTREES_PATH_SUFFIX } from '../src/common/exclusions.js'
 import { isRebuildableIgnoredPath } from '../src/common/rebuildable-ignored.js'
@@ -79,6 +81,58 @@ describe('cleanupWorktree (TODO 633 stage 1, real git, throwaway repo)', () => {
     expect(existsSync(path)).toBe(false)
     expect(branches()).toEqual(['main'])
   })
+
+  it('TODO 1554: asks for users right before the removal with the path git knows, and keeps the worktree and its lock when there is one', async () => {
+    const path = addWorktree('used')
+    git(repo, 'worktree', 'lock', '--reason', 'old (pid 999999)', path)
+    const asked: string[][] = []
+    // The recorded path is only an estimate here (found by branch), so the check must get the real one.
+    const target = { path: join(repo, 'elsewhere'), branch: 'worktree-used', repoCwd: repo }
+    const isAlive = (): boolean => false
+    const isInUse = async (paths: readonly string[]): Promise<boolean> => {
+      asked.push([...paths])
+      return true
+    }
+    expect(await cleanupWorktree(target, { isAlive, isInUse })).toBe('shared')
+    expect(asked[0]).toContain(path)
+    expect(existsSync(path)).toBe(true)
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('locked old')
+    // A user that appears while the lock is being released is noticed too.
+    let calls = 0
+    expect(await cleanupWorktree(target, { isAlive, isInUse: async () => ++calls > 1 })).toBe('shared')
+    expect(existsSync(path)).toBe(true)
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('locked old (pid 999999)')
+    expect(await cleanupWorktree(target, { isAlive, isInUse: async () => false })).toBe('removed')
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it('puts the lock back as it was when the worktree is kept after all: a late user, a check that throws, a removal that fails', async () => {
+    await keepsLock('relock', '--\u53e4\u3044 "lock"\nsecond line (pid 999999)')
+    await keepsLock('relock-plain', '')
+  })
+
+  /** git quotes a reason with special characters in its list, so the file is compared. */
+  async function keepsLock(name: string, reason: string): Promise<void> {
+    const path = addWorktree(name)
+    git(repo, 'worktree', 'lock', ...(reason === '' ? [] : [`--reason=${reason}`]), path)
+    const lockFile = join(repo, '.git', 'worktrees', name, 'locked')
+    const before = readFileSync(lockFile, 'utf8')
+    const target = { path, branch: `worktree-${name}`, repoCwd: repo }
+    let calls = 0
+    expect(await cleanupWorktree(target, { isAlive: () => false, isInUse: async () => ++calls > 1 })).toBe('shared')
+    expect(readFileSync(lockFile, 'utf8')).toBe(before)
+    calls = 0
+    const throws = async (): Promise<boolean> => {
+      if (++calls > 1) throw new Error('late')
+      return false
+    }
+    expect(await cleanupWorktree(target, { isAlive: () => false, isInUse: throws })).toBe('failed')
+    expect(readFileSync(lockFile, 'utf8')).toBe(before)
+    const failing: typeof runGitFile = async (args, cwd, options) =>
+      args[1] === 'remove' ? { ok: false, stdout: '' } : runGitFile(args, cwd, options)
+    expect(await cleanupWorktree(target, { isAlive: () => false, runGit: failing })).toBe('failed')
+    expect(readFileSync(lockFile, 'utf8')).toBe(before)
+  }
 
   it('keeps it when there are untracked files or uncommitted changes', async () => {
     const untracked = addWorktree('untracked')
@@ -465,5 +519,20 @@ describe('branchHasCommits (wave 37 code-review 6, real git)', () => {
     expect(await branchHasCommits(repo, '--all')).toBe(false)
     expect(await branchHasCommits(repo, 'no-such-branch')).toBe(false)
     expect(await branchHasCommits(join(tmp, 'not-a-repo'), 'x')).toBe(false)
+  })
+})
+
+describe('lockReason (security review: the reason is restored from the listing, not read through the worktree)', () => {
+  it('undoes the quoting of `worktree list --porcelain`', () => {
+    expect(lockReason('plain reason')).toBe('plain reason')
+    expect(lockReason('')).toBe('')
+    expect(lockReason('"say \\"hi\\"\\nnext\\tend \\\\ done"')).toBe('say "hi"\nnext\tend \\ done')
+    expect(lockReason('"\\346\\227\\245\\346\\234\\254"')).toBe('日本')
+  })
+
+  it('returns text that is not well-formed quoting as listed', () => {
+    expect(lockReason('"')).toBe('"')
+    expect(lockReason('"bad \\q escape"')).toBe('"bad \\q escape"')
+    expect(lockReason('"open')).toBe('"open')
   })
 })

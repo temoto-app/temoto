@@ -118,7 +118,14 @@ import { ApprovalBroker, type ApprovalResult, type ApprovalRole } from '../appro
 import { RoleGrantStore } from '../approval/grant-store.js'
 import { applyWriteChange, type CurrentContent } from '../approval/write-diff.js'
 import type { GatewayRequest, GatewayServer } from '../approval/server.js'
-import { REMOVED_HEAD_UNKNOWN, TIMELINE_LIMIT, ThreadStore, threadCwdName, type ThreadRecord } from './store.js'
+import {
+  REMOVED_HEAD_UNKNOWN,
+  TIMELINE_LIMIT,
+  ThreadStore,
+  threadCwdName,
+  type ThreadRecord,
+  type ThreadWorktreeRecord
+} from './store.js'
 import { applySubagentModel } from './subtasks.js'
 import { activeBackgroundShells } from './background-shells.js'
 import { SUBTASK_STOP_GRACE_MS, stoppedSubtaskEvents } from './stop-subtasks.js'
@@ -138,6 +145,7 @@ import {
 import type { AgentAdapter, TranscriptSessionInfo } from './types.js'
 import { MAX_VIEWER_HIGHLIGHT, checkSelection, resolveToolPath } from './viewer-tools.js'
 import { isWorkingFolderMissing } from './working-folder.js'
+import { WorktreeUserFinder } from './worktree-users.js'
 import { runShellCommand, type ShellRunner } from './shell-run.js'
 import { folderNotice } from './folder-notice.js'
 import { cwdMatchKey } from './cwd-match.js'
@@ -231,6 +239,7 @@ import {
   parseWorktreeList,
   runGitFile,
   recreateWorktree,
+  type WorktreeCleanupDeps,
   type WorktreeCleanupOutcome,
   type WorktreeCleanupTarget,
   type WorktreeCleanupVerdict,
@@ -542,7 +551,8 @@ export interface SessionManagerDeps {
    * (`git/worktree-cleanup.ts`, the real git). Tests pass a throwaway repo or a fake.
    */
   readonly cleanupWorktree?: (
-    target: WorktreeCleanupTarget
+    target: WorktreeCleanupTarget,
+    deps: Pick<WorktreeCleanupDeps, 'isInUse'>
   ) => Promise<WorktreeCleanupVerdict | WorktreeCleanupOutcome>
   /**
    * Recreates a cleaned-up worktree on restore (a fix from the code-review of TODO 633). If omitted, the real one
@@ -1151,6 +1161,8 @@ export class SessionManager {
     this.rewindService = new RewindService({
       store: this.store,
       isRewindable: (threadId) => {
+        // `rewind` may have waited for a transcript or a hand-over text before asking: nothing is created after shutdown (12.9).
+        if (this.stopped) return false
         const queue = this.sendQueue.get(threadId)
         const live = this.live.get(threadId)
         const busy =
@@ -1165,6 +1177,12 @@ export class SessionManager {
         const live = await this.liveForRewind(thread)
         return (await live.session?.rewindFiles?.(userMessageId, dryRun)) ?? null
       },
+      lastTranscriptResponse: async (thread) => {
+        const origin = this.store.transcriptOriginOf(thread.id)
+        const transcripts = this.adapterFor(thread).transcripts
+        return origin === null || transcripts === null ? null : transcripts.lastResponseId(origin.fileId, origin.limit)
+      },
+      canHandOver: async (threadId, through) => (await this.handoffTextOf(threadId, 'lighten', through)) !== null,
       emitThreads: () => this.emitThreads()
     })
     // TODO 578 (c): process lifetime (`ensureLive` / `startLive` / `makeRoom` / `sweepIdle` / `onAgentExit`) was split out into
@@ -3767,18 +3785,24 @@ export class SessionManager {
    * part is fixed up to the read limit at the time of continuing and does not change, so it is not in the key.
    * `purpose` (TODO 1018: a branch to another backend differs only by one introductory sentence) is also in the
    * cache key; the material for rebuilding (`turns`) is not kept in the cache (review).
+   * `through` (TODO 1563) ends the text with the turn of that message of the thread. null if the message is not found.
    */
-  private async handoffTextOf(threadId: string, purpose: HandoffPurpose = 'lighten'): Promise<PreparedHandoff | null> {
+  private async handoffTextOf(
+    threadId: string,
+    purpose: HandoffPurpose = 'lighten',
+    through: string | null = null
+  ): Promise<PreparedHandoff | null> {
     const thread = this.store.getThread(threadId)
     if (thread === null) return null
-    const cacheKey = `${threadId}\u0000${purpose}`
+    const cacheKey = `${threadId}\u0000${purpose}\u0000${through ?? ''}`
     const links = this.handoffLineage(threadId)
     const key = `${this.lineageVersion(threadId, links)}\u0000${thread.title}`
     const cached = this.handoffCache.get(cacheKey)
     if (cached !== undefined && cached.key === key) return cached.value
     const own = await this.allEvents(thread)
     // Item 1 of TODO 992: a thread created by a branch / handoff prepends what it inherited from its ancestors (its own rows do not have it).
-    const turns = handoffTurns(await this.withInherited(own, links))
+    const all = await this.withInherited(own, links)
+    const turns = handoffTurns(through === null ? all : (inheritedEvents(all, through, 'through') ?? []))
     // The destination the band jumps to (`forkOrigin.eventId`) points only at its own rows. If it has no message of its own, do not hand over, as before.
     const lastQuestion = lastOwnQuestionId(turns, new Set(own.map((event) => event.id)))
     const value = lastQuestion === null ? null : { handoff: buildHandoffText(turns, thread.title, purpose), lastQuestion }
@@ -3999,13 +4023,14 @@ export class SessionManager {
    */
   private async pendingHandoffPrefix(thread: Thread): Promise<{ readonly text: string; readonly through: string } | null> {
     if (thread.forkedFrom?.handoff !== true) return null
-    if (this.store.forkOriginOf(thread.id)?.handoffSent === true && this.store.latestBackendSessionId(thread.id) !== null) {
-      return null
-    }
+    const stored = this.store.forkOriginOf(thread.id)
+    if (stored?.handoffSent === true && this.store.latestBackendSessionId(thread.id) !== null) return null
     // TODO 1018: a thread branched from another backend swaps only the one introductory sentence (the contents are the same transcript).
     const origin = this.store.getThread(thread.forkedFrom.threadId)
     const purpose: HandoffPurpose = origin !== null && origin.backend !== thread.backend ? 'switch-backend' : 'lighten'
-    const prepared = await this.handoffTextOf(thread.forkedFrom.threadId, purpose)
+    // TODO 1563: made by rewinding a hand-over: the text ends where that one's did.
+    const through = stored?.handoffBounded === true ? stored.eventId : null
+    const prepared = await this.handoffTextOf(thread.forkedFrom.threadId, purpose, through)
     if (prepared === null) {
       log.warn('thread.handoff.originGone', { threadId: thread.id })
       return null
@@ -4154,6 +4179,8 @@ export class SessionManager {
     if (!this.store.restoreThread(threadId)) return null
     // A fix from the code-review of TODO 633: recreate the worktrees deleted by cleanup at the same path and with the same branch name.
     await this.restoreThreadWorktrees(threadId)
+    // The recreation runs git; the app may have shut down meanwhile (12.9).
+    if (this.stopped) return null
     const thread = this.store.getThread(threadId)
     if (thread !== null && thread.retention !== 'none') this.reindexThread(threadId)
     this.emitThreads()
@@ -4202,30 +4229,48 @@ export class SessionManager {
    * The working folder passed to launch and `!` (TODO 633 stage 1). If it moved to a worktree, start there:
    * resume (`--resume`) looks up the transcript's storage location (per cwd), so it must start in the cwd it moved to (spike 24 / 30).
    * If the worktree is gone (the user deleted it by hand, etc.), go back to the original cwd and clear the column too.
+   *
+   * TODO 1555: **only when it certainly is gone.** If it only cannot be seen now (`pathExists`: its volume is not mounted, no permission), or the
+   * original folder is missing as well (the disk both are on may be away under a path that does not show it, e.g. through a symlink), the record
+   * stays and this throws the reason. Forgetting it would make the next launch edit the main working copy.
    */
   private async workingCwdForSpawn(given: Thread): Promise<string> {
-    // The caller's `Thread` can be stale across an await (the notice of the move arrives afterwards). Re-read the row.
-    const thread = this.store.getThread(given.id) ?? given
-    const cwd = uriToPath(thread.cwdUri)
-    if (thread.worktreeUri === undefined) {
+    const exists = this.deps.pathExists ?? pathExists
+    const folderMissing = this.deps.isWorkingFolderMissing ?? isWorkingFolderMissing
+    for (;;) {
+      // The caller's `Thread` can be stale across an await (the notice of the move arrives afterwards). Re-read the row.
+      const thread = this.store.getThread(given.id) ?? given
+      const cwd = uriToPath(thread.cwdUri)
+      if (thread.worktreeUri === undefined) {
+        this.outsideWrites.setWorktreeActive(thread.id, false)
+        return cwd
+      }
+      const worktree = uriToPath(thread.worktreeUri)
+      try {
+        if ((await stat(worktree)).isDirectory()) {
+          this.outsideWrites.setWorktreeActive(thread.id, true)
+          return worktree
+        }
+      } catch (err) {
+        const failure = (err as NodeJS.ErrnoException).code ?? 'unknown'
+        if (await exists(worktree)) {
+          log.warn('thread.worktree.unseen', { threadId: thread.id, path: worktree, code: failure })
+          const missing = failure === 'ENOENT' || failure === 'ENOTDIR'
+          throw reasonError(missing ? 'working-folder-missing' : 'working-folder-unreadable', { path: worktree })
+        }
+      }
+      if (await folderMissing(cwd)) throw reasonError('working-folder-missing', { path: cwd })
+      if (this.stopped) return cwd
+      // The conversation may have moved to another worktree during the checks: do not clear that one.
+      const current = this.store.getThread(thread.id)
+      if (current !== null && current.worktreeUri !== thread.worktreeUri) continue
       this.outsideWrites.setWorktreeActive(thread.id, false)
+      if (this.store.setWorktreeCwd(thread.id, null)) {
+        log.info('thread.worktree.gone', { threadId: thread.id, path: worktree })
+        this.emitThread(thread.id)
+      }
       return cwd
     }
-    const worktree = uriToPath(thread.worktreeUri)
-    try {
-      if ((await stat(worktree)).isDirectory()) {
-        this.outsideWrites.setWorktreeActive(thread.id, true)
-        return worktree
-      }
-    } catch {
-      // Missing or unreadable: go back to the original cwd.
-    }
-    this.outsideWrites.setWorktreeActive(thread.id, false)
-    if (!this.stopped && this.store.setWorktreeCwd(thread.id, null)) {
-      log.info('thread.worktree.gone', { threadId: thread.id, path: worktree })
-      this.emitThread(thread.id)
-    }
-    return cwd
   }
 
   /**
@@ -4342,9 +4387,12 @@ export class SessionManager {
    * previous launch, to tell with the same mark as `worktree_lost` that restore cannot recreate them.
    */
   private startWorktreeCleanup(threadId: string, retry: boolean): void {
-    const cleanup = this.cleanupThreadWorktrees(threadId, retry).finally(() => {
-      if (this.worktreeCleanups.get(threadId) === cleanup) this.worktreeCleanups.delete(threadId)
-    })
+    const cleanup = this.cleanupThreadWorktrees(threadId, retry)
+      // Nobody waits for this promise except a restore, which goes on either way. A row without a result is tried again at the next launch.
+      .catch((err: unknown) => log.error('thread.worktree.cleanupFailed', { threadId, ...errorFields(err) }))
+      .finally(() => {
+        if (this.worktreeCleanups.get(threadId) === cleanup) this.worktreeCleanups.delete(threadId)
+      })
     this.worktreeCleanups.set(threadId, cleanup)
   }
 
@@ -4354,19 +4402,40 @@ export class SessionManager {
       .filter((target) => target.removedHead === null && (!retry || target.kept === null))
     if (targets.length === 0) return
     const cleanup =
-      this.deps.cleanupWorktree ?? ((target: WorktreeCleanupTarget) => cleanupWorktreeOutcome(target))
+      this.deps.cleanupWorktree ??
+      ((target: WorktreeCleanupTarget, deps: WorktreeCleanupDeps) => cleanupWorktreeOutcome(target, deps))
+    // The finder reads the list between its waits, and `stop()` does not wait for this: after shutdown the DB may be closed. The empty answer is
+    // never used, every caller looks at `stopped` first.
+    const finder = new WorktreeUserFinder(() => (this.stopped ? [] : this.store.folderUsers(threadId)))
     let kept = false
     for (const target of targets) {
       if (this.stopped) return
       // Keep it if another non-deleted conversation (a branch, a conversation that entered the same worktree) uses it (a fix from code-review).
       // When that conversation is deleted, check again with that conversation's row.
-      if (this.store.isWorktreeReferencedByOthers(threadId, target.path)) {
+      // TODO 1554: a conversation created in the worktree's folder uses it too.
+      const users = await finder.usersOf([target.path])
+      if (this.stopped) return
+      if (users.length > 0 || this.store.isWorktreeReferencedByOthers(threadId, target.path)) {
+        this.referWorktree(users, target)
         this.store.markThreadWorktreeKept(threadId, target.path, 'shared')
         kept = true
         log.info('thread.worktree.cleanup', { threadId, path: target.path, origin: target.origin, verdict: 'shared' })
         continue
       }
-      const answer = await cleanup({ path: target.path, branch: target.branch, repoCwd: target.repoCwd })
+      let lateUsers: readonly string[] = []
+      const answer = await cleanup(
+        { path: target.path, branch: target.branch, repoCwd: target.repoCwd },
+        {
+          isInUse: async (paths) => {
+            const spellings = [target.path, ...paths]
+            const found = await finder.usersOf(spellings)
+            // After shutdown the DB may be closed. Keep it: the row has no result, so the next launch tries again.
+            if (this.stopped) return true
+            lateUsers = found
+            return found.length > 0 || spellings.some((path) => this.store.isWorktreeReferencedByOthers(threadId, path))
+          }
+        }
+      )
       if (this.stopped) return
       const outcome: WorktreeCleanupOutcome =
         typeof answer === 'string' ? { verdict: answer, head: null, branch: null } : answer
@@ -4388,6 +4457,7 @@ export class SessionManager {
         // TODO 748 (c): the worktree is already gone. Rows kept as `shared` get the mark that it cannot be recreated.
         copied = this.store.copyWorktreeRemovedToShared(threadId, target.path, REMOVED_HEAD_UNKNOWN, null)
       } else {
+        if (verdict === 'shared') this.referWorktree(lateUsers, target)
         this.store.markThreadWorktreeKept(threadId, target.path, verdict)
         kept = true
       }
@@ -4403,6 +4473,23 @@ export class SessionManager {
       })
     }
     if (kept) this.emitDeletedThreads()
+  }
+
+  /**
+   * TODO 1554: puts a worktree that was kept for conversations created in its folder into their cleanup table as a reference (`fork`, the same as
+   * a branch). They did not make it, so they have no row; without one nobody would clean it up after they are deleted, nor recreate it on restore.
+   */
+  private referWorktree(users: readonly string[], target: ThreadWorktreeRecord): void {
+    for (const threadId of users) {
+      this.store.addThreadWorktree({
+        threadId,
+        path: target.path,
+        branch: target.branch,
+        origin: 'fork',
+        repoCwd: target.repoCwd,
+        at: Date.now()
+      })
+    }
   }
 
   /**
@@ -4463,6 +4550,7 @@ export class SessionManager {
    */
   private async reconcileWorktreePresence(): Promise<void> {
     const exists = this.deps.pathExists ?? pathExists
+    const folderMissing = this.deps.isWorkingFolderMissing ?? isWorkingFolderMissing
     let anyThreadChanged = false
     // TODO 1415: only the threads that have a worktree, without building every `Thread` (this part runs inside `start()`).
     for (const thread of this.store.listThreadWorktreeUris()) {
@@ -4471,6 +4559,10 @@ export class SessionManager {
       const present = await exists(path)
       if (this.stopped) return
       if (present) continue
+      // TODO 1555: the original folder is missing too, so the disk may just be away (the same rule as `workingCwdForSpawn`).
+      const row = this.store.getThread(thread.id)
+      if (row !== null && (await folderMissing(uriToPath(row.cwdUri)))) continue
+      if (this.stopped) return
       // code-review (TODO 714): the copy from `listThreads()` is stale (during the async stat, a conversation may have moved to another
       // worktree). Just before deleting, re-read the row and delete only when `worktree_cwd` is still the same as the
       // stat'ed value (same idea as `workingCwdForSpawn`: do not delete the next worktree's record on stale state).

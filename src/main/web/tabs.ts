@@ -194,6 +194,11 @@ export class WebTabs {
    * and Chromium does not emit `page-title-updated` when the title does not change, so the title is not emptied.
    */
   private readonly urlReplaced = new Set<string>()
+  /**
+   * TODO 1564: a load of `from` ended without a page while the window showed something else, so the tab shows `to` but the renderer was not
+   * told. The conversation left in the middle of it remembers `from`; its restore is answered with this tab (`takeUnreached`).
+   */
+  private readonly unreached = new Map<string, { readonly from: string; readonly to: string }>()
   private lastSent: WebTabsState | null = null
   private lastOwnSaved: { tabs: readonly WebTab[]; active: string | null } | null = null
   private readonly unsubscribe: () => void
@@ -285,6 +290,7 @@ export class WebTabs {
     if (next.tabs.length === this.rowTabs().length) return false
     if (this.viewTabId === id) this.viewTabId = null
     this.urlReplaced.delete(id)
+    this.unreached.delete(id)
     this.commit(next.tabs, next.activeId)
     return true
   }
@@ -306,7 +312,9 @@ export class WebTabs {
       } else if (this.open(url) === null) return null
       active = this.activeTab
       if (active === null) return null
-    } else if (active.url !== url) {
+    }
+    this.unreached.delete(active.id)
+    if (active.url !== url) {
       this.urlReplaced.add(active.id)
       const patched = patchTab({ tabs: this.rowTabs(), activeId: this.activeId }, active.id, {
         url,
@@ -404,7 +412,11 @@ export class WebTabs {
     const sameHost = hostOf(tab.url) === hostOf(url)
     // 598-3: a document navigation to the same URL (a reload) keeps the title. A navigation after `willLoad` changed the URL empties it.
     const reload = full && url === tab.url && !this.urlReplaced.has(id)
-    if (full) this.urlReplaced.delete(id)
+    const unreached = this.unreached.get(id)
+    if (full) {
+      this.urlReplaced.delete(id)
+      this.unreached.delete(id)
+    } else if (unreached !== undefined && unreached.to === tab.url) this.unreached.set(id, { from: unreached.from, to: url })
     this.patch(id, {
       url,
       // The title is empty (= show the host name) from when the document changes until the next `page-title-updated`. The favicon, from when the host changes.
@@ -426,6 +438,41 @@ export class WebTabs {
    */
   failed(url: string, tabId?: string | null): void {
     this.titled(hostOf(url) ?? '', tabId)
+  }
+
+  /**
+   * TODO 1564: a load of `from` ended without a page and the tab's view still shows `url`: the address `willLoad` copied is taken back. The
+   * title and the favicon were not touched by `willLoad`. Nothing if the tab has another address by now (another window loaded one).
+   * `told`: the renderer shows this tab and takes its own address back too.
+   */
+  reverted(from: string, url: string, tabId: string | null, told: boolean): void {
+    const id = tabId ?? this.viewTabId
+    if (id === null || this.tab(id)?.url !== from) return
+    this.urlReplaced.delete(id)
+    if (told) this.unreached.delete(id)
+    else this.unreached.set(id, { from, to: url })
+    this.patch(id, { url })
+  }
+
+  /**
+   * TODO 1564: a load of `url` that no person started, with no current tab (a conversation switch): if the row's tab was on its way to `url`
+   * when the conversation was left and never got there, that tab becomes the current one and its real address is returned. The caller shows
+   * that page and tells the renderer; nothing is ever loaded over it. Null (the usual rules) if a tab shows `url`, or if the tab's address
+   * has changed since (another window moved it). Good for one restore.
+   */
+  takeUnreached(url: string): { readonly tabId: string; readonly url: string } | null {
+    if (this.activeTab !== null) return null
+    const rows = this.rowTabs()
+    if (rows.some((tab) => samePage(tab.url, url))) return null
+    const tab = rows.find((item) => {
+      const entry = this.unreached.get(item.id)
+      return item.opener !== 'released' && entry?.from === url && entry.to === item.url
+    })
+    if (tab === undefined) return null
+    this.unreached.delete(tab.id)
+    this.activeId = tab.id
+    this.emit()
+    return { tabId: tab.id, url: tab.url }
   }
 
   /** The favicon (data URL). `forUrl` is the tab's URL at the time of fetching - dropped if the tab moved on while fetching. */

@@ -6,12 +6,13 @@ import { resolveLocalizedText } from '../src/shared/trigger.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_PLUGIN_TASK_STATE_BYTES } from '../src/shared/plugin.js'
 import type { BrokerNetFetchResult, PluginApi, PluginDocumentInput, PluginTaskResult } from '../src/shared/plugin.js'
 import { isDeclaredExport, parseManifest } from '../src/main/plugin/manifest.js'
 import plugin from '../plugins/aios.gmail/host/index.js'
-import { runSync, MAX_BACKOFF_MS, MIN_BACKOFF_MS } from '../plugins/aios.gmail/host/sync.js'
+import { runSync, BATCH_SIZE, LIST_PAGE, MAX_BACKOFF_MS, MIN_BACKOFF_MS } from '../plugins/aios.gmail/host/sync.js'
 import { batchBody, parseBatchResponse } from '../plugins/aios.gmail/host/gmail.js'
-import { decodePart, htmlToText, messageToDocument, type GmailMessage } from '../plugins/aios.gmail/host/message.js'
+import { bodyText, decodePart, htmlToText, messageToDocument, stripMarkup, MAX_HTML_CHARS, type GmailMessage, type GmailPart } from '../plugins/aios.gmail/host/message.js'
 
 vi.mock('electron', () => ({ utilityProcess: { fork: () => undefined } }))
 
@@ -211,6 +212,162 @@ describe('one message to a document', () => {
   })
 })
 
+describe('which part becomes the body (TODO 1556)', () => {
+  const plain = (text: string): GmailPart => ({ mimeType: 'text/plain', body: { data: b64(text) } })
+  const html = (text: string): GmailPart => ({ mimeType: 'text/html', body: { data: b64(text) } })
+  const multi = (subtype: string, ...parts: GmailPart[]): GmailPart => ({ mimeType: `multipart/${subtype}`, parts })
+  const pdf: GmailPart = { mimeType: 'application/pdf', filename: 'a.pdf', body: { attachmentId: 'att' } }
+  const image: GmailPart = { mimeType: 'image/png', filename: 'i.png', body: { attachmentId: 'img' } }
+  const both = multi('alternative', plain('Hello there'), html('<p>Hello there</p>'))
+
+  it('an empty or whitespace-only text/plain does not hide the HTML body', () => {
+    expect(bodyText(multi('alternative', plain(''), html('<p>IMPORTANT BODY</p>'))).text).toBe('IMPORTANT BODY')
+    expect(bodyText(multi('alternative', plain(' \r\n \u00a0\n'), html('<p>IMPORTANT BODY</p>'))).text).toBe('IMPORTANT BODY')
+    expect(bodyText(multi('mixed', multi('alternative', plain('\n'), html('<p>IMPORTANT BODY</p>')))).text).toBe('IMPORTANT BODY')
+  })
+
+  it('a footer added as text/plain to a multipart/mixed comes after the HTML body instead of replacing it', () => {
+    expect(bodyText(multi('mixed', html('<p>IMPORTANT BODY</p>'), plain('-- list footer'))).text).toBe('IMPORTANT BODY\n\n-- list footer')
+    expect(bodyText(multi('mixed', multi('related', html('<p>IMPORTANT BODY</p>'), image), plain('-- list footer'))).text).toBe(
+      'IMPORTANT BODY\n\n-- list footer'
+    )
+    expect(bodyText(multi('mixed', both, plain('-- list footer'))).text).toBe('Hello there\n\n-- list footer')
+  })
+
+  const article = 'The quarterly review moves to Friday at 10:00. Please bring the revised budget and the hiring plan.'
+  const markup = `<h1>Notice</h1><p>The quarterly <b>review</b> moves to Friday at 10:00.</p><ul><li>Please bring the revised budget and the <a href="https://e.example/plan">hiring plan</a>.</li></ul>`
+  const written = `Notice\n\n* The quarterly *review* moves to Friday at 10:00.\n- Please bring the revised budget and the hiring plan <https://e.example/plan>.`
+
+  it('a text/html copy beside text/plain outside multipart/alternative is not added again', () => {
+    for (const subtype of ['mixed', 'related']) {
+      expect(bodyText(multi(subtype, plain(article), html(`<p>${article}</p>`))).text).toBe(article)
+      expect(bodyText(multi(subtype, html(`<p>${article}</p>`), plain(article))).text).toBe(article)
+      expect(bodyText(multi(subtype, plain(written), html(markup))).text).toBe(written)
+    }
+    expect(bodyText(multi('mixed', plain(article), multi('related', html(`<div>${article}</div>`), image))).text).toBe(article)
+    // The HTML side may carry a little more (an image description, a short link label).
+    expect(bodyText(multi('mixed', plain(article.repeat(4)), html(`<p>${article.repeat(4)}</p><p>Logo</p>`))).text).toBe(article.repeat(4))
+    expect(bodyText(multi('mixed', plain('会議は金曜の 10 時に変わりました。資料を持ってきてください。'), html('<p>会議は<b>金曜</b>の 10 時に変わりました。</p><p>資料を持ってきてください。</p>'))).text).toBe(
+      '会議は金曜の 10 時に変わりました。資料を持ってきてください。'
+    )
+  })
+
+  it('security review: many small HTML parts and deep nesting do not walk the text/plain again and again', () => {
+    const long = `${article} `.repeat(2000)
+    const many = multi('mixed', plain(long), ...Array.from({ length: 3000 }, (_, i) => html(`<p>an unrelated fragment, number ${i}</p>`)))
+    let nested = multi('mixed', plain(long), html('<p>tail</p>'))
+    for (let depth = 0; depth < 200; depth += 1) nested = multi('mixed', plain(long), html(`<p>another level, number ${depth}</p>`), nested)
+    // Parts that leave nothing to compare (punctuation, addresses) cost the walk all the same.
+    const marks = '-- '.repeat(20_000)
+    let empty = multi('mixed', plain(marks), html('<p>https://e.example/tail</p>'))
+    for (let depth = 0; depth < 2000; depth += 1) empty = multi('mixed', plain(marks), html(`<p>https://e.example/${depth}</p>`), empty)
+    const started = Date.now()
+    expect(bodyText(many).text).toContain('number 2999')
+    expect(bodyText(nested).text).toContain('another level, number 0')
+    expect(bodyText(empty).text).toContain('https://e.example/0')
+    // About 1.6 s alone; 7 s and more without the budget. The margin is for a loaded machine.
+    expect(Date.now() - started).toBeLessThan(5000)
+  })
+
+  it('text that differs from the text/plain beside it is kept', () => {
+    expect(bodyText(multi('mixed', plain('Please view this message in HTML.'), html(`<p>${article}</p>`))).text).toBe(
+      `Please view this message in HTML.\n\n${article}`
+    )
+    // A plain excerpt of a longer HTML body: dropping the HTML would lose the rest.
+    expect(bodyText(multi('mixed', plain(article), html(`<p>${article}</p><p>The second half is only written here, at some length.</p>`))).text).toContain(
+      'only written here'
+    )
+    expect(bodyText(multi('mixed', plain('see the link'), html('<p>https://e.example/only</p>'))).text).toBe('see the link\n\nhttps://e.example/only')
+  })
+
+  it('ordinary shapes keep their result: the body is not doubled', () => {
+    expect(bodyText(both)).toEqual({ text: 'Hello there', attachments: [] })
+    expect(bodyText(multi('mixed', both, pdf))).toEqual({ text: 'Hello there', attachments: ['a.pdf'] })
+    expect(bodyText(multi('mixed', multi('related', both, image), pdf))).toEqual({ text: 'Hello there', attachments: ['i.png', 'a.pdf'] })
+    expect(bodyText(multi('alternative', plain('Hello there'), multi('related', html('<p>Hello there</p>'), image)))).toEqual({
+      text: 'Hello there',
+      attachments: ['i.png']
+    })
+    expect(bodyText(multi('related', html('<p>Hello there</p>'), image))).toEqual({ text: 'Hello there', attachments: ['i.png'] })
+    expect(bodyText(multi('mixed', plain('one'), pdf, plain('two'))).text).toBe('one\n\ntwo')
+    expect(bodyText(html('<p>only</p>')).text).toBe('only')
+    expect(bodyText(plain('only')).text).toBe('only')
+    expect(bodyText(undefined)).toEqual({ text: '', attachments: [] })
+  })
+})
+
+describe('HTML to text stays proportional to the input (TODO 1557)', () => {
+  const unclosed = ['<', '<!--', '<style ', '<head ', '<li ', '<br ', '</p ', '&#', '<style></style ']
+
+  it('unclosed openers by the hundred thousand convert in linear time', () => {
+    for (const size of [100_000, 1_000_000]) {
+      for (const piece of unclosed) {
+        const input = piece.repeat(Math.ceil(size / piece.length)).slice(0, size)
+        const started = performance.now()
+        htmlToText(input)
+        const elapsed = performance.now() - started
+        // The quadratic version took seconds at 100,000; at 1,000,000 it would take minutes.
+        expect(elapsed, `${JSON.stringify(piece)} x ${size}`).toBeLessThan(1500)
+      }
+    }
+  }, 60_000)
+
+  it('input past the limit is cut before conversion', () => {
+    const text = htmlToText(`<p>start</p>${'x'.repeat(MAX_HTML_CHARS)}<p>never read</p>`)
+    expect(text.startsWith('start\n')).toBe(true)
+    expect(text).not.toContain('never read')
+    expect(text.length).toBeLessThanOrEqual(MAX_HTML_CHARS)
+  })
+
+  /** The regular expressions `stripMarkup` replaced, kept here as the specification of its result. */
+  const before = (html: string): string =>
+    html
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(head|style|script|title)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<li\b[^>]*>/gi, '\n- ')
+      .replace(/<\/(p|div|tr|li|h[1-6]|blockquote|table|ul|ol|section|article|header|footer)\s*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+
+  it('gives the same result as the regular expressions for ordinary mail', () => {
+    for (const html of [
+      '<!DOCTYPE html><html><head><title>t</title><style>p{color:red}</style></head><body><p>Hi</p></body></html>',
+      '<div>a<br>b<BR/>c<br />d</div><!-- note --><ul><li class="x">one<li>two</li></ul>',
+      '<SCRIPT type="text/javascript">if (a < b) {}</Script >after<style media="screen">x</style>',
+      '<table><tr><td>cell</td></tr></table><blockquote><h2>quoted</h2></blockquote><a href="https://e.example/?a=1&amp;b=2">link</a>',
+      '1 < 2 and 3 > 2, <> empty, <!-->not closed, <header>kept</header><link rel="x">'
+    ]) {
+      expect(stripMarkup(html), html).toBe(before(html))
+    }
+  })
+
+  it('gives the same result as the regular expressions for random input', () => {
+    const pieces = [
+      '<', '>', '/', '!', '-', ' ', '\n', 'a', 'text', '<!--', '-->', '<>', '<p>', '</p>', '</DIV ', '</li>', '<br', '<BR/>', '/>',
+      '<li', '<LI>', '<link>', '<head', '</head>', '<header>', '</header>', '<style', '</style', '<STYLE>', '</Style >', '<script ',
+      '</script>', '<title>', '</title>', '&amp;', '\t', '\r\n'
+    ]
+    let seed = 1557
+    const random = (limit: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return Math.floor((seed / 0x1_0000_0000) * limit)
+    }
+    for (let round = 0; round < 20_000; round += 1) {
+      const html = Array.from({ length: 1 + random(24) }, () => pieces[random(pieces.length)]!).join('')
+      expect(stripMarkup(html), JSON.stringify(html)).toBe(before(html))
+    }
+  })
+
+  it('a message that cannot be converted is given up and the import moves on', async () => {
+    const gmail = new FakeGmail()
+    gmail.messages = [mail('a', 'A'), mail('bad', 'B', ['INBOX'], { payload: { headers: 'broken' as never } }), mail('c', 'C')]
+    const { state, results } = await drain(gmail, null)
+    expect(results.at(-1)?.more).toBe(false)
+    expect([...gmail.docs.keys()].sort()).toEqual(['a', 'c'])
+    expect(state).toMatchObject({ fullDone: true, pendingIds: [] })
+  })
+})
+
 describe('batch body and response', () => {
   it('the request is CRLF multipart and the response is returned in order by Content-ID', () => {
     const body = batchBody(['a1', 'b2'], 'B', 'full')
@@ -362,6 +519,46 @@ describe('ingestion (runSync)', () => {
     const last = await runSync({ state: current, reason: 'idle' }, gmail.api())
     expect(last.state).toMatchObject({ pendingIds: [], failures: {} })
     expect(last.more).toBe(false)
+  })
+
+  it('a message that fails during the full import is retried through pendingIds (TODO 1558)', async () => {
+    const gmail = new FakeGmail()
+    gmail.messages = ['a', 'b', 'c', 'd', 'e'].map((id) => mail(id, id))
+    gmail.failIds.add('c')
+    const first = await runSync({ state: null, reason: 'idle' }, gmail.api())
+    expect(gmail.docs.has('c')).toBe(false)
+    expect(first.more).toBe(true)
+    expect(first.state).toMatchObject({ fullDone: true, pendingIds: ['c'], failures: { c: 1 }, newIds: [], fetched: 4 })
+    gmail.failIds.clear()
+    const second = await runSync({ state: first.state as Record<string, unknown>, reason: 'idle' }, gmail.api())
+    expect(gmail.docs.has('c')).toBe(true)
+    expect(second.more).toBe(false)
+    expect(second.state).toMatchObject({ pendingIds: [], failures: {}, fetched: 5 })
+  })
+
+  it('a message that keeps failing during the full import is given up after three tries (TODO 1558)', async () => {
+    const gmail = new FakeGmail()
+    gmail.messages = ['a', 'b', 'c'].map((id) => mail(id, id))
+    gmail.failIds.add('b')
+    const { state, results } = await drain(gmail, null)
+    expect(results).toHaveLength(3)
+    expect(results.at(-1)?.more).toBe(false)
+    expect(state).toMatchObject({ fullDone: true, pendingIds: [], failures: {} })
+    expect(gmail.requests.filter((request) => request.startsWith('POST'))).toHaveLength(3)
+  })
+
+  it('when many fail, the full import waits for the retries so the state stays within the limit (TODO 1558)', async () => {
+    const gmail = new FakeGmail()
+    gmail.messages = Array.from({ length: 1000 }, (_, i) => mail(`18f0a1b2c3d4${String(i).padStart(4, '0')}`, `S${i}`))
+    for (const message of gmail.messages) gmail.failIds.add(message.id!)
+    const { state, results } = await drain(gmail, null, 100)
+    for (const result of results) {
+      const saved = result.state as { pendingIds: string[] }
+      expect(saved.pendingIds.length).toBeLessThanOrEqual(BATCH_SIZE + LIST_PAGE)
+      expect(Buffer.byteLength(JSON.stringify(saved), 'utf8')).toBeLessThanOrEqual(MAX_PLUGIN_TASK_STATE_BYTES)
+    }
+    expect(results.at(-1)?.more).toBe(false)
+    expect(state).toMatchObject({ fullDone: true, pendingIds: [], failures: {} })
   })
 
   it('when pending exceeds the limit in one record, stops historyId before that record and continues in the next round', async () => {

@@ -749,6 +749,7 @@ export const ja = {
   'reason.cwd-not-directory': 'ディレクトリではありません',
   'reason.cwd-not-found': '見つかりません',
   'reason.working-folder-missing': '作業フォルダが見つからないので起動できません: {path}。フォルダを元の場所に戻すか、外付けのディスクならつないでから、もう一度送ってください。',
+  'reason.working-folder-unreadable': '作業フォルダを読めないので起動できません: {path}。フォルダの権限とディスクの状態を確かめてから、もう一度送ってください。',
   // Item 141: reason codes of `assertAllowed` (`PathDenied`)
   'reason.path-invalid-uri': '不正な URI です',
   'reason.path-not-absolute': '絶対パスではありません',
@@ -894,7 +895,7 @@ export const ja = {
   'reason.rewind-not-user-message': '戻せるのは自分の発言の所だけです',
   'reason.rewind-unsupported': 'このバックエンドの版では巻き戻しができません',
   'reason.rewind-no-checkpoint': 'この発言のチェックポイントが記録されていません',
-  'reason.rewind-no-branch-point': 'この発言の直前の応答に識別子が無く、会話をそこから分岐できません',
+  'reason.rewind-no-branch-point': 'この発言の直前の応答を特定できないので、会話をそこから分岐できません',
   'reason.rewind-failed': 'バックエンドがファイルを戻せませんでした',
   // Bundle D (items 114/116)
   'composer.atMenu': 'ファイルの候補',

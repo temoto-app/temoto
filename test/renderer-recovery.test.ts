@@ -136,6 +136,8 @@ describe('problem report', () => {
     // TODO 1547: a string with a prefix, and an escaped quote (in the JSON of the line it has two backslashes).
     const strings = sanitizeLogLine(JSON.stringify({ event: 'a', message: `x password=b"S3cret two" y password='it\\'s S3cret three' z`, code: 1 }), HOME, 'alice')
     expect(JSON.parse(strings!.line)).toEqual({ event: 'a', message: 'x password=[redacted] y password=[redacted] z', code: 1 })
+    const keys = sanitizeLogLine(JSON.stringify({ event: 'a', message: `x SECRET_KEY = b"S3cret two" y token='it\\'s S3cret three' z`, code: 1 }), HOME, 'alice')
+    expect(JSON.parse(keys!.line)).toEqual({ event: 'a', message: `x SECRET_KEY = b"[redacted]" y token='[redacted]' z`, code: 1 })
     expect(sanitizeLogLine('[1,2]', HOME, 'alice')).toBeNull()
     expect(sanitizeLogLine('plain', HOME, 'alice')).toBeNull()
   })

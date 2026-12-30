@@ -826,6 +826,7 @@ describe('main/web/host: page notices (TODO 522)', () => {
     const { views, load } = multiSetup()
     load('https://a.example/')
     const contents = views[0]!.webContents
+    contents.emit('did-navigate', {}, 'https://a.example/')
     // A download link: will-navigate comes, but did-navigate does not, and loading stops.
     contents.emit('will-navigate', { url: 'https://a.example/file.zip', preventDefault: () => {} })
     contents.emit('did-stop-loading')

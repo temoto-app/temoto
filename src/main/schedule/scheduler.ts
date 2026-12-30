@@ -12,7 +12,9 @@
  *   and the normal tick. When a job runs (or is skipped), the anchor moves to now, so however many runs were missed it is once.
  *
  * If the previous run of the same job is still going (responding, awaiting approval), this one is skipped. If the session count limit is hit,
- * it **waits instead of skipping** (the anchor does not move, so it is judged again at the next tick).
+ * it **waits instead of skipping** (the anchor does not move, so it is judged again at the next tick). If the limit is only found while the
+ * conversation is starting (something else took the slot), the run is taken back (`undoRun`) and judged again in the same way. So that runs
+ * due together do not get that far, a prompt job waits while another launch is under way (TODO 1553).
  *
  * Shutdown (12.9): `stop()` stops later ticks and returns only after runs that were about to start (creating a thread and sending) have
  * finished - `before-quit` closes the DB after that. `stopped` is never reset.
@@ -54,7 +56,7 @@ import type {
 } from '@shared/schedule.js'
 import type { Locale } from '@shared/locale.js'
 import { PLUGIN_ID_RE, type ScheduledTaskDeclaration } from '@shared/plugin.js'
-import { reasonError } from '@shared/reason.js'
+import { parseReason, reasonError } from '@shared/reason.js'
 import {
   isPromptJob,
   isLaterJob,
@@ -296,6 +298,9 @@ export class JobScheduler {
   /** TODO 952 stage 1: the time ticking started (for the judgment of 2 minutes after startup). */
   private startedAt: number | null = null
   private cancelDefer: (() => void) | null = null
+  /** TODO 1553: a due run is waiting for the launch in front of it to finish, and the one-shot tick that follows that launch. */
+  private launchWaiting = false
+  private cancelNextLaunch: (() => void) | null = null
   /** TODO 1265: the one-shot timer that fires the nearest reminder / snooze on time (cancelled by `stop()`). */
   private cancelReminderTimer: (() => void) | null = null
   /**
@@ -353,6 +358,8 @@ export class JobScheduler {
     this.cancel = null
     this.cancelDefer?.()
     this.cancelDefer = null
+    this.cancelNextLaunch?.()
+    this.cancelNextLaunch = null
     this.cancelReminderTimer?.()
     this.cancelReminderTimer = null
     try {
@@ -473,7 +480,12 @@ export class JobScheduler {
         changed = true
         continue
       }
-      const final = verdict === 'run' && !this.runner.hasRoom() ? 'wait-room' : verdict
+      // TODO 1553: a launch takes its slot only later, so `hasRoom()` cannot see one that is on its way. Start them one at a time: the next
+      // is judged when this one has started (`launchNext`). Otherwise every run due in this tick passes, and those over the limit are refused
+      // after their conversation was made (and then deleted).
+      const behind = verdict === 'run' && this.startingRun
+      if (behind) this.launchWaiting = true
+      const final = verdict === 'run' && (behind || !this.runner.hasRoom()) ? 'wait-room' : verdict
       verdicts.set(job.id, final)
       if (final === 'skip-running') {
         // TODO 351: keep separately the scheduled time (due) of the skipped run itself, so that "previous" (the run that ran) and "skipped"
@@ -483,7 +495,7 @@ export class JobScheduler {
         log.info('schedule.skipped', { jobId: job.id, reason: 'running' })
         changed = true
       } else if (final === 'wait-room') {
-        log.info('schedule.waiting', { jobId: job.id, reason: 'concurrency' })
+        log.info('schedule.waiting', { jobId: job.id, reason: behind ? 'launching' : 'concurrency' })
       } else if (final === 'run' && isPromptJob(job)) {
         this.launch(job, now, true)
         // TODO 629: a "once" is disabled right after it runs (not deleted - the previous run and history stay in the list).
@@ -804,6 +816,8 @@ export class JobScheduler {
   private launch(job: StoredPromptJob, now: number, scheduled: boolean): void {
     this.store.recordRun(job.id, now, scheduled, true)
     log.info('schedule.run', { jobId: job.id, scheduled })
+    // False only for a run that was taken back.
+    let again = true
     const done = this.runner
       .run(job)
       .then(
@@ -811,10 +825,14 @@ export class JobScheduler {
           this.store.recordResult(job.id, 'started', threadId, null)
         },
         (err: unknown) => {
-          if (err instanceof RunNotStartedError) {
-            // TODO 1491: cut off by the shutdown before anything was made. `job` is the row as it was before this run.
+          // TODO 1491: cut off by the shutdown before anything was made. TODO 1553: runs that come due together all pass `hasRoom()` in the same
+          // tick, but the slot is only taken (or refused) later, so a scheduled one that was refused waits for a later tick. "Run now" is not retried.
+          const noRoom = scheduled && err instanceof Error && parseReason(err.message)?.code === 'concurrency-limit'
+          if (noRoom || err instanceof RunNotStartedError) {
+            // `job` is the row as it was before this run.
             this.store.undoRun(job, now)
-            log.info('schedule.run.undone', { jobId: job.id })
+            log.info('schedule.run.undone', { jobId: job.id, reason: noRoom ? 'concurrency' : 'shutdown' })
+            again = false
             return
           }
           log.warn('schedule.run.failed', { jobId: job.id, error: errorText(err) })
@@ -823,9 +841,23 @@ export class JobScheduler {
       )
       .finally(() => {
         this.inFlight.delete(job.id)
-        if (!this.stopped) this.onChanged?.()
+        if (this.stopped) return
+        this.onChanged?.()
+        // Not after a refusal: judging again at once would only repeat it. The next tick does.
+        if (again) this.launchNext()
       })
     this.inFlight.set(job.id, done)
+  }
+
+  /** TODO 1553: judge again without waiting for a tick when runs waited behind a launch (only while ticking automatically). */
+  private launchNext(): void {
+    if (!this.launchWaiting || this.startingRun || !this.options.autoRun || this.cancel === null) return
+    this.launchWaiting = false
+    this.cancelNextLaunch?.()
+    this.cancelNextLaunch = this.defer(() => {
+      this.cancelNextLaunch = null
+      this.tick()
+    }, 0)
   }
 
   /**
@@ -880,7 +912,9 @@ export class JobScheduler {
       )
       .finally(() => {
         this.inFlight.delete(jobId)
-        if (!this.stopped) this.onChanged?.()
+        if (this.stopped) return
+        this.onChanged?.()
+        this.launchNext()
       })
     this.inFlight.set(jobId, done)
   }
@@ -965,7 +999,9 @@ export class JobScheduler {
       )
       .finally(() => {
         this.inFlight.delete(jobId)
-        if (!this.stopped) this.onChanged?.()
+        if (this.stopped) return
+        this.onChanged?.()
+        this.launchNext()
       })
     this.inFlight.set(jobId, done)
   }

@@ -614,3 +614,201 @@ describe('the table gets smaller', () => {
     expect(ref()).toBe('A2:A4')
   })
 })
+
+describe('the file is read again after a save and the table can still be used (TODO 1559)', () => {
+  const press = (key: string, init: KeyboardEventInit = {}): void => {
+    ;(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
+  }
+  const select = (row: number, col: number): void => {
+    mouse(td(row, col), 'mousedown')
+    mouse(td(row, col), 'mouseup')
+  }
+  /** The book of `bookBytes(3, 3)` with some cells replaced (a saved draft). */
+  const savedBytes = (changed: Record<string, number | null>): Uint8Array => {
+    const rows = [1, 2, 3].map((r) => {
+      const cells = [0, 1, 2].map((c) => {
+        const ref = `${String.fromCharCode(65 + c)}${r}`
+        const value = ref in changed ? changed[ref] : r * 100 + c
+        return value === null ? '' : `<c r="${ref}"><v>${value}</v></c>`
+      })
+      return `<row r="${r}">${cells.join('')}</row>`
+    })
+    return makeXlsx({ sheets: [{ name: 'Data', body: `<sheetData>${rows.join('')}</sheetData>` }] })
+  }
+  /** Each fetch waits until the test lets it through (with the bytes it was started for). */
+  let gates: Array<() => void>
+  const holdFetches = (): void => {
+    gates = []
+    vi.stubGlobal('fetch', (): Promise<unknown> => {
+      const mine = bytes.slice()
+      return new Promise((resolve) => gates.push(() => resolve({ ok: true, status: 200, arrayBuffer: async () => mine.buffer })))
+    })
+  }
+  const reread = (next: Uint8Array): void => {
+    bytes = next
+    revision++
+    handlers.onResource?.(resourceEvent(null))
+  }
+  const through = async (index: number): Promise<void> => {
+    const before = root.querySelector('table')
+    gates[index]!()
+    await vi.waitFor(() => expect(root.querySelector('table')).not.toBe(before))
+  }
+  const values = (): Record<string, unknown> =>
+    Object.fromEntries(
+      ((JSON.parse(drafts().at(-1) || '{"edits":[]}') as { edits: Array<{ ref: string; value: { t: string; v?: unknown } }> }).edits).map((e) => [
+        e.ref,
+        e.value.t === 'empty' ? null : e.value.v
+      ])
+    )
+  /** Writes 7 into A1 and returns once the host has "saved" it and the reread is on its way. */
+  const saveAndReread = async (): Promise<void> => {
+    await open(3, 3)
+    typeInto(0, 0, '7')
+    press('Enter')
+    holdFetches()
+    reread(savedBytes({ A1: 7 }))
+  }
+
+  it('typing that starts while the file is read keeps every character', async () => {
+    await saveAndReread()
+    select(1, 1)
+    press('1')
+    cellInput()!.value = '12'
+    await through(0)
+    expect(cellInput()!.value).toBe('12')
+    cellInput()!.value = '1234'
+    press('Enter')
+    expect(values()).toEqual({ B2: 1234 })
+    expect(td(0, 0).textContent).toBe('7')
+  })
+
+  it('a Delete and a second edit made while the file is read are still there afterwards', async () => {
+    await saveAndReread()
+    select(1, 1)
+    press('Delete')
+    select(2, 2)
+    press('9')
+    press('Enter')
+    expect(values()).toEqual({ B2: null, C3: 9 })
+    await through(0)
+    expect(td(1, 1).textContent).toBe('')
+    expect(td(2, 2).textContent).toBe('9')
+    expect(values()).toEqual({ B2: null, C3: 9 })
+    // The selection made meanwhile stays, and the next edit goes on top of them.
+    select(0, 1)
+    press('Delete')
+    expect(values()).toEqual({ B2: null, C3: 9, B1: null })
+  })
+
+  it('an undo of a saved edit made while the file is read writes the old value back', async () => {
+    await saveAndReread()
+    press('z', { metaKey: true })
+    await through(0)
+    expect(td(0, 0).textContent).toBe('100')
+    expect(values()).toEqual({ A1: 100 })
+  })
+
+  it('a second save and reread while the first is still on its way: the late first answer is dropped, the edits stay', async () => {
+    await saveAndReread()
+    select(1, 1)
+    press('5')
+    press('Enter')
+    // The host saves that too and pushes another version; then one more edit.
+    reread(savedBytes({ A1: 7, B2: 5 }))
+    select(2, 2)
+    press('6')
+    press('Enter')
+    await through(1)
+    const drawn = root.querySelector('table')
+    gates[0]!()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(root.querySelector('table')).toBe(drawn)
+    expect([td(0, 0).textContent, td(1, 1).textContent, td(2, 2).textContent]).toEqual(['7', '5', '6'])
+    expect(values()).toEqual({ C3: 6 })
+  })
+
+  it('a column width changed while the file is read is kept', async () => {
+    await saveAndReread()
+    const handle = root.querySelector('thead th[data-col="1"] [data-resize]')!
+    pointer(handle, 'pointerdown', 100)
+    pointer(document, 'pointermove', 160)
+    pointer(document, 'pointerup', 160)
+    await through(0)
+    // The next edit is reported on top of the width: it is still part of the list.
+    select(0, 1)
+    press('Delete')
+    press('z', { metaKey: true })
+    const last = JSON.parse(drafts().at(-1) ?? '{}') as { edits?: unknown[]; sizes?: Array<{ index: number }> }
+    expect(last.edits).toEqual([])
+    expect(last.sizes?.map((s) => s.index)).toEqual([1])
+  })
+
+  it('a reread during which nothing was done sends no draft (a change made outside is not written over)', async () => {
+    await saveAndReread()
+    const sent = drafts().length
+    await through(0)
+    expect(drafts()).toHaveLength(sent)
+    expect(td(0, 0).textContent).toBe('7')
+  })
+
+  it('edits made during a reread that failed are still there when the next one succeeds', async () => {
+    await saveAndReread()
+    select(1, 1)
+    press('5')
+    press('Enter')
+    vi.stubGlobal('fetch', async () => ({ ok: false, status: 500 }))
+    reread(savedBytes({ A1: 7 }))
+    await vi.waitFor(() => expect(root.textContent).toContain('500'))
+    holdFetches()
+    reread(savedBytes({ A1: 7 }))
+    gates[0]!()
+    await vi.waitFor(() => expect(td(1, 1)?.textContent).toBe('5'))
+    expect(values()).toEqual({ B2: 5 })
+  })
+})
+
+describe('the same file is pushed again while an edit is unsaved (TODO 1559, review)', () => {
+  const unsaved = '{"format":"aios.xlsx-cells/1","edits":[{"sheet":"xl/worksheets/sheet1.xml","ref":"A1","value":{"t":"n","v":7}}]}'
+  let gates: Array<(ok: boolean) => void>
+  const holdFetches = (): void => {
+    gates = []
+    vi.stubGlobal('fetch', (): Promise<unknown> => {
+      const mine = bytes.slice()
+      return new Promise((resolve) =>
+        gates.push((ok) => resolve({ ok, status: ok ? 200 : 500, arrayBuffer: async () => mine.buffer }))
+      )
+    })
+  }
+  const refs = (): string[] => lastEdits().map((e) => e.ref).sort()
+  const editB2 = (): void => {
+    mouse(td(1, 1), 'mousedown')
+    mouse(td(1, 1), 'mouseup')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+  }
+
+  it('an edit made while it is read is reported together with the unsaved one, also when the read fails', async () => {
+    await open(3, 3, unsaved)
+    holdFetches()
+    revision++
+    handlers.onResource?.(resourceEvent(unsaved))
+    editB2()
+    expect(refs()).toEqual(['A1', 'B2'])
+    gates[0]!(false)
+    await vi.waitFor(() => expect(root.textContent).toContain('500'))
+    expect(refs()).toEqual(['A1', 'B2'])
+  })
+
+  it('both are on the new table and in the draft when the read succeeds', async () => {
+    await open(3, 3, unsaved)
+    holdFetches()
+    revision++
+    handlers.onResource?.(resourceEvent(unsaved))
+    editB2()
+    const before = root.querySelector('table')
+    gates[0]!(true)
+    await vi.waitFor(() => expect(root.querySelector('table')).not.toBe(before))
+    expect([td(0, 0).textContent, td(1, 1).textContent]).toEqual(['7', ''])
+    expect(refs()).toEqual(['A1', 'B2'])
+  })
+})

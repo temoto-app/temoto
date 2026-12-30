@@ -64,6 +64,22 @@ const FALLBACK_CACHE_FILES = 4
  */
 const SUMMARY_HEAD_BYTES = 64 * 1024
 const SUMMARY_TAIL_BYTES = 64 * 1024
+/**
+ * How far the list summary reads for the first conversation line when the head holds none (TODO 1568: a first message with a pasted image
+ * is one line of hundreds of KB to several MB). The same cap as the past part (`MAX_FILE_BYTES`): past it the conversation could not be shown anyway.
+ */
+const SUMMARY_SCAN_BYTES = MAX_FILE_BYTES
+/**
+ * How much one listing reads past heads in all, newest transcripts first. What is left out is not remembered, so the next listing gets to it
+ * (the ones already summarized cost nothing).
+ */
+const LIST_SCAN_BYTES = 256 * 1024 * 1024
+/** A `data` string (a pasted image) longer than this is emptied before the line is parsed. */
+const LONG_DATA_BYTES = 1024
+/** How much is read at once past the head. */
+const SUMMARY_SCAN_CHUNK_BYTES = 256 * 1024
+/** How far back from the end `lastResponseId` looks: first a little, then as much as is read of a transcript at once (TODO 1563). */
+const LAST_RESPONSE_TAIL_BYTES = [256 * 1024, MAX_FILE_BYTES]
 /** Length of the "first message" in the list. */
 const FIRST_PROMPT_CHARS = 160
 /** How many parse results of the past part (`readHistory`) to keep. So that every line is not re-read on each page turn. */
@@ -235,6 +251,89 @@ async function readHead(handle: FileHandle, size: number): Promise<Buffer> {
   return buffer.subarray(0, filled)
 }
 
+/** What is left to read past heads. */
+interface ScanBudget {
+  left: number
+}
+
+function isConversationLine(line: RawLine): boolean {
+  return line.type === 'user' || line.type === 'assistant'
+}
+
+const DATA_KEY = Buffer.from('"data":"')
+
+/**
+ * The line without its long `data` strings: the summary does not need them, and `JSON.parse` of megabytes would hold the main thread.
+ * A quote inside a string is escaped, so `"data":"` as it stands is always a key.
+ */
+function withoutLongData(line: Buffer): Buffer {
+  const parts: Buffer[] = []
+  let kept = 0
+  for (let key = line.indexOf(DATA_KEY); key >= 0; key = line.indexOf(DATA_KEY, key + 1)) {
+    const start = key + DATA_KEY.length
+    let end = line.indexOf(0x22, start)
+    // A quote after an odd number of backslashes is part of the string.
+    while (end >= 0) {
+      let slashes = 0
+      while (line[end - 1 - slashes] === 0x5c) slashes += 1
+      if (slashes % 2 === 0) break
+      end = line.indexOf(0x22, end + 1)
+    }
+    if (end < 0) break
+    if (end - start > LONG_DATA_BYTES) {
+      parts.push(line.subarray(kept, start))
+      kept = end
+    }
+    key = end
+  }
+  if (parts.length === 0) return line
+  parts.push(line.subarray(kept))
+  return Buffer.concat(parts)
+}
+
+/**
+ * The lines at the start of a transcript, for the list summary. Normally those of the head. **Only when the head holds no conversation line**
+ * (TODO 1568), it reads on until the first one is complete, up to `SUMMARY_SCAN_BYTES`. Null when `budget` (shared by one listing) ran out first.
+ */
+async function readLeadingLines(handle: FileHandle, size: number, budget: ScanBudget): Promise<{ readonly line: RawLine }[] | null> {
+  const head = await readHead(handle, Math.min(size, SUMMARY_HEAD_BYTES))
+  const whole = parseBuffer(head)
+  if (size <= SUMMARY_HEAD_BYTES || whole.some(({ line }) => isConversationLine(line))) return whole
+  // The line the head cut in two is read on from where it begins.
+  const cut = head.lastIndexOf(0x0a) + 1
+  const lines: { line: RawLine }[] = parseBuffer(head.subarray(0, cut))
+  let carry: Buffer[] = [head.subarray(cut)]
+  let found = false
+  const take = (): void => {
+    const line = parseLine(withoutLongData(Buffer.concat(carry)).toString('utf8'))
+    carry = []
+    if (line === null) return
+    lines.push({ line })
+    found ||= isConversationLine(line)
+  }
+  const end = Math.min(size, SUMMARY_SCAN_BYTES)
+  let position = head.length
+  while (!found && position < end) {
+    if (budget.left <= 0) return null
+    const buffer = Buffer.alloc(Math.min(SUMMARY_SCAN_CHUNK_BYTES, end - position))
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position)
+    if (bytesRead === 0) break
+    position += bytesRead
+    budget.left -= bytesRead
+    const chunk = buffer.subarray(0, bytesRead)
+    let start = 0
+    for (let newline = chunk.indexOf(0x0a); newline >= 0; newline = chunk.indexOf(0x0a, start)) {
+      carry.push(chunk.subarray(start, newline))
+      take()
+      start = newline + 1
+    }
+    carry.push(chunk.subarray(start))
+  }
+  // The last line of a file that does not end with a newline.
+  if (!found && position >= size) take()
+  return lines
+}
+
 /**
  * Streams the file from the start and passes only the lines (newline excluded) containing `needle` to `visit` (TODO 1126). When `visit` returns
  * non-null, reading stops there and that value is returned. The whole file is never made one Buffer, so there is no size limit (only the longest single line is needed).
@@ -274,7 +373,7 @@ async function scanLines<T>(path: string, needle: Buffer, visit: (line: Buffer) 
 
 /**
  * Reads `bytes` bytes of the tail and returns it from after the first newline (dropping the line read from the middle).
- * Used only to pick up the last response's model for the list summary (item 111).
+ * Picks up the last response's model for the list summary (item 111) and the last response's identifier (TODO 1563).
  */
 async function readTail(handle: FileHandle, size: number, bytes: number): Promise<Buffer> {
   const start = Math.max(0, size - bytes)
@@ -388,6 +487,17 @@ function historyEvents(
   return out
 }
 
+/** Whether the line is a reply of the conversation itself that `historyEvents` shows (text that is not blank, or a tool call). */
+function isResponseLine(line: RawLine): boolean {
+  if (line.type !== 'assistant' || line.isSidechain === true || line.isMeta === true) return false
+  const content = line.message?.content
+  if (!Array.isArray(content)) return false
+  return content.some(
+    (block) =>
+      isBlock(block, 'tool_use') || (isBlock(block, 'text') && typeof block['text'] === 'string' && block['text'].trim() !== '')
+  )
+}
+
 function isBlock(value: unknown, type: string): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['type'] === type
 }
@@ -424,7 +534,10 @@ export class TranscriptReader implements TranscriptStore {
    */
   private readonly missingFiles = new Set<string>()
 
-  constructor(home: string = homedir()) {
+  private readonly listScanBytes: number
+
+  constructor(home: string = homedir(), options: { readonly listScanBytes?: number } = {}) {
+    this.listScanBytes = options.listScanBytes ?? LIST_SCAN_BYTES
     const configured = loadBackendPaths().transcriptDir
     this.root = configured.startsWith('~/') ? join(home, configured.slice(2)) : configured
   }
@@ -631,12 +744,17 @@ export class TranscriptReader implements TranscriptStore {
   // ---- Continuing a terminal / VS Code conversation (item 111, 4.5.9) ----
 
   /** `(fileId) → (version, summary)`. Not re-read if the version is the same. */
-  private readonly summaryCache = new Map<string, { version: string; info: TranscriptSessionInfo }>()
+  private readonly summaryCache = new Map<string, { version: string; info: TranscriptSessionInfo | null }>()
 
   async listSessions(): Promise<readonly TranscriptSessionInfo[]> {
+    return this.summaries({ left: this.listScanBytes })
+  }
+
+  private async summaries(budget: ScanBudget): Promise<TranscriptSessionInfo[]> {
     const out: TranscriptSessionInfo[] = []
-    for (const file of await this.listFiles()) {
-      const info = await this.describe(file.id)
+    // Newest first, so that the budget goes to what is most likely to be picked.
+    for (const file of [...(await this.listFiles())].sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      const info = await this.describe(file.id, budget)
       if (info !== null) out.push(info)
     }
     out.sort((a, b) => b.mtimeMs - a.mtimeMs)
@@ -644,7 +762,7 @@ export class TranscriptReader implements TranscriptStore {
   }
 
   async findSession(sessionId: string): Promise<TranscriptSessionInfo | null> {
-    for (const info of await this.listSessions()) {
+    for (const info of await this.summaries({ left: Number.POSITIVE_INFINITY })) {
       if (info.sessionId === sessionId) return info
     }
     return null
@@ -656,10 +774,14 @@ export class TranscriptReader implements TranscriptStore {
   }
 
   /**
-   * The summary of one transcript. Reads only the head and tail (the list has hundreds, and reading every line would be hundreds of MB).
+   * The summary of one transcript. Reads only the head and tail (the list has hundreds, and reading every line would be hundreds of MB);
+   * a head with no conversation line is read on (`readLeadingLines`). A null result is remembered too, so that is not repeated for every list.
    * A subagent's transcript (all the conversation lines at the head are sidechain) and a transcript whose session id cannot be read give null.
    */
-  private async describe(fileId: string): Promise<TranscriptSessionInfo | null> {
+  private async describe(
+    fileId: string,
+    budget: ScanBudget = { left: Number.POSITIVE_INFINITY }
+  ): Promise<TranscriptSessionInfo | null> {
     const path = this.pathOf(fileId)
     if (path === null) return null
     let handle: FileHandle
@@ -673,7 +795,8 @@ export class TranscriptReader implements TranscriptStore {
       const version = versionOf(stats)
       const cached = this.summaryCache.get(fileId)
       if (cached !== undefined && cached.version === version) return cached.info
-      const head = parseBuffer(await readHead(handle, Math.min(stats.size, SUMMARY_HEAD_BYTES)))
+      const head = await readLeadingLines(handle, stats.size, budget)
+      if (head === null) return null
       const tail =
         stats.size > SUMMARY_HEAD_BYTES
           ? parseBuffer(await readTail(handle, stats.size, SUMMARY_TAIL_BYTES))
@@ -706,7 +829,10 @@ export class TranscriptReader implements TranscriptStore {
         if (typeof reported === 'string' && reported !== '' && reported !== synthetic) model = reported
       }
       // If there is not a single conversation line (writing has just begun), or all are subagent lines, do not show it.
-      if (sessionId === null || conversation === 0 || sidechain === conversation) return null
+      if (sessionId === null || conversation === 0 || sidechain === conversation) {
+        this.summaryCache.set(fileId, { version, info: null })
+        return null
+      }
       const info: TranscriptSessionInfo = {
         id: fileId,
         uri: uriOf(fileId),
@@ -768,6 +894,35 @@ export class TranscriptReader implements TranscriptStore {
       return await parsing
     } catch (err) {
       log.warn('transcript.history.failed', errorFields(err))
+      return null
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+  }
+
+  async lastResponseId(fileId: string, limit: number): Promise<string | null> {
+    const path = this.pathOf(fileId)
+    if (path === null) return null
+    let handle: FileHandle
+    try {
+      handle = await open(path, 'r')
+    } catch {
+      return null
+    }
+    try {
+      // Shorter than when it was continued = rewritten: its end is not the place the conversation was continued from.
+      if ((await handle.stat()).size < limit) return null
+      for (const bytes of LAST_RESPONSE_TAIL_BYTES) {
+        const lines = parseBuffer(await readTail(handle, limit, bytes))
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const { line } = lines[i]!
+          if (isResponseLine(line)) return typeof line.uuid === 'string' ? line.uuid : null
+        }
+        if (bytes >= limit) break
+      }
+      return null
+    } catch (err) {
+      log.warn('transcript.lastResponse.failed', errorFields(err))
       return null
     } finally {
       await handle.close().catch(() => undefined)

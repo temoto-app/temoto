@@ -11,6 +11,7 @@ import { shell, systemPreferences } from 'electron'
 import { errorFields, log } from '../../common/logger.js'
 import { isMac } from '../../common/os/platform.js'
 import { OS_TOOLS } from '../../common/os/tools.js'
+import { getSmokeSeams } from '../smoke-seams.js'
 
 const FINDER_BUNDLE_ID = 'com.apple.finder'
 
@@ -38,6 +39,12 @@ function activateFileViewer(): void {
 
 /** Selects `path` in the file manager and brings the file manager forward. The caller has already checked the path. */
 export function showInFileManager(path: string): void {
+  // TODO 1549 (13): a smoke run only records it (null in a normal launch).
+  const seams = getSmokeSeams()
+  if (seams !== null) {
+    seams.revealInFileManager(path)
+    return
+  }
   shell.showItemInFolder(path)
   if (isMac()) setTimeout(activateFileViewer, ACTIVATE_DELAY_MS)
 }

@@ -3,6 +3,45 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.153.1] - 2026-12-31
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.153.0 as a build; there are no other user-visible changes.
+
+## [0.153.0] - 2026-12-30
+
+### Fixed
+
+- Search: words made of letters and digits, such as `EC2`, `sha256` or `python3`, now find documents and conversations written in Japanese. Before, they found only text without Japanese.
+- Search: one large file that repeats the word many times no longer pushes the other files out of the results.
+- Search: long files are now searchable up to their first 256 KB whatever the length of their lines. Before, files with long lines were cut at about half of that. Files already indexed are brought up to date in the background.
+- The AI's search tools: the passage the AI opens from a search result is now the one that matched. Before, it could be a passage of another document.
+- Gmail: a mail whose plain-text part is empty, or that carries its text only as HTML next to other parts, now has its HTML body in search and in what the AI reads. Before, the body was missing.
+- Gmail: one mail with a very large amount of broken HTML no longer stops the import of the mails after it.
+- Gmail: a mail that failed to download during the first full import is now fetched again later (up to three tries). Before, it was skipped for good.
+- Scheduled runs: when several runs fall on the same minute and the limit of conversations running at once is reached, the ones that do not fit now start at the next check instead of failing. A run set for one time only is no longer lost this way.
+- Spreadsheets (`.xlsx`): what you type or edit right after a save, while the file is being read again, is kept.
+- "Continue from a CLI conversation": a conversation that begins with a large first message, such as a pasted image, now appears in the list.
+- Deleting a conversation no longer removes a git worktree that another conversation uses as its working folder.
+- A conversation whose worktree is on a disk that is not connected right now keeps its link to that worktree. Sending is refused with the reason until the folder can be read again. Before, the link was dropped and later edits went into the main working copy.
+- "Rewind to here" on the first message of a conversation that was itself made by a rewind, continued from a CLI conversation, or handed off now keeps the earlier context. Before, it started a conversation with no context.
+- Web pages: when you choose to stay on a page, or a link turns out to be a download or returns nothing, the address bar and the tab go back to the page you are on, and the link can be opened again.
+- Web pages: a tab that failed to load and then loaded after a reload is no longer loaded again each time you come back to it, so what you were typing stays.
+- Web pages: coming back to a tab whose page crashed now loads the page again instead of showing an empty view.
+
+## [0.152.1] - 2026-12-30
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.152.0 as a build; there are no other user-visible changes.
+
+## [0.152.0] - 2026-12-30
+
+### Fixed
+
+- Keys, secrets and tokens written as a string of a program are now masked to their end before a conversation is saved: `SECRET_KEY = b'…'`, `api_key = f"…"`, `token = b"…"`, `Authorization: f"Bearer …"`, and single-quoted values that contain `\'`. Before, such values were not masked at all. Short values (under 8 characters, 12 for `token`) and strings that only refer to other values, such as `f"{data["access_token"]}"`, are left as they are.
+
 ## [0.151.3] - 2026-12-30
 
 ### Changed

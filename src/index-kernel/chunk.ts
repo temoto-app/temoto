@@ -25,14 +25,24 @@ export interface ChunkOptions {
   readonly maxChars?: number
   /** Overlap between adjacent chunks. */
   readonly overlapChars?: number
-  /** Upper bound on chunks per document. Keeps the index from ballooning on huge files. */
+  /**
+   * Upper bound on chunks per document. Keeps the index from ballooning on huge files.
+   * Omitted: the first `COVER_BYTES` of the body, however many chunks that takes (`capReached`).
+   */
   readonly maxChunks?: number
 }
 
 const DEFAULT_MAX_CHARS = 1000
 const DEFAULT_OVERLAP_CHARS = 100
-// Exactly enough to cover a 256 KB body (the limit in extract.ts).
-const DEFAULT_MAX_CHUNKS = 260
+/** The part of a body that is always covered: the limit of a file's text (`MAX_EXTRACT_BYTES` in extract.ts, 6.2). */
+const COVER_BYTES = 256 * 1024
+/**
+ * A body longer than `COVER_BYTES` (a conversation or a plugin document) goes on up to this many chunks. It was the only limit until TODO 1566, but
+ * a chunk ends at a line, so 256 KB takes 290 chunks at best and about 500 when a line has 300 to 700 characters.
+ */
+export const MIN_CHUNK_CAP = 260
+/** Safety net. The worst layout (lines of 1,001 characters and of 1 in turn, three chunks each time) needs 783 for 256 KB. */
+const HARD_MAX_CHUNKS = 800
 
 /**
  * Adjusts a cut position (the end or the start of a piece) so we never cut in the middle of a surrogate pair.
@@ -71,19 +81,23 @@ function scanLines(text: string): Line[] {
 export function chunkText(text: string, options: ChunkOptions = {}): readonly Chunk[] {
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS
   const overlap = Math.min(options.overlapChars ?? DEFAULT_OVERLAP_CHARS, Math.floor(maxChars / 2))
-  const maxChunks = options.maxChunks ?? DEFAULT_MAX_CHUNKS
   if (text.trim() === '') return []
 
   const totalBytes = Buffer.byteLength(text, 'utf8')
   const lines = scanLines(text)
   const chunks: Chunk[] = []
+  const capReached = (): boolean => {
+    if (options.maxChunks !== undefined) return chunks.length >= options.maxChunks
+    if (chunks.length < MIN_CHUNK_CAP) return false
+    return chunks.length >= HARD_MAX_CHUNKS || (chunks[chunks.length - 1]?.byteEnd ?? 0) >= COVER_BYTES
+  }
 
   let buffer = ''
   let byteStart = 0
   let started = false
 
   const flush = (byteEnd: number): void => {
-    if (buffer.trim() !== '' && chunks.length < maxChunks) {
+    if (buffer.trim() !== '' && !capReached()) {
       chunks.push({
         seq: chunks.length,
         text: buffer,
@@ -97,13 +111,13 @@ export function chunkText(text: string, options: ChunkOptions = {}): readonly Ch
   }
 
   for (const line of lines) {
-    if (chunks.length >= maxChunks) break
+    if (capReached()) break
 
     // A line that is too long is wrapped inside that line.
     if (line.text.length > maxChars) {
       flush(line.byteStart)
       let offset = 0
-      while (offset < line.text.length && chunks.length < maxChunks) {
+      while (offset < line.text.length && !capReached()) {
         // The start needs the same care as the end (TODO 1468): starting on a low surrogate shifts the byte range into the character.
         const start = safeCut(line.text, offset)
         const piece = line.text.slice(start, safeCut(line.text, offset + maxChars))

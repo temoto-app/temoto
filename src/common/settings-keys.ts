@@ -234,6 +234,18 @@ export const INDEX_DERIVED_REQUEUE_CURSOR = integerKey('index.derivedRequeueCurs
  */
 export const INDEX_SHADOW_EPOCH = integerKey('index.shadowEpoch', 'index')
 
+/**
+ * TODO 1566: progress of indexing again the documents that had stopped at the old limit of 260 chunks (`upkeep.ts`).
+ * absent: not yet (from 0). A positive number: the last `documents.id` examined. `-1` (`UPKEEP_DONE`): done.
+ */
+export const INDEX_CHUNK_CAP_CURSOR = integerKey('index.chunkCapCursor', 'index')
+
+/**
+ * TODO 1566: the highest chunk id when that pass began. Only documents with a chunk at or below it are candidates, so that what the pass has
+ * indexed again (with new ids) is not taken up once more when it has to start over.
+ */
+export const INDEX_CHUNK_CAP_BELOW = integerKey('index.chunkCapBelow', 'index')
+
 /** TODO 997: which extraction version (`OOXML_EXTRACTOR_VERSION`) the progress in `INDEX_DERIVED_REQUEUE_CURSOR` belongs to. */
 export const INDEX_DERIVED_REQUEUE_VERSION = integerKey('index.derivedRequeueVersion', 'index')
 

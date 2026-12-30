@@ -425,6 +425,12 @@ export interface TranscriptStore {
     ctx: TranscriptHistoryContext,
     limit: number
   ): Promise<readonly AiosEvent[] | null>
+  /**
+   * The identifier of the last reply (text or tool call) **up to `limit` bytes**, i.e. where a branch of the past part starts (TODO 1563).
+   * Not the last one of `readHistory`: that reads a long transcript only up to a size. null if it cannot be determined (the file is gone or
+   * shorter than `limit`, no reply near the end, no identifier) - never an older reply instead.
+   */
+  lastResponseId(fileId: string, limit: number): Promise<string | null>
   readMessageText(
     fileId: string,
     messageId: string,

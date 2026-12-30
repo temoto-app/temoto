@@ -54,6 +54,47 @@ describe('chunkText', () => {
     expect(chunks).toHaveLength(20)
   })
 
+  it('covers the first 256 KB of a body whatever the length of its lines (TODO 1566)', () => {
+    const limit = 256 * 1024
+    const lines: Record<string, readonly number[]> = {
+      '40': [40],
+      '300': [300],
+      '451': [451],
+      '520': [520],
+      '700': [700],
+      '1001': [1001],
+      'one long line': [limit * 2],
+      // The most chunks per byte: a long line is wrapped into two, and the short one after it becomes a chunk of its own.
+      '1001 and 1 in turn': [1001, 1]
+    }
+    for (const [name, lengths] of Object.entries(lines)) {
+      const parts: string[] = []
+      for (let bytes = 0, i = 0; bytes < limit; i += 1) {
+        const length = lengths[i % lengths.length] as number
+        parts.push('x'.repeat(length))
+        bytes += length + 1
+      }
+      const text = parts.join('\n').slice(0, limit - 9) + '\nlastword'
+      const chunks = chunkText(text)
+      expect(chunks[chunks.length - 1]?.text.endsWith('lastword'), name).toBe(true)
+      // No gap in between either (only the line break itself).
+      for (let i = 1; i < chunks.length; i += 1) {
+        expect(chunks[i]!.byteStart, name).toBeLessThanOrEqual(chunks[i - 1]!.byteEnd + 1)
+      }
+      expect(chunks.length, name).toBeLessThan(800)
+    }
+  })
+
+  it('a longer body stops there, but never earlier than before (TODO 1566)', () => {
+    // Text of a conversation has no byte limit of its own. ASCII lines of 520: 256 KB take about 500 chunks.
+    const ascii = chunkText(Array.from({ length: 4000 }, () => 'x'.repeat(520)).join('\n'))
+    expect(ascii[ascii.length - 1]!.byteEnd).toBeGreaterThanOrEqual(256 * 1024)
+    expect(ascii[ascii.length - 2]!.byteEnd).toBeLessThan(256 * 1024)
+    // Three bytes per character: 256 KB fit in far fewer chunks than the 260 it always got.
+    const japanese = chunkText(Array.from({ length: 20_000 }, () => 'あ'.repeat(40)).join('\n'))
+    expect(japanese).toHaveLength(260)
+  })
+
   it('the byte range does not exceed the length of the canonical copy', () => {
     const text = '日本語の本文。\nEnglish line.\n'
     const bytes = Buffer.byteLength(text, 'utf8')

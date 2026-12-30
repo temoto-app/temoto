@@ -1177,6 +1177,8 @@ export function registerWebViewHandlers(
       },
       // TODO 601: the title of a tab whose load failed is the host name (owner decision 2026-10-10). History is left untouched.
       onFailed: (url, tabId) => tabs.failed(url, tabId),
+      // TODO 1564: a load that ended without a page ("Stay", 204, a download): the tab shows its page's address again.
+      onReverted: (from, url, tabId, told) => tabs.reverted(from, url, tabId, told),
       // TODO 1221: fullscreen of the web content. The window's fullscreen in/out and the hint bubble.
       // The smoke test only remembers it (no real Space, `smoke-seams.ts`).
       isWindowFullScreen: () => !window.isDestroyed() && (getSmokeSeams()?.fullScreen.is(window.id) ?? window.isFullScreen()),
@@ -1227,6 +1229,9 @@ export function registerWebViewHandlers(
     // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab.
     const person = user === true
     // TODO 1388 review fix 1: a tab taken back from the AI loads only on the person's own load (`willLoadBy`).
+    // TODO 1564: the page a conversation was left on the way to, and that never came: its tab is shown as it is.
+    const unreached = person ? null : tabsFor(window).takeUnreached(url)
+    if (unreached !== null) return host.loadInstead(url, unreached.url, tabsFor(window).willLoad(unreached.url))
     const tabId = tabsFor(window).willLoadBy(url, person)
     if (tabId === false) {
       host.hide()

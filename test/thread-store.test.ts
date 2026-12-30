@@ -642,6 +642,21 @@ describe('ThreadStore — what may and may not be saved', () => {
     }
   })
 
+  it('TODO 1547: a string of a program after another key is masked whole in a message, an answer and the arguments of a tool', () => {
+    const command = `SECRET_KEY = b"S3cret one S3cret"; token=$'S3cret S3cret' x; secret = 'it\\'s S3cret two' y`
+    store.appendEvents(thread, 'session-1', [
+      event({ id: 'u', kind: 'user_text', payload: { text: `run ${command}` } }),
+      event({ id: 'a', kind: 'assistant_text', payload: { text: `I ran ${command}` } }),
+      event({ id: 't', kind: 'tool_use', payload: { toolUseId: 't1', name: 'Bash', summary: command, input: { command, list: [command] }, truncated: false } })
+    ])
+    const rows = db.prepare(`SELECT payload FROM thread_events`).all() as { payload: string }[]
+    expect(rows).toHaveLength(3)
+    for (const { payload } of rows) {
+      expect(payload).not.toMatch(/S3cret|one|two/)
+      expect(payload).toContain(`token=$'[redacted]' x; secret = '[redacted]' y`)
+    }
+  })
+
   it('TODO 403: does not save the child model (subagentModel) specified by the parent (runtime only)', () => {
     store.appendEvents(thread, 'session-1', [
       event({

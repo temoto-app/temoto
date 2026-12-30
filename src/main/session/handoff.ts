@@ -44,6 +44,8 @@ export function inheritedEvents(
   if (mode === 'before') return events.slice(0, at)
   for (let i = at + 1; i < events.length; i++) {
     const event = events[i]!
+    // A `/clear` after the turn is not part of it, and would make the text drop everything before it.
+    if (event.kind === 'conversation_reset') return events.slice(0, i)
     if (event.kind === 'user_text' && event.actor !== 'subagent' && event.parentToolUseId === undefined) {
       return events.slice(0, i)
     }

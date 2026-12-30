@@ -138,13 +138,12 @@ const BUILD_RETRY_MAX_MS = 600_000
 /** Default result count for UI search. */
 const DEFAULT_LIMIT = 50
 /**
- * Number of chunks fetched from FTS5 for smart case (TODO 291). Fetch extra to cover the
- * candidates dropped for case mismatch (usually `max(limit * 5, 200)`). The cost of MATCH
- * barely depends on LIMIT (BM25 ranks everything), so what matters is the number of reads
- * in the re-check below.
+ * Number of chunks one search query fetches from FTS5 (`limit * 20` between these). Fetch extra, because the rows are folded to documents
+ * and smart case (TODO 291) drops the ones whose case differs. The cost of MATCH barely depends on LIMIT (BM25 ranks everything), so a
+ * bigger number here is cheaper than a second query (TODO 1561).
  */
-const CASE_FETCH_MIN = 1_000
-const CASE_FETCH_MAX = 4_000
+const FETCH_MIN = 1_000
+const FETCH_MAX = 4_000
 /** Cap on canonical-copy reads in the smart case re-check (per partition). Beyond it, `truncated`. */
 const CASE_MAX_READS = 600
 /**
@@ -153,8 +152,13 @@ const CASE_MAX_READS = 600
  * Beyond it we stop and return `truncated`.
  */
 const GONE_MAX_READS = 50
-/** The most chunks fetched when rows that cannot be shown right now use up the usual number (TODO 1458). */
+/** The most documents fetched by the second query, run when the fetched chunks did not fill the page (TODO 1458 / 1561). */
 const WIDEN_MAX = 4_000
+/**
+ * The second query costs about as much as the first. If the first took longer than this, it is not run and the answer is `truncated`:
+ * a common word in a big index can take seconds, and main gives up on a search after 10 s (chapter 3).
+ */
+const WIDEN_SLOW_MS = 1_500
 /**
  * Cap on bodies built **without waiting for idle** after the subtree scan on thread creation (item 249).
  * Whatever exceeds either limit is left to the normal build (P4 idle wait).
@@ -519,6 +523,16 @@ export class IndexService {
       readGate: () => {
         const dirs = newDirCache()
         return async (path) => (await this.fsVerdict(path, dirs)) === 'ok'
+      },
+      // The build drops the chunks of a file it cannot read, so also open the file itself (review of TODO 1566). After a failure the volume is
+      // asked again: it may have left since the folder was found present (`dirs`).
+      buildGate: () => {
+        const dirs = newDirCache()
+        return async (path) => {
+          const verdict = await this.fsVerdict(path, dirs)
+          if (verdict === 'ok' && (await extractGate(path)) === null) return 'ok'
+          return verdict === 'absent' || (await this.isAway(path)) ? 'away' : 'unreadable'
+        }
       },
       // TODO 965: rebuild only the sources whose canonical copy the build (`readCanonical`) can read.
       rebuildable: (source) =>
@@ -2064,14 +2078,12 @@ export class IndexService {
 
     // Fetch extra chunk-level hits and fold them to document level (6.4).
     // **Set a lower bound**: when a small count is requested, if the top chunks are
-    // all from the same document, the folded result becomes a single hit (hit on a real machine).
+    // all from the same document, the folded result becomes a single hit (hit on a real machine). No bound is enough for a few big files
+    // that repeat the word (TODO 1561): `collectHits` then asks for one row per document (`widenWith`).
     // smart case (TODO 291): if the query has a term with capital letters, the FTS5 candidates (which fold case) are
     // re-checked against the canonical copy. Fetch extra candidates to cover the ones dropped (with a cap). It applies to the gateway as well.
     const caseFilter = CaseFilter.of(query)
-    const fetch =
-      caseFilter === null
-        ? Math.max(limit * 5, 200)
-        : Math.min(Math.max(limit * 20, CASE_FETCH_MIN), CASE_FETCH_MAX)
+    const fetch = Math.min(Math.max(limit * 20, FETCH_MIN), FETCH_MAX)
     // The trees of the volumes that are away (TODO 1458) are left out in SQL: their rows stay in the index, so a big disk would fill every
     // fetched candidate for as long as it is unplugged.
     const away = scope === 'files' ? await this.awayDirs() : undefined
@@ -2083,11 +2095,14 @@ export class IndexService {
     if (scope === 'files' && options.scope !== undefined && options.forAgent !== true) {
       const scoped = directoryTreeOf(this.store).subtree(options.scope)
       if (scoped === null) return { hits: [], total: 0, truncated: false, tookMs: Date.now() - started }
-      const queryScoped = (count: number): readonly SearchRow[] =>
-        this.store.search(match, sources, exposures, count, scoped.json, fileFilter, undefined, away)
+      const queryScoped: RowQuery = (count, perDocument) =>
+        this.store.search(match, sources, exposures, count, scoped.json, fileFilter, undefined, away, perDocument)
       let scopedRows: readonly SearchRow[]
+      const askedAt = Date.now()
+      let scopedMs = 0
       try {
         scopedRows = queryScoped(fetch)
+        scopedMs = Date.now() - askedAt
         stages?.mark('queryScope')
       } catch (err) {
         log.warn('index.search.rejected', errorFields(err))
@@ -2100,7 +2115,7 @@ export class IndexService {
         caseFilter,
         scopedRows.length >= fetch,
         false,
-        widenWith(fetch, queryScoped)
+        widenWith(scopedMs, queryScoped)
       )
       stages?.mark('snippets')
       return {
@@ -2137,20 +2152,24 @@ export class IndexService {
               return threadId === null || !cwdThreads.has(threadId)
             })
           : found
-    const queryCwd = (count: number): readonly SearchRow[] =>
-      this.store.search(match, sources, exposures, count, subtree?.json, fileFilter, cwdThreadsJson ?? undefined, away)
-    const queryAll = (count: number): readonly SearchRow[] =>
-      this.store.search(match, sources, exposures, count, undefined, fileFilter, undefined, away)
+    const queryCwd: RowQuery = (count, perDocument) =>
+      this.store.search(match, sources, exposures, count, subtree?.json, fileFilter, cwdThreadsJson ?? undefined, away, perDocument)
+    const queryAll: RowQuery = (count, perDocument) =>
+      this.store.search(match, sources, exposures, count, undefined, fileFilter, undefined, away, perDocument)
 
     let cwdRows: readonly SearchRow[] | null = null
     let rows: readonly SearchRow[]
+    let cwdMs = 0
+    let globalMs = 0
     try {
       if (subtree !== null || cwdThreadsJson !== null) {
         // **Run the cwd-narrowed query first, separately from the global one** (6.6.7). Combining them into one
         // (taking the top per section with a window function) would sort every MATCH row,
         // and one synchronous call would take longer than the single global query. Split, each is at most the single global query,
         // and we can return to the event loop in between (so list and search RPCs arriving meanwhile are not kept waiting).
+        const askedAt = Date.now()
         cwdRows = queryCwd(fetch)
+        cwdMs = Date.now() - askedAt
         stages?.mark('queryCwd')
         await yieldToEventLoop()
         stages?.mark('yield')
@@ -2162,7 +2181,9 @@ export class IndexService {
         cwdRows = []
       }
       // The global query later excludes the ones inside cwd, so fetch that many extra.
+      const askedAt = Date.now()
       rows = queryAll(fetch + (cwdRows?.length ?? 0))
+      globalMs = Date.now() - askedAt
       stages?.mark('queryAll')
     } catch (err) {
       // A FTS5 syntax error (such as a symbol typed midway) is treated as an empty result.
@@ -2179,12 +2200,12 @@ export class IndexService {
       rows.length >= globalFetch,
       // Gateway search applies redaction to the snippet (TODO 855).
       options.forAgent === true,
-      widenWith(globalFetch, queryAll, outsideOf)
+      widenWith(globalMs, queryAll, outsideOf)
     )
     const inside =
       cwdRows === null || options.cwdUri === undefined
         ? null
-        : await this.collectHits(cwdRows, limit, query, caseFilter, cwdRows.length >= fetch, false, widenWith(fetch, queryCwd))
+        : await this.collectHits(cwdRows, limit, query, caseFilter, cwdRows.length >= fetch, false, widenWith(cwdMs, queryCwd))
     stages?.mark('snippets')
 
     return {
@@ -2287,7 +2308,10 @@ export class IndexService {
    * the number that passed the re-check, so if stopped / the candidates were not exhausted (`more`), it is `truncated`.
    *
    * Rows that are kept but cannot be shown right now (`UNREACHABLE`: a volume that is away, a folder whose permission is gone) count neither
-   * as discarded nor in `total` (TODO 1458): they come up again in every search. If they used up the fetched rows, `widen` fetches more.
+   * as discarded nor in `total` (TODO 1458): they come up again in every search.
+   *
+   * If the fetched rows run out before `limit` although there are `more` — a few big files took them all (TODO 1561), or rows that cannot
+   * be shown did — `widen` asks once for the best chunk of every document.
    */
   private async collectHits(
     rows: readonly SearchRow[],
@@ -2313,7 +2337,6 @@ export class IndexService {
     const dirs = newDirCache()
     const ocrBudget: SearchOcrBudget = { images: 0, spentMs: 0 }
     let gone = 0
-    let unreachable = 0
     /** Documents already looked at (a wider fetch returns them again). */
     const judged = new Set<number>()
     for (;;) {
@@ -2328,13 +2351,13 @@ export class IndexService {
         judged.add(row.document_id)
         best.delete(row.document_id)
         const hit = await this.toHit(row, query, null, null, redact, dirs, ocrBudget)
-        if (hit === UNREACHABLE) unreachable += 1
-        else if (hit === null) gone += 1
+        if (hit === UNREACHABLE) continue
+        if (hit === null) gone += 1
         else hits.push(hit)
       }
-      const short = hits.length < limit && gone < goneCap && more && unreachable > 0
+      const short = hits.length < limit && gone < goneCap && more
       const wider = short && !this.shutdown ? widen() : null
-      if (wider === null) return { hits, total: hits.length + best.size, truncated: best.size > 0 || short }
+      if (wider === null) return { hits, total: hits.length + best.size, truncated: best.size > 0 || more }
       ;({ rows, more } = wider)
     }
   }
@@ -2357,7 +2380,8 @@ export class IndexService {
     const dirs = newDirCache()
     const ocrBudget: SearchOcrBudget = { images: 0, spentMs: 0 }
     let reads = 0
-    let unreachable = 0
+    /** A wider fetch brings only the best chunk of each document, and the word with its capitals may be in another one. */
+    const partial = more
     for (;;) {
       let stoppedEarly = false
       for (const row of [...rows].sort((a, b) => a.score - b.score)) {
@@ -2370,7 +2394,6 @@ export class IndexService {
         judged.add(row.chunk_id)
         const hit = await this.toHit(row, query, caseFilter, canonicals, redact, dirs, ocrBudget)
         if (hit === UNREACHABLE) {
-          unreachable += 1
           settled.add(row.document_id)
           continue
         }
@@ -2379,9 +2402,9 @@ export class IndexService {
         settled.add(row.document_id)
         hits.push(hit)
       }
-      const short = !stoppedEarly && hits.length < limit && more && unreachable > 0
+      const short = !stoppedEarly && hits.length < limit && more
       const wider = short && !this.shutdown ? widen() : null
-      if (wider === null) return { hits, total: hits.length, truncated: stoppedEarly || more }
+      if (wider === null) return { hits, total: hits.length, truncated: stoppedEarly || partial }
       ;({ rows, more } = wider)
     }
   }
@@ -2529,6 +2552,7 @@ export class IndexService {
 
     return {
       id: String(document.id),
+      ...(row.chunk_id === 0 ? {} : { chunkId: String(row.chunk_id) }),
       uri,
       // For the gateway, apply the redaction mask to the heading too (TODO 1123. Even an old saved heading in plaintext is not shown).
       title: redact ? redactText(title).text : title,
@@ -2928,7 +2952,7 @@ export class IndexService {
     }
   }
 
-  /** `aios.getChunk`: the matching chunk and one chunk before and after. */
+  /** `aios.getChunk`: the matching chunk and one chunk before and after. `chunkId` is `SearchHit.chunkId`, not a document id (TODO 1562). */
   async getChunk(chunkId: string, forAgent: boolean): Promise<Record<string, unknown> | null> {
     const numeric = Number(chunkId)
     if (!Number.isFinite(numeric)) return null
@@ -2948,10 +2972,10 @@ export class IndexService {
     const toChar = byteToCharApprox(canonical.text, to.byte_end)
     const text = canonical.text.slice(fromChar, toChar)
     return {
-      id: String(chunk.id),
+      chunk_id: String(chunk.id),
       document_id: String(row.id),
       uri: canonical.uri,
-      title: canonical.title,
+      title: forAgent ? redactText(canonical.title).text : canonical.title,
       seq: chunk.seq,
       ...agentText(text, forAgent, forAgent ? charRedactionContext(canonical.text, fromChar, toChar) : null)
     }
@@ -3065,21 +3089,24 @@ const UNREADABLE: Canonical = { ...EMPTY_CANONICAL }
 /** Result of `toHit` for a row that stays in the index although it cannot be shown right now (TODO 1458). */
 const UNREACHABLE = Symbol('unreachable')
 
-/** Runs the same search query again with more rows. null once the limit (`WIDEN_MAX`) is reached or the query fails. */
+/** One search query. `perDocument` asks for the best chunk of each document instead of every chunk. */
+type RowQuery = (count: number, perDocument?: boolean) => readonly SearchRow[]
+
+/** Runs the same search query again, one row per document. null the second time, if the first query was slow, or if the query fails. */
 type Widen = () => { readonly rows: readonly SearchRow[]; readonly more: boolean } | null
 
 function widenWith(
-  fetched: number,
-  query: (count: number) => readonly SearchRow[],
+  firstMs: number,
+  query: RowQuery,
   keep: (rows: readonly SearchRow[]) => readonly SearchRow[] = (rows) => rows
 ): Widen {
-  let count = fetched
+  let left = firstMs <= WIDEN_SLOW_MS
   return () => {
-    if (count >= WIDEN_MAX) return null
-    count = Math.min(count * 4, WIDEN_MAX)
+    if (!left) return null
+    left = false
     try {
-      const rows = query(count)
-      return { rows: keep(rows), more: rows.length >= count }
+      const rows = query(WIDEN_MAX, true)
+      return { rows: keep(rows), more: rows.length >= WIDEN_MAX }
     } catch (err) {
       log.warn('index.search.rejected', errorFields(err))
       return null

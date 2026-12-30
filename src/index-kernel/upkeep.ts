@@ -12,11 +12,11 @@
  *   (`chunk_id_seq.rebuild_below`) are put back to `pending` a little at a time. Re-reading the canonical copy and
  *   word segmentation are done by the normal build (`runBuild`), and `replaceChunks` re-inserts them with new ids. The old terms cannot be removed from FTS
  *   (a contentless_delete DELETE works only on the last version), but no chunk holds the old rowid and it is never handed out again,
- *   so search (the JOIN with `chunks`) does not match them. Documents of sources the build cannot read the canonical copy of (no transcript or plugin reader in this launch) are
+ *   so search (the JOIN with `chunks`) does not match them. Documents that can be read again later (no transcript or plugin reader in this launch, a file whose volume is away) are
  *   skipped rather than put back, and if any were skipped it is not marked done (progress is reset to 0, and at the next launch, if the readers are present, it continues.
- *   The chunks of rebuilt documents are above `rebuild_below`, so the next round has only the skipped documents as candidates). If it finishes looking without
- *   skipping a single fs document, all indexed fs documents have been re-indexed with this version (after 925), so 946's
- *   retroactive pass is also marked done.
+ *   The chunks of rebuilt documents are above `rebuild_below`, so the next round has only the skipped documents as candidates). A file that cannot be read for another reason
+ *   is passed over for good (`BuildAnswer`). If it finishes looking without an fs document to wait for, all indexed fs documents that can be read have been re-indexed
+ *   with this version (after 925), so 946's retroactive pass (which could not read the others either) is also marked done.
  *
  * - **TODO 1152**: when the way the shadow text is made (`SHADOW_EPOCH` in `tokenize.ts`, which appends the split form of camelCase identifiers) changes,
  *   it makes 965's rebuild entry point run one more round (`applyShadowEpoch`). When the index process opens (before the build writes new chunks) it just
@@ -27,6 +27,9 @@
  *   (default 7 days). When the extraction version is raised, the same entry point re-indexes them (progress is per version).
  *   **TODO 1089**: through the same entry point, `skipped` rows of text kinds added later to the extension table (`LATE_TEXT_EXTENSIONS`, assembler, etc.) are put back to
  *   `pending` (there is no version mark, so the version is not changed. A full scan does not re-fetch them if the version is the same).
+ *
+ * - **TODO 1566**: puts documents that stopped at the old limit of 260 chunks back to `pending`, so that the rest of their first 256 KB gets in as well.
+ *   Only those documents (under 1% on the machine it was measured on), so the shadow text version is not raised.
  *
  * What to keep in mind:
  * - **Do not make it a migration** (migrations run in main — constraint 8.1). The index process's `IndexService` calls it one step at a time from the
@@ -41,6 +44,8 @@ import { join } from 'node:path'
 import { log } from '../common/logger.js'
 import type { AppSettingsStore } from '../common/settings.js'
 import {
+  INDEX_CHUNK_CAP_BELOW,
+  INDEX_CHUNK_CAP_CURSOR,
   INDEX_DERIVED_REQUEUE_CURSOR,
   INDEX_DERIVED_REQUEUE_VERSION,
   INDEX_FTS_ORPHAN_CURSOR,
@@ -48,6 +53,7 @@ import {
   INDEX_LOSSY_BACKFILL_CURSOR,
   INDEX_SHADOW_EPOCH
 } from '../common/settings-keys.js'
+import { MIN_CHUNK_CAP } from './chunk.js'
 import { derivedEpoch, LATE_TEXT_EXTENSIONS, probeLossy } from './extract.js'
 import { SHADOW_EPOCH } from './tokenize.js'
 import { retagFsVersion, type IndexStore } from './store.js'
@@ -81,6 +87,15 @@ export const REBUILD_MAX_DOCS = 200
 export const DERIVED_ID_WINDOW = 5_000
 /** Cap on documents put back to `pending` per step of re-attaching the extraction version (TODO 997). The normal build indexes what was put back. */
 export const DERIVED_MAX_DOCS = 200
+/** Cap on documents put back to `pending` per step of the chunk limit pass (TODO 1566). Each one is a body of about 256 KB. */
+export const CAPPED_MAX_DOCS = 20
+
+/**
+ * What a pass does with an indexed file (`requeuePass`). `ok`: the build can read it, so it is put back to `pending`. `away`: its volume is not there
+ * or does not answer; the pass waits for it. `unreadable`: anything else (gone, not downloaded, no permission, a kind without a body). Nothing says
+ * that one ever comes back, so the pass does not wait: the file keeps its chunks, and is indexed again when the scan finds it changed.
+ */
+export type BuildAnswer = 'ok' | 'away' | 'unreadable'
 
 export interface UpkeepDeps {
   readonly store: IndexStore
@@ -94,6 +109,11 @@ export interface UpkeepDeps {
    * Recreated at every step (so reuse of parent realpaths is limited to one step).
    */
   readonly readGate: () => (path: string) => Promise<boolean>
+  /**
+   * Whether the build can read this file now, used for one step only like `readGate`. Putting back a file that cannot be read would lose its chunks
+   * (review of TODO 1566). Omitted: every file can.
+   */
+  readonly buildGate?: () => (path: string) => Promise<BuildAnswer>
   /**
    * Whether documents of this source may be put back to `pending` (TODO 965). Putting back a source whose canonical copy the build cannot read (no transcript reader, etc.)
    * would make it `skipped` and lose its chunks, so only sources that can be read.
@@ -118,7 +138,9 @@ export class IdleUpkeep {
   private rebuildEnd: number | null = null
   private rebuildRequeued = 0
   private rebuildStartedAt: number | null = null
-  /** Sources skipped in this round and not put back because the build cannot read their canonical copy (TODO 965 review). */
+  /** Where this launch is in the rebuild (`requeuePass`). null: not started. */
+  private rebuildCursor: number | null = null
+  /** Sources of the documents this round has to wait for: no reader in this launch, or the volume is away (TODO 965 review). */
   private readonly rebuildSkipped = new Set<string>()
   private lossyDone = false
   /** The end of the retroactive pass (the max `documents` id when it started). Rows that come in later get the mark through 925's path. */
@@ -130,6 +152,13 @@ export class IdleUpkeep {
   /** The end of re-attaching (the max `documents` id when it started). Rows that come in later are written by the scan with the current version. */
   private derivedEnd: number | null = null
   private derivedRequeued = 0
+  private cappedDone = false
+  /** The end of the pass (the max `documents` id when it started). Rows that come in later are cut with the current limit. */
+  private cappedEnd: number | null = null
+  private cappedRequeued = 0
+  private cappedCursor: number | null = null
+  private cappedBelow: number | null = null
+  private readonly cappedSkipped = new Set<string>()
 
   constructor(private readonly deps: UpkeepDeps) {
     this.now = deps.now ?? Date.now
@@ -155,7 +184,7 @@ export class IdleUpkeep {
 
   /** All cleanups are done (known to be done). */
   finished(): boolean {
-    return this.ftsDone && this.rebuildDone && this.lossyDone && this.derivedDone
+    return this.ftsDone && this.rebuildDone && this.lossyDone && this.derivedDone && this.cappedDone
   }
 
   /**
@@ -170,7 +199,107 @@ export class IdleUpkeep {
       await this.backfillLossy(until)
       return
     }
-    if (!this.derivedDone) await this.requeueDerived(until)
+    if (!this.derivedDone) {
+      await this.requeueDerived(until)
+      return
+    }
+    if (!this.cappedDone) await this.requeueCapped(until)
+  }
+
+  /**
+   * One step of indexing again what stopped at the old limit of chunks (TODO 1566). The rows are found by their chunk count, so it reads no body.
+   * The rules for what cannot be read right now are those of the rebuild (`requeuePass`).
+   */
+  private async requeueCapped(until: number): Promise<void> {
+    const { store, settings } = this.deps
+    if (this.deps.shouldYield()) return
+    const start = this.cappedCursor ?? settings.readTyped(INDEX_CHUNK_CAP_CURSOR) ?? 0
+    if (start === UPKEEP_DONE) {
+      this.cappedDone = true
+      return
+    }
+    this.cappedEnd ??= store.maxDocumentId()
+    // Kept from the very first step on, over restarts: what is indexed again gets ids above it.
+    const below = (this.cappedBelow ??= settings.readTyped(INDEX_CHUNK_CAP_BELOW) ?? store.nextChunkBase())
+    const pass = await this.requeuePass({
+      until,
+      start,
+      end: this.cappedEnd,
+      max: CAPPED_MAX_DOCS,
+      candidates: (after, window, limit) => store.documentsWithExactChunks(after, window, MIN_CHUNK_CAP, below, limit),
+      skipped: this.cappedSkipped,
+      save: (cursor) => {
+        settings.writeTyped(INDEX_CHUNK_CAP_BELOW, below)
+        settings.writeTyped(INDEX_CHUNK_CAP_CURSOR, cursor)
+      }
+    })
+    if (pass === null) return
+    this.cappedCursor = pass.cursor
+    this.cappedRequeued += pass.requeued
+    if (pass.done) {
+      this.cappedDone = true
+      log.info(this.cappedSkipped.size > 0 ? 'index.upkeep.chunkCap.waiting' : 'index.upkeep.chunkCap.done', { requeued: this.cappedRequeued })
+    }
+    if (pass.requeued > 0) this.deps.onRequeued?.(pass.requeued)
+  }
+
+  /**
+   * One step of a pass that puts indexed documents back to `pending`, in ascending `documents.id` order, up to `max` of them.
+   * Whether the build can read each one is asked **outside the column** (it touches the disk), as in `backfillLossy`; the rows are written in one
+   * transaction inside it. null if it had to yield before writing: nothing is recorded, and the next step starts from the same place.
+   *
+   * A document that cannot be read keeps its chunks. The pass must come back to one it waits for (no reader for its source, or its volume is away;
+   * any other file is just passed over, see `BuildAnswer`). **From the first such one on, the saved progress is 0** and
+   * only this launch remembers where it is: a restart in the middle, or the next launch after the end, starts over. `candidates` must leave out
+   * what was indexed again (both passes do it by the chunk ids, which are new), so starting over costs only the walk.
+   */
+  private async requeuePass(pass: {
+    readonly until: number
+    readonly start: number
+    readonly end: number
+    readonly max: number
+    readonly candidates: (after: number, window: number, limit: number) => readonly { readonly id: number; readonly source: string }[]
+    readonly skipped: Set<string>
+    /** Called inside the transaction with the progress to save (`UPKEEP_DONE` when nothing is left for later). */
+    readonly save: (cursor: number, done: boolean) => void
+  }): Promise<{ readonly cursor: number; readonly done: boolean; readonly requeued: number } | null> {
+    const { store } = this.deps
+    const rebuildable = this.deps.rebuildable ?? (() => true)
+    const canBuild = this.deps.buildGate?.() ?? (async () => 'ok' as const)
+    const ids: number[] = []
+    let cursor = pass.start
+    scan: while (cursor < pass.end && ids.length < pass.max) {
+      const window = Math.min(REBUILD_ID_WINDOW, pass.end - cursor)
+      const limit = pass.max - ids.length
+      const windowEnd = cursor + window
+      const rows = pass.candidates(cursor, window, limit)
+      for (const row of rows) {
+        // At least one row per step, so that a slow disk does not keep it in the same place.
+        if (cursor > pass.start && this.now() >= pass.until) break scan
+        const path = row.source === 'fs' ? store.pathOf(row.id) : null
+        const answer = !rebuildable(row.source) ? 'away' : path === null ? 'ok' : await canBuild(path)
+        if (answer === 'ok') ids.push(row.id)
+        else if (answer === 'away') pass.skipped.add(row.source)
+        // Shutdown or the user's return while the disk was asked: leave without touching the DB.
+        if (this.deps.shouldYield()) return null
+        cursor = row.id
+      }
+      // Cut at the limit, only the rows up to the last one have been seen; otherwise the whole range has.
+      if (rows.length < limit) cursor = windowEnd
+      if (this.now() >= pass.until) break
+    }
+    const done = cursor >= pass.end
+    let requeued = 0
+    let written = false
+    await this.deps.enqueue(() => {
+      if (this.deps.shouldYield()) return
+      store.atomically(() => {
+        for (const id of ids) if (store.requeueIndexed(id)) requeued += 1
+        pass.save(pass.skipped.size > 0 ? 0 : done ? UPKEEP_DONE : cursor, done)
+      })
+      written = true
+    })
+    return written ? { cursor, done, requeued } : null
   }
 
   /**
@@ -278,70 +407,54 @@ export class IdleUpkeep {
   }
 
   /**
-   * One step of rebuilding FTS that may be dirty (TODO 965). In ascending `documents.id` order, puts up to `REBUILD_MAX_DOCS` indexed documents
-   * that have chunks with ids at or below `rebuild_below` back to `pending`. 1 step = 1 transaction
-   * (only writing `documents` rows, not touching FTS). Progress is the last id put back, or the end of the range if it was fully seen.
-   * A round that skipped sources it cannot read is not marked done even if it finished looking, and resets progress to 0 (it does not run again in this launch).
+   * One step of rebuilding FTS that may be dirty (TODO 965): puts up to `REBUILD_MAX_DOCS` indexed documents that have chunks with ids at or below
+   * `rebuild_below` back to `pending` (`requeuePass`; only writing `documents` rows, not touching FTS).
+   * A round that skipped documents it waits for is not marked done even if it finished looking (it does not run again in this launch).
    */
   private async rebuildFts(until: number): Promise<boolean> {
-    let requeued = 0
-    let worked = true
-    await this.deps.enqueue(() => {
-      if (this.deps.shouldYield()) return
-      const { store, settings } = this.deps
-      let cursor = settings.readTyped(INDEX_FTS_REBUILD_CURSOR) ?? 0
-      if (cursor === UPKEEP_DONE) {
-        this.rebuildDone = true
-        worked = false
-        return
-      }
-      const below = store.ftsRebuildBelow()
-      if (this.rebuildEnd === null) {
-        this.rebuildEnd = below > 0 ? store.maxDocumentId() : 0
-        this.rebuildStartedAt = this.now()
-        log.info('index.upkeep.ftsRebuild.start', { from: cursor, to: this.rebuildEnd, below })
-      }
-      const end = this.rebuildEnd
-      const rebuildable = this.deps.rebuildable ?? (() => true)
-      let done = false
-      store.atomically(() => {
-        for (;;) {
-          if (cursor >= end) {
-            done = true
-            break
-          }
-          const left = REBUILD_MAX_DOCS - requeued
-          const window = Math.min(REBUILD_ID_WINDOW, end - cursor)
-          const rows = store.ftsRebuildCandidates(cursor, window, below, left)
-          for (const row of rows) {
-            if (!rebuildable(row.source)) this.rebuildSkipped.add(row.source)
-            else if (store.requeueIndexed(row.id)) requeued += 1
-          }
-          // If cut at the cap, we have seen up to the last row seen; if not cut, we have seen to the end of the range.
-          cursor = rows.length >= left ? (rows[rows.length - 1]?.id ?? cursor + window) : cursor + window
-          if (requeued >= REBUILD_MAX_DOCS || this.now() >= until) break
-        }
-        const waiting = done && this.rebuildSkipped.size > 0
-        // A round where skipped documents remain starts again from the head at the next launch (and continues if the readers are present).
-        settings.writeTyped(INDEX_FTS_REBUILD_CURSOR, waiting ? 0 : done ? UPKEEP_DONE : cursor)
-        // Finished looking without skipping a single fs document = all indexed fs documents have been re-indexed with this version (after 925).
+    const { store, settings } = this.deps
+    if (this.deps.shouldYield()) return true
+    const start = this.rebuildCursor ?? settings.readTyped(INDEX_FTS_REBUILD_CURSOR) ?? 0
+    if (start === UPKEEP_DONE) {
+      this.rebuildDone = true
+      return false
+    }
+    const below = store.ftsRebuildBelow()
+    if (this.rebuildEnd === null) {
+      this.rebuildEnd = below > 0 ? store.maxDocumentId() : 0
+      this.rebuildStartedAt = this.now()
+      log.info('index.upkeep.ftsRebuild.start', { from: start, to: this.rebuildEnd, below })
+    }
+    const end = this.rebuildEnd
+    const pass = await this.requeuePass({
+      until,
+      start,
+      end,
+      max: REBUILD_MAX_DOCS,
+      candidates: (after, window, limit) => store.ftsRebuildCandidates(after, window, below, limit),
+      skipped: this.rebuildSkipped,
+      save: (cursor, done) => {
+        settings.writeTyped(INDEX_FTS_REBUILD_CURSOR, cursor)
+        // Finished looking without an fs document to wait for = all readable fs documents have been re-indexed with this version (after 925).
         // 946's retroactive pass (fs documents only) is not needed.
         if (done && !this.rebuildSkipped.has('fs')) settings.writeTyped(INDEX_LOSSY_BACKFILL_CURSOR, UPKEEP_DONE)
-      })
-      this.rebuildRequeued += requeued
-      if (done) {
-        // Readers do not increase within this launch (the transcript and plugin readers are decided at build time), so even a skipped round does not run again.
-        this.rebuildDone = true
-        if (!this.rebuildSkipped.has('fs')) this.lossyDone = true
-        log.info(this.rebuildSkipped.size > 0 ? 'index.upkeep.ftsRebuild.waiting' : 'index.upkeep.ftsRebuild.done', {
-          requeued: this.rebuildRequeued,
-          ms: this.now() - (this.rebuildStartedAt ?? this.now()),
-          ...(this.rebuildSkipped.size > 0 ? { skippedSources: [...this.rebuildSkipped].sort().join(',') } : {})
-        })
       }
     })
-    if (requeued > 0) this.deps.onRequeued?.(requeued)
-    return worked
+    if (pass === null) return true
+    this.rebuildCursor = pass.cursor
+    this.rebuildRequeued += pass.requeued
+    if (pass.done) {
+      // Within this launch readers do not increase (the transcript and plugin readers are decided at build time), so even a skipped round does not run again.
+      this.rebuildDone = true
+      if (!this.rebuildSkipped.has('fs')) this.lossyDone = true
+      log.info(this.rebuildSkipped.size > 0 ? 'index.upkeep.ftsRebuild.waiting' : 'index.upkeep.ftsRebuild.done', {
+        requeued: this.rebuildRequeued,
+        ms: this.now() - (this.rebuildStartedAt ?? this.now()),
+        ...(this.rebuildSkipped.size > 0 ? { skippedSources: [...this.rebuildSkipped].sort().join(',') } : {})
+      })
+    }
+    if (pass.requeued > 0) this.deps.onRequeued?.(pass.requeued)
+    return true
   }
 
   /**

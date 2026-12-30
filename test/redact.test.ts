@@ -12,6 +12,7 @@ import {
   redactBeforeCut,
   redactHead,
   redactJson,
+  redactLine,
   redactSlice,
   redactText,
   redactionRanges
@@ -819,6 +820,169 @@ describe('TODO 1547: the value of password= is a string of a program', () => {
         text += PIECES[int(PIECES.length)]!
         if (int(2) === 0) {
           values.push(`V${i}q${n}Z`)
+          text += values.at(-1)!
+        }
+      }
+      const now = redactText(text).text
+      const ranges = byRanges(text)
+      for (const value of values) {
+        if (ranges.includes(value)) continue
+        masked += 1
+        if (now.includes(value)) throw new Error(JSON.stringify([text, ranges, now]))
+      }
+      if (redactText(now).text !== now) throw new Error(JSON.stringify([text, now, redactText(now).text]))
+    }
+    expect(masked).toBeGreaterThan(10_000)
+  })
+})
+
+describe('TODO 1547: the value of another key is a string of a program', () => {
+  const raw = String.raw
+  const long = '\u2026'
+  const hidden: [string, string, string][] = [
+    ["SECRET_KEY = b'SECSECSEC two'", "SECRET_KEY = b'[redacted]'", 'api-key'],
+    [raw`DJANGO_SECRET_KEY = r'SEC$SEC #two' # x`, "DJANGO_SECRET_KEY = r'[redacted]' # x", 'api-key'],
+    ['api_key=f"SECSEC {x} two"', 'api_key=f"[redacted]"', 'api-key'],
+    ['secret = b"SECSECSEC two"', 'secret = b"[redacted]"', 'api-key'],
+    ['token = b"SECSECSEC two"', 'token = b"[redacted]"', 'token'],
+    ['API-KEY: u"SECSECSEC"', 'API-KEY: u"[redacted]"', 'api-key'],
+    ['x.accessToken = Rb"SECSECSEC two"', 'x.accessToken = Rb"[redacted]"', 'api-key'],
+    // The pattern of `access_token` asks for 8 characters, the one of `token` for 12.
+    ["access_token=$'SEC two3' cmd", "access_token=$'[redacted]' cmd", 'api-key'],
+    ['CLIENT_SECRET=$"SECSEC two" cmd', 'CLIENT_SECRET=$"[redacted]" cmd', 'api-key'],
+    ['private_key = bR"SECSEC two"', 'private_key = bR"[redacted]"', 'api-key'],
+    ['AWS_SECRET_ACCESS_KEY = b"SECSEC two"', 'AWS_SECRET_ACCESS_KEY = b"[redacted]"', 'api-key'],
+    ['AWS_SESSION_TOKEN = b"SECSECSEC two"', 'AWS_SESSION_TOKEN = b"[redacted]"', 'token'],
+    ['{"secret": b"SECSEC two", "u": b"c d"}', '{"secret": b"[redacted]", "u": b"c d"}', 'api-key'],
+    ['connect(token=b"SECSECSEC two",user=b"c d")', 'connect(token=b"[redacted]",user=b"c d")', 'token'],
+    ['secret=b"""SECSEC two""" x', 'secret=b"[redacted]" x', 'api-key'],
+    ['secret=b"SECSEC two".decode("a b") x', 'secret=b"[redacted]".decode("a b") x', 'api-key'],
+    ['secret=f"SECSEC two"+t+"c d"', 'secret=f"[redacted]"+t+"c d"', 'api-key'],
+    [`secret=f"SECSEC"'c d' x`, 'secret=[redacted] x', 'api-key'],
+    ["secret=$'SECSEC two'TAIL x", 'secret=[redacted] x', 'api-key'],
+    [raw`bash -c "token=b\"SECSECSEC two\" x"`, raw`bash -c "token=b\"[redacted]\" x"`, 'token'],
+    [raw`{\"secret\":b\"SECSEC two\"}`, raw`{\"secret\":b\"[redacted]\"}`, 'api-key'],
+    // The scheme stays, as in the pattern of the key.
+    ['{"Authorization": f"Bearer SEC {x} SECtwo"}', '{"Authorization": f"Bearer [redacted]"}', 'authorization-header'],
+    ['Authorization: b"SECSEC two"', 'Authorization: b"[redacted]"', 'authorization-header'],
+    // `\'` inside a single-quoted string.
+    [raw`secret = 'it\'s a secret' x`, "secret = '[redacted]' x", 'api-key'],
+    [raw`token='dogs\' SECSEC two' x`, "token='[redacted]' x", 'token'],
+    [raw`api_key='SECSECSEC\'x two' y`, "api_key='[redacted]' y", 'api-key'],
+    [raw`secret='it\'s a b c'.encode() x`, "secret='[redacted]'.encode() x", 'api-key'],
+    [raw`secret='it\'s a b'TAIL x`, 'secret=[redacted] x', 'api-key'],
+    // An apostrophe before the key opens no string.
+    ["it's secret = b'SECSEC two'", "it's secret = b'[redacted]'", 'api-key'],
+    ["Don't log SECRET=$'+SECSEC two' cmd", "Don't log SECRET=$'[redacted]' cmd", 'api-key'],
+    // Text between what is filled in.
+    ['secret = f"SEC{x}SECSEC two"', 'secret = f"[redacted]"', 'api-key'],
+    ['API_KEY=$"${PASS:-SECSECSEC two}"', 'API_KEY=$"[redacted]"', 'api-key'],
+    ['secret = f"{{SECSECSEC two}}"', 'secret = f"[redacted]"', 'api-key'],
+    // A list of values, each with its key.
+    ['secret=b"SECSEC two" password=b"a b" token=b"SECSECSEC two"', 'secret=b"[redacted]" password=[redacted]"[redacted]" token=b"[redacted]"', 'token']
+  ]
+  for (const [input, expected, hit] of hidden) {
+    it(`redacts: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(input).hits).toContain(hit)
+      expect(byRanges(input)).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    // Not a prefix, not closed, or no string right behind it.
+    'secret=pdf"SECSEC two"', 'secret=$PW"SECSEC two"', 'secret=b"SECSEC two', 'secret=b "SECSEC two"', 'api_key = b"" or "a b c d e f"',
+    // Nothing but what is filled in.
+    'secret=f"{key}"', 'token=f"{user}:{key}"', 'token = f"{prefix:{width}}{value:>{width}}"', 'token = f"${price_of_the_item}"',
+    // The same quotes inside a field.
+    'token = f"{data["access_token"]}"', '{"Authorization": f"Bearer {data["access_token"]}"}', 'SECRET_KEY = f"{os.environ["SECRET_KEY"]}"', 'Authorization: $"Bearer {_config["Jwt:Token"]}"', 'token = f"{data["access token of it"]}"',
+    `f'Basic {base64.b64encode(f"{username}:{password}".encode()).decode()}'`, `{'authorization': f'Basic {base64.b64encode(f"{username}:{password}".encode()).decode()}'}`, 'token=$"$TOKEN"', 'secret=$"${A}:$B"', '{"Authorization": f"Bearer {token}"}', `{"Authorization": f"token {os.environ['GITHUB_TOKEN']}"}`,
+    // The quote closes a string around the key.
+    '"token=f" + x + "a b c d e f g h"', '"token=f"+x+"a b c d e f g h"', 'get("?token=b").done("keep this text")', '<a href="?token=f">Text of it "y z"</a>', '{"q":"token=f","x":"a b c d e f g"}', 'grep "token=$" --include "x y"',
+    // Not a key.
+    'tokenize(b"a b c d e f g h")', 'secretary = b"a b c d e f g"', 'tokens = b"a b c d e f g h"', 'tokenizer: r"a b c d e f g h"', 'monkey = b"a b c d e f g"', 'key = b"SECSEC two three"', 'the secret is b"a b c d e f"', 'headers = f"Bearer {token} and more"',
+    // Shorter than what the pattern of the key masks.
+    `# token: b"${long}" is the format`, 'token = b"("', 'secret = b"x y"', 'token = b"SECSEC two"', raw`secret = 'it\'s'`,
+    // A comparison and a type are not read (as before).
+    'token == b"SECSEC two three"', 'secret: bytes = b"SECSEC two"',
+    // Masked already.
+    'token = b"[redacted]"', '{"Authorization": f"Bearer [redacted]"}', "secret=$'[redacted]'.x"
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input)).toEqual({ text: input, hits: [] })
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+
+  it('goes through the other entries too', () => {
+    const input = 'x SECRET_KEY = b"S3cret two three" y'
+    const expected = 'x SECRET_KEY = b"[redacted]" y'
+    expect(redactJson({ command: [input] }).value).toEqual({ command: [expected] })
+    expect(redactLine('command', input)).toBe(expected)
+    expect(redactHead(input, 10, 5)).toBe(expected)
+    // The part handed out begins inside the string.
+    const cut = input.indexOf(' two')
+    expect(redactSlice(input.slice(cut), { before: input.slice(0, cut), after: '', moreBefore: false, moreAfter: false }).text).toBe('[redacted]" y')
+  })
+
+  it('is stable at once when the mask brings out a value of another pattern', () => {
+    // A value of `curl -u`, whose mask lets it read on once more.
+    const once = redactText(String.raw`curl -u'token=B'Qzz0yyyZ}}\\'{:}}`).text
+    expect(once).toBe("curl -u'token=B'[redacted]'{:[redacted]")
+    expect(redactText(once).text).toBe(once)
+  })
+
+  it('does not lose a value of password= in a part of a text (redactSlice)', () => {
+    // The string after `access_token` takes the key `password` with it: masked first, the value of `password` is left.
+    const input = String.raw`'secret'=\"\'\"it's access_token='$\"\"\"\'\"'"password"="x\"QSECRETQ0Z\"}`
+    const slice = redactSlice(input.slice(8), { before: input.slice(0, 8), after: '', moreBefore: false, moreAfter: false })
+    expect(slice.text).toBe(String.raw`=\"\'\"it's access_token=[redacted]=[redacted]"}`)
+    expect(slice.hits[0]).toBe('window')
+  })
+
+  it('leaves password= with the same quotes inside a field as it was', () => {
+    expect(redactText('password = f"{data["password"]}"').text).toBe('password = [redacted]"]}"')
+    expect(redactText('password = $"{cfg["Db:Password"]}"').text).toBe('password = [redacted]"[redacted]"Db:Password"]}"')
+  })
+
+  it('does not lose a value of password= that is read only after a mask', () => {
+    // Masking the string of `secret` before the readings of `password=` are over would leave V3Z.
+    const input = ` and passwd:f\\"V0Z\\";mysql -p[redacted]'''\u00e9$(V1Z),$(V2Z)'''it's secret=$'"password"="[redacted]\\'pwd='B\\"+\u00e9\\"Authorization=b$(V3Z)>$(V4Z)''V5Z\\\\'\\','''&`
+    expect(redactText(input).text).not.toContain('V3Z')
+  })
+
+  it('takes time in proportion to the length', () => {
+    for (const unit of ['token=b"', 'token=b"SECSECSEC two" ', "secret='\\'", "token=$'", 'secret=f"{x}{', 'authorization: b"Bearer ', 'secret=$"$(a', 'token=b\\"', 'token   ', '=   ', "secret='"]) {
+      const text = unit.repeat(Math.ceil(1_000_000 / unit.length))
+      const start = performance.now()
+      redactText(text)
+      expect(performance.now() - start, unit).toBeLessThan(5_000)
+    }
+  })
+
+  it('is stable when masked again, and hides at least what the ranges hide (random)', () => {
+    // Against the file as it was before: `docs/notes/wave152.md`.
+    let seed = 152
+    const int = (max: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % max
+    }
+    // No `>` or `+`: the `api-key` pattern takes them, and the key after them, for the value (`secret=a>token=…`, as before).
+    const PIECES = [
+      'token=', "secret='", "SECRET_KEY = b'", 'api_key=f"', "token=$'", '"secret": "', 'Authorization: b"Bearer ', 'password=b"', "'", "'", "\\'", "\\'", '"', '"', '\\"', ' ', ' ', ',', ';', '(', ')', 's a', '\n', '{x}', '[redacted]', 'f'
+    ]
+    let masked = 0
+    for (let i = 0; i < 20_000; i += 1) {
+      const values: string[] = []
+      let text = ''
+      for (let n = 2 + int(8); n > 0; n -= 1) {
+        text += PIECES[int(PIECES.length)]!
+        if (int(2) === 0) {
+          values.push(`V${i}q${n}Zzzzz`)
           text += values.at(-1)!
         }
       }

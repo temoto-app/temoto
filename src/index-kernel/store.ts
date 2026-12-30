@@ -272,6 +272,7 @@ export class IndexStore {
   /** Rebuild of FTS that may be dirty (TODO 965). Not created until used. */
   private selectRebuildBelow: Statement | null = null
   private selectRebuildCandidates: Statement | null = null
+  private selectCappedDocuments: Statement | null = null
   private requeueDocument: Statement | null = null
   /** Statements for in-thread search (TODO 496). One per number of exposures. Not prepared until used. */
   private readonly threadSearchStatements = new Map<number, Statement>()
@@ -978,7 +979,7 @@ export class IndexStore {
    * `chunk_fts` (`chunk_fts_docsize`). The latter two only read the end of the primary key, so they are cheap, and they are insurance so that
    * even if something got in above the high-water mark (an old version, a row a test inserted directly), that rowid is not handed out.
    */
-  private nextChunkBase(): number {
+  nextChunkBase(): number {
     this.selectChunkBase ??= this.db
       .prepare(
         `SELECT max(
@@ -1199,6 +1200,29 @@ export class IndexStore {
        WHERE id = ? AND index_state = 'indexed'`
     )
     return this.requeueDocument.run(documentId).changes > 0
+  }
+
+  /**
+   * Indexed documents in `(after, after + window]` that have exactly `chunks` chunks (TODO 1566), in ascending id order, up to `limit`.
+   * One probe of the `chunks_document` (document_id, seq) index per document. "Exactly": one that went on past the old limit was cut by the new rule.
+   * And with an id at or below `below`: one that has exactly this many by the new rule too gets new ids when it is indexed again.
+   */
+  documentsWithExactChunks(
+    after: number,
+    window: number,
+    chunks: number,
+    below: number,
+    limit: number
+  ): readonly { readonly id: number; readonly source: string }[] {
+    this.selectCappedDocuments ??= this.db.prepare(`
+      SELECT d.id, d.source FROM documents d
+      WHERE d.id > ? AND d.id <= ? AND d.index_state = 'indexed'
+        AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id AND c.seq = ? AND c.id <= ?)
+        AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id = d.id AND c.seq = ?)
+      ORDER BY d.id
+      LIMIT ?
+    `)
+    return this.selectCappedDocuments.all(after, after + window, chunks - 1, below, chunks, limit) as { id: number; source: string }[]
   }
 
   /**
@@ -1802,7 +1826,9 @@ export class IndexStore {
      */
     withinThreads?: string,
     /** JSON array of directory ids whose direct children are left out (TODO 1458, the trees of the volumes that are away). */
-    withoutDirs?: string
+    withoutDirs?: string,
+    /** One row per document, its best chunk (TODO 1561): a few big files cannot use up `limit`. About 20% slower than the plain query. */
+    perDocument = false
   ): readonly SearchRow[] {
     const list = sources.include ?? sources.exclude ?? []
     const operator = sources.include !== undefined ? 'IN' : 'NOT IN'
@@ -1813,11 +1839,11 @@ export class IndexStore {
     const likes = fileFilter?.likes ?? []
     // The statement is built only once per `(operator, number of sources, number of exposures, cwd filter)` (item 89).
     // There are really only a few combinations (conversation / File search × UI / AI × with or without cwd).
-    const key = `${match === null ? 'filter' : 'fts'}:${operator}:${list.length}:${exposures.length}:${within ? 'cwd' : ''}:${threads ? 'threads' : ''}:${without ? 'without' : ''}:${exts.length}:${likes.length}`
+    const key = `${match === null ? 'filter' : 'fts'}:${operator}:${list.length}:${exposures.length}:${within ? 'cwd' : ''}:${threads ? 'threads' : ''}:${without ? 'without' : ''}:${exts.length}:${likes.length}:${perDocument ? 'documents' : ''}`
     let statement = this.searchStatements.get(key)
     if (statement === undefined) {
       statement = this.db.prepare(
-        searchSql(operator, list.length, exposures.length, within, exts.length, likes.length, match === null, threads, without)
+        searchSql(operator, list.length, exposures.length, within, exts.length, likes.length, match === null, threads, without, perDocument)
       )
       this.searchStatements.set(key, statement)
     }
@@ -2100,7 +2126,8 @@ function searchSql(
   nameCount = 0,
   filterOnly = false,
   withinThreads = false,
-  withoutDirs = false
+  withoutDirs = false,
+  perDocument = false
 ): string {
   // Narrowing by conversation thread (TODO 1096). `source_id` is `<threadId>:<eventId>` (`indexConversationEvents`).
   // MATCH drives, and the thread set is looked up through `json_each`'s temporary index (the same shape as the cwd subtree, 6.6.7).
@@ -2135,10 +2162,8 @@ function searchSql(
     ORDER BY d.updated_at DESC, d.id LIMIT ?
   `
   }
-  return `
-    SELECT c.id AS chunk_id, c.document_id, c.byte_start, c.byte_end,
-           bm25(chunk_fts) * ${IMAGE_SCORE_SQL} AS score,
-           d.source, d.kind, d.name, d.uri, d.parent_id, d.updated_at, d.metadata
+  const details = 'd.source, d.kind, d.name, d.uri, d.parent_id, d.updated_at, d.metadata'
+  const matching = `
     FROM chunk_fts
     JOIN chunks c ON c.id = chunk_fts.rowid
     JOIN documents d ON d.id = c.document_id
@@ -2149,7 +2174,25 @@ function searchSql(
       ${threadClause}
       ${withoutClause}
       ${extClause}
-      ${nameClause}
+      ${nameClause}`
+  const score = `bm25(chunk_fts) * ${IMAGE_SCORE_SQL} AS score`
+  if (perDocument) {
+    // With `MIN` SQLite takes the other column from the same row. `LIMIT -1` keeps the inner query from being flattened: `bm25` cannot be
+    // used under an aggregate. The wide columns are joined afterwards, so that only three numbers per matching chunk are sorted.
+    return `
+    SELECT c.id AS chunk_id, c.document_id, c.byte_start, c.byte_end, best.score, ${details}
+    FROM (
+      SELECT chunk_id, MIN(score) AS score
+      FROM (SELECT c.id AS chunk_id, c.document_id AS document_id, ${score} ${matching} LIMIT -1)
+      GROUP BY document_id ORDER BY score LIMIT ?
+    ) best
+    JOIN chunks c ON c.id = best.chunk_id
+    JOIN documents d ON d.id = c.document_id
+    ORDER BY best.score
+  `
+  }
+  return `
+    SELECT c.id AS chunk_id, c.document_id, c.byte_start, c.byte_end, ${score}, ${details} ${matching}
     ORDER BY score LIMIT ?
   `
 }

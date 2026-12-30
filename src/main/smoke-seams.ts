@@ -1,22 +1,32 @@
 /**
  * Replacements for OS-touching actions, for the smoke test only (TODO 1391 / 1549). `npm run smoke:full` must not move a folder into the
- * real `~/.Trash` (uninstalling an extension) or open the real Terminal (the expired-login badge), so with `AIOS_SMOKE_MENU=1` on a
- * disposable userData these two go to files inside that userData instead:
+ * real `~/.Trash` (uninstalling an extension), open the real Terminal (the expired-login badge) or start an editor or Finder, so with
+ * `AIOS_SMOKE_MENU=1` on a disposable userData these go to files inside that userData instead:
  *
  * - trash: the path is moved into `<userData>/smoke-trash/` (and can be looked at or put back);
  * - terminal: the launch script is copied to `<userData>/smoke-terminal/<n>.command` and is **not** run;
- * - window full screen of the Web view (TODO 1549-1): only remembered, so that no real macOS Space is made on the owner's screen.
+ * - window full screen of the Web view (TODO 1549-1): only remembered, so that no real macOS Space is made on the owner's screen;
+ * - another app (TODO 1549, 13): "Open in editor" (`execFile` of `code` / `open -a`) and "Show in Finder" start nothing; what would
+ *   have been started is appended to `<userData>/smoke-external.jsonl`, one JSON object per line, and reported as success.
  *
  * Same gate as `smoke-menu.ts` (`smokeMenuEnabled`): the real instance never installs them.
  */
-import { copyFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, join, sep } from 'node:path'
+import type { ExecFileLike } from './editor/launcher.js'
 
 export interface SmokeSeams {
   readonly trashItem: (path: string) => Promise<void>
   readonly openInTerminal: (scriptPath: string) => Promise<void>
+  /** The `execFile` of the external editor: records the command and answers success without starting it. */
+  readonly runExternalApp: ExecFileLike
+  /** Stands in for Finder's "show this file": records the path. */
+  readonly revealInFileManager: (path: string) => void
   readonly fullScreen: { is(windowId: number): boolean; set(windowId: number, on: boolean): void }
 }
+
+/** What would have been started outside the app, one JSON object per line, inside the disposable userData. */
+export const SMOKE_EXTERNAL_FILE = 'smoke-external.jsonl'
 
 let installed: SmokeSeams | null = null
 
@@ -29,7 +39,17 @@ export function installSmokeSeams(userData: string): SmokeSeams {
   const trashDir = join(userData, 'smoke-trash')
   const terminalDir = join(userData, 'smoke-terminal')
   const fullScreen = new Set<number>()
+  const record = (entry: Record<string, unknown>): void => {
+    appendFileSync(join(userData, SMOKE_EXTERNAL_FILE), `${JSON.stringify(entry)}\n`)
+  }
   installed = {
+    runExternalApp(file, args, _options, callback) {
+      record({ via: 'exec', file, args })
+      callback(null)
+    },
+    revealInFileManager(path) {
+      record({ via: 'reveal', path })
+    },
     fullScreen: {
       is: (windowId) => fullScreen.has(windowId),
       set(windowId, on) {

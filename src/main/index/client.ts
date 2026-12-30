@@ -877,8 +877,8 @@ export class IndexClient {
     })) as Record<string, unknown> | null
   }
 
-  async getChunk(id: string, forAgent: boolean): Promise<Record<string, unknown> | null> {
-    return (await this.call('index.getChunk', { id, forAgent })) as Record<
+  async getChunk(chunkId: string, forAgent: boolean): Promise<Record<string, unknown> | null> {
+    return (await this.call('index.getChunk', { chunkId, forAgent })) as Record<
       string,
       unknown
     > | null

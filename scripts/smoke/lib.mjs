@@ -67,17 +67,22 @@ export function socketPathFits(userDataDir) {
   return Buffer.byteLength(join(userDataDir, 'run', 'gw.sock'), 'utf8') < SOCKET_PATH_LIMIT
 }
 
+/** The only directories of the machine on the app's `PATH` in a smoke run (git, zip, open and the like live here). */
+export const SMOKE_SYSTEM_PATH = Object.freeze(['/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+
 /**
  * The environment for the app under test. Starts from the caller's environment and:
  * - drops `ELECTRON_RUN_AS_NODE` (inherited from an Electron-based terminal; Electron would run as plain Node);
- * - puts the fake backend's directory first on `PATH` (the app finds the CLI by `PATH` only), with its fixtures and log;
+ * - **replaces** `PATH` with the fake backend's directory (the app finds the CLI by `PATH` only) and the OS's own directories,
+ *   so that no real backend CLI or editor installed on this machine is found (TODO 1549, 12). `node` for the fake CLI is linked into that
+ *   directory by the harness. The list is not launchd's default alone, so the app does not ask a login shell to widen it;
  * - asks the windows to appear without taking focus (`AIOS_SHOW_INACTIVE`, honoured only off the default userData).
  * `HOME` is never changed (a changed `HOME` makes the keychain ask on the owner's screen; `docs/notes/parallel-work-and-verification.md`).
  */
 export function smokeEnv(base, { fakeBinDir, fixturesDir, fakeLog, indexRoot }) {
   const env = { ...base }
   delete env.ELECTRON_RUN_AS_NODE
-  env.PATH = base.PATH ? `${fakeBinDir}:${base.PATH}` : fakeBinDir
+  env.PATH = [fakeBinDir, ...SMOKE_SYSTEM_PATH].join(':')
   env.AIOS_FIXTURES = fixturesDir
   env.AIOS_FAKE_LOG = fakeLog
   env.AIOS_SHOW_INACTIVE = '1'

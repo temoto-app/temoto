@@ -234,6 +234,11 @@ export interface StoredForkOrigin extends ForkOrigin {
    * it continues the original thread up to here. For an old row without the marker, and until sent, `eventId` (the last message at creation) is used instead.
    */
   readonly handoffThrough?: string
+  /**
+   * TODO 1563: this hand-over was made by rewinding another one to its first message. Its text ends at `eventId`, where the first one's text ended;
+   * the source conversation may have gone on since. Without the mark the text is that of the source at the time of sending.
+   */
+  readonly handoffBounded?: true
 }
 
 /**
@@ -284,7 +289,8 @@ function parseForkOrigin(raw: string | null): StoredForkOrigin | null {
       backendSessionId: typeof record['backendSessionId'] === 'string' ? record['backendSessionId'] : null,
       atMessageId: typeof record['atMessageId'] === 'string' ? record['atMessageId'] : null,
       ...(record['handoffSent'] === true ? { handoffSent: true as const } : {}),
-      ...(typeof record['handoffThrough'] === 'string' ? { handoffThrough: record['handoffThrough'] } : {})
+      ...(typeof record['handoffThrough'] === 'string' ? { handoffThrough: record['handoffThrough'] } : {}),
+      ...(record['handoffBounded'] === true ? { handoffBounded: true as const } : {})
     }
   } catch {
     return null
@@ -403,6 +409,13 @@ export interface RewindPoint {
    * (`backendSessionOfResponse`. Fix from the review of TODO 1121).
    */
   readonly priorSeq: number | null
+  /** TODO 1563: `hasPrior` is false because a reset (`/clear`) is the last thing before that message: from empty, whatever the conversation inherited. */
+  readonly resetBefore: boolean
+  /**
+   * TODO 1563: `hasPrior` is false but rows older than the oldest remaining one were removed (retention, clearing the timeline), so what came
+   * before that message is not known.
+   */
+  readonly pruned: boolean
 }
 
 /**
@@ -1649,6 +1662,7 @@ export class ThreadStore {
    * Whether **another** conversation that is not deleted references that worktree (code-review fix, TODO 633). Either the current working folder
    * (`worktree_cwd`) or a live row of the cleanup table (`removed_head IS NULL`). So that, for a worktree a branch took over or one two conversations entered
    * as the same existing worktree, deleting one does not remove a worktree the other still uses.
+   * A conversation that was only created in the worktree's folder is not seen here (`folderUsers`, TODO 1554).
    */
   isWorktreeReferencedByOthers(threadId: string, path: string): boolean {
     this.selectWorktreeReferenceStatement ??= this.db.prepare(
@@ -1659,6 +1673,21 @@ export class ThreadStore {
        LIMIT 1`
     )
     return this.selectWorktreeReferenceStatement.get(threadId, path, threadId, path) !== undefined
+  }
+
+  private selectFolderUsersStatement: Statement | null = null
+
+  /**
+   * TODO 1554: the folders (`cwd`, and `worktree_cwd` if it moved) of every conversation that is not deleted, except `exceptThreadId`.
+   * Comparing them with a worktree needs folding and real paths, so that is done by the caller (`WorktreeUserFinder`).
+   */
+  folderUsers(exceptThreadId: string): readonly { readonly threadId: string; readonly path: string }[] {
+    this.selectFolderUsersStatement ??= this.db.prepare(
+      `SELECT id AS threadId, cwd AS path FROM threads WHERE deleted_at IS NULL AND id <> ? AND cwd <> ''
+       UNION ALL
+       SELECT id, worktree_cwd FROM threads WHERE deleted_at IS NULL AND id <> ? AND worktree_cwd IS NOT NULL AND worktree_cwd <> ''`
+    )
+    return this.selectFolderUsersStatement.all(exceptThreadId, exceptThreadId) as { threadId: string; path: string }[]
   }
 
   /**
@@ -2640,8 +2669,38 @@ export class ThreadStore {
       hasPrior: prior !== undefined,
       resetAfter: this.selectResetAfter.get(threadId, row.seq) !== undefined,
       priorTs: prior === undefined ? null : prior.ts,
-      priorSeq: prior === undefined ? null : prior.seq
+      priorSeq: prior === undefined ? null : prior.seq,
+      resetBefore: found?.kind === 'conversation_reset',
+      pruned: found === undefined && this.isTimelinePruned(threadId)
     }
+  }
+
+  private selectTimelinePruned: Statement | null = null
+
+  /**
+   * TODO 1563: whether the oldest rows of the timeline are gone. A backend session only starts after something was recorded (the message that
+   * started it, or its own `session_started` row), so a session older than the oldest row means that row was removed.
+   */
+  private isTimelinePruned(threadId: string): boolean {
+    this.selectTimelinePruned ??= this.db.prepare(
+      `SELECT 1 FROM sessions WHERE thread_id = ?
+         AND started_at < (SELECT ts FROM thread_events WHERE thread_id = ? ORDER BY seq ASC LIMIT 1) LIMIT 1`
+    )
+    return this.selectTimelinePruned.get(threadId, threadId) !== undefined
+  }
+
+  private selectSessionPlace: Statement | null = null
+
+  /**
+   * TODO 1563: the conversation a backend session belongs to and the worktree it is in now (its transcript is kept per folder). Deleted
+   * conversations too: the transcript stays. null for a session no conversation here owns (one started outside, `transcriptOriginOf`).
+   */
+  sessionPlace(backendSessionId: string): { readonly threadId: string; readonly worktree: string | null } | null {
+    this.selectSessionPlace ??= this.db.prepare(
+      `SELECT t.id AS threadId, NULLIF(t.worktree_cwd, '') AS worktree
+       FROM sessions s JOIN threads t ON t.id = s.thread_id WHERE s.backend_session_id = ?`
+    )
+    return (this.selectSessionPlace.get(backendSessionId) as { threadId: string; worktree: string | null } | undefined) ?? null
   }
 
   // Fix from the review of TODO 1121: the statement is not added to the order in the constructor but prepared lazily here.

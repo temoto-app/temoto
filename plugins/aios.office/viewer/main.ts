@@ -46,6 +46,7 @@ import {
   MAX_COLUMNS,
   MAX_ROWS,
   CELL_LOCK_REASONS,
+  collapseCellEdits,
   formatRef,
   parseRef,
   type CellInputResult,
@@ -58,6 +59,7 @@ import {
   columnSpecWidth,
   columnWidthToPx,
   fileRowHeight,
+  parseCellDraft,
   pxToColumnWidth,
   pxToRowHeight,
   serializeCellDraft,
@@ -69,9 +71,11 @@ import {
 } from '@shared/xlsx-sizes.js'
 import {
   EMPTY_EDIT_STATE,
+  applyChanges,
   applyEdit,
   applyEdits,
   applySize,
+  changesSince,
   cellInputText,
   checkCellInput,
   editCountAfter,
@@ -194,6 +198,16 @@ function sheetScroll(): HTMLElement | null {
 /** Whether the host allowed editing (`resource.cellEdits` -> `editable`). */
 let editable = false
 let editState: EditState = EMPTY_EDIT_STATE
+/**
+ * TODO 1559: not null while the same file is being read again (after a save): the edit state when that began. The old table stays usable
+ * meanwhile, so `editState` goes on from it; what was done since is what the host is told and what is put on the new workbook.
+ */
+let rereadBase: EditState | null = null
+/**
+ * The draft the host sent with the latest of those reads: edits that are **not** in the file (null after a save). They stay part of what is
+ * reported, or an edit made during the read would replace them in the host's table, for good if the read fails.
+ */
+let rereadDraft: string | null = null
 /** The formula cells of the workbook (material for the stale-value mark). Built only once when it is read. */
 let formulaCells: FormulaCell[] = []
 /**
@@ -406,7 +420,18 @@ function lockAt(row: number, col: number): CellLockReason | null {
 
 /** Return the draft to the host (an empty string if there are no edits). Widths / heights ride on the same draft (TODO 1396). */
 function reportEdits(): void {
-  if (uri !== '') bridge.reportDraft(uri, serializeCellDraft({ edits: editState.edits, sizes: editState.sizes }))
+  if (uri === '') return
+  // While the file is read again (TODO 1559): what was done since, on top of the edits the host says are not in the file.
+  let draft: { readonly edits: typeof editState.edits; readonly sizes: typeof editState.sizes } = editState
+  if (rereadBase !== null && workbook !== null) {
+    const changes = changesSince(workbook, rereadBase, editState)
+    const unsaved = rereadDraft === null ? null : parseCellDraft(rereadDraft)
+    draft = {
+      edits: collapseCellEdits([...(unsaved?.edits ?? []), ...changes.edits]),
+      sizes: collapseSizeEdits([...(unsaved?.sizes ?? []), ...changes.sizes])
+    }
+  }
+  bridge.reportDraft(uri, serializeCellDraft({ edits: draft.edits, sizes: draft.sizes }))
 }
 
 /** The wording of a refusal from the cell gate (`checkCellInput`): a lock reason or an input problem. */
@@ -1438,51 +1463,45 @@ document.addEventListener('keydown', (event) => {
   }
 })
 
-/** The view kept when the same file is reread (after a save): the sheet, the selected cell and the range. */
-interface KeepView {
-  readonly sheetPath: string
-  readonly selection: { row: number; col: number } | null
-  /** The other corner of the selected range (TODO 1396: an autosave in the middle of work does not drop the range). */
-  readonly rangeEnd: CellPoint | null
-  readonly rangeStart: CellPoint | null
-  readonly window: SheetWindow
-  /** The cell being typed into and the text typed so far (review of TODO 1396: a reread after an autosave dropped the typing). */
-  readonly editing: { row: number; col: number; initial: string } | null
-}
-
-async function showXlsx(bytes: ArrayBuffer, gen: number, draft: string | null, keep: KeepView | null): Promise<void> {
+async function showXlsx(bytes: ArrayBuffer, gen: number, draft: string | null, sameFile: boolean): Promise<void> {
   const book = await readWorkbook(bytes)
   if (gen !== generation) return
+  // A reread keeps the sheet, the selected cell, the range and the typing as they are **now**: the old table was usable during the read
+  // (TODO 1559). Nothing below waits, so nothing can happen between this and the new table.
+  const previousSheet = sameFile ? workbook?.sheets[activeSheet] : undefined
+  const previousWindow = sheetWindows[activeSheet]
+  const typed = typedText()
+  const typing = editing !== null && typed !== null ? { ...editing, initial: typed } : null
+  const changes = workbook !== null && rereadBase !== null && editState !== rereadBase ? changesSince(workbook, rereadBase, editState) : null
+  rereadBase = null
   workbook = book
   formulaCells = formulaCellsOf(book)
-  const kept = keep === null ? -1 : book.sheets.findIndex((sheet) => sheet.path === keep.sheetPath)
+  const kept = previousSheet === undefined ? -1 : book.sheets.findIndex((sheet) => sheet.path === previousSheet.path)
   activeSheet = kept >= 0 ? kept : 0
   reportedRange = { key: null, edits: null }
   editing = null
+  drag = null
   notice = null
   sheetWindows = book.sheets.map((sheet, index) =>
-    index === kept && keep !== null ? keep.window : firstWindow(sheet)
+    index === kept && previousWindow !== undefined ? previousWindow : firstWindow(sheet)
   )
   // Apply the restored draft (from the host's table). Edits this workbook cannot write are dropped, and if any were dropped, resend.
   // The draft may carry widths / heights too (TODO 1396); those this workbook cannot write are dropped the same way.
   const restored = restoreDraft(book, draft, editable)
-  editState = restored.state
+  editState = changes !== null && editable ? applyChanges(book, restored.state, changes) : restored.state
   // After the draft: its edits may reach past the file's last row.
-  if (kept >= 0 && keep !== null) select(keep.selection, keep.rangeEnd, keep.rangeStart)
+  if (kept >= 0) select(selection, rangeEnd, rangeStart)
   else select(null)
   // A draft this version cannot read is left as it is in the host (review of TODO 1396); editing here replaces it, and the notice says so.
   if (restored.unreadable && editable) notice = vt('draftUnreadable')
-  if (restored.resend) reportEdits()
+  // What was done during the read is now the draft (it may have collapsed into the file's values).
+  if (restored.resend || (changes !== null && editable)) reportEdits()
   if (book.sheets.length === 0) {
     message(vt('sheetEmpty'))
     return
   }
   // The typing goes on in the same cell if it can still be written (the reread may have brought a lock, e.g. the sheet was protected outside).
-  // The old input is still on screen while the file is read again: take what was typed into it meanwhile too.
-  const keptTyping = kept >= 0 && editable ? (keep?.editing ?? null) : null
-  const live = root?.querySelector<HTMLInputElement>('input.office-cell-input')?.value
-  const typing = keptTyping === null ? null : { ...keptTyping, initial: live ?? keptTyping.initial }
-  if (typing !== null && lockAt(typing.row, typing.col) === null) editing = typing
+  if (kept >= 0 && editable && typing !== null && lockAt(typing.row, typing.col) === null) editing = typing
   renderWorkbook()
   if (editing !== null) focusCellInput()
   const held = restore.take(uri)
@@ -1510,14 +1529,6 @@ bridge.onResource((event) => {
   if (uri !== '' && uri !== event.uri) bridge.reportSelection(uri, null)
   // A reread of the same file (after a save) keeps the sheet, the selected cell and the range, and does not insert "loading".
   const sameFile = uri === event.uri && workbook !== null
-  const activeSheetNow = workbook?.sheets[activeSheet]
-  const typedNow = typedText()
-  const typingNow = editing !== null && typedNow !== null ? { ...editing, initial: typedNow } : null
-  const windowNow = sheetWindows[activeSheet]
-  const keep: KeepView | null =
-    sameFile && activeSheetNow !== undefined && windowNow !== undefined
-      ? { sheetPath: activeSheetNow.path, selection, rangeEnd, rangeStart, window: windowNow, editing: typingNow }
-      : null
   uri = event.uri
   loadedKey = ''
   editable = event.editable && kind === 'xlsx'
@@ -1526,9 +1537,17 @@ bridge.onResource((event) => {
     sheetWindows = []
     displaySizes = []
   }
-  editState = EMPTY_EDIT_STATE
-  drag = null
-  editing = null
+  if (sameFile && kind === 'xlsx') {
+    // The old table stays usable until the new one is drawn: the state goes on, and `showXlsx` carries what is done meanwhile (TODO 1559).
+    // A reread that supersedes (or follows a failed) one keeps the first starting point.
+    rereadBase ??= editState
+    rereadDraft = event.draft
+  } else {
+    rereadBase = null
+    editState = EMPTY_EDIT_STATE
+    drag = null
+    editing = null
+  }
 
   if (resource.kind === 'error') {
     message(vt('cannotOpen', { reason: resource.message }))
@@ -1555,7 +1574,7 @@ bridge.onResource((event) => {
       const bytes = await fetchBytes(resource.resourceUrl)
       if (gen !== generation) return
       if (kind === 'docx') await showDocx(bytes, gen)
-      else await showXlsx(bytes, gen, event.draft, keep)
+      else await showXlsx(bytes, gen, event.draft, sameFile)
     } catch (err) {
       if (gen !== generation) return
       // A version that failed is not remembered (the next resend rereads it). The body is not logged.

@@ -156,6 +156,17 @@ interface PendingPageDialog {
   readonly type: 'alert' | 'confirm' | 'beforeunload'
   readonly kind: 'cdp' | 'unload'
   readonly dest?: string
+  /** TODO 1564: `loadSeq` of the view when the page held the load back (a later load is not undone by "Stay"). */
+  readonly seq?: number
+}
+
+/** TODO 1564 / 1567: what stands in a view instead of a page: the error page of a failed load, or a crashed page. */
+interface BrokenPage {
+  /** The view's address then: what the tab shows and "Reload" is about. Undefined: there was none (it crashed with nothing shown yet). */
+  url: string | undefined
+  readonly event: Extract<WebViewEvent, { kind: 'failed' | 'gone' }>
+  /** Whether the renderer has the band for it now (it takes the band off when it asks for a load). */
+  announced: boolean
 }
 
 /** The part of electron's `WebContentsView` that is used here. */
@@ -220,6 +231,11 @@ export interface WebViewHostDeps {
    * makes the title the host name (the history title is not rewritten — a failure should not overwrite the title from when it opened before).
    */
   onFailed?(url: string, tabId: string | null): void
+  /**
+   * TODO 1564: a load of `from` ended without a page ("Stay", a 204, a download, stopped), so the view still shows `url`. The tab got
+   * `from` before the load (`willLoad`) and goes back to `url`. `told`: the renderer shows the tab and gets `reverted` too.
+   */
+  onReverted?(from: string, url: string, tabId: string | null, told: boolean): void
   /** TODO 580: the clock until hidden views are closed (replaced by tests). `setTimeout` if absent. */
   setTimer?(fn: () => void, ms: number): unknown
   clearTimer?(handle: unknown): void
@@ -316,12 +332,19 @@ export class WebViewHost {
   /**
    * A view whose last main frame load failed (code-review 2026-10-10, TODO 547 x 530). `getURL()` returns the failed
    * URL, so as is, `load` would see "the same URL" and merely swap it in, and the error page would remain even after trusting a certificate.
-   * A failed view is reloaded even for the same URL.
+   * A failed view is reloaded even for the same URL. TODO 1565: a committed page (`did-navigate`) takes the mark off, whoever started the
+   * load (`reload`, a link). TODO 1567: a page whose process crashed while shown has the mark too. The error page itself never sends `did-navigate`, only `did-fail-load` (measured, Electron 44).
    */
   private readonly failedLoad = new WeakSet<WebViewLike>()
+  /** TODO 1564: the failed or crashed page a view shows (absent: the page at `committed`). Unlike `failedLoad` it stays while a load is under way. */
+  private readonly broken = new WeakMap<WebViewLike, BrokenPage>()
+  /** TODO 1564: views whose load waits for `ready`: the end of the preparation's own `about:blank` is not the end of that load. */
+  private readonly preparing = new WeakSet<WebViewLike>()
+  /** TODO 1564: counts the loads this host made in a view. */
+  private readonly loadSeq = new WeakMap<WebViewLike, number>()
   /**
    * TODO 599: the URL the view is heading to (the URL last passed to `loadURL` or settled on. A URL that only started
-   * from inside the page is `pending`).
+   * from inside the page is `pending`). TODO 1564: when the load ends without a page, it goes back to what the view shows (`settle`).
    * `getURL()` is the URL of the settled page, so if the previous URL is requested of a view in the middle of loading a different URL, it looks "the same" and
    * the correct load is discarded (the second half of 598-4). `load`'s "just swap in" compares against this.
    */
@@ -365,7 +388,66 @@ export class WebViewHost {
 
   /** If there is preparation (`ready`), wait for it to finish and then load. If not, load synchronously. */
   private startLoad(view: WebViewLike, url: string): Promise<void> {
-    return view.ready === undefined ? view.webContents.loadURL(url) : view.ready.then(() => view.webContents.loadURL(url))
+    this.loadSeq.set(view, (this.loadSeq.get(view) ?? 0) + 1)
+    if (view.ready === undefined) return view.webContents.loadURL(url)
+    this.preparing.add(view)
+    return view.ready.then(() => {
+      this.preparing.delete(view)
+      return view.webContents.loadURL(url)
+    })
+  }
+
+  /** The tab id of a live view (null: the view without a tab). Undefined if the view is closed or evicted. */
+  private tabOf(view: WebViewLike): string | null | undefined {
+    for (const [key, live] of this.views) if (live === view) return key === NO_TAB ? null : key
+    return undefined
+  }
+
+  /**
+   * TODO 1564: `view` has no load under way: its address goes back to what it shows. `load` sets the address (`target`, the tab, the
+   * renderer's) before the load, and some loads end with no page: the page's `beforeunload` and "Stay", a 204, a download, a stopped
+   * load. After a commit or a failure this changes nothing.
+   *
+   * - A failed or crashed page that a load did not replace gets its mark back (`failedLoad`), and the renderer its band.
+   * - With nothing ever shown there is no address to go back to: only `target` is forgotten, so the same URL can be asked for again.
+   * - `force`: the caller knows the load is over though the view still loads (a frame that never ends in the page that stayed).
+   * - `leaving`: the view is being swapped out, the renderer already shows something else and is told nothing.
+   */
+  private settle(view: WebViewLike, options: { readonly force?: boolean; readonly leaving?: boolean } = {}): void {
+    const contents = view.webContents
+    // "Leave" may still take the load on, so the address waits for the answer.
+    if (contents.isDestroyed() || this.preparing.has(view) || this.pageDialogs.get(view)?.kind === 'unload') return
+    // The end of an earlier load: a newer one is already on its way (measured: `isLoading()` is true from `loadURL` on).
+    if (options.force !== true && contents.isLoading?.() === true) return
+    const broken = this.broken.get(view)
+    if (broken !== undefined) this.failedLoad.add(view)
+    const from = this.target.get(view)
+    const url = broken?.url ?? this.committed.get(view)
+    const tell = this.view === view && options.leaving !== true
+    if (url === undefined) this.target.delete(view)
+    else if (from !== undefined && from !== url) {
+      this.target.set(view, url)
+      // The login hand-off (TODO 857) must not open the address that was not loaded; one already handed off is not opened again.
+      if (isEmbedRefusedLogin(url)) this.started.delete(view)
+      else this.started.set(view, url)
+      const tabId = this.tabOf(view)
+      log.info('web.load.reverted', { host: webHostOf(url) })
+      if (tabId !== undefined) this.deps.onReverted?.(from, url, tabId, tell)
+      if (tell) this.deps.send({ kind: 'reverted', from, url, tabId: tabId ?? null })
+    }
+    if (tell && broken !== undefined) this.announceBroken(broken)
+  }
+
+  private announceBroken(broken: BrokenPage): void {
+    if (broken.announced) return
+    broken.announced = true
+    this.deps.send(broken.event)
+  }
+
+  /** The renderer asks for a load in `view` and has taken the band off. */
+  private bandTakenOff(view: WebViewLike): void {
+    const broken = this.broken.get(view)
+    if (broken !== undefined) broken.announced = false
   }
   /** Whether the renderer wants it shown. If a "show" arrives while a snapshot is being taken, do not hide it even after the snapshot is done. */
   private wantVisible = false
@@ -777,6 +859,8 @@ export class WebViewHost {
       !this.failedLoad.has(kept) &&
       (this.pending.get(kept) ?? this.target.get(kept)) === url
     ) {
+      // TODO 1564: the page is on its way there by itself (a link): the tab has the address now, so it must come back if no page comes.
+      this.target.set(kept, url)
       this.showView(key, kept)
       log.info('web.load.kept', { host: webHostOf(url) })
       return true
@@ -793,6 +877,7 @@ export class WebViewHost {
     this.flushPositionRead(view)
     this.pageInitiated.delete(view)
     this.failedLoad.delete(view)
+    this.bandTakenOff(view)
     this.pending.delete(view)
     this.target.set(view, url)
     this.started.set(view, url)
@@ -801,6 +886,16 @@ export class WebViewHost {
       // A failure is reported by `did-fail-load` (this is only Promise cleanup).
     })
     log.info('web.load', { host: webHostOf(url) })
+    return true
+  }
+
+  /**
+   * TODO 1564: the renderer asked for `from`, but its tab `tabId` shows `url` (`WebTabs.takeUnreached`): that page is shown, and the renderer
+   * takes the address back as if the load of `from` had ended without a page just now.
+   */
+  loadInstead(from: string, url: string, tabId: string | null): boolean {
+    if (!this.load(url, tabId)) return false
+    this.deps.send({ kind: 'reverted', from, url, tabId })
     return true
   }
 
@@ -1020,6 +1115,7 @@ export class WebViewHost {
   reload(): void {
     const contents = this.alive()
     if (contents !== null) {
+      if (this.view !== null) this.bandTakenOff(this.view)
       contents.reload()
       return
     }
@@ -1433,16 +1529,20 @@ export class WebViewHost {
       log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: false })
       return
     }
+    // The navigation the page held back: a load()'s address is `target` (set at once), a page's own navigation is `pending`.
+    // The person's back / forward go through load() too (the renderer owns that history), so there is nothing else to repeat.
+    const dest = this.pending.get(view) ?? this.target.get(view)
+    const held = { type: 'beforeunload', kind: 'unload', seq: this.loadSeq.get(view) ?? 0, ...(dest === undefined ? {} : { dest }) } as const
     // A dialog is already open on this view (a confirm the page is stopped on): keep it; this one stays without asking.
-    if (this.pageDialogs.has(view)) {
+    const open = this.pageDialogs.get(view)
+    if (open !== undefined) {
+      // TODO 1564: the same question for another address (the person asked for another page while the band was up): the band is now about it.
+      if (open.kind === 'unload') this.pageDialogs.set(view, { ...held, id: open.id })
       log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: false, reason: 'busy' })
       return
     }
     const id = `dlg-${++this.dialogSeq}`
-    // The navigation the page held back: a load()'s address is `target` (set at once), a page's own navigation is `pending`.
-    // The person's back / forward go through load() too (the renderer owns that history), so there is nothing else to repeat.
-    const dest = this.pending.get(view) ?? this.target.get(view)
-    this.pageDialogs.set(view, { id, type: 'beforeunload', kind: 'unload', ...(dest === undefined ? {} : { dest }) })
+    this.pageDialogs.set(view, { ...held, id })
     this.deps.send({
       kind: 'dialog',
       dialog: { id, type: 'beforeunload', host: webHostOf(view.webContents.getURL()), message: '' }
@@ -1464,10 +1564,19 @@ export class WebViewHost {
     if (accept) {
       // "Leave": the page has already refused once, so repeat the navigation with this one let through.
       this.leaveOnce.add(view)
-      if (pending.dest !== undefined) this.startLoad(view, pending.dest).catch(() => undefined)
-      else view.webContents.reload()
-    }
+      // Another address asked for since the question (its own answer from the page not in yet) is the one to go to.
+      const dest = pending.seq === (this.loadSeq.get(view) ?? 0) ? pending.dest : this.target.get(view)
+      if (dest !== undefined) {
+        this.target.set(view, dest)
+        this.startLoad(view, dest).catch(() => undefined)
+      } else view.webContents.reload()
+    } else this.stayed(view, pending)
     return true
+  }
+
+  /** TODO 1564: the page stays after its `beforeunload`: the load it held back is over (unless another one was asked for since). */
+  private stayed(view: WebViewLike, dialog: PendingPageDialog, leaving = false): void {
+    this.settle(view, { force: dialog.seq === (this.loadSeq.get(view) ?? 0), leaving })
   }
 
   /** Drops the pending dialog of `view`: answered the way an unseen tab would be (so the page is never left stopped), and the band cleared. */
@@ -1478,6 +1587,7 @@ export class WebViewHost {
     this.pageDialogs.delete(view)
     this.deps.send({ kind: 'dialog', dialog: null })
     if (pending.kind === 'cdp') this.answerCdpDialog(view, autoAnswer(pending.type, 'hidden'))
+    else this.stayed(view, pending, true)
   }
 
   /** The page's dialog went away by itself (the page moved or crashed): forget it without answering. */
@@ -1619,7 +1729,8 @@ export class WebViewHost {
     // TODO 1404 (4 / 5): the resident answerer of page dialogs. `Page.enable` is on for every Web view, so nobody else would answer.
     contents.debugger?.on?.('message', (_event: unknown, method: unknown, params: unknown) => {
       if (method === 'Page.javascriptDialogOpening') this.onPageDialogOpening(view, params)
-      else if (method === 'Page.javascriptDialogClosed') this.forgetPageDialog(view)
+      // The band of a `beforeunload` has no open dialog behind it (see `onPreventUnload`): the end of another dialog is not its end.
+      else if (method === 'Page.javascriptDialogClosed' && this.pageDialogs.get(view)?.kind === 'cdp') this.forgetPageDialog(view)
     })
     contents.on('will-prevent-unload', ((event: { preventDefault(): void }) => this.onPreventUnload(view, event)) as never)
 
@@ -1633,6 +1744,8 @@ export class WebViewHost {
       this.userNavigation.delete(view)
       this.target.set(view, url)
       this.committed.set(view, url)
+      this.failedLoad.delete(view)
+      this.broken.delete(view)
       log.info('web.navigated', { host: webHostOf(url), replace })
       send({ kind: 'navigated', url, replace })
       // TODO 857: a Google login screen appeared = login is not possible in this Web view (721). Open the URL the navigation started from
@@ -1653,6 +1766,8 @@ export class WebViewHost {
       if (!isMainFrame) return
       this.target.set(view, url)
       this.committed.set(view, url)
+      const broken = this.broken.get(view)
+      if (broken !== undefined) broken.url = url
       send({ kind: 'navigated', url, replace: true })
       if (live()) this.deps.onNavigated?.(url, false, tabId)
     }) as never)
@@ -1671,10 +1786,11 @@ export class WebViewHost {
     contents.on('did-start-loading', (() => send({ kind: 'loading', loading: true })) as never)
     contents.on('did-stop-loading', (() => {
       this.leaveOnce.delete(view)
-      // Drop the destination of a navigation that ended unsettled (a download, 204) (`target` stays as the settled page).
+      // Drop the destination of a navigation that ended unsettled (a download, 204). `settle` does the same for `target`.
       this.pending.delete(view)
       this.userNavigation.delete(view)
       send({ kind: 'loading', loading: false })
+      this.settle(view)
       this.tryRestore(view)
     }) as never)
     contents.on('did-fail-load', ((
@@ -1691,7 +1807,10 @@ export class WebViewHost {
       if (code === ABORTED) return
       this.failedLoad.add(view)
       log.warn('web.failed', { host: webHostOf(url), code })
-      send({ kind: 'failed', code, url })
+      // The address stays the one that was asked for (a link that failed keeps the address of the page it was in).
+      const broken: BrokenPage = { url: this.target.get(view) ?? url, event: { kind: 'failed', code, url }, announced: false }
+      this.broken.set(view, broken)
+      if (this.view === view) this.announceBroken(broken)
       if (live() && typeof url === 'string') this.deps.onFailed?.(url, tabId)
     }) as never)
     contents.on('found-in-page', ((
@@ -1748,7 +1867,14 @@ export class WebViewHost {
         if (live()) this.discard(key, view)
         return
       }
-      send({ kind: 'gone' })
+      // TODO 1567: the shown view stays with nothing in it. The band says so now; if the tab is left and shown again, the page is loaded again
+      // (the same mark as a failed load, taken off when a page commits).
+      this.failedLoad.add(view)
+      const url = this.broken.get(view)?.url ?? this.committed.get(view) ?? this.target.get(view)
+      const broken: BrokenPage = { url, event: { kind: 'gone' }, announced: false }
+      this.broken.set(view, broken)
+      this.settle(view)
+      this.announceBroken(broken)
     }) as never)
   }
 }

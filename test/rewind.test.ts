@@ -14,8 +14,8 @@ import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import type { AiosEvent } from '../src/shared/agent.js'
 import type { Thread } from '../src/shared/thread.js'
 import { runMigrations } from '../src/common/migrations.js'
-import { ThreadStore } from '../src/main/session/store.js'
-import { RewindService } from '../src/main/session/rewind.js'
+import { ThreadStore, type StoredForkOrigin, type StoredTranscriptOrigin } from '../src/main/session/store.js'
+import { RewindService, type RewindHost } from '../src/main/session/rewind.js'
 
 const HOME = '/Users/tester'
 
@@ -43,6 +43,12 @@ beforeEach(() => {
 afterEach(() => {
   db.close()
 })
+
+/** Hosts of conversations without a transcript or a hand-over: neither question is asked. */
+const ORIGIN_HOST = {
+  lastTranscriptResponse: async (): Promise<string | null> => null,
+  canHandOver: async (): Promise<boolean> => false
+}
 
 let n = 0
 function event(kind: AiosEvent['kind'], payload: unknown, id?: string): AiosEvent {
@@ -180,6 +186,7 @@ describe('TODO 1121: fork points across a conversation reset (/clear)', () => {
       isRewindable: () => true,
       adapterSupportsRewind: () => true,
       rewindFiles,
+      ...ORIGIN_HOST,
       emitThreads: () => undefined
     })
     return { rewind, rewindFiles }
@@ -193,7 +200,9 @@ describe('TODO 1121: fork points across a conversation reset (/clear)', () => {
       hasPrior: true,
       resetAfter: true,
       priorTs: tsOf('a1'),
-      priorSeq: 2
+      priorSeq: 2,
+      resetBefore: false,
+      pruned: false
     })
     expect(store.rewindPoint(thread.id, 'u3')).toEqual({
       userMessageId: 'u-3',
@@ -201,7 +210,9 @@ describe('TODO 1121: fork points across a conversation reset (/clear)', () => {
       hasPrior: false,
       resetAfter: false,
       priorTs: null,
-      priorSeq: null
+      priorSeq: null,
+      resetBefore: true,
+      pruned: false
     })
     expect(store.rewindPoint(thread.id, 'u4')).toMatchObject({ priorMessageId: 'a-3', hasPrior: true, resetAfter: false })
     expect(store.backendSessionAt(thread.id, tsOf('a1'))).toBe('b-A')
@@ -293,6 +304,7 @@ describe('review of TODO 1121: the source session of a fork is looked up in reco
       isRewindable: () => true,
       adapterSupportsRewind: () => true,
       rewindFiles: vi.fn(async () => ({ canRewind: true, filesChanged: [], insertions: 0, deletions: 0 })),
+      ...ORIGIN_HOST,
       emitThreads: () => undefined
     })
   }
@@ -333,3 +345,177 @@ describe('review of TODO 1121: the source session of a fork is looked up in reco
   })
 })
 
+
+// TODO 1563: the rows of a conversation do not have what it inherited, so "no previous reply" is not the same as "no context".
+describe('TODO 1563: rewinding to the first message of a conversation that inherited its context', () => {
+  function service(host: Partial<RewindHost> = {}): RewindService {
+    return new RewindService({
+      store,
+      isRewindable: () => true,
+      adapterSupportsRewind: () => true,
+      rewindFiles: async () => ({ canRewind: true, filesChanged: [], insertions: 0, deletions: 0 }),
+      ...ORIGIN_HOST,
+      emitThreads: () => undefined,
+      ...host
+    })
+  }
+
+  function create(id: string, origin: { forkOrigin?: StoredForkOrigin; transcriptOrigin?: StoredTranscriptOrigin }): Thread {
+    return store.createThread({
+      id,
+      title: 'consult',
+      cwd: '/Users/tester/work',
+      allowedDirs: [],
+      retention: 'forever',
+      backend: 'agent-cli',
+      modelId: null,
+      thinking: null,
+      ...origin
+    })
+  }
+
+  function session(threadId: string, backendSessionId: string, startedAt: number): void {
+    store.recordSession({ id: `s-${backendSessionId}`, threadId, backendSessionId, forkedFrom: null, backendVersion: null })
+    db.prepare(`UPDATE sessions SET started_at = ? WHERE backend_session_id = ?`).run(startedAt, backendSessionId)
+  }
+
+  /** The conversation asks something and gets an answer: `<id>-u` and `<id>-a` (`m-<id>-a`). */
+  function ask(target: Thread, id: string): void {
+    const user = event('user_text', { text: id, messageId: `m-${id}-u` }, `${id}-u`)
+    store.appendEvents(target, 'session-1', [
+      user,
+      event('assistant_text', { text: 'answer', messageId: `m-${id}-a` }, `${id}-a`)
+    ])
+    session(target.id, `S-${id}`, user.ts + 0.5)
+  }
+
+  const originOf = (target: Thread): StoredForkOrigin | null => store.forkOriginOf(target.id)
+
+  it('rewind, ask again, rewind again: the original branch point is inherited, any number of times', async () => {
+    ask(thread, 'q1')
+    store.appendEvents(thread, 'session-1', [event('user_text', { text: 'q2' }, 'q2-u')])
+    const b = await service().rewind(thread.id, 'q2-u', { files: false })
+    expect(originOf(b)).toMatchObject({ backendSessionId: 'S-q1', atMessageId: 'm-q1-a' })
+    ask(b, 'b1')
+    const c = await service().rewind(b.id, 'b1-u', { files: false })
+    // The origin points at the message that was rewound; the conversation to resume is the one B itself started from.
+    expect(originOf(c)).toEqual({
+      threadId: b.id,
+      eventId: 'b1-u',
+      files: false,
+      backendSessionId: 'S-q1',
+      atMessageId: 'm-q1-a'
+    })
+    ask(c, 'c1')
+    const d = await service().rewind(c.id, 'c1-u', { files: false })
+    expect(originOf(d)).toMatchObject({ threadId: c.id, backendSessionId: 'S-q1', atMessageId: 'm-q1-a' })
+  })
+
+  it('stays empty when there really is nothing before: an ordinary conversation, a branch from its first message, right after /clear', async () => {
+    ask(thread, 'q1')
+    const b = await service().rewind(thread.id, 'q1-u', { files: false })
+    expect(originOf(b)).toMatchObject({ backendSessionId: null, atMessageId: null })
+    ask(b, 'b1')
+    expect(originOf(await service().rewind(b.id, 'b1-u', { files: false }))).toMatchObject({ backendSessionId: null })
+
+    const forked = create('forked', {
+      forkOrigin: { threadId: thread.id, eventId: 'x', files: false, backendSessionId: 'S-q1', atMessageId: 'm-q1-a' }
+    })
+    store.appendEvents(forked, 'session-1', [
+      event('conversation_reset', {}, 'f-reset'),
+      event('user_text', { text: 'after' }, 'f-u')
+    ])
+    expect(originOf(await service().rewind(forked.id, 'f-u', { files: false }))).toMatchObject({ backendSessionId: null })
+  })
+
+  it('a message before /clear in a branch still inherits (the reset is after it)', async () => {
+    const forked = create('forked', {
+      forkOrigin: { threadId: thread.id, eventId: 'x', files: false, backendSessionId: 'S-0', atMessageId: 'm-0' }
+    })
+    ask(forked, 'f1')
+    store.appendEvents(forked, 'session-1', [event('conversation_reset', {}, 'f-reset')])
+    expect(originOf(await service().rewind(forked.id, 'f1-u', { files: false }))).toMatchObject({
+      backendSessionId: 'S-0',
+      atMessageId: 'm-0'
+    })
+  })
+
+  it.each([true, false])('continued from a transcript (fork: %s): the last reply of the past part is the branch point', async (fork) => {
+    const continued = create('t', { transcriptOrigin: { sessionId: 'S-T', fileId: 'f', limit: 10, fork } })
+    ask(continued, 't1')
+    const lastTranscriptResponse = vi.fn(async (): Promise<string | null> => 'past-9')
+    const again = await service({ lastTranscriptResponse }).rewind(continued.id, 't1-u', { files: false })
+    expect(lastTranscriptResponse).toHaveBeenCalledWith(expect.objectContaining({ id: 't' }))
+    expect(originOf(again)).toMatchObject({ threadId: 't', backendSessionId: 'S-T', atMessageId: 'past-9' })
+    // The transcript is gone, or has no reply: refused, not an empty conversation.
+    const count = store.listThreads().length
+    await expect(service().rewind(continued.id, 't1-u', { files: false })).rejects.toThrow('rewind-no-branch-point')
+    expect(store.listThreads()).toHaveLength(count)
+  })
+
+  it('a hand-over: the new conversation is a hand-over of the same source; refused when the source can no longer be handed over', async () => {
+    const handed = create('h', {
+      forkOrigin: {
+        threadId: thread.id,
+        eventId: 'src',
+        files: false,
+        handoff: true,
+        backendSessionId: null,
+        atMessageId: null
+      }
+    })
+    // The source had gone on between creating the hand-over and its first message.
+    store.markHandoffSent(handed.id, 'sent-up-to')
+    ask(handed, 'h1')
+    const canHandOver = vi.fn(async () => true)
+    const again = await service({ canHandOver }).rewind(handed.id, 'h1-u', { files: false })
+    expect(canHandOver).toHaveBeenCalledWith(thread.id, 'sent-up-to')
+    // No `handoffSent`: the text goes with the first message of the new conversation.
+    expect(originOf(again)).toEqual({
+      threadId: thread.id,
+      eventId: 'sent-up-to',
+      files: false,
+      handoff: true,
+      handoffBounded: true,
+      backendSessionId: null,
+      atMessageId: null
+    })
+    await expect(service().rewind(handed.id, 'h1-u', { files: false })).rejects.toThrow('rewind-no-branch-point')
+  })
+
+  it('refuses when older rows were removed (retention): what came before the oldest message is not known', async () => {
+    const forked = create('forked', {
+      forkOrigin: { threadId: thread.id, eventId: 'x', files: false, backendSessionId: 'S-0', atMessageId: 'm-0' }
+    })
+    for (const target of [thread, forked]) {
+      ask(target, `${target.id}1`)
+      ask(target, `${target.id}2`)
+      db.prepare(`DELETE FROM thread_events WHERE id IN (?, ?)`).run(`${target.id}1-u`, `${target.id}1-a`)
+      await expect(service().rewind(target.id, `${target.id}2-u`, { files: false })).rejects.toThrow('rewind-no-branch-point')
+    }
+  })
+
+  it('a first message that got no reply does not count as removed rows', async () => {
+    const forked = create('forked', {
+      forkOrigin: { threadId: thread.id, eventId: 'x', files: false, backendSessionId: 'S-0', atMessageId: 'm-0' }
+    })
+    const first = event('user_text', { text: 'stopped' }, 'f1-u')
+    store.appendEvents(forked, 'session-1', [first, event('user_text', { text: 'next' }, 'f2-u')])
+    session(forked.id, 'S-f', first.ts + 0.5)
+    expect(originOf(await service().rewind(forked.id, 'f2-u', { files: false }))).toMatchObject({ backendSessionId: 'S-0' })
+  })
+
+  it('starts where the inherited session has its transcript: the worktree its owner is in, not the one the branch moved to', async () => {
+    ask(thread, 'q1')
+    store.appendEvents(thread, 'session-1', [event('user_text', { text: 'q2' }, 'q2-u')])
+    store.setWorktreeCwd(thread.id, '/Users/tester/work/.wt/a')
+    const b = await service().rewind(thread.id, 'q2-u', { files: false })
+    ask(b, 'b1')
+    store.setWorktreeCwd(b.id, '/Users/tester/work/.wt/b')
+    // The owner being deleted does not change where the transcript is.
+    store.removeThread(thread.id)
+    const c = await service().rewind(b.id, 'b1-u', { files: false })
+    expect(store.getThread(c.id)?.worktreeName).toBe('a')
+    expect(store.threadWorktrees(c.id).map((w) => [w.path, w.origin])).toEqual([['/Users/tester/work/.wt/a', 'fork']])
+  })
+})

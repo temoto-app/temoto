@@ -9,13 +9,15 @@
  * - The worktrees this conversation created (the one it moved to, children, and launch arguments) are remembered in the cleanup table. The original cwd itself is not remembered
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import type { AgentStatus, AiosEvent, ResultPayload, WorktreeChangedPayload } from '../src/shared/agent.js'
 import { AGENT_FEATURES, type AgentFeature } from '../src/shared/agent.js'
+import { formatReason } from '../src/shared/reason.js'
 import { workingCwdUri, type ThreadSummary } from '../src/shared/thread.js'
 import { runMigrations } from '../src/common/migrations.js'
 import { SessionManager } from '../src/main/session/manager.js'
@@ -23,7 +25,9 @@ import { ThreadStore } from '../src/main/session/store.js'
 import type { AgentAdapter, AgentInput, AgentSession, SpawnHandlers, SpawnOptions } from '../src/main/session/types.js'
 import type { ShellRunRequest } from '../src/main/session/shell-run.js'
 import {
+  cleanupWorktreeOutcome,
   exists as realPathExists,
+  type WorktreeCleanupDeps,
   type WorktreeCleanupOutcome,
   type WorktreeCleanupTarget,
   type WorktreeCleanupVerdict,
@@ -143,13 +147,18 @@ let cleanupCalls: WorktreeCleanupTarget[] = []
 let cleanupAnswers: Map<string, WorktreeCleanupVerdict | WorktreeCleanupOutcome> = new Map()
 /** Replacing this lets the test return the cleanup answer by hand (a race with shutdown). */
 let cleanupOverride:
-  | ((target: WorktreeCleanupTarget) => Promise<WorktreeCleanupVerdict | WorktreeCleanupOutcome>)
+  | ((
+      target: WorktreeCleanupTarget,
+      deps: Pick<WorktreeCleanupDeps, 'isInUse'>
+    ) => Promise<WorktreeCleanupVerdict | WorktreeCleanupOutcome>)
   | null = null
 /** The targets passed to recreation on restore, and the answers to return (path -> result; default is restored). */
 let recreateCalls: WorktreeRestoreTarget[] = []
 let recreateAnswers: Map<string, WorktreeRestoreVerdict> = new Map()
 /** code-review (TODO 714): replace the stat in reconcileWorktreePresence to create an async gap (a race). */
 let pathExistsOverride: ((path: string) => Promise<boolean>) | null = null
+/** TODO 1555: folders that the check before a launch reports as missing. */
+let missingFolders: Set<string> = new Set()
 /** TODO 633 stage 2: the 'worktrees git knows about' that the check of child worktrees looks at (including the main one). */
 let subtaskList: WorktreeEntry[] = []
 
@@ -167,6 +176,7 @@ beforeEach(() => {
   recreateCalls = []
   recreateAnswers = new Map()
   pathExistsOverride = null
+  missingFolders = new Set()
   tmp = mkdtempSync(join(tmpdir(), 'aios-session-worktree-'))
   repo = join(tmp, 'repo')
   mkdirSync(repo)
@@ -190,7 +200,7 @@ beforeEach(() => {
   } as unknown as GatewayServer
   manager = new SessionManager({
     // The conversations here use made-up folders (TODO 1542 has its own test).
-    isWorkingFolderMissing: async () => false,
+    isWorkingFolderMissing: async (path) => missingFolders.has(path),
     db,
     adapters: [adapter],
     fs,
@@ -198,9 +208,9 @@ beforeEach(() => {
     gateway,
     gatewayCommand: '/bin/false',
     gatewayConfigDir: '/tmp/aios-test-wt-mcp',
-    cleanupWorktree: async (target) => {
+    cleanupWorktree: async (target, deps) => {
       cleanupCalls.push(target)
-      if (cleanupOverride !== null) return cleanupOverride(target)
+      if (cleanupOverride !== null) return cleanupOverride(target, deps)
       return cleanupAnswers.get(target.path) ?? 'removed'
     },
     recreateWorktree: async (target) => {
@@ -1134,5 +1144,275 @@ describe('SessionManager - showing child worktrees (TODO 633 stage 2, inference)
     emitWorktree(session, thread.id, child('b1'))
     await settle()
     expect(lastRuntime(thread.id).subagentWorktrees).toBeUndefined()
+  })
+})
+
+// TODO 1554: a conversation can also use a worktree by having been created in that folder (`threads.cwd`), without ever entering it.
+describe('SessionManager - a worktree another conversation was created in is kept (TODO 1554)', () => {
+  async function owner(worktree: string, branch = 'wb'): Promise<string> {
+    const thread = await manager.createThread({ cwdUri: pathToUri(repo) })
+    await manager.send(thread.id, { text: 'go' })
+    const session = adapter.sessions.at(-1)!
+    emitWorktree(session, thread.id, { change: 'enter', path: worktree, branch, returnCwd: null, toolUseId: 't' })
+    session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
+    await settle()
+    return thread.id
+  }
+
+  it.each([
+    ['the worktree itself', (path: string) => path],
+    ['a folder under it', (path: string) => join(path, 'packages', 'a')],
+    ['another spelling (case)', (path: string) => path.toUpperCase()]
+  ])('keeps it as shared when the cwd of a live conversation is %s', async (_name, cwdOf) => {
+    const worktree = worktreeDir('in-use')
+    const a = await owner(worktree)
+    const cwd = cwdOf(worktree)
+    mkdirSync(cwd, { recursive: true })
+    await manager.createThread({ cwdUri: pathToUri(cwd) })
+    await manager.remove(a)
+    await settle()
+    expect(cleanupCalls).toEqual([])
+    expect(new ThreadStore(db).threadWorktrees(a).map((w) => [w.path, w.kept])).toEqual([[worktree, 'shared']])
+  })
+
+  it('keeps it when the cwd reaches the worktree through a symlink', async () => {
+    const worktree = worktreeDir('linked')
+    const a = await owner(worktree)
+    const link = join(tmp, 'shortcut')
+    symlinkSync(worktree, link)
+    await manager.createThread({ cwdUri: pathToUri(link) })
+    await manager.remove(a)
+    await settle()
+    expect(cleanupCalls).toEqual([])
+  })
+
+  it('still cleans up when nobody uses it: conversations in the repository, in a sibling with a longer name, or already deleted', async () => {
+    const worktree = worktreeDir('free')
+    const a = await owner(worktree)
+    await manager.createThread({ cwdUri: pathToUri(repo) })
+    await manager.createThread({ cwdUri: pathToUri(worktreeDir('free-2')) })
+    const gone = await manager.createThread({ cwdUri: pathToUri(worktree) })
+    await manager.remove(gone.id)
+    await manager.remove(a)
+    await settle()
+    expect(cleanupCalls.map((c) => c.path)).toEqual([worktree])
+  })
+
+  it('the last user cleans it up when it is deleted, and restoring that conversation recreates its folder', async () => {
+    const worktree = worktreeDir('last')
+    const a = await owner(worktree)
+    const b = await manager.createThread({ cwdUri: pathToUri(worktree) })
+    await manager.remove(a)
+    await settle()
+    cleanupAnswers.set(worktree, { verdict: 'removed', head: 'abc1234', branch: 'wb' })
+    await manager.remove(b.id)
+    await settle()
+    expect(cleanupCalls).toEqual([{ path: worktree, branch: 'wb', repoCwd: repo }])
+    const store = new ThreadStore(db)
+    expect(store.threadWorktrees(a).map((w) => [w.removedHead, w.kept])).toEqual([['abc1234', null]])
+    await manager.restore(b.id)
+    expect(recreateCalls).toEqual([{ path: worktree, branch: 'wb', head: 'abc1234', repoCwd: repo }])
+  })
+
+  it.each([
+    ['the first check', false],
+    ['the check right before the removal', true]
+  ])('every user gets a reference, also one that reaches it through a symlink (%s), so any of them is restored with its folder', async (_name, late) => {
+    const worktree = worktreeDir('many')
+    const a = await owner(worktree)
+    const link = join(tmp, 'other-way')
+    symlinkSync(worktree, link)
+    const users: string[] = []
+    const appear = async (): Promise<void> => {
+      for (const cwd of [worktree, link]) users.push((await manager.createThread({ cwdUri: pathToUri(cwd) })).id)
+    }
+    if (late) {
+      cleanupOverride = async (_target, deps) => {
+        await appear()
+        return (await deps.isInUse!([worktree])) ? 'shared' : 'removed'
+      }
+    } else await appear()
+    await manager.remove(a)
+    await settle()
+    cleanupOverride = null
+    const store = new ThreadStore(db)
+    expect(users.map((id) => store.threadWorktrees(id).map((w) => [w.path, w.origin]))).toEqual([
+      [[worktree, 'fork']],
+      [[worktree, 'fork']]
+    ])
+    // The one behind the symlink goes first, the other one cleans up, and the first is restored.
+    cleanupCalls = []
+    cleanupAnswers.set(worktree, { verdict: 'removed', head: 'abc1234', branch: 'wb' })
+    await manager.remove(users[1]!)
+    await settle()
+    expect(cleanupCalls).toEqual([])
+    await manager.remove(users[0]!)
+    await settle()
+    expect(cleanupCalls.map((c) => c.path)).toEqual([worktree])
+    await manager.restore(users[1]!)
+    expect(recreateCalls.map((c) => [c.path, c.head])).toEqual([[worktree, 'abc1234']])
+  })
+
+  it.each([
+    ['the first check', false],
+    ['the check right before the removal', true]
+  ])('quitting during %s does not touch the closed DB, and the next launch tries again', async (_name, late) => {
+    const worktree = worktreeDir('quit')
+    const a = await owner(worktree)
+    const addFolders = async (): Promise<void> => {
+      for (let i = 0; i < 50; i += 1) {
+        const folder = join(tmp, `other-${i}`)
+        mkdirSync(folder)
+        await manager.createThread({ cwdUri: pathToUri(folder) })
+      }
+    }
+    const verdicts: boolean[] = []
+    let checking: () => void = () => undefined
+    const started = new Promise<void>((resolve) => {
+      checking = resolve
+    })
+    if (late) {
+      cleanupOverride = async (_target, deps) => {
+        // New folders, so that this check has real paths to wait for.
+        await addFolders()
+        const answer = deps.isInUse!([worktree])
+        checking()
+        verdicts.push(await answer)
+        return 'shared'
+      }
+    } else await addFolders()
+    const rejections: unknown[] = []
+    const onRejection = (err: unknown): void => void rejections.push(err)
+    process.on('unhandledRejection', onRejection)
+    const reads = vi.spyOn(ThreadStore.prototype, 'folderUsers')
+    try {
+      await manager.remove(a)
+      if (late) await started
+      const before = reads.mock.calls.length
+      await manager.stop()
+      // What `before-quit` does right after `stop()`. The rows are kept to look at.
+      const copy = db.serialize()
+      db.close()
+      await settle()
+      await settle()
+      expect(rejections).toEqual([])
+      expect(reads.mock.calls.length).toBe(before)
+      if (late) expect(verdicts).toEqual([true])
+      else expect(cleanupCalls).toEqual([])
+      const after = new Database(copy)
+      expect(after.prepare('SELECT kept, removed_head FROM thread_worktrees').all()).toEqual([{ kept: null, removed_head: null }])
+      after.close()
+    } finally {
+      reads.mockRestore()
+      process.off('unhandledRejection', onRejection)
+    }
+  })
+
+  it('real git: a conversation created between the check and the removal keeps the worktree; without one it is removed', async () => {
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: repo,
+        stdio: 'ignore'
+      })
+    }
+    git('init', '-q')
+    writeFileSync(join(repo, 'a.txt'), 'a')
+    git('add', 'a.txt')
+    git('commit', '-qm', 'init')
+    const make = (name: string): string => {
+      const path = join(realpathSync(repo), ...WORKTREES_PATH_SUFFIX.split('/').filter(Boolean), name)
+      git('worktree', 'add', '-q', '-b', name, path)
+      return path
+    }
+    for (const late of [true, false]) {
+      const worktree = make(late ? 'late' : 'unused')
+      const a = await owner(worktree, late ? 'late' : 'unused')
+      cleanupOverride = async (target, deps) => {
+        // The first check (no user) is already over here; the conversation appears before the real cleanup reaches the removal.
+        if (late) await manager.createThread({ cwdUri: pathToUri(worktree) })
+        return cleanupWorktreeOutcome(target, deps)
+      }
+      await manager.remove(a)
+      await vi.waitFor(() => {
+        const row = new ThreadStore(db).threadWorktrees(a)[0]
+        expect(row?.kept ?? row?.removedHead ?? null).not.toBeNull()
+      }, 10_000)
+      expect(existsSync(worktree)).toBe(late)
+      expect(new ThreadStore(db).threadWorktrees(a)[0]?.kept).toBe(late ? 'shared' : null)
+    }
+  })
+})
+
+// TODO 1555: a worktree that only cannot be seen right now (its disk is not connected) is not gone. Forgetting it would send the next launch, and
+// its edits, to the main working copy.
+describe('SessionManager - a worktree that cannot be seen is not forgotten at launch (TODO 1555)', () => {
+  async function movedTo(worktree: string): Promise<string> {
+    const thread = await manager.createThread({ cwdUri: pathToUri(repo) })
+    await manager.send(thread.id, { text: 'go' })
+    const session = adapter.sessions.at(-1)!
+    emitWorktree(session, thread.id, { change: 'enter', path: worktree, branch: null, returnCwd: null, toolUseId: null })
+    session.emit({ threadId: thread.id, kind: 'result', payload: RESULT })
+    await settle()
+    await manager.stopThread(thread.id)
+    return thread.id
+  }
+
+  it('on a volume that is not mounted: a send and ! are refused with the path, and the record stays', async () => {
+    const worktree = '/Volumes/aios-1555-no-such-volume/repo/wt'
+    const id = await movedTo(worktree)
+    const launches = adapter.spawned.length
+    const reason = formatReason('working-folder-missing', { path: worktree })
+    await expect(manager.send(id, { text: 'again' })).rejects.toThrow(reason)
+    await expect(manager.send(id, { text: '!pwd', shell: true })).rejects.toThrow(reason)
+    expect(adapter.spawned).toHaveLength(launches)
+    expect(shellRequests).toEqual([])
+    expect(threadOf(id).worktreeUri).toBe(pathToUri(worktree))
+  })
+
+  it('unreadable: refused with its own reason, and once it can be read again the conversation runs in the worktree', async () => {
+    const parent = join(repo, '.wt')
+    const worktree = worktreeDir('locked-out')
+    const id = await movedTo(worktree)
+    chmodSync(parent, 0o000)
+    try {
+      await expect(manager.send(id, { text: 'again' })).rejects.toThrow(
+        formatReason('working-folder-unreadable', { path: worktree })
+      )
+    } finally {
+      chmodSync(parent, 0o755)
+    }
+    expect(threadOf(id).worktreeUri).toBe(pathToUri(worktree))
+    await manager.send(id, { text: 'again' })
+    expect(adapter.spawned.at(-1)?.cwd).toBe(worktree)
+  })
+
+  it('when the original folder is missing too, the record stays both at launch and in the check at startup', async () => {
+    // The repository is reached through a symlink to a disk that is not connected: the path itself does not say so.
+    const worktree = worktreeDir('behind-link')
+    const id = await movedTo(worktree)
+    rmSync(worktree, { recursive: true })
+    missingFolders.add(repo)
+    await expect(manager.send(id, { text: 'again' })).rejects.toThrow(formatReason('working-folder-missing', { path: repo }))
+    await manager.start()
+    await manager.waitForWorktreeReconcile()
+    expect(new ThreadStore(db).getThread(id)?.worktreeUri).toBe(pathToUri(worktree))
+    // The repository is back and the worktree really is not there: forgotten as before.
+    missingFolders.clear()
+    await manager.send(id, { text: 'again' })
+    expect(adapter.spawned.at(-1)?.cwd).toBe(repo)
+    expect(threadOf(id).worktreeUri).toBeUndefined()
+  })
+
+  it('a move to another worktree during the check is followed, not cleared', async () => {
+    const id = await movedTo(worktreeDir('before'))
+    const next = worktreeDir('after')
+    rmSync(join(repo, '.wt', 'before'), { recursive: true })
+    pathExistsOverride = async (path) => {
+      new ThreadStore(db).setWorktreeCwd(id, next)
+      return realPathExists(path)
+    }
+    await manager.send(id, { text: 'again' })
+    expect(adapter.spawned.at(-1)?.cwd).toBe(next)
+    expect(new ThreadStore(db).getThread(id)?.worktreeUri).toBe(pathToUri(next))
   })
 })

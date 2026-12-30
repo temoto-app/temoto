@@ -25,6 +25,8 @@ vi.mock('@parcel/watcher', () => ({
 const GH_TOKEN = `ghp_${'A1b2C3d4E5'.repeat(3)}`
 const DEPLOY = `# deploy\n\nthe deployneedle step uses token: ${GH_TOKEN} for the push.\n`
 
+const THREAD_TITLE = `push with ${GH_TOKEN} please`
+
 let root: string
 let db: Db
 let store: IndexStore
@@ -49,7 +51,10 @@ beforeAll(async () => {
   index = new IndexService({
     db,
     store,
-    conversation: { readEventText: async () => null, threadTitle: async () => null },
+    conversation: {
+      readEventText: async (id) => (id === 'e1' ? { text: 'the titleneedle message', threadId: 't1', ts: 1 } : null),
+      threadTitle: async () => THREAD_TITLE
+    },
     transcripts: null,
     fsRules: () => fs.exclusionRules,
     onStatus: () => {}
@@ -127,6 +132,22 @@ describe('redaction of body text passed to the gateway (TODO 855)', () => {
     expect(chunk['text']).toContain('[redacted]')
     const uiChunk = (await index.getChunk(String(chunkId), false)) as Record<string, unknown>
     expect(uiChunk['text']).toContain(GH_TOKEN)
+  })
+
+  it('a token in the name of a conversation is masked in every answer for the gateway, unchanged on screen (TODO 1562)', async () => {
+    await index.indexConversationEvents([{ id: 'e1', threadId: 't1', title: 'you', ts: 1 }])
+    for (const forAgent of [true, false]) {
+      const hit = (await index.search('titleneedle', 'conversation', { forAgent })).hits[0]
+      const answers = [
+        hit,
+        await index.getDocument(hit?.id ?? '', 4096, forAgent),
+        await index.getDocumentText(hit?.id ?? '', 0, 4096, forAgent),
+        await index.getChunk(hit?.chunkId ?? '', forAgent)
+      ]
+      const titles = [answers[0], answers[1], answers[3]].map((answer) => (answer as { title?: string } | null)?.title)
+      expect(titles).toEqual(Array(3).fill(forAgent ? 'push with [redacted] please' : THREAD_TITLE))
+      if (forAgent) expect(JSON.stringify(answers)).not.toContain(GH_TOKEN)
+    }
   })
 
   it('does not add redacted when there is nothing to mask', async () => {

@@ -341,7 +341,7 @@ export class IndexKernel {
         record(params)['forAgent'] === true
       ),
     'index.getChunk': (params) =>
-      this.require().service.getChunk(asString(params, 'id'), record(params)['forAgent'] === true),
+      this.require().service.getChunk(asString(params, 'chunkId'), record(params)['forAgent'] === true),
     // Returns the number processed (item 76). The launch-time ingestion has main wait for this
     // before advancing the high-water mark. Those from SessionManager's flush are not waited for.
     'index.conversationEvents': (params) => {

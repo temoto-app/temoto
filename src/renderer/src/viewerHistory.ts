@@ -29,9 +29,11 @@ import {
   canStep,
   copyHistory,
   recordVisit,
+  revertVisit,
   setPosition,
   stepHistory,
   type HistoryDirection,
+  type HistoryEntry,
   type ViewerHistory
 } from './viewer-history.js'
 import {
@@ -77,6 +79,34 @@ function recordCurrent(threadId: string): void {
     replace: selectReplace
   })
   if (next !== history) setViewerHistory(threadId, next)
+}
+
+/** TODO 1564: when each step last stopped being the current one of its conversation (a rising number; steps are immutable objects). */
+const leftAt = new WeakMap<HistoryEntry, number>()
+let leaves = 0
+// Every move goes through the store (back / forward, a new step, closing), so none of them needs to say where it came from.
+useStore.subscribe((state, previous) => {
+  if (state.viewerHistories === previous.viewerHistories) return
+  for (const [threadId, history] of Object.entries(state.viewerHistories)) {
+    const before = previous.viewerHistories[threadId]
+    if (before === undefined || before === history) continue
+    const left = before.entries[before.index]
+    if (left !== undefined && left !== history.entries[history.index]) leftAt.set(left, (leaves += 1))
+  }
+})
+
+/** TODO 1564: the Web page at `from` never came up and `to` is still on screen: shows `to` as the selection again, on its own step. */
+export function revertWebPage(from: string, to: string): void {
+  let highlight: string | null = null
+  const threadId = useThreads.getState().activeThreadId
+  if (threadId !== null) {
+    const history = revertVisit(historyOf(threadId), from, to, (entry) => leftAt.get(entry))
+    if (history !== historyOf(threadId)) useStore.getState().setViewerHistory(threadId, history)
+    // The step's own search term goes along, so that the recording finds nothing to change (and keeps the later steps).
+    const entry = history.entries[history.index]
+    if (entry?.uri === to) highlight = entry.highlight
+  }
+  useStore.getState().select(to, { replace: true, keepTransient: true, ...(highlight === null ? {} : { highlight }) })
 }
 
 /**

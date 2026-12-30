@@ -6,15 +6,18 @@
  * is recorded. The real `/Volumes` is not touched and `diskutil` is replaced by injection. The model is not called.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cpSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3-multiple-ciphers'
 import type { Database as Db } from 'better-sqlite3-multiple-ciphers'
 import { runMigrations } from '../src/common/migrations.js'
+import { AppSettingsStore } from '../src/common/settings.js'
+import { INDEX_CHUNK_CAP_CURSOR, INDEX_FTS_REBUILD_CURSOR, INDEX_LOSSY_BACKFILL_CURSOR } from '../src/common/settings-keys.js'
 import { pathToUri } from '../src/common/uri.js'
 import { FsIndexer } from '../src/index-kernel/indexer.js'
 import { IndexService } from '../src/index-kernel/service.js'
 import { IndexStore } from '../src/index-kernel/store.js'
+import { UPKEEP_DONE, type IdleUpkeep } from '../src/index-kernel/upkeep.js'
 import type { ScanStatus } from '../src/shared/types.js'
 import { makeTestDir, removeTestDir } from './helpers/tmp.js'
 
@@ -452,5 +455,183 @@ describe('the state of a volume changes while a scan runs', () => {
     await round()
     expect(allowed()).toHaveLength(2)
     expect(service.plan()).toBeNull()
+  })
+})
+
+/**
+ * Review of TODO 1566 (and the same path of TODO 965): the idle cleanup puts documents back to `pending`, and the build drops the chunks of what it
+ * cannot read. Such a document keeps its chunks. Only one on a disk that is away is waited for and taken up again at a later launch.
+ */
+describe('the idle cleanup while some files are out of reach', () => {
+  const off = (): string => join(base, 'Nas.off')
+  const body = (word: string): string => `${Array.from({ length: 390 }, (_, i) => `${i} ${'x '.repeat(258)}`).join('\n')}\n${word}\n`
+  const settings = (): AppSettingsStore => new AppSettingsStore(db)
+  const idOf = (name: string): number => db.prepare(`SELECT id FROM documents WHERE name = ?`).pluck().get(name) as number
+  const stateOf = (name: string): string => db.prepare(`SELECT index_state FROM documents WHERE name = ?`).pluck().get(name) as string
+  const chunksOf = (name: string): number => db.prepare(`SELECT COUNT(*) FROM chunks WHERE document_id = ?`).pluck().get(idOf(name)) as number
+  const oldest = (name: string): number => db.prepare(`SELECT min(id) FROM chunks WHERE document_id = ?`).pluck().get(idOf(name)) as number
+  const open: IndexService[] = []
+  /** One launch of the index process. */
+  const launch = (): IndexService => {
+    const index = new IndexService({
+      db,
+      store,
+      conversation: { readEventText: async () => null, threadTitle: async () => null },
+      transcripts: null,
+      onStatus: () => undefined,
+      fsRules: () => service.exclusionRules,
+      fsAbsent: (path) => service.isAbsentVolumePath(path),
+      fsAbsentRoots: () => service.absentVolumeRoots()
+    })
+    open.push(index)
+    return index
+  }
+  /** Runs the cleanup of this launch to its end, with the builds it asks for. */
+  const cleanUp = async (index: IndexService): Promise<void> => {
+    const { upkeep } = index as unknown as { upkeep: IdleUpkeep }
+    for (let i = 0; i < 50 && !upkeep.finished(); i += 1) {
+      await upkeep.step()
+      await index.build()
+    }
+    expect(upkeep.finished()).toBe(true)
+  }
+  /** Drops what is after chunk 260: the row as the version before 1566 left it. */
+  const cutAtTheOldLimit = (name: string): void => {
+    const ids = db.prepare(`SELECT id FROM chunks WHERE document_id = ? AND seq >= 260`).pluck().all(idOf(name)) as number[]
+    for (const id of ids) {
+      db.prepare(`DELETE FROM chunk_fts WHERE rowid = ?`).run(id)
+      db.prepare(`DELETE FROM chunks WHERE id = ?`).run(id)
+    }
+    expect(chunksOf(name)).toBe(260)
+  }
+  const found = async (index: IndexService, word: string): Promise<string[]> =>
+    (await index.search(word, 'files')).hits.map((hit) => hit.title).sort()
+
+  beforeEach(async () => {
+    writeFileSync(join(nas(), 'docs', 'big.log'), body('tailword'))
+    writeFileSync(join(home, 'big-home.log'), body('tailword'))
+    await service.rescan()
+    await launch().build()
+    expect(chunksOf('big.log')).toBeGreaterThan(300)
+  })
+  afterEach(async () => {
+    if (existsSync(nas())) {
+      chmodSync(join(nas(), 'docs'), 0o755)
+      if (existsSync(file())) chmodSync(file(), 0o644)
+    }
+    for (const index of open.splice(0)) await index.stop()
+  })
+
+  const file = (): string => join(nas(), 'docs', 'big.log')
+  /** The version before 1566 cut every file at 260 chunks, and the terms of all of them are to be rebuilt (TODO 965 / 1152). */
+  const beforeTheUpdate = (...names: string[]): number => {
+    names.forEach(cutAtTheOldLimit)
+    store.raiseFtsRebuildBelow()
+    settings().writeTyped(INDEX_FTS_REBUILD_CURSOR, 0)
+    settings().removeTyped(INDEX_LOSSY_BACKFILL_CURSOR)
+    return store.ftsRebuildBelow()
+  }
+
+  /** Waiting would not bring these back as far as the cleanup can tell, unlike an ejected disk. */
+  const unreadable: readonly [string, () => void][] = [
+    ['evicted by the cloud storage', () => (rmSync(file()), closeSync(openSync(file(), 'w')), truncateSync(file(), 200_000))],
+    ['that is gone', () => rmSync(file())],
+    ['without permission', () => chmodSync(file(), 0o000)],
+    ['in a folder without permission', () => chmodSync(join(nas(), 'docs'), 0o000)]
+  ]
+  it.each(unreadable)('a file %s keeps its chunks and does not keep the two passes from ending in one launch', async (_name, lose) => {
+    const below = beforeTheUpdate('big.log', 'big-home.log')
+    lose()
+    const index = launch()
+    const { upkeep } = index as unknown as { upkeep: IdleUpkeep }
+    // Up to the end of the rebuild: a round that waits for nothing also settles the pass of TODO 946, without reading the files for it.
+    for (let i = 0; i < 20 && settings().readTyped(INDEX_FTS_REBUILD_CURSOR) !== UPKEEP_DONE; i += 1) await upkeep.step()
+    expect(settings().readTyped(INDEX_FTS_REBUILD_CURSOR)).toBe(UPKEEP_DONE)
+    expect(settings().readTyped(INDEX_LOSSY_BACKFILL_CURSOR)).toBe(UPKEEP_DONE)
+    await index.build()
+    await cleanUp(index)
+    expect(settings().readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+    expect([stateOf('big.log'), chunksOf('big.log')]).toEqual(['indexed', 260])
+    expect(oldest('big-home.log')).toBeGreaterThan(below)
+    expect(chunksOf('big-home.log')).toBeGreaterThan(300)
+  })
+
+  it('a disk that leaves while a file of it is being checked is waited for', async () => {
+    beforeTheUpdate('big.log')
+    // The folder has been found present, and then the file cannot be opened because the disk has gone.
+    const index = launch()
+    const real = service.isAbsentVolumePath.bind(service)
+    let asked = 0
+    vi.spyOn(service, 'isAbsentVolumePath').mockImplementation(async (path) => {
+      const answer = await real(path)
+      if (path === join(nas(), 'docs') && (asked += 1) === 1) renameSync(nas(), off())
+      return answer
+    })
+    await cleanUp(index)
+    expect(asked).toBeGreaterThan(0)
+    expect([stateOf('big.log'), chunksOf('big.log')]).toEqual(['indexed', 260])
+    expect(settings().readTyped(INDEX_FTS_REBUILD_CURSOR)).toBe(0)
+    expect(settings().readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(0)
+  })
+
+  it('chunk limit (TODO 1566): a file on an ejected disk keeps its chunks, and a later launch indexes the rest', async () => {
+    cutAtTheOldLimit('big.log')
+    cutAtTheOldLimit('big-home.log')
+    renameSync(nas(), off())
+    await cleanUp(launch())
+    expect([stateOf('big.log'), chunksOf('big.log')]).toEqual(['indexed', 260])
+    expect(chunksOf('big-home.log')).toBeGreaterThan(300)
+    expect(settings().readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(0)
+    const homeChunks = db.prepare(`SELECT min(id) FROM chunks WHERE document_id = ?`).pluck().get(idOf('big-home.log'))
+
+    renameSync(off(), nas())
+    await service.rescan()
+    const later = launch()
+    await cleanUp(later)
+    expect(await found(later, 'tailword')).toEqual(['big-home.log', 'big.log'])
+    expect(settings().readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+    // What was done in the first launch is not done again.
+    expect(db.prepare(`SELECT min(id) FROM chunks WHERE document_id = ?`).pluck().get(idOf('big-home.log'))).toBe(homeChunks)
+  })
+
+  it('chunk limit: a document that has exactly 260 chunks by the new rule as well is indexed again only once, while a disk stays away', async () => {
+    writeFileSync(join(home, 'natural.log'), Array.from({ length: 260 }, () => 'y'.repeat(950)).join('\n'))
+    await service.rescan()
+    await launch().build()
+    expect(chunksOf('natural.log')).toBe(260)
+    cutAtTheOldLimit('big.log')
+    renameSync(nas(), off())
+    await cleanUp(launch())
+    const once = oldest('natural.log')
+    for (let i = 0; i < 2; i += 1) await cleanUp(launch())
+    expect(oldest('natural.log')).toBe(once)
+    expect(chunksOf('big.log')).toBe(260)
+
+    // The one that was away is still taken up.
+    renameSync(off(), nas())
+    await service.rescan()
+    await cleanUp(launch())
+    expect(chunksOf('big.log')).toBeGreaterThan(300)
+    expect(oldest('natural.log')).toBe(once)
+    expect(settings().readTyped(INDEX_CHUNK_CAP_CURSOR)).toBe(UPKEEP_DONE)
+  })
+
+  it('rebuild of the terms (TODO 965 / 1152): a file on an ejected disk keeps its chunks, and a later launch rebuilds it', async () => {
+    const chunks = chunksOf('big.log')
+    store.raiseFtsRebuildBelow()
+    const below = store.ftsRebuildBelow()
+    settings().writeTyped(INDEX_FTS_REBUILD_CURSOR, 0)
+    renameSync(nas(), off())
+    await cleanUp(launch())
+    expect([stateOf('big.log'), chunksOf('big.log')]).toEqual(['indexed', chunks])
+    expect(oldest('big-home.log')).toBeGreaterThan(below)
+    expect(settings().readTyped(INDEX_FTS_REBUILD_CURSOR)).toBe(0)
+
+    renameSync(off(), nas())
+    await service.rescan()
+    await cleanUp(launch())
+    expect([stateOf('big.log'), chunksOf('big.log')]).toEqual(['indexed', chunks])
+    expect(oldest('big.log')).toBeGreaterThan(below)
+    expect(settings().readTyped(INDEX_FTS_REBUILD_CURSOR)).toBe(UPKEEP_DONE)
   })
 })

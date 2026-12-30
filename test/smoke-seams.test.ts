@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { EditorLauncher } from '../src/main/editor/launcher.js'
 import { getSmokeSeams, installSmokeSeams } from '../src/main/smoke-seams.js'
 
 const dirs: string[] = []
@@ -34,6 +35,23 @@ describe('smoke seams (TODO 1391)', () => {
     await installSmokeSeams(userData).openInTerminal(script)
     expect(readFileSync(join(userData, 'smoke-terminal', '1.command'), 'utf8')).toContain('echo hi')
     expect(existsSync(scriptDir)).toBe(false)
+  })
+
+  it('records an external app instead of starting it, through the real editor launcher', async () => {
+    const userData = temp()
+    const seams = installSmokeSeams(userData)
+    const launcher = new EditorLauncher({
+      assertAllowed: () => '/work/a.txt',
+      getEditorId: () => 'vscode',
+      run: seams.runExternalApp
+    })
+    await expect(launcher.open('file:///work/a.txt', { line: 3 })).resolves.toBe(true)
+    seams.revealInFileManager('/work/b.txt')
+    const lines = readFileSync(join(userData, 'smoke-external.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    expect(lines).toEqual([
+      { via: 'exec', file: 'code', args: ['-g', '/work/a.txt:3'] },
+      { via: 'reveal', path: '/work/b.txt' }
+    ])
   })
 })
 

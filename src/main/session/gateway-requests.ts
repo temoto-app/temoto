@@ -1912,6 +1912,8 @@ export class GatewayRequests {
         return {
           hits: result.hits.map((hit) => ({
             id: hit.id,
+            // TODO 1562: `id` names the document, this one the matched chunk. Two separate numbers: `getChunk` takes only this.
+            ...(hit.chunkId === undefined ? {} : { chunk_id: hit.chunkId }),
             uri: hit.uri,
             title: hit.title,
             source: hit.source,
@@ -1954,7 +1956,7 @@ export class GatewayRequests {
         )
       }
       case 'getChunk':
-        return host.index.getChunk(asString('id'), true)
+        return host.index.getChunk(asString('chunk_id'), true)
       default:
         throw new Error(`unsupported request: ${request.kind}`)
     }

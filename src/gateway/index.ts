@@ -164,8 +164,8 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
       title: 'aios unified search',
       description:
         'Search the local index of this computer: file contents, and past conversations. ' +
-        'Returns only the top ranked summaries (id, uri, title, snippet). ' +
-        'Start here, then call getDocument on the few results you actually need. ' +
+        'Returns only the top ranked summaries (id, chunk_id, uri, title, snippet). ' +
+        'Start here, then call getDocument (with id) on the few results you actually need, or getChunk (with chunk_id) for just the text around the match. ' +
         'IMPORTANT: without source, only files are searched. To look for something the user said or did in a past conversation, ' +
         'you MUST pass source: "conversation" (or "transcript"); do not conclude that no such conversation exists from a search without source. ' +
         'Smart case: a word containing an uppercase letter matches case exactly; all-lowercase words ignore case. ' +
@@ -293,10 +293,13 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
     'getChunk',
     {
       title: 'aios chunk',
-      description: 'Fetch the matched chunk of a document with one chunk of context on each side.',
-      inputSchema: { id: z.string() }
+      description:
+        'Fetch the part of a document that matched a search, with one chunk of context on each side. ' +
+        'Pass the chunk_id of a search hit (not its id, which names the whole document and goes to getDocument). ' +
+        'null means the chunk is gone because the document changed after the search: search again.',
+      inputSchema: { chunk_id: z.string().describe('chunk_id of a search hit') }
     },
-    async (args) => respond(await forward('getChunk', { id: args.id }))
+    async (args) => respond(await forward('getChunk', { chunk_id: args.chunk_id }))
   )
 
   // ---- ViewerPane tools (7.6.2, item 97). Open / close / list. Approval goes through the same path as other mcp__* tools ----

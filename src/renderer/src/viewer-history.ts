@@ -148,6 +148,35 @@ function recordStep(history: ViewerHistory, visit: VisitInput): ViewerHistory {
   return normalizeHistory({ entries: trimmed, index: trimmed.length - 1 })
 }
 
+/**
+ * TODO 1564: the page at `from` (the current step) never came up and `to` is still shown: the position goes back to the step it was opened
+ * from (← → too), and the step of `from` stays so that it can be tried again. `leftAt` says when a step was last the current one: with
+ * several steps of `to` (A, B, A) the last one left is where the page was. Unknown (read back from main): the one beside it. None: `from`
+ * is rewritten.
+ */
+export function revertVisit(
+  history: ViewerHistory,
+  from: string,
+  to: string,
+  leftAt: (entry: HistoryEntry) => number | undefined = () => undefined
+): ViewerHistory {
+  const current = history.entries[history.index]
+  if (current === undefined || current.uri !== from || from === to) return history
+  let last = -1
+  let when = -1
+  history.entries.forEach((entry, index) => {
+    const at = entry.uri === to ? leftAt(entry) : undefined
+    if (at !== undefined && at > when) [last, when] = [index, at]
+  })
+  if (last !== -1) return { ...history, index: last }
+  for (const index of [history.index - 1, history.index + 1]) {
+    if (history.entries[index]?.uri === to) return { ...history, index }
+  }
+  const entries = history.entries.slice()
+  entries[history.index] = { ...current, uri: to, highlight: null }
+  return { ...history, entries }
+}
+
 function replaceAt(history: ViewerHistory, index: number, entry: HistoryEntry): ViewerHistory {
   const entries = history.entries.slice(0, index + 1)
   entries[index] = entry

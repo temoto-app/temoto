@@ -51,6 +51,11 @@ export type WebViewEvent =
   | { readonly kind: 'loading'; readonly loading: boolean }
   /** It could not be loaded (DNS, connection, certificate, etc.). `code` is Chromium's net error number. */
   | { readonly kind: 'failed'; readonly code: number; readonly url: string }
+  /**
+   * TODO 1564: the load of `from` that the renderer asked for ended without a page ("Stay", a 204, a download, stopped): the tab `tabId` still
+   * shows `url`. The address goes back to it, without a load and without a new step.
+   */
+  | { readonly kind: 'reverted'; readonly from: string; readonly url: string; readonly tabId: string | null }
   /** The result of in-page search (the final value of `found-in-page`). */
   | { readonly kind: 'found'; readonly matches: number; readonly active: number }
   /** An app key pressed inside the web view (`WebViewShortcut.id`). */

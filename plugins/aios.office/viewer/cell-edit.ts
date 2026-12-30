@@ -40,7 +40,7 @@ import {
   type SizeEdit
 } from '@shared/xlsx-sizes.js'
 import { formatCell, type SheetCell } from '../../_shared/sheet.js'
-import { cellLockOf, cellPosKey, excelSerialToDate, type Workbook, type WorkbookSheet } from './workbook.js'
+import { cellLockOf, cellPosKey, dateToExcelSerial, excelSerialToDate, type Workbook, type WorkbookSheet } from './workbook.js'
 
 /** One undo step: the edit list and the size list together (TODO 1396 — a paste or a resize is one step). */
 export interface EditSnapshot {
@@ -207,6 +207,60 @@ export function redoEdit(state: EditState): EditState {
   const next = state.redo[state.redo.length - 1]
   if (next === undefined) return state
   return { ...next, undo: [...state.undo, { edits: state.edits, sizes: state.sizes }], redo: state.redo.slice(0, -1) }
+}
+
+/** The value that writes a cell back to what the file holds (its formula, else its value). */
+function originalValue(book: Workbook, sheet: WorkbookSheet, row: number, col: number): CellValue {
+  const formula = originalFormulaAt(sheet, row, col)
+  if (formula !== null) return { t: 'f', v: formula }
+  const cell = originalOf(sheet, row, col)
+  if (cell === null || cell === undefined || cell === '') return { t: 'empty' }
+  if (cell instanceof Date) return { t: 'n', v: dateToExcelSerial(cell, book.date1904) }
+  if (typeof cell === 'number') return { t: 'n', v: cell }
+  if (typeof cell === 'boolean') return { t: 'b', v: cell }
+  return { t: 's', v: cell }
+}
+
+/**
+ * What was done since `base` to reach `now` (both over `book`), as a list that can be applied to a later version of the file (TODO 1559: edits
+ * made while the saved file is read again). A cell of `base` that is no longer listed (undone, or typed back) gets the value `book` holds; a
+ * size that went back gets the file's size, and is left out when the file gives none.
+ */
+export function changesSince(book: Workbook, base: EditSnapshot, now: EditSnapshot): EditSnapshot {
+  const before = editIndex(base.edits)
+  const after = editIndex(now.edits)
+  const edits = now.edits.filter((edit) => JSON.stringify(before.get(cellKey(edit.sheet, edit.ref))?.value) !== JSON.stringify(edit.value))
+  for (const old of base.edits) {
+    const sheet = book.sheets.find((s) => s.path === old.sheet)
+    const at = parseRef(old.ref)
+    if (after.has(cellKey(old.sheet, old.ref)) || sheet === undefined || at === null) continue
+    edits.push({ sheet: old.sheet, ref: old.ref, value: originalValue(book, sheet, at.row, at.col) })
+  }
+  const sizes = now.sizes.filter((size) => sizeAt(base.sizes, size.sheet, size.axis, size.index)?.size !== size.size)
+  for (const old of base.sizes) {
+    const sheet = book.sheets.find((s) => s.path === old.sheet)
+    if (sheet === undefined || sizeAt(now.sizes, old.sheet, old.axis, old.index) !== undefined) continue
+    const size = fileSizeOf(sheet, old.axis, old.index)
+    if (size !== null) sizes.push({ ...old, size })
+  }
+  return { edits, sizes }
+}
+
+/** Puts `changes` (from `changesSince`) on top of `state` as one undo step each for cells and sizes, dropping what `book` cannot write. */
+export function applyChanges(book: Workbook, state: EditState, changes: EditSnapshot): EditState {
+  const batch: BatchEdit[] = []
+  for (const edit of usableEdits(book, changes.edits)) {
+    const sheet = book.sheets.find((s) => s.path === edit.sheet)
+    const at = parseRef(edit.ref)
+    if (sheet === undefined || at === null) continue
+    batch.push({ edit, original: originalOf(sheet, at.row, at.col), originalFormula: originalFormulaAt(sheet, at.row, at.col) })
+  }
+  let next = applyEdits(state, batch, book.date1904)
+  for (const size of usableSizes(book, changes.sizes)) {
+    const sheet = book.sheets.find((s) => s.path === size.sheet)
+    if (sheet !== undefined) next = applySize(next, sheet, size)
+  }
+  return next
 }
 
 // ---- Column widths and row heights (TODO 1396) ----

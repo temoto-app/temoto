@@ -23,6 +23,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -82,6 +83,14 @@ function installFakeBackend(binDir) {
     if (statSync(from).mode & 0o111) chmodSync(to, 0o755)
   }
   writeFileSync(join(binDir, 'package.json'), '{"type":"commonjs"}\n')
+  // The app's `PATH` holds only this directory and the OS's (see `smokeEnv`); the fake CLI is a node script.
+  symlinkSync(process.execPath, join(binDir, 'node'))
+  // A net under the app's own seam (`src/main/smoke-seams.ts`): if an editor is ever started for real, it is one of these, which only
+  // note it. Without them a missing `code` would make the app fall back to `open -a` and start the installed editor.
+  for (const name of ['code', 'cursor', 'zed']) {
+    writeFileSync(join(binDir, name), `#!/bin/sh\necho "${name} $*" >> "$(dirname "$0")/../stray-editor.log"\n`)
+    chmodSync(join(binDir, name), 0o755)
+  }
 }
 
 /** The checks that run before the app is started. Returns an error message, or null when the build and Electron are there. */
@@ -461,6 +470,15 @@ export async function launch({ keep = false } = {}) {
       } finally {
         frame.close()
       }
+    },
+    /** Crash the renderer of the Web view page whose URL starts with `prefix` (a fresh session: nothing can answer on it afterwards). */
+    async crashWebPage(prefix) {
+      const target = (await listTargets(port)).find((t) => t.type === 'page' && typeof t.url === 'string' && t.url.startsWith(prefix))
+      if (target === undefined) return false
+      const frame = await CdpSession.connect(target.webSocketDebuggerUrl)
+      await frame.send('Page.crash', {}, { timeoutMs: 3_000 }).catch(() => undefined)
+      frame.close()
+      return true
     },
     /** The JSON rows of the app's own log files (`<userData>/logs/`), oldest first. */
     appLog: readAppLog,

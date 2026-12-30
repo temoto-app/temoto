@@ -41,7 +41,7 @@ import { useSettingsJump } from '../settingsJump.js'
 import { useSchedule } from '../scheduleStore.js'
 import { WEB_BLANK_URL, isLocalPathInput, isWebPageUrl, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
 import { acceptViewerPosition } from '@shared/viewer-position.js'
-import { recordViewerPosition, viewerGenerationFor } from '../viewerHistory.js'
+import { recordViewerPosition, revertWebPage, viewerGenerationFor } from '../viewerHistory.js'
 import { noteWebShown, takeWebRestore, webPositionOwner } from '../web-position.js'
 import { useThreads } from '../threadStore.js'
 import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
@@ -426,6 +426,16 @@ export function WebViewerPane({
             if (state.selectedUri !== event.url) state.select(event.url, { replace: event.replace })
             return
           }
+          case 'reverted':
+            // TODO 1564: only while the address that was not loaded is still the one shown here (the person may have moved on meanwhile).
+            if (isClosingShownWebTab() || viewUrl.current !== event.from || useStore.getState().selectedUri !== event.from) return
+            // The same address in two tabs: `viewTab` is what was loaded, the tab row what main says is in front.
+            for (const front of [viewTab.current, useWeb.getState().tabs.activeId]) {
+              if (event.tabId !== null && front !== null && front !== event.tabId) return
+            }
+            viewUrl.current = event.url
+            revertWebPage(event.from, event.url)
+            return
           case 'loading':
             setLoading(event.loading)
             return

@@ -100,6 +100,7 @@ import { armsDelay, canAutoSave, planBackgroundSave, watchFrameFocusLoss } from 
 import { autoSaveDelayFor } from '@shared/auto-save.js'
 import { registerPaneSaver, trackSave, type PaneSaveResult } from '../viewer-drafts-close.js'
 import { viewerFindMessageFor } from '../viewer-find.js'
+import { resourceAfterSave } from '../viewer-save-reread.js'
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error'; message: MessageKey }
 
@@ -1114,30 +1115,22 @@ function FileViewerPane(): React.JSX.Element {
         return false
       }
       autoSaveFailed.current = null
-      // If characters were typed during the save round trip (likely with autosave, TODO 555), keep the newer draft and do not
+      // If characters were typed during the save round trip (likely with autosave, TODO 555) or during the re-read, keep the newer draft and do not
       // advance the content version - advancing would make the viewer replace the editor with the saved body, losing the typed characters and the cursor.
-      const newer = draftNow.current !== null && draftNow.current !== saved
-      let nextResource: ViewerResource
-      if (resource.kind === 'text') {
-        nextResource = { ...resource, text: saved, mtimeMs: result.mtimeMs, size: result.size }
-      } else if (newer) {
-        // TODO 1212 stage 1: there are cell edits added during the save. The viewer stays on the current display (original workbook + the list of edits) and only the base
-        // mtime advances (the next save rewrites the whole list of edits - it only writes the same values, so overlapping changes nothing).
-        nextResource = { ...resource, mtimeMs: result.mtimeMs, size: result.size }
-      } else {
-        // Make the viewer re-read the workbook that was written (the URL changes with the mtime - `withCacheBust`). If it cannot be read, only the base advances.
-        const reread = await window.aios.viewer.read(viewer.pluginId, uri)
-        nextResource =
-          reread.kind === 'binary'
-            ? { ...reread, mtimeMs: result.mtimeMs, size: result.size }
-            : { ...resource, mtimeMs: result.mtimeMs, size: result.size }
-        if (uriNow.current !== uri) {
-          // We moved to another file during the re-read (the same cleanup as after the round trip above).
-          const state = useStore.getState()
-          if (state.viewerDrafts[uri]?.text === saved) state.forgetDraft(uri)
-          return true
-        }
+      const after = await resourceAfterSave({
+        resource,
+        saved,
+        written: result,
+        draftNow: () => draftNow.current,
+        read: () => window.aios.viewer.read(viewer.pluginId, uri)
+      })
+      if (uriNow.current !== uri) {
+        // We moved to another file during the re-read (the same cleanup as after the round trip above).
+        const state = useStore.getState()
+        if (state.viewerDrafts[uri]?.text === saved) state.forgetDraft(uri)
+        return true
       }
+      const { newer, resource: nextResource } = after
       const next: LoadedResource = {
         uri,
         pluginId: viewer.pluginId,

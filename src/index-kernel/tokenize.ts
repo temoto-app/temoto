@@ -248,8 +248,60 @@ const TOKEN_SPLIT = /\s+/
  * so `canPrefix` (P6) is judged there too — `"foo.b"*` becomes `b*` and sweeps the whole vocabulary.
  */
 function lastSubToken(token: string): string {
-  const parts = token.split(/[^\p{L}\p{N}\p{M}]+/u).filter((part) => part !== '')
+  const parts = subTokens(token)
   return parts[parts.length - 1] ?? ''
+}
+
+/** The words FTS5 makes out of a quoted term (it cuts at symbols). */
+function subTokens(term: string): string[] {
+  return term.split(/[^\p{L}\p{N}\p{M}]+/u).filter((part) => part !== '')
+}
+
+/** Where kuromoji cuts an ASCII word, apart from its symbols: between letters and digits. */
+const ASCII_ALNUM_BOUNDARY = /(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])/g
+const ASCII_ONLY = /^[\x20-\x7e]*$/
+/** The longest word without Japanese that is given to kuromoji: its time grows with the square of the length (3 ms here, 3 s for 8,000). */
+const MAX_CUT_CHARS = 200
+/**
+ * The most parts of one phrase. The cost of a phrase grows with its parts when they are all common (`a1a1a1…`). A longer word is looked up by its
+ * first and its last parts together: both are in every text that has the word, and its end (a path, a URL) still counts.
+ */
+const MAX_CUT_PARTS = 32
+/** The most parts that one query looks up in the Japanese form. 100 lines of base64 have about 2,500. */
+const MAX_QUERY_PARTS = 4_096
+/**
+ * The same for the words that have more than `CHEAP_PARTS` parts, all shorter than `RARE_CHARS`. Such parts are in nearly every chunk that has any
+ * hexadecimal, so FTS5 compares the positions in all of them (about 8 ms per part in 200,000 chunks). In a real hash or base64 at least one part is
+ * longer, and that rare part ends the search at once.
+ */
+const MAX_QUERY_COMMON_PARTS = 64
+const CHEAP_PARTS = 4
+const RARE_CHARS = 3
+
+/**
+ * The parts of a word without Japanese, cut the way it is in the index of a Japanese chunk (TODO 1560). null if that is not known (too long) or
+ * no different from what FTS5 does by itself. ASCII, which is what gets pasted by the kilobyte (base64, minified code), is cut by a regular
+ * expression at the same places as kuromoji, in linear time.
+ */
+function partsInJapanese(token: string, tokenizer: KuromojiTokenizer): readonly string[] | null {
+  const ascii = ASCII_ONLY.test(token)
+  if (!ascii && token.length > MAX_CUT_CHARS) return null
+  const parts = subTokens(ascii ? token.replace(ASCII_ALNUM_BOUNDARY, ' ') : shadowText(token, 'ja', tokenizer))
+  return parts.join(' ') === subTokens(token).join(' ') ? null : parts
+}
+
+/** Whether a word of these parts may still be looked up in the Japanese form. A word over the budget is looked up only as it is. */
+function cutBudget(): (parts: readonly string[]) => boolean {
+  let left = MAX_QUERY_PARTS
+  let leftCommon = MAX_QUERY_COMMON_PARTS
+  return (parts) => {
+    const cost = Math.min(parts.length, MAX_CUT_PARTS * 2)
+    const common = parts.length > CHEAP_PARTS && parts.every((part) => part.length < RARE_CHARS) ? cost : 0
+    if (cost > left || common > leftCommon) return false
+    left -= cost
+    leftCommon -= common
+    return true
+  }
 }
 
 /**
@@ -283,12 +335,25 @@ export function buildMatchQuery(
   const last = tokens.length - 1
   const term = (token: string, i: number): string =>
     prefix && i === last && canPrefix(lastSubToken(token)) ? `${quote(token)}*` : quote(token)
+  // The language is judged per chunk when indexing and per query here, so a query without Japanese has to look for both forms (TODO 1560):
+  // kuromoji also cuts between letters and digits, and `EC2` is in the index as `EC 2` in a Japanese chunk and as `EC2` in any other.
+  const withinBudget = cutBudget()
+  const inJapanese = (token: string, i: number): string | null => {
+    const parts = lang === 'ja' || tokenizer === null ? null : partsInJapanese(token, tokenizer)
+    if (parts === null || !withinBudget(parts)) return null
+    if (parts.length <= MAX_CUT_PARTS) return term(parts.join(' '), i)
+    return `(${quote(parts.slice(0, MAX_CUT_PARTS).join(' '))} AND ${term(parts.slice(-MAX_CUT_PARTS).join(' '), i)})`
+  }
   return tokens
     .map((token, i) => {
       // A term with case boundaries (TODO 1152) only needs to match either the original term or the phrase split at the boundaries (the order `indexShadowText` appended at the end).
       // A term that starts in the middle of an identifier (`ScoreMgr…` → `ageScoreMgr…`) matches via the split phrase.
+      const forms = [term(token, i)]
       const split = splitCamel(token)
-      return split === token ? term(token, i) : `(${term(token, i)} OR ${term(split, i)})`
+      if (split !== token) forms.push(term(split, i))
+      const cut = inJapanese(token, i)
+      if (cut !== null && !forms.includes(cut)) forms.push(cut)
+      return forms.length === 1 ? forms[0] : `(${forms.join(' OR ')})`
     })
     .join(' AND ')
 }

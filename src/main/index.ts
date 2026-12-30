@@ -1608,7 +1608,9 @@ async function bootstrap(): Promise<void> {
   const editorPreference = new EditorPreference(settings)
   const { editor: editorLauncher, handoff: editorHandoffLauncher } = createEditorLaunchers({
     assertAllowed: (uri, asDirectory, kind) => access.assertAllowed(uri, asDirectory, kind),
-    getEditorId: () => editorPreference.get()
+    getEditorId: () => editorPreference.get(),
+    // TODO 1549 (13): a smoke run records the command instead of starting the editor (installed above, before this).
+    run: getSmokeSeams()?.runExternalApp
   })
 
   // Desktop notifications (item 72, end of ARCHITECTURE.md 3.1). The decision (show or batch) and

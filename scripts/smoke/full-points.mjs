@@ -4807,6 +4807,39 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  {
+    id: 'open-in-editor-is-recorded',
+    ref: 'TODO 1549 (13): "Open in editor" and "Show in Finder" start no other app in a smoke run, and what would have been started is recorded',
+    title: 'press "Open in editor" on a shown file: one command is recorded and no editor runs; then show it in Finder: recorded too',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const path = join(d.work, `full-editor-${tag}.txt`)
+      writeFileSync(path, `editor ${tag}\n`)
+      const recorded = () => {
+        const file = join(d.userData, 'smoke-external.jsonl')
+        return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []
+      }
+      const before = recorded().length
+      await d.newThread(`full-editor-${tag}`)
+      await openThroughLink(d, path)
+      await d.untilViewer('the file is shown', 'aios.text', bodyText, (t) => typeof t === 'string' && t.includes(`editor ${tag}`))
+      if ((await d.evaluate(clickSelector('.viewer-header .viewer-open-editor'))) !== true) throw new Error('there is no "Open in editor" button')
+      await eventually('the editor command is recorded', async () => (recorded().length > before ? true : undefined), 8_000)
+      await delay(500)
+      const editor = recorded().slice(before)
+      if (editor.length !== 1 || editor[0].via !== 'exec' || editor[0].file !== 'code' || !editor[0].args.some((a) => a.includes(`full-editor-${tag}`))) {
+        throw new Error(`the recorded commands: ${JSON.stringify(editor)}`)
+      }
+      // Only after the editor's record was seen: without the seam this would open the real Finder.
+      await d.evaluate(`window.aios.editor.reveal(${JSON.stringify(`file://${path}`)}).then(() => true)`)
+      const shown = recorded().slice(before + 1)
+      if (shown.length !== 1 || shown[0].via !== 'reveal' || !shown[0].path.endsWith(`full-editor-${tag}.txt`)) {
+        throw new Error(`what was recorded for Finder: ${JSON.stringify(shown)}`)
+      }
+      if (existsSync(join(d.tmpDir, 'stray-editor.log'))) throw new Error('an editor command was really run')
+      return `${editor[0].file} ${editor[0].args.length} arg(s), then Finder`
+    }
+  },
   // ---- Wave 136 bundle F (TODO 1485) ----
   {
     id: 'start-screen-changed-file-diff',
@@ -5375,6 +5408,127 @@ export const POINTS = Object.freeze([
         await d.evaluate(`(() => { document.querySelector('.settings-editor-close')?.click(); return true })()`)
         // Not Cmd+W through the menu: with nothing left in front it would close the window under the next check.
         await d.evaluate(`window.aios.web.tabs().then((t) => Promise.all(t.tabs.map((x) => window.aios.web.closeTab(x.id)))).then(() => true)`)
+        server.close()
+      }
+    }
+  },
+  // ---- Wave 153 bundle C (TODO 1564 / 1565 / 1567) ----
+  {
+    id: 'web-tab-keeps-its-page',
+    ref: 'TODO 1564 / 1565 / 1567: a Web tab whose load ended without a page, failed and was reloaded, or crashed',
+    title: 'Stay, a 204 and a download bring the address back and the other page opens again; a page reloaded after a failure is not loaded again by a tab switch, a crashed one is',
+    timeoutMs: 120_000,
+    async run(d) {
+      const { createServer } = await import('node:http')
+      const hits = {}
+      const answer = (request, response) => {
+        const path = request.url
+        hits[path] = (hits[path] ?? 0) + 1
+        if (path === '/204') return void response.writeHead(204).end()
+        if (path === '/dl') return void response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=x.bin' }).end('x')
+        const hold = path === '/a' ? `<script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'x' }</script>` : ''
+        response.writeHead(200, { 'content-type': 'text/html' }).end(`<title>settle ${path}</title><input id="i">${hold}`)
+      }
+      const listen = (port) => new Promise((resolve, reject) => {
+        const server = createServer(answer)
+        // The port may be taken while it is closed below.
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', () => resolve(server))
+      })
+      let server = await listen(0)
+      const port = server.address().port
+      const at = (path) => `http://127.0.0.1:${port}${path}`
+      const press = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers })
+      }
+      const type = async (url) => {
+        await d.evaluate(`(() => { window.focus(); const e = document.querySelector('.web-address-input'); e.blur(); e.focus(); e.select(); return true })()`)
+        await d.send('Input.insertText', { text: url })
+        await d.until('the address is typed', `(() => { const e = document.querySelector('.web-address-input'); return document.activeElement === e ? e.value : null })()`, (v) => v === url, 5_000)
+        await press('Enter', 'Enter', 13)
+      }
+      const state = `window.aios.web.tabs().then((t) => ({ address: document.querySelector('.web-address-input')?.value ?? null, tab: t.tabs.find((x) => x.id === t.activeId)?.url ?? null, band: document.querySelector('.web-viewer-failed') !== null }))`
+      const shows = (what, path, band = false) => d.until(what, state, (v) => v.address === at(path) && v.tab === at(path) && v.band === band, 15_000)
+      const draft = async (path, value) => {
+        const seen = await d.inWebPage(at(path), value === undefined ? `document.getElementById('i').value` : `(document.getElementById('i').value = ${JSON.stringify(value)})`)
+        if (!seen.ok) throw new Error(`the page ${path} is not there: ${seen.seen}`)
+        return seen.value
+      }
+      const answerBand = async (selector) => {
+        await d.until('the band asks', `document.querySelector('[data-testid="web-page-dialog"]') !== null`, (v) => v === true, 10_000)
+        await d.evaluate(clickSelector(`[data-testid="web-page-dialog"] ${selector}`))
+      }
+      const times = (path) => hits[path] ?? 0
+      const switchTo = async (path) => {
+        await eventually(`the tab row of ${path}`, async () => ((await d.evaluate(`(() => { const row = [...document.querySelectorAll('.sidebar .web-tab-close')].map((b) => b.closest('li') ?? b.parentElement).find((e) => e.textContent.includes(${JSON.stringify(`settle ${path}`)})); if (!row) return false; row.click(); return true })()`)) ? true : undefined))
+      }
+      try {
+        await d.newThread('full-web-settle')
+        await press('t', 'KeyT', 84, 4)
+        await d.until('the input has the focus', `document.activeElement === document.querySelector('.start-input input')`, (v) => v === true, 8_000)
+        await d.send('Input.insertText', { text: at('/a') })
+        await press('Enter', 'Enter', 13)
+        await shows('the first page', '/a')
+        await eventually('the page can be written in', async () => ((await d.inWebPage(at('/a'), `document.getElementById('i') !== null`)).value === true ? true : undefined))
+        await draft('/a', 'half written')
+
+        await type(at('/b'))
+        await answerBand('button:not(.web-dialog-accept)')
+        await shows('after Stay the address is the page again', '/a')
+        if ((await draft('/a')) !== 'half written') throw new Error('the page that stayed lost what was written')
+        await type(at('/b'))
+        await answerBand('.web-dialog-accept')
+        // The address is already /b while the band asks, so what tells is the page itself.
+        await eventually('after Leave the other page', async () => ((await d.inWebPage(at('/b'), `document.getElementById('i') !== null`)).value === true ? true : undefined))
+        await shows('its address', '/b')
+        if (times('/a') !== 1 || times('/b') !== 1) throw new Error(`loaded /a ${times('/a')} and /b ${times('/b')} times`)
+
+        const skip = d.appLog().length
+        const reverted = () => d.appLog().slice(skip).filter((row) => row.event === 'web.load.reverted').length
+        await type(at('/204'))
+        await eventually('the 204 was taken back', async () => (reverted() === 1 ? true : undefined))
+        await shows('the address after a 204', '/b')
+        // Not from the field: a load the person started may hand a download to the real browser.
+        await d.evaluate(`window.aios.web.load(${JSON.stringify(at('/dl'))}, false)`)
+        await eventually('the download was refused and taken back', async () => (reverted() === 2 && d.appLog().slice(skip).some((row) => row.event === 'web.download.blocked') ? true : undefined))
+        await shows('the address after a download', '/b')
+        const order = d.appLog().slice(skip).map((row) => row.event).filter((event) => event === 'web.download.blocked' || event === 'web.load.reverted')
+
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+        await type(at('/c'))
+        await shows('the failure keeps its address', '/c', true)
+        server = await listen(port)
+        await d.evaluate(clickSelector('.web-viewer-failed button:last-of-type'))
+        await shows('reloaded', '/c')
+        await eventually('the reloaded page', async () => ((await d.inWebPage(at('/c'), `document.getElementById('i') !== null`)).value === true ? true : undefined))
+        await draft('/c', 'after the failure')
+        await d.evaluate(`window.aios.web.newTab(${JSON.stringify(at('/d'))}).then(() => true)`)
+        await d.until('the new tab', state, (v) => v.tab === at('/d'), 8_000)
+        await type(at('/d'))
+        await shows('another tab', '/d')
+        await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /^Web$/.test(e.getAttribute('aria-label') || '')); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
+        await eventually('the title of the other tab', async () => ((await d.evaluate(`(() => [...document.querySelectorAll('.sidebar .web-tab-close')].some((b) => (b.closest('li') ?? b.parentElement).textContent.includes('settle /d')))()`)) ? true : undefined))
+        const before = d.appLog().length
+        await switchTo('/c')
+        // Main's own word on the switch: swapped in, or loaded again (which the page below would not show yet).
+        const verdict = await eventually('main answered the switch', async () => d.appLog().slice(before).find((row) => row.event === 'web.load.kept' || row.event === 'web.load')?.event)
+        if (verdict !== 'web.load.kept') throw new Error('the page that was reloaded is loaded again by the switch')
+        await shows('back to the first tab', '/c')
+        if ((await draft('/c')) !== 'after the failure' || times('/c') !== 1) throw new Error(`the page was loaded again by the switch (${times('/c')} loads)`)
+
+        if (!(await d.crashWebPage(at('/c')))) throw new Error('no page to crash')
+        await shows('the crash is said', '/c', true)
+        await switchTo('/d')
+        await shows('away from the crashed page', '/d')
+        await switchTo('/c')
+        await shows('back to the crashed page', '/c')
+        await eventually('it was loaded again', async () => (times('/c') === 2 ? true : undefined))
+        return `order for a download: ${order.join(', ')}`
+      } finally {
+        await showThreadsMode(d)
+        await d.evaluate(`window.aios.web.tabs().then((t) => Promise.all(t.tabs.map((x) => window.aios.web.closeTab(x.id)))).then(() => true)`)
+        server.closeAllConnections()
         server.close()
       }
     }

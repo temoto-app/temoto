@@ -42,6 +42,8 @@ export type WorktreeCleanupVerdict =
   /** There are git-ignored files (such as `.env`) that are not in the table of rebuildable locations (TODO 748). */
   | 'ignored'
   | 'locked'
+  /** Another conversation works in it (`WorktreeCleanupDeps.isInUse`, TODO 1554). */
+  | 'shared'
   | 'unsafe'
   | 'failed'
 
@@ -81,6 +83,11 @@ export interface WorktreeCleanupDeps {
   /** Whether the path is under the credentials directory. Defaults to the `credentials` rule of `createMacosExclusions(home)`. */
   readonly isProtected?: (path: string) => boolean
   readonly suffix?: string
+  /**
+   * TODO 1554: whether someone works in the worktree now, given its spellings (the path git knows can differ from the recorded one). Asked last,
+   * right before the removal: the caller's own check is as old as all the git calls above it. Omitted = nobody. A throw keeps the worktree.
+   */
+  readonly isInUse?: (paths: readonly string[]) => Promise<boolean>
 }
 
 /** Time allowed for one git call. Removing a worktree takes long on a big tree. */
@@ -336,6 +343,8 @@ async function cleanupWorktreeInner(
   const isAlive = deps.isAlive ?? defaultIsAlive
   const isProtected = deps.isProtected ?? credentialGuard()
   const suffix = deps.suffix ?? WORKTREES_PATH_SUFFIX
+  // Set while the lock is off because of this call. A worktree that stays, for whatever reason, gets it back.
+  let relock: (() => Promise<unknown>) | null = null
   try {
     const repoCwd = resolve(target.repoCwd)
     if (!(await exists(repoCwd))) return 'failed'
@@ -404,25 +413,76 @@ async function cleanupWorktreeInner(
     if (!ignored.ok) return 'failed'
     if (hasPreciousIgnored(parseIgnoredEntries(ignored.stdout))) return 'ignored'
 
+    const spellings = [...new Set([entry.path, entryReal])]
+    const inUse = async (): Promise<boolean> => (await deps.isInUse?.(spellings)) === true
+
     // Lock. One held by a running process is not released.
     if (entry.locked !== null) {
       const pid = lockPid(entry.locked)
       if (pid !== null && isAlive(pid)) return 'locked'
-      const unlock = await git(['worktree', 'unlock', entry.path], repoCwd)
+      // A worktree that is kept keeps its lock too.
+      if (await inUse()) return 'shared'
+      const { path } = entry
+      const reason = lockReason(entry.locked)
+      const unlock = await git(['worktree', 'unlock', path], repoCwd)
       if (!unlock.ok) return 'failed'
+      relock = () => git(['worktree', 'lock', ...(reason === '' ? [] : [`--reason=${reason}`]), path], repoCwd)
     }
 
+    // Nothing may be awaited between this answer and the removal.
+    if (await inUse()) {
+      await relock?.()
+      return 'shared'
+    }
     onEntry(entry)
     const removed = await git(['worktree', 'remove', entry.path], repoCwd)
-    if (!removed.ok) return (await exists(entry.path)) ? 'failed' : 'removed'
+    if (!removed.ok) {
+      if (!(await exists(entry.path))) return 'removed'
+      await relock?.()
+      return 'failed'
+    }
+    relock = null
     // Delete the branch only if merged (`-d`). git refuses the branch the main copy is on and branches of other worktrees.
     if (entry.branch !== null && entry.branch === (target.branch ?? entry.branch)) {
       await git(['branch', '-d', entry.branch], repoCwd)
     }
     return 'removed'
   } catch {
+    await relock?.().catch(() => undefined)
     return 'failed'
   }
+}
+
+/** What follows a backslash in git's C-style quoting, as a byte. */
+const QUOTED_ESCAPES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
+
+/**
+ * The reason a worktree is locked with, as it was given. `worktree list --porcelain` quotes a reason with special characters (C style,
+ * bytes outside ASCII as octal), and locking again with the quoted text would change it, so the quoting is undone here. The reason is
+ * not read from git's `locked` file: the way to that file goes through the worktree's own `.git`, which whoever made the repository
+ * controls (it could point at any file, or at a FIFO). Anything that is not well-formed quoting is returned as listed.
+ */
+export function lockReason(listed: string): string {
+  if (listed.length < 2 || !listed.startsWith('"') || !listed.endsWith('"')) return listed
+  const inner = Buffer.from(listed.slice(1, -1), 'utf8')
+  const bytes: number[] = []
+  for (let at = 0; at < inner.length; at += 1) {
+    const byte = inner[at] ?? 0
+    if (byte !== 0x5c) {
+      bytes.push(byte)
+      continue
+    }
+    const next = String.fromCharCode(inner[at + 1] ?? 0)
+    const octal = /^[0-3][0-7]{2}/.exec(inner.subarray(at + 1, at + 4).toString('latin1'))
+    if (octal !== null) {
+      bytes.push(Number.parseInt(octal[0], 8))
+      at += 3
+    } else if (next in QUOTED_ESCAPES) {
+      bytes.push(QUOTED_ESCAPES[next] ?? 0)
+      at += 1
+    } else return listed
+  }
+  return Buffer.from(bytes).toString('utf8')
 }
 
 /** Result of recreation. `restored` = recreated (or it already exists as a git worktree). */

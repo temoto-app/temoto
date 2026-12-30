@@ -27,6 +27,7 @@ import {
 import { ScheduledJobStore, type StoredJob } from '../src/main/schedule/store.js'
 import { decideJob, JobScheduler, LATER_AUTO_RETRIES, LATER_PAST_DELAY_MS, RESUME_PAST_DELAY_MS, type JobRunner } from '../src/main/schedule/scheduler.js'
 import { RunNotStartedError } from '../src/main/schedule/not-started.js'
+import { reasonError } from '../src/shared/reason.js'
 import { asId, checkJobInput } from '../src/main/schedule/input.js'
 
 const MIN = 60_000
@@ -581,6 +582,142 @@ describe('JobScheduler (fake clock + in-memory DB)', () => {
       scheduler.tick()
       await scheduler.stop()
       expect(store.get(job.id)).toMatchObject({ lastOutcome: 'failed', anchorAt: mon(8) })
+    })
+  })
+
+  describe('TODO 1553: runs that come due together and exceed the concurrency limit', () => {
+    /** Like SessionManager: `hasRoom` is asked synchronously, but the slot is only taken (or refused) after the launch awaits. */
+    let occupied: number
+    let attempts: string[]
+    /** The one-shot ticks asked for (the next launch after one has started). */
+    let deferred: Array<() => void>
+    const limited = (max: number): JobScheduler =>
+      new JobScheduler(
+        store,
+        {
+          ...runner(),
+          run: async (job) => {
+            attempts.push(job.name)
+            await Promise.resolve()
+            if (occupied >= max) throw reasonError('concurrency-limit', { max, cap: 8 })
+            occupied += 1
+            return `thread-${job.name}`
+          },
+          hasRoom: () => occupied < max
+        },
+        {
+          autoRun: true,
+          now: () => clock,
+          schedule: () => () => undefined,
+          defer: (fn) => {
+            deferred.push(fn)
+            return () => undefined
+          }
+        }
+      )
+
+    beforeEach(() => {
+      occupied = 0
+      attempts = []
+      deferred = []
+    })
+
+    it.each([
+      ['daily', { kind: 'daily', times: ['08:00'] }, null],
+      ['once', { kind: 'once', at: '2026-10-05T08:00' }, null],
+      ['the last of its run count', { kind: 'daily', times: ['08:00'] }, 1]
+    ] as const)('%s: the refused run waits without a failure record and starts at a later tick', async (_name, spec, maxRuns) => {
+      store.create(input({ name: 'a', spec: { kind: 'daily', times: ['08:00'] } }), clock)
+      const second = store.create(input({ name: 'b', spec, maxRuns } as Partial<ScheduledJobInput>), clock)
+      const scheduler = limited(1)
+      clock = mon(8)
+      expect(scheduler.tick().get(second.id)).toBe('wait-room')
+      await settle()
+      expect(attempts).toEqual(['a'])
+      const waiting = store.get(second.id)!
+      expect({ ...waiting, updatedAt: 0 }).toEqual({ ...second, updatedAt: 0 })
+
+      // The slot stays taken: nothing is launched, recorded or logged as a failure, however many ticks pass.
+      const warn = vi.spyOn(log, 'warn')
+      for (let i = 0; i < 20; i += 1) {
+        clock += 30_000
+        expect(scheduler.tick().get(second.id)).toBe('wait-room')
+        await settle()
+      }
+      expect(attempts).toEqual(['a'])
+      expect(warn).not.toHaveBeenCalled()
+      warn.mockRestore()
+
+      occupied = 0
+      clock += 30_000
+      expect(scheduler.tick().get(second.id)).toBe('run')
+      await settle()
+      expect(attempts).toEqual(['a', 'b'])
+      expect(store.get(second.id)).toMatchObject({
+        lastOutcome: 'started',
+        lastThreadId: 'thread-b',
+        lastError: null,
+        runCount: 1,
+        enabled: maxRuns === null && spec.kind !== 'once'
+      })
+      occupied = 0
+      clock += 30_000
+      expect(scheduler.tick().get(second.id)).not.toBe('run')
+      expect(attempts).toHaveLength(2)
+    })
+
+    it('with room for all, the next starts as soon as the one before it has, without waiting for a tick', async () => {
+      for (const name of ['a', 'b', 'c']) store.create(input({ name, spec: { kind: 'daily', times: ['08:00'] } }), clock)
+      const scheduler = limited(5)
+      scheduler.start()
+      clock = mon(8)
+      scheduler.tick()
+      for (let i = 0; i < 2; i += 1) {
+        await settle()
+        deferred.shift()!()
+      }
+      await settle()
+      expect(attempts).toEqual(['a', 'b', 'c'])
+      expect(deferred).toHaveLength(0)
+      await scheduler.stop()
+    })
+
+    it('a slot taken by something else after the judgment: the run is taken back and tried at a later tick', async () => {
+      const job = store.create(input({ name: 'a', spec: { kind: 'once', at: '2026-10-05T08:00' } }), clock)
+      const scheduler = limited(1)
+      clock = mon(8)
+      expect(scheduler.tick().get(job.id)).toBe('run')
+      occupied = 1
+      await settle()
+      expect({ ...store.get(job.id)!, updatedAt: 0 }).toEqual({ ...job, updatedAt: 0 })
+      expect(deferred).toHaveLength(0)
+      occupied = 0
+      clock += 30_000
+      expect(scheduler.tick().get(job.id)).toBe('run')
+      await settle()
+      expect(store.get(job.id)).toMatchObject({ enabled: false, lastOutcome: 'started' })
+    })
+
+    it('"run now" at the limit stays a failure', async () => {
+      const job = store.create(input({ name: 'a' }), clock)
+      occupied = 1
+      limited(1).runNow(job.id)
+      await settle()
+      expect(store.get(job.id)).toMatchObject({ lastOutcome: 'failed', lastError: expect.stringContaining('concurrency-limit') })
+    })
+
+    it('a refusal that arrives while stopping is written before stop() returns, and nothing is written after', async () => {
+      const job = store.create(input({ name: 'a' }), clock)
+      const scheduler = limited(1)
+      clock = mon(8)
+      scheduler.tick()
+      occupied = 1
+      await scheduler.stop()
+      expect(store.get(job.id)).toMatchObject({ lastOutcome: null, lastRunAt: null, runCount: 0 })
+      db.close()
+      await settle()
+      expect(scheduler.tick().size).toBe(0)
+      db = new Database(':memory:')
     })
   })
 
