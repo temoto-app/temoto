@@ -135,11 +135,13 @@ export function relativeAge(iso: string, nowMs: number): RelativeAge | null {
  * The headings are fixed in English regardless of the display language, and the relative time is not included (it would go stale where it is pasted).
  */
 export function formatBuildCopyText(build: BuildInfo, runtime: RuntimeInfo): string {
+  const unknown = build.commit === UNKNOWN_COMMIT
   return [
     `Version: ${build.version}`,
-    `Commit: ${build.commit}${build.dirty ? ' (dirty)' : ''}`,
+    // TODO 1549-4: a distributed build has no commit; the line is left out rather than saying "unknown".
+    ...(unknown ? [] : [`Commit: ${build.commit}${build.dirty ? ' (dirty)' : ''}`]),
     // For a distributed build (commit is unknown) the date is the build time (TODO 1190). Do not call it the commit date.
-    `${build.commit === UNKNOWN_COMMIT ? 'Build date' : 'Commit date'}: ${build.date}`,
+    `${unknown ? 'Build date' : 'Commit date'}: ${build.date}`,
     `Electron: ${runtime.electron}`,
     `Chromium: ${runtime.chromium}`,
     `Node.js: ${runtime.node}`,

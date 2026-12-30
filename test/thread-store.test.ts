@@ -627,6 +627,21 @@ describe('ThreadStore — what may and may not be saved', () => {
     }
   })
 
+  it('TODO 1547: a prefixed string and one with an escaped quote are masked whole in a message, an answer and the arguments of a tool', () => {
+    const command = `password = b"S3cret one S3cret"; PASSWORD=$'S3cret S3cret' x; password = 'it\\'s S3cret two' y`
+    store.appendEvents(thread, 'session-1', [
+      event({ id: 'u', kind: 'user_text', payload: { text: `run ${command}` } }),
+      event({ id: 'a', kind: 'assistant_text', payload: { text: `I ran ${command}` } }),
+      event({ id: 't', kind: 'tool_use', payload: { toolUseId: 't1', name: 'Bash', summary: command, input: { command, list: [command] }, truncated: false } })
+    ])
+    const rows = db.prepare(`SELECT payload FROM thread_events`).all() as { payload: string }[]
+    expect(rows).toHaveLength(3)
+    for (const { payload } of rows) {
+      expect(payload).not.toMatch(/S3cret|one|two/)
+      expect(payload).toContain(`PASSWORD=[redacted]'[redacted]' x; password = [redacted] y`)
+    }
+  })
+
   it('TODO 403: does not save the child model (subagentModel) specified by the parent (runtime only)', () => {
     store.appendEvents(thread, 'session-1', [
       event({

@@ -255,13 +255,19 @@ describe('TODO 1516: long inputs stay linear', () => {
     'password="', "password='", 'password="a b" ', "password='a", 'password="a ', 'password=\\"', 'password="\\', '\\"password\\":\\"', '\\', '\\\\', '"', "'", "'a'", '"a"b', 'password=$`', 'password=$(a)`', '"password": ")$(', '(password=\\"',
     'password: string$(', 'password="$(', 'password=\\"mysql ', 'password="password="', 'password="a",', 'password="a"<', 'password="a b"c`', 'password=a\\ '
   ]
+  // TODO 1547
+  const UNITS_1547 = [
+    'password=b"', 'password=b"a b" ', 'password=b"a b"', 'password=f">', 'password=b\\"', 'password=b"\\', 'password=b""', "it's password=f\">a ", "password=$'", "password=$'\\'", "password=b'\\' ",
+    "password='it\\'s a' ", "password='\\'", "password='a\\' ", "password='a\\' b ", "password='a\\\\'b", "password='\\'a'b", "b'\\'", "\\'", "\\\\'a"
+  ]
   const HEADS: [string, string[]][] = [
     ...['', 'https://u:', '-----BEGIN PRIVATE KEY-----', 'mysql \\\n'].map((head): [string, string[]] => [head, UNITS]),
     ...['', 'curl ', 'PGPASSWORD="', '--password "'].map((head): [string, string[]] => [head, UNITS_1531]),
-    ...['', 'password="', "password='", 'password=\\"'].map((head): [string, string[]] => [head, UNITS_1544])
+    ...['', 'password="', "password='", 'password=\\"'].map((head): [string, string[]] => [head, UNITS_1544]),
+    ...['', "password='", 'password=b"'].map((head): [string, string[]] => [head, UNITS_1547])
   ]
   for (const [head, units] of HEADS) {
-    it(`after ${JSON.stringify(head)} (${units === UNITS ? 'older forms' : units === UNITS_1531 ? 'TODO 1531' : 'TODO 1544'})`, async () => {
+    it(`after ${JSON.stringify(head)} (${units === UNITS ? 'older forms' : units === UNITS_1531 ? 'TODO 1531' : units === UNITS_1544 ? 'TODO 1544' : 'TODO 1547'})`, async () => {
       for (const unit of units) {
         const text = head + unit.repeat(Math.ceil(SIZE / unit.length))
         const start = performance.now()
@@ -662,6 +668,170 @@ describe('TODO 1544: a quoted value of password= is masked to its end', () => {
     }
     expect(masked).toBeGreaterThan(5_000)
     expect(added).toBeGreaterThan(1_000)
+  })
+})
+
+describe('TODO 1547: the value of password= is a string of a program', () => {
+  const raw = String.raw
+  // A prefix before the quote: the pattern masks the prefix, and the string has a mask of its own.
+  const prefixed: [string, string][] = [
+    ['password = b"SECRET"', 'password = [redacted]"[redacted]"'],
+    ['password = b"SEC two" x', 'password = [redacted]"[redacted]" x'],
+    ['password = f"SEC {x} two"', 'password = [redacted]"[redacted]"'],
+    ["password: r'SEC two'", "password: [redacted]'[redacted]'"],
+    ['password=u"SEC two"', 'password=[redacted]"[redacted]"'],
+    ['PASSWORD=B"SEC two"', 'PASSWORD=[redacted]"[redacted]"'],
+    ['password=Rb"SEC two"', 'password=[redacted]"[redacted]"'],
+    ["password=bR'SEC two'", "password=[redacted]'[redacted]'"],
+    ["PASSWORD=$'SECRET two' cmd", "PASSWORD=[redacted]'[redacted]' cmd"],
+    ['PASSWORD=$"SECRET two" cmd', 'PASSWORD=[redacted]"[redacted]" cmd'],
+    ['{"password": b"a b", "u": b"c d"}', '{"password": [redacted]"[redacted]", "u": b"c d"}'],
+    ['connect(password=b"a b",user=b"c d")', 'connect(password=[redacted]"[redacted]",user=b"c d")'],
+    ['password=b"""SEC two""" x', 'password=[redacted]"[redacted]" x'],
+    [raw`password = b'it\'s a b' x`, "password = [redacted]'[redacted]' x"],
+    [raw`PASSWORD=$'it\'s a b' cmd`, "PASSWORD=[redacted]'[redacted]' cmd"],
+    [raw`bash -c "password=b\"a b\" x"`, 'bash -c "password=[redacted] x"'],
+    ['password=b"<your password>"', 'password=[redacted]"[redacted]"'],
+    ['password=b"$PW x"', 'password=[redacted]"[redacted]"'],
+    // Only what is right behind the string goes with it: another string or letters, no operator or call.
+    [`password=f"a b"'c d' x`, 'password=[redacted] x'],
+    ["password=$'a b'TAIL x", 'password=[redacted] x'],
+    [raw`password=$'a'\''b c' x`, "password=[redacted]'[redacted]' x"],
+    [`sed 's/password=b"[^"]*"/password=b"x"/'`, `sed 's/password=[redacted]"[redacted]"]*"/password=[redacted]"[redacted]"/'`],
+    ['password=f"a b"+t+"c d"', 'password=[redacted]"[redacted]"+t+"c d"'],
+    ['password=b"SEC two".decode("a b") x', 'password=[redacted]"[redacted]".decode("a b") x'],
+    // An odd quote or a sign alone does not make it the end of an outer string.
+    ['password=b">a b"', 'password=[redacted]"[redacted]"'],
+    ["it's password=b'SEC two'", "it's password=[redacted]'[redacted]'"]
+  ]
+  // `\'` inside a single-quoted string.
+  const escaped: [string, string][] = [
+    [raw`password = 'it\'s a secret' x`, 'password = [redacted] x'],
+    [raw`password='dogs\' secret' x`, 'password=[redacted] x'],
+    [raw`password='a\'; b c' x`, 'password=[redacted] x'],
+    [raw`password='a\'b\'c d' x`, 'password=[redacted] x'],
+    [raw`password='a\\\'b c' x`, 'password=[redacted] x'],
+    [raw`{'password': 'it\'s a b', 'user': 'c d'}`, "{'password': [redacted], 'user': 'c d'}"],
+    [raw`connect("host=h password='it\'s a b' user=u")`, 'connect("host=h password=[redacted] user=u")'],
+    [raw`password='it\'s a b'TAIL x`, 'password=[redacted] x'],
+    [raw`password='it\'s a b'.encode() x`, "password=[redacted]'.encode() x"],
+    [raw`password='it\'s a b'+t+'c d'`, "password=[redacted]'+t+'c d'"],
+    // As it stands in a line of JSON.
+    [raw`{"m":"password='it\\'s don\\'t b' x"}`, '{"m":"password=[redacted] x"}'],
+    // Hidden too, though a shell would end the value before `the`: the text does not tell the two apart.
+    [raw`password='a\' the dogs' bowl`, 'password=[redacted] bowl'],
+    // The string that ends right before the quote of an outer one (a connection string), a backquote or the end of a sentence.
+    [raw`psql "host=h password='dogs\' SEC two'"`, 'psql "host=h password=[redacted]"'],
+    [raw`psycopg2.connect("dbname=x password='dogs\' SEC two'")`, 'psycopg2.connect("dbname=x password=[redacted]")'],
+    [raw`set password='dogs\' SEC two'?`, "set password=[redacted]'?"]
+  ]
+  for (const [input, expected] of [...prefixed, ...escaped]) {
+    it(`redacts: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(input).hits).toContain('password')
+      expect(byRanges(input)).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  // As before this change, whatever that was.
+  const same: [string, string][] = [
+    // Not a prefix.
+    ['password=$PW"a b"', 'password=[redacted]"a b"'],
+    ['password=bob "x y"', 'password=[redacted] "x y"'],
+    ['password=pdf"a b"', 'password=[redacted]"a b"'],
+    ['password=ab"c d"', 'password=[redacted]"c d"'],
+    ['password=ff"a b"', 'password=[redacted]"a b"'],
+    ['password=b "x y"', 'password=[redacted] "x y"'],
+    ['password=b"a b', 'password=[redacted]"a b'],
+    // Nothing to hide in the string.
+    ['password=f"{pw}"', 'password=[redacted]"{pw}"'],
+    ['password=$"$PW"', 'password=[redacted]"$PW"'],
+    ['password=$"${PW}" x', 'password=[redacted]"${PW}" x'],
+    ['password=b"" x="a b"', 'password=[redacted]"" x="a b"'],
+    // The quote ends a string around the value.
+    ['"password=f" + x + "a b"', '"password=[redacted]" + x + "a b"'],
+    ['"password=f"+x+"a b"', '"password=[redacted]"+x+"a b"'],
+    ['"x password=f".format("a b")', '"x password=[redacted]".format("a b")'],
+    ['<a href="?password=f">Text "y z"</a>', '<a href="?password=[redacted]">Text "y z"</a>'],
+    ['{"q":"password=f","x":"a b"}', '{"q":"password=[redacted]","x":"a b"}'],
+    ['$.get("/x?password=b").done(function(){ alert("keep it") })', '$.get("/x?password=[redacted]").done(function(){ alert("keep it") })'],
+    ['fetch("/login?password=f").then(r => show("all done"))', 'fetch("/login?password=[redacted]").then(r => show("all done"))'],
+    ['["?password=f"].concat(["keep x"])', '["?password=[redacted]"].concat(["keep x"])'],
+    ['{"u": "?password=f"} and "keep x"', '{"u": "?password=[redacted]"} and "keep x"'],
+    // What is masked too far stays as it was (TODO 1547, 3).
+    ['x.password="a b"+t+"c d"', 'x.password="[redacted]"'],
+    [`sed 's/password="[^"]*"/password="x"/'`, `sed 's/password="[redacted]"/'`],
+    ['password="a b"user="c d"', 'password="[redacted]"'],
+    ['Password: "at least 8 characters" and "x y"', 'Password: "[redacted]" and "x y"'],
+    // The string of a shell ends at `\'`: what follows is not a part of it.
+    [raw`password='a\' x and the rest`, "password='[redacted]' x and the rest"],
+    [raw`password='a\' and don't stop`, "password='[redacted]' and don't stop"],
+    [raw`password='C:\d\' --user 'bob b'`, "password='[redacted]' --user 'bob b'"],
+    [raw`password='a\'; echo 'done it'`, "password='[redacted]'; echo 'done it'"],
+    [raw`password='a\'&&echo 'b c'`, "password='[redacted]'&&echo 'b c'"],
+    [raw`password='a\', 'b c', 'd'`, "password='[redacted]', 'b c', 'd'"],
+    [raw`password='a\' x='' y`, "password='[redacted]' x='' y"],
+    [raw`password='a\' user=' b' y`, "password='[redacted]' user=' b' y"],
+    [raw`password='a\'`, "password='[redacted]'"],
+    [`password='a\\'\nnext 'b c' x`, "password='[redacted]'\nnext 'b c' x"],
+    [raw`password='a\\' x 'c d'`, "password='[redacted]' x 'c d'"],
+    [raw`password='a\'b no close`, 'password=[redacted] no close'],
+    [raw`password='it'\''s me' x 'y'`, "password='[redacted]' x 'y'"],
+    [raw`'password=\'a b\' x' y`, "'password=[redacted] x' y"],
+    [raw`curl -u 'u:a\' -d 'x y' h`, "curl -u 'u:[redacted]' -d 'x y' h"]
+  ]
+  for (const [input, expected] of same) {
+    it(`redacts no more than before: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    'q = f"SEC two"; w = b"x y"', "echo $'a b'", 'pass(f"a b")', raw`x = 'it\'s a b' y`, 'password=[redacted]"[redacted]"', 'password=[redacted]"[redacted]".decode()', "password=[redacted]'+t+'c d'",
+    'password f"a b"', raw`{\"password\":f\"{pw}\"}`
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${input}`, () => {
+      expect(redactText(input)).toEqual({ text: input, hits: [] })
+    })
+  }
+
+  it('is stable when masked again, and hides at least what the ranges hide (random)', () => {
+    // Against the file as it was before: `docs/notes/wave151.md`.
+    let seed = 1547
+    const int = (max: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % max
+    }
+    const PIECES = [
+      'password=', "password='", "password = '", 'password=b"', "password=$'", "password: f'", '"password": "', "'", "'", "'", "\\'", "\\'", "\\'", '"', '\\', '\\"', ' ', ' ', ' ', '+t+', ',', ';', '=', '.f(', ')', '>', 'x', 's a', '\n',
+      '-u ', '[redacted]', 'f'
+    ]
+    let masked = 0
+    for (let i = 0; i < 20_000; i += 1) {
+      const values: string[] = []
+      let text = ''
+      for (let n = 2 + int(8); n > 0; n -= 1) {
+        text += PIECES[int(PIECES.length)]!
+        if (int(2) === 0) {
+          values.push(`V${i}q${n}Z`)
+          text += values.at(-1)!
+        }
+      }
+      const now = redactText(text).text
+      const ranges = byRanges(text)
+      for (const value of values) {
+        if (ranges.includes(value)) continue
+        masked += 1
+        if (now.includes(value)) throw new Error(JSON.stringify([text, ranges, now]))
+      }
+      if (redactText(now).text !== now) throw new Error(JSON.stringify([text, now, redactText(now).text]))
+    }
+    expect(masked).toBeGreaterThan(10_000)
   })
 })
 

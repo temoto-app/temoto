@@ -35,7 +35,10 @@ import { runViewerShortcut } from '../shortcut-actions.js'
 import { openLinkHref } from '../markdown-link.js'
 import { onKeybindingsChanged, webViewKeyLabel, webViewShortcuts } from '../shortcuts.js'
 import { keyPlatformOf } from '../composer-keys.js'
-import { collectCovers, coverTarget, shouldHideWebView, watchCovers } from '../web-cover.js'
+import { collectCovers, coverTarget, leavesWebFullscreen, shouldHideWebView, watchCovers } from '../web-cover.js'
+import { useMainPanel } from '../mainPanel.js'
+import { useSettingsJump } from '../settingsJump.js'
+import { useSchedule } from '../scheduleStore.js'
 import { WEB_BLANK_URL, isLocalPathInput, isWebPageUrl, normalizeAddress, releasedFrontReason } from '@shared/web-tabs.js'
 import { acceptViewerPosition } from '@shared/viewer-position.js'
 import { recordViewerPosition, viewerGenerationFor } from '../viewerHistory.js'
@@ -189,6 +192,38 @@ export function WebViewerPane({
       if (!visible.current) setSnapshot(image)
     })
   }, [])
+
+  /**
+   * TODO 1549-1: leave the Web content's full screen because a screen outside the viewer came up (it would be hidden under the view).
+   * The same exit as a cover: hide (main leaves full screen), then re-sync shows the page back in the pane's rectangle.
+   */
+  const leaveFullscreen = useCallback(() => {
+    if (!fullscreen.current) return
+    // Main's `fullscreen: null` comes later; a second reason in the meantime (the command, then the panel it opens) must not run again.
+    // A new `fullscreen` notice after this one sets it again (the notices arrive in order).
+    fullscreen.current = false
+    visible.current = false
+    void window.aios.web.setVisible(false, false)
+    sync()
+  }, [sync])
+
+  // By the menu command, so that a screen that is already open (⌘, again) is seen too.
+  useEffect(
+    () =>
+      window.aios.app.onMenuCommand((command) => {
+        if (leavesWebFullscreen(command)) leaveFullscreen()
+      }),
+    [leaveFullscreen]
+  )
+
+  // A screen in ThreadPane's place that came up without a menu command: the AI's `openSettings`, a reminder's notification. Also
+  // one that is already open and only moves to another item or job.
+  const mainPanel = useMainPanel()
+  const settingsJump = useSettingsJump((state) => state.seq)
+  const scheduleEditing = useSchedule((state) => state.editing)
+  useEffect(() => {
+    if (mainPanel !== null) leaveFullscreen()
+  }, [mainPanel, settingsJump, scheduleEditing, leaveFullscreen])
 
   // The table of keys to send back, and cleanup. Coming off (switched to a file, the shown tab was closed, etc.) hides the views and keeps
   // them alive (TODO 580; the X that closed them all went away in TODO 1326).

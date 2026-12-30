@@ -603,6 +603,10 @@ export class LiveLifecycle {
           kind: 'error',
           payload: { message: (err as Error).message, code: null, origin: 'spawn' }
         })
+        // TODO 1548: the windows were told `starting` above (or `stopping`, if a stop came during the launch) and nothing
+        // else follows on a send that goes straight through, so tell them it is `idle` again. `emitThread` does nothing
+        // after shutdown or for a deleted thread.
+        this.host.emitThread(thread.id)
       }
       throw err
     } finally {

@@ -448,7 +448,7 @@ describe("the Web page's frame follows the maximize (WebViewerPane)", () => {
       certificateStatus: vi.fn(async () => ({ trustable: false, changed: false, fingerprint: null })),
       trustCertificate: vi.fn(async () => false)
     }
-    ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true) }, fs: {} }
+    ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true), onMenuCommand: () => () => {} }, fs: {} }
     ;({ WebViewerPane } = await import('../src/renderer/src/components/WebViewerPane.js'))
     store = await import('../src/renderer/src/store.js')
   })

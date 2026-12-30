@@ -178,6 +178,11 @@ describe('making a proposal sends nothing', () => {
     expect(sanitizeDisplay('a\u0007b')).toBe('a‹U+0007›b')
   })
 
+  it('strings of a program without a key before them are no secret (TODO 1547)', async () => {
+    const body = `name = f"Hello {user} there"; raw = r'a b'; data = b"x y"; msg = 'it\\'s a test'; echo $'a b'`
+    expect(rowOf(await make({ threadId: KEY, body })).state).toBe('pending')
+  })
+
   it('a duplicate call with the same content returns the same id (one frame)', async () => {
     const id = await make()
     const again = await service.propose(THREAD, w.tool as ResolvedPluginTool, ARGS)

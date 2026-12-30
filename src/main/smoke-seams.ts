@@ -1,10 +1,11 @@
 /**
- * Replacements for two OS-touching actions, for the smoke test only (TODO 1391). `npm run smoke:full` must not move a folder into the
+ * Replacements for OS-touching actions, for the smoke test only (TODO 1391 / 1549). `npm run smoke:full` must not move a folder into the
  * real `~/.Trash` (uninstalling an extension) or open the real Terminal (the expired-login badge), so with `AIOS_SMOKE_MENU=1` on a
  * disposable userData these two go to files inside that userData instead:
  *
  * - trash: the path is moved into `<userData>/smoke-trash/` (and can be looked at or put back);
- * - terminal: the launch script is copied to `<userData>/smoke-terminal/<n>.command` and is **not** run.
+ * - terminal: the launch script is copied to `<userData>/smoke-terminal/<n>.command` and is **not** run;
+ * - window full screen of the Web view (TODO 1549-1): only remembered, so that no real macOS Space is made on the owner's screen.
  *
  * Same gate as `smoke-menu.ts` (`smokeMenuEnabled`): the real instance never installs them.
  */
@@ -14,6 +15,7 @@ import { basename, dirname, join, sep } from 'node:path'
 export interface SmokeSeams {
   readonly trashItem: (path: string) => Promise<void>
   readonly openInTerminal: (scriptPath: string) => Promise<void>
+  readonly fullScreen: { is(windowId: number): boolean; set(windowId: number, on: boolean): void }
 }
 
 let installed: SmokeSeams | null = null
@@ -26,7 +28,15 @@ export function getSmokeSeams(): SmokeSeams | null {
 export function installSmokeSeams(userData: string): SmokeSeams {
   const trashDir = join(userData, 'smoke-trash')
   const terminalDir = join(userData, 'smoke-terminal')
+  const fullScreen = new Set<number>()
   installed = {
+    fullScreen: {
+      is: (windowId) => fullScreen.has(windowId),
+      set(windowId, on) {
+        if (on) fullScreen.add(windowId)
+        else fullScreen.delete(windowId)
+      }
+    },
     async trashItem(path) {
       mkdirSync(trashDir, { recursive: true })
       renameSync(path, join(trashDir, `${Date.now().toString(36)}-${basename(path)}`))

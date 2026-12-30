@@ -16,6 +16,7 @@
  *   `aios-local:` (`protocol.handle` + `resolveLocalHtmlRequest`); its `onBeforeRequest` lets a page reach only its own token and the
  *   outside (`localRequestDecision`); every permission and every download is refused. The decisions are in `local-html.ts`.
  */
+import { getSmokeSeams } from '../smoke-seams.js'
 import {
   app,
   BrowserWindow,
@@ -1177,9 +1178,13 @@ export function registerWebViewHandlers(
       // TODO 601: the title of a tab whose load failed is the host name (owner decision 2026-10-10). History is left untouched.
       onFailed: (url, tabId) => tabs.failed(url, tabId),
       // TODO 1221: fullscreen of the web content. The window's fullscreen in/out and the hint bubble.
-      isWindowFullScreen: () => !window.isDestroyed() && window.isFullScreen(),
+      // The smoke test only remembers it (no real Space, `smoke-seams.ts`).
+      isWindowFullScreen: () => !window.isDestroyed() && (getSmokeSeams()?.fullScreen.is(window.id) ?? window.isFullScreen()),
       setWindowFullScreen: (on) => {
-        if (!window.isDestroyed()) window.setFullScreen(on)
+        if (window.isDestroyed()) return
+        const seams = getSmokeSeams()
+        if (seams !== null) seams.fullScreen.set(window.id, on)
+        else window.setFullScreen(on)
       },
       fullscreenHint: (show) => (show ? hint.show() : hint.hide()),
       // TODO 1370: the window's current page changed: send that page's microphone / camera state (the band and the mark).

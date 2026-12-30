@@ -15,6 +15,7 @@
  */
 import { TriggerIcon } from '../icons/TriggerIcon.js'
 import { openExternalLink } from '../markdown-link.js'
+import { linkFollow } from '../linkNoticeStore.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AiosEvent, ApprovalOutcome, JsonValue, ThinkingLevel } from '@shared/agent.js'
@@ -733,7 +734,12 @@ function onMarkdownLinkClick(event: React.MouseEvent<HTMLElement>): void {
     { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey },
     undefined,
     // TODO 995: when unresolved, the balloon is at the lower left of the link (the small offset is in one place in LinkPopover).
-    { x: rect.left, y: rect.bottom },
+    {
+      x: rect.left,
+      y: rect.bottom,
+      // TODO 1549-2: the band that comes with the bubble moves the link down.
+      follow: linkFollow(anchor)
+    },
     true,
     anchor.getAttribute('data-link-folder')
   )

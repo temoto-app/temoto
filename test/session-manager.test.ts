@@ -248,6 +248,8 @@ let manager: SessionManager
 let summaries: readonly ThreadSummary[] = []
 /** The thread id received by `onThreadChanged` (single-item delivery, item 75). */
 let threadChanges: string[] = []
+/** TODO 1548: the runtime state each single-item delivery carried, in order. */
+let threadStates: string[] = []
 /** How many times the menu bar folder cache reported a change (TODO 1316). */
 let trayFolderChanges = 0
 /** The number of times `onThreadsChanged` (full delivery) was called. */
@@ -350,6 +352,7 @@ function build(
       // Single-item delivery (item 75). As in the renderer, replaces by id (does not look at the order).
       onThreadChanged: (summary) => {
         threadChanges.push(summary.thread.id)
+        threadStates.push(summary.runtime.state)
         const at = summaries.findIndex((s) => s.thread.id === summary.thread.id)
         summaries =
           at === -1
@@ -370,6 +373,7 @@ function build(
 }
 
 beforeEach(() => {
+  threadStates = []
   db = new Database(':memory:')
   db.pragma('foreign_keys = ON')
   runMigrations(db)
@@ -688,6 +692,18 @@ describe('SessionManager - a working folder that is gone (TODO 1542)', () => {
     const thread = await manager.createThread({ cwdUri: pathToUri(folder) })
     rmSync(folder, { recursive: true })
     await refused(thread.id, folder)
+  })
+
+  it('tells the windows the conversation is idle again after the refused launch (TODO 1548)', async () => {
+    await withRealCheck()
+    const folder = join(top, 'project')
+    mkdirSync(folder)
+    const thread = await manager.createThread({ cwdUri: pathToUri(folder) })
+    rmSync(folder, { recursive: true })
+    threadStates = []
+    await refused(thread.id, folder)
+    expect(threadStates).toEqual(['starting', 'idle'])
+    expect(summaries.find((s) => s.thread.id === thread.id)?.runtime.state).toBe('idle')
   })
 
   it('treats a file in place of the folder the same way', async () => {
@@ -5301,8 +5317,11 @@ describe('SessionManager - OS sandbox (TODO 1106, wave 68 bundle A)', () => {
     adapter.features = {}
     manager.setOsSandbox(thread.id, true)
     adapter.features = { 'os-sandbox': false }
+    threadStates = []
     await expect(manager.send(thread.id, { text: 'x' })).rejects.toThrow(/os-sandbox-blocked/)
     expect(adapter.spawn).not.toHaveBeenCalled()
+    // TODO 1548: a failure after `starting` was told ends with one `idle`.
+    expect(threadStates).toEqual(['starting', 'idle'])
     manager.setOsSandbox(thread.id, false)
     expect(threadOf(thread.id)?.osSandbox).toBeUndefined()
     await manager.send(thread.id, { text: 'y' })

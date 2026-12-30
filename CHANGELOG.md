@@ -3,6 +3,40 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.151.3] - 2026-12-30
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.151.2 as a build; there are no other user-visible changes.
+
+## [0.151.2] - 2026-12-30
+
+### Fixed
+
+- Passwords written as a string of a program are now masked to their end before a conversation is saved: `password = b"…"`, `f"…"`, `r"…"`, `$'…'`, and single-quoted values that contain `\'` such as `password='it\'s a secret'`. Before, only the prefix or the first word was masked and the rest stayed readable.
+
+## [0.151.1] - 2026-12-30
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.151.0 as a build; there are no other user-visible changes.
+
+## [0.151.0] - 2026-12-30
+
+### Fixed
+
+- When a conversation could not start (for example because its working folder was gone), it kept showing "Generating a response…" and the stop button until you sent again. It now returns to idle right after the error.
+- Opening Settings (or another screen outside the viewer) while a web page is in full screen now leaves full screen. Before, the screen opened behind the page and could not be seen.
+- The "not found" bubble for a link to a missing file now stays beside the link when a notice bar appears above the conversation and moves the text down.
+- The "Open in browser" bar of the HTML viewer comes back after you close it, open another HTML file and return.
+- About and the copied version text no longer contain a "Commit: unknown" line in builds that carry no commit.
+
+## [0.150.0] - 2026-12-30
+
+### Changed
+
+- No user-visible changes. This version adds automated checks for behavior that was previously verified by hand.
+
 ## [0.149.1] - 2026-12-29
 
 ### Changed

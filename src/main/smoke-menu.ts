@@ -14,7 +14,7 @@ import type { MenuCommand } from '../shared/ipc.js'
 export const SMOKE_MENU_ENV = 'AIOS_SMOKE_MENU'
 export const SMOKE_MENU_FILE = 'smoke-menu-command'
 /** The only menu commands the smoke test may send (add one here when a check needs it). */
-export const SMOKE_MENU_COMMANDS: readonly MenuCommand[] = ['closeTabOrWindow', 'toggleViewerMaximized']
+export const SMOKE_MENU_COMMANDS: readonly MenuCommand[] = ['closeTabOrWindow', 'toggleViewerMaximized', 'openSettings']
 /** The one app-level action besides them: File > New Window (it is not a menu command, so it has its own name). */
 export const SMOKE_NEW_WINDOW = 'newWindow'
 

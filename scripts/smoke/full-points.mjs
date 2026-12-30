@@ -18,7 +18,7 @@
  */
 import { Buffer } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { approvalEventsSince, checkerPng, countOccurrences, FILE_TIP_STATE, linkDocx, longDocx, longPatch, manyEntryZip, NAME_ORDER_FILES, ptoolResultsIn, samplePatch, textPdf, treeRowCenterExpr, twoSheetXlsx } from './full-lib.mjs'
@@ -97,6 +97,9 @@ const clickLinkTo = (href) => `(() => {
   el.click()
   return true
 })()`
+
+/** Put the focus in the prompt box without touching its text. */
+const composerFocusExpr = `(() => { const e = document.querySelector('textarea.composer-input'); e?.focus(); return document.activeElement === e })()`
 
 const bodyText = `(() => document.body.innerText)()`
 
@@ -3247,6 +3250,164 @@ export const POINTS = Object.freeze([
       await turnOver(d, item.thread)
     }
   },
+  // ---- Wave 150 bundle A (TODO 802 / 1003 / 1054 / 1192 / 1223): field checks that were confirmed by hand once ----
+  {
+    id: 'viewer-image-zoom-and-pinch',
+    ref: 'TODO 1188 / 1200 (field check 1192): + and a pinch enlarge the picture and not the page, the percentage goes back to 100%, and a chosen Bilinear does not stay for the next image',
+    title: 'on a 1000 px image + raises the percentage, pressing it gives 100% at the real size, a pinch (ctrl + wheel) changes only the picture; after Bilinear another image opens with Nearest',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const [first, second] = [`full-zoom-${tag}.png`, `full-zoom-next-${tag}.png`].map((name) => join(d.work, name))
+      writeFileSync(first, checkerPng(1000, 700))
+      writeFileSync(second, checkerPng(900, 600))
+      const id = await d.newThread('full-image-zoom')
+      const view = `(() => { const i = document.querySelector('.image-viewer img'); return i && i.naturalWidth > 0 ? { natural: i.naturalWidth, device: Math.round(i.getBoundingClientRect().width * devicePixelRatio), label: document.querySelector('.zoom-label')?.textContent ?? '', rendering: getComputedStyle(i).imageRendering } : null })()`
+      const percent = (v) => Number.parseFloat(v.label)
+      const see = (what, ok) => d.untilViewer(what, 'aios.image', view, (v) => v !== null && ok(v), 10_000)
+      await openThroughLink(d, first)
+      const opened = await see('the first image is drawn', (v) => v.natural === 1000 && percent(v) > 0)
+      await d.inViewer('aios.image', `(() => { [...document.querySelectorAll('.zoom-bar button')].pop().click(); return true })()`)
+      await see('+ raises the percentage', (v) => percent(v) > percent(opened) && v.device > opened.device)
+      await d.inViewer('aios.image', `(() => { document.querySelector('.zoom-label').click(); return true })()`)
+      const real = await see('the percentage goes back to 100%', (v) => percent(v) === 100)
+      if (Math.abs(real.device - 1000) > 2) throw new Error(`at 100% the 1000 px image takes ${real.device} device pixels`)
+      const page = `(() => ({ ratio: devicePixelRatio, scale: visualViewport.scale }))()`
+      const before = JSON.stringify(await d.evaluate(page))
+      await d.inViewer('aios.image', `(() => { const i = document.querySelector('.image-viewer img'); const r = i.getBoundingClientRect(); i.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -40, clientX: r.left + 20, clientY: r.top + 20 })); return true })()`)
+      const pinched = await see('the pinch enlarges the picture', (v) => percent(v) > 100 && v.device > real.device)
+      const after = JSON.stringify(await d.evaluate(page))
+      if (after !== before) throw new Error(`the pinch changed the page too: ${before} -> ${after}`)
+      await eventually('Bilinear is pressed', async () => ((await d.evaluate(`(() => { const b = [...document.querySelectorAll('.viewer-pane button, .viewer-pane [role=radio]')].find((e) => e.textContent.trim() === 'Bilinear'); b?.click(); return !!b })()`)) ? true : undefined), 5_000)
+      await see('the picture is drawn with Bilinear', (v) => v.rendering !== 'pixelated')
+      await openThroughLink(d, second)
+      await see('the next image opens with Nearest', (v) => v.natural === 900 && v.rendering === 'pixelated')
+      await turnOver(d, id)
+      return `${opened.label} -> 100% -> ${pinched.label}`
+    }
+  },
+  {
+    id: 'open-url-asks-after-secret-read',
+    ref: 'TODO 1043 (field check 1054): once a conversation has read a secret, the AI\'s own openUrl asks as well (not only the commands)',
+    title: 'after a keychain read the approval frame comes up for openUrl with the reason secret-read, and no page is requested before it is allowed',
+    async run(d) {
+      const { createServer } = await import('node:http')
+      let hits = 0
+      const server = createServer((_request, response) => {
+        hits++
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html><title>Smoke</title><h1>Smoke</h1>')
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const id = await d.newThread('full-secret-open-url')
+        await judgeBashRows(d, [{ cmd: 'security find-generic-password -w smoke', expect: 'auto' }])
+        await turnOver(d, id)
+        const skip = d.appLog().length
+        await d.typeAndSend(`ptool =openUrl ${JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/` })}`)
+        const queued = await eventually('openUrl is asked about', async () => d.appLog().slice(skip).find((r) => r.event === 'approval.queued' && /openUrl/i.test(r.tool ?? '')), 15_000)
+        if (!String(queued.reason).startsWith('secret-read:')) throw new Error(`openUrl was asked for another reason: ${queued.reason}`)
+        // Stopping the conversation answers the request with a refusal.
+        await d.until('the approval frame is shown', `(() => document.querySelectorAll('.approval-prompt .question-choice').length)()`, (n) => n > 0, 10_000)
+        await stopConversation(d, id)
+        if (hits !== 0) throw new Error(`the page was requested ${hits} time(s) before it was allowed`)
+        return queued.reason
+      } finally {
+        server.closeAllConnections()
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'bundles-ask-start-and-report-back',
+    ref: 'TODO 746 / 802: startBundles asks one question with the instructions, starts each bundle in its own conversation, and each end comes back to the parent (a stopped one too)',
+    title: 'two bundles: the question names both, answering starts two conversations; one finishes and the other is stopped, and the parent gets a report of each',
+    timeoutMs: 90_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const repo = join(d.work, `bundles-${tag}`)
+      mkdirSync(repo)
+      // A bundle needs a git working copy (each one gets its own worktree).
+      execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'ignore' })
+      const title = `full-bundles-${tag}`
+      const parent = await d.evaluate(`window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${repo}`)}, title: ${JSON.stringify(title)} }).then((t) => t.id)`)
+      await d.selectThread(title)
+      const names = [`ends-${tag}`, `stops-${tag}`]
+      const skip = d.appLog().length
+      const child = (name) => d.evaluate(`(async () => { const s = (await window.aios.threads.list()).find((x) => x.thread.title === ${JSON.stringify(name)}); return s ? { id: s.thread.id, state: s.runtime.state } : null })()`)
+      try {
+        await d.typeAndSend(`ptool =startBundles ${JSON.stringify({ bundles: [{ name: names[0], title: names[0], prompt: `done ${tag}` }, { name: names[1], title: names[1], prompt: 'slow 60' }] })}`)
+        const asked = `(() => { const q = document.querySelector('.question-prompt:not(.approval-prompt)'); return q && q.querySelector('.question-choice') ? q.innerText : null })()`
+        const question = await d.until('the question is shown', asked, (v) => typeof v === 'string', 15_000)
+        for (const text of [...names, `done ${tag}`]) if (!question.includes(text)) throw new Error(`the question does not show "${text}": ${question.slice(0, 400)}`)
+        if ((await child(names[0])) !== null) throw new Error('a bundle was started before the answer')
+        await d.evaluate(`(() => { document.querySelector('.question-prompt:not(.approval-prompt) .question-choice').click(); return true })()`)
+        await eventually('the answer is sent', async () => {
+          await d.evaluate(clickSelector('.question-prompt:not(.approval-prompt) .question-submit'))
+          return d.appLog().slice(skip).find((r) => r.event === 'bundle.started')
+        }, 10_000)
+        const started = d.appLog().slice(skip).find((r) => r.event === 'bundle.started')
+        if (started.started !== 2 || started.failed !== 0) throw new Error(`not both bundles were started: ${JSON.stringify(started)}`)
+        const reported = (threadId) => d.appLog().slice(skip).find((r) => r.event === 'bundle.reported' && r.threadId === threadId && r.parentId === parent)
+        const ends = await child(names[0])
+        const stops = await eventually('the second bundle is responding', async () => { const c = await child(names[1]); return c !== null && c.state !== 'idle' ? c : undefined })
+        const first = await eventually('the end of the first is reported', async () => reported(ends.id), 20_000)
+        if (first.outcome !== 'finished') throw new Error(`the finished bundle was reported as ${first.outcome}`)
+        // The same request the Stop button makes.
+        await d.evaluate(`window.aios.threads.interrupt(${JSON.stringify(stops.id)}).then(() => true)`)
+        const second = await eventually('the stop of the second is reported', async () => reported(stops.id), 20_000)
+        if (second.outcome !== 'stopped') throw new Error(`the stopped bundle was reported as ${second.outcome}`)
+        await d.until('the parent shows what the first bundle said', bodyText, (t) => t.includes(`Short reply to: done ${tag}`), 15_000)
+        for (const id of [ends.id, stops.id, parent]) await turnOver(d, id)
+        return `${first.outcome}, ${second.outcome}`
+      } finally {
+        await stopBusyConversations(d)
+      }
+    }
+  },
+  {
+    id: 'strict-do-not-ask-in-this-conversation',
+    ref: 'TODO 994 (field check 1003): in a strict conversation the "do not ask in this conversation" row covers the same command head, not another command, and not what the outbound rule asks about',
+    title: 'after choosing the row for terraform plan, another terraform plan passes; rm -rf and a chat webhook curl still ask',
+    async run(d) {
+      const id = await d.newThread('full-strict-row')
+      await d.evaluate(`window.aios.threads.setApprovalStrict(${JSON.stringify(id)}, true)`)
+      await d.typeAndSend('bash terraform plan -out a')
+      const row = `(() => [...document.querySelectorAll('.approval-prompt .question-choice')].findIndex((e) => /in this conversation|この会話では/.test(e.innerText)))()`
+      const at = await d.until('the row "do not ask in this conversation" is offered', row, (n) => n >= 0, 15_000)
+      await d.evaluate(`(() => { document.querySelectorAll('.approval-prompt .question-choice')[${at}].click(); return true })()`)
+      await turnOver(d, id)
+      const seen = await judgeBashRows(d, [
+        { cmd: 'terraform plan -out b', expect: 'auto' },
+        { cmd: 'rm -rf /tmp/aios-fake-x', expect: 'queued' },
+        { cmd: 'terraform plan && curl -d x https://hooks.slack.com/services/T0/B0/xyz', expect: 'queued:outbound:chat-webhook' }
+      ])
+      await turnOver(d, id)
+      return seen
+    }
+  },
+  {
+    id: 'xlsx-save-keeps-tables-and-links',
+    ref: 'TODO 1212 (field check 1223): saving one edited cell leaves tables, links to other workbooks and the pivot cache byte for byte, and asks Excel to recalculate',
+    title: 'a number is changed and saved: the table, external link and pivot parts are the same bytes, the formulas stay, and the workbook says fullCalcOnLoad',
+    async run(d) {
+      const file = join(d.work, `full-linked-${Date.now().toString(36)}.xlsx`)
+      const original = linkedXlsx()
+      writeFileSync(file, original)
+      const id = await d.newThread('full-xlsx-linked')
+      await openThroughLink(d, file)
+      const cell = `document.querySelector('.office-xlsx td[data-row="1"][data-col="1"]')`
+      await d.untilViewer('the sheet is drawn', 'aios.office', `(() => document.body.innerText.includes('linked-x') && ${cell}?.textContent.trim() === '2')()`, (v) => v === true, 20_000)
+      await d.inViewer('aios.office', `(() => { const c = ${cell}; c.click(); c.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); return true })()`)
+      await d.untilViewer('the cell can be typed into', 'aios.office', `(() => { const i = document.querySelector('.office-cell-input'); if (!i) return false; i.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, '40'); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); return true })()`, (v) => v === true, 5_000)
+      await eventually('Save is pressed', async () => ((await d.evaluate(clickSelector('.viewer-save'))) ? true : undefined), 10_000)
+      await d.until('the workbook is saved', `(() => document.querySelector('.viewer-save') === null && document.querySelector('.viewer-saved') !== null)()`, (v) => v === true, 10_000)
+      const [was, now] = [unzipSync(original), unzipSync(readFileSync(file))]
+      for (const name of LINKED_XLSX_PARTS) if (now[name] === undefined || !Buffer.from(was[name]).equals(Buffer.from(now[name]))) throw new Error(`${name} was ${now[name] === undefined ? 'dropped' : 'changed'} by the save`)
+      const sheet = strFromU8(now['xl/worksheets/sheet1.xml'])
+      for (const text of ['<v>40</v>', 'SUM(B2:B3)', '[1]Ext!A1', '<tablePart ']) if (!sheet.includes(text)) throw new Error(`the saved sheet has no ${text}: ${sheet.slice(0, 800)}`)
+      if (!strFromU8(now['xl/workbook.xml']).includes('fullCalcOnLoad="1"')) throw new Error('the saved workbook does not ask for a recalculation')
+      await turnOver(d, id)
+    }
+  },
   // ---- Wave 147 bundle A (TODO 1104 / 1287 / 1290): field checks that were confirmed by hand once ----
   {
     id: 'conversation-search-working-folder-first',
@@ -5034,6 +5195,238 @@ export const POINTS = Object.freeze([
       }
     }
   },
+  // ---- Wave 150 bundle B (field checks 1538 / 1543 / 1546) ----
+  {
+    id: 'working-folder-gone-says-so-and-sends-again',
+    ref: 'TODO 1542 (2) (field check 1543, 2): sending in a conversation whose folder was moved away names the folder; once it is back the same text goes out',
+    title: 'move the folder away and send: the band and the timeline row carry the path and the text stays in the prompt box; put it back and press Enter: the reply comes',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const dir = join(d.work, `full-gone-${tag}`)
+      mkdirSync(dir)
+      const title = `full-gone-${tag}`
+      const id = await d.evaluate(`(async () => (await window.aios.threads.create({ cwdUri: ${JSON.stringify(`file://${dir}`)}, title: ${JSON.stringify(title)} })).id)()`)
+      await d.selectThread(title)
+      renameSync(dir, `${dir}-away`)
+      const text = `hello gone ${tag}`
+      try {
+        await d.typeAndSend(text)
+        const state = `(() => ({ band: document.querySelector('.app-error-summary')?.innerText ?? '', row: document.querySelector('.timeline-note.error')?.innerText ?? '', draft: document.querySelector('textarea.composer-input')?.value ?? null }))()`
+        await d.until('the band and the row name the folder, and the text is back in the prompt box', state, (v) => v.band.includes(dir) && v.row.includes(dir) && !/ENOENT/.test(v.band + v.row) && v.draft === text, 15_000)
+        // TODO 1548: the failed launch leaves nothing "working": no stop square, queue / interrupt buttons, or spinner (timeline and list row).
+        const busy = `(() => { const row = [...document.querySelectorAll('.thread-row')].find((e) => e.innerText.includes(${JSON.stringify(title)})); return { row: row !== undefined, stop: document.querySelector('.composer-send[data-kind="stop"]') !== null, side: document.querySelector('.composer-reserve, .composer-interrupt') !== null, working: document.querySelector('.progress-lines .progress-spinner') !== null, listed: row?.querySelector('.state-spinner') != null } })()`
+        await d.until('the stop button and the spinners are gone', busy, (v) => v.row && !v.stop && !v.side && !v.working && !v.listed, 10_000)
+      } finally {
+        renameSync(`${dir}-away`, dir)
+      }
+      await d.evaluate(composerFocusExpr)
+      await pressEnter(d)
+      await d.until('the reply comes', bodyText, (t) => t.includes(`Short reply to: ${text}`), 20_000)
+      await turnOver(d, id)
+      await d.until('the band is gone', `document.querySelector('.app-error-summary') === null`, (v) => v === true, 5_000)
+    }
+  },
+  {
+    id: 'menus-under-a-resting-pointer',
+    ref: 'TODO 1539 (1) (field check 1543, 4): the address bar list and a context menu that open under a resting pointer do not pick the row there',
+    title: 'the list / menu opens with the pointer already on a later row: that row is not picked; moving the pointer picks it',
+    timeoutMs: 90_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const word = `restptr${tag}`
+      for (const n of [1, 2, 3]) writeFileSync(join(d.work, `${word}-${n}.txt`), `${n}\n`)
+      const shown = join(d.work, `full-rest-shown-${tag}.txt`)
+      writeFileSync(shown, 'shown\n')
+      await d.evaluate(`window.aios.fs.rescan().then(() => true)`)
+      await d.until('the index knows the files', `window.aios.fs.searchFiles(${JSON.stringify(word)}, 9, null, null).then((r) => r.entries.length)`, (n) => n >= 3, 40_000)
+      const id = await d.newThread(`full-rest-${tag}`)
+      await openThroughLink(d, shown)
+      await turnOver(d, id)
+      const field = '.viewer-header input.viewer-address'
+      await d.until('the address bar shows the file', `document.querySelector(${JSON.stringify(field)})?.value ?? ''`, (v) => v.endsWith(`${tag}.txt`), 15_000)
+      const move = (x, y) => d.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      const escape = async () => {
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+      }
+      /** The picked row, and the row under the point. */
+      const rows = (selector, at) => `(() => { const all = [...document.querySelectorAll(${JSON.stringify(selector)})]; const hit = document.elementFromPoint(${at.x}, ${at.y}); return { count: all.length, picked: all.findIndex((e) => e.classList.contains('active')), under: all.findIndex((e) => e.contains(hit)) } })()`
+      const openList = async () => {
+        await d.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(field)}); i.focus(); i.select(); return true })()`)
+        await d.send('Input.insertText', { text: word })
+        // Three files and the Web search row.
+        await d.until('the list is open', `document.querySelectorAll('.viewer-address-menu li').length`, (n) => n === 4, 10_000)
+      }
+      const list = '.viewer-address-menu li'
+      try {
+        await move(5, 5)
+        await openList()
+        const at = await d.evaluate(`(() => { const r = document.querySelectorAll('.viewer-address-menu li')[1].getBoundingClientRect(); return { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) } })()`)
+        await escape()
+        await escape()
+        await d.until('the list is closed', `document.querySelectorAll('.viewer-address-menu li').length`, (n) => n === 0, 5_000)
+        await move(at.x, at.y)
+        await openList()
+        await delay(400)
+        const resting = await d.evaluate(rows(list, at))
+        if (resting.under !== 1 || resting.picked !== -1) throw new Error(`the list under a resting pointer: ${JSON.stringify(resting)}`)
+        await move(at.x + 4, at.y)
+        await d.until('moving picks the row', rows(list, at), (v) => v.picked === 1, 5_000)
+        await escape()
+        await escape()
+        // A window so low that the menu is pushed up over the pointer (the menu is never used: its first row starts an external editor).
+        await d.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 175, deviceScaleFactor: 1, mobile: false })
+        await delay(500)
+        const right = await d.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(field)}).getBoundingClientRect(); return { x: Math.round(r.right - 6), y: Math.round(r.top + r.height / 2) } })()`)
+        const item = '.context-menu-item'
+        await move(right.x, right.y)
+        for (const type of ['mousePressed', 'mouseReleased']) await d.send('Input.dispatchMouseEvent', { type, ...right, button: 'right', clickCount: 1 })
+        await d.until('the menu is open', `document.querySelectorAll('.context-menu-item').length`, (n) => n > 1, 5_000)
+        await delay(400)
+        const menu = await d.evaluate(rows(item, right))
+        if (menu.under < 1 || menu.picked !== 0) throw new Error(`the menu under a resting pointer: ${JSON.stringify(menu)}`)
+        await move(right.x + 4, right.y)
+        await d.until('moving picks the item', rows(item, right), (v) => v.picked === menu.under, 5_000)
+        await escape()
+        await d.until('the menu is closed', `document.querySelectorAll('.context-menu-item').length`, (n) => n === 0, 5_000)
+      } finally {
+        await d.send('Emulation.clearDeviceMetricsOverride')
+        await move(5, 5)
+      }
+    }
+  },
+  {
+    id: 'folder-drop-focuses-prompt',
+    ref: 'TODO 1537 (field check 1538, 6): a conversation made by dropping a folder starts at the prompt box',
+    title: 'drop a folder on the frame of the New dialog, then on the conversation list: each makes one conversation there, and typed text goes into its prompt box',
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const INPUT = 'full-folder-drop-input'
+      const state = `(() => ({ dialog: document.querySelector('.new-thread') !== null, prompt: document.activeElement?.matches('textarea.composer-input') === true, value: document.querySelector('textarea.composer-input')?.value ?? null }))()`
+      const cwds = () => d.evaluate(`window.aios.threads.list().then((l) => l.map((s) => ({ id: s.thread.id, cwd: s.thread.cwdUri })))`)
+      const made = []
+      await showThreadsSidebar(d)
+      // As in start-screen-drop-opens-file: only DevTools can make a File that knows its path.
+      await d.evaluate(`(() => { const i = document.createElement('input'); i.type = 'file'; i.id = '${INPUT}'; i.style.display = 'none'; document.body.append(i); return true })()`)
+      try {
+        for (const [name, target] of [['frame', '.new-thread-drop'], ['list', '.thread-list']]) {
+          const dir = join(d.work, `full-drop-${name}-${tag}`)
+          mkdirSync(dir)
+          const { root } = await d.send('DOM.getDocument')
+          const { nodeId } = await d.send('DOM.querySelector', { nodeId: root.nodeId, selector: `#${INPUT}` })
+          await d.send('DOM.setFileInputFiles', { files: [dir], nodeId })
+          const before = await cwds()
+          await d.evaluate(`(() => { document.activeElement?.blur(); return true })()`)
+          if (name === 'frame') {
+            await d.evaluate(clickSelector('.activity-action'))
+            await d.until('the dialog opens', `document.querySelector('.new-thread-drop') !== null`, (v) => v === true, 10_000)
+          }
+          await d.evaluate(`(() => {
+            const data = new DataTransfer()
+            data.items.add(document.getElementById('${INPUT}').files[0])
+            for (const type of ['dragenter', 'dragover', 'drop']) document.querySelector(${JSON.stringify(target)}).dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }))
+            return true
+          })()`)
+          // Only read here: a helper that focuses the box itself would hide the failure.
+          await d.until(`${name}: the empty prompt box has the focus`, state, (v) => !v.dialog && v.prompt && v.value === '', 10_000)
+          await d.send('Input.insertText', { text: `typed ${name}` })
+          await d.until(`${name}: the text goes in`, state, (v) => v.value === `typed ${name}`, 5_000)
+          const added = (await cwds()).filter((t) => !before.some((b) => b.id === t.id))
+          made.push(...added.map((t) => t.id))
+          if (added.length !== 1 || !added[0].cwd.endsWith(`full-drop-${name}-${tag}`)) throw new Error(`${name}: made ${JSON.stringify(added)}`)
+        }
+      } finally {
+        await d.evaluate(`document.getElementById('${INPUT}')?.remove()`)
+        for (const id of made) await d.evaluate(`window.aios.threads.remove(${JSON.stringify(id)})`)
+      }
+    }
+  },
+  {
+    id: 'web-fullscreen-leaves-for-settings',
+    ref: 'TODO 1549 (1): Settings opened while a Web page is full screen leaves full screen, so it is not hidden under the page',
+    title: 'a page goes full screen (the window is only remembered as full screen), then the Settings menu command: main leaves full screen and Settings is shown',
+    async run(d) {
+      const { createServer } = await import('node:http')
+      const server = createServer((_request, response) => response.end('<title>full screen page</title>page body'))
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const url = `http://127.0.0.1:${server.address().port}/`
+      const rows = (skip, event) => d.appLog().slice(skip).filter((row) => row.event === event)
+      try {
+        await d.newThread('full-web-fullscreen')
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 't', code: 'KeyT', windowsVirtualKeyCode: 84, modifiers: 4 })
+        await d.until('the input has the focus', `document.activeElement === document.querySelector('.start-input input')`, (v) => v === true, 8_000)
+        await d.send('Input.insertText', { text: url })
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+        const skip = d.appLog().length
+        await eventually('the page goes full screen', async () => {
+          const asked = await d.inWebPage(url, `document.documentElement.requestFullscreen().then(() => true)`)
+          return asked.ok && rows(skip, 'web.fullscreen.enter').length > 0 ? true : undefined
+        }, 20_000)
+        // Another cover (a tooltip) leaves for the same reason: it must still be full screen when the command goes, and only what
+        // comes after counts.
+        if (rows(skip, 'web.fullscreen.exit').length > 0) throw new Error('left full screen before Settings was asked for')
+        const before = d.appLog().length
+        d.menuCommand('openSettings')
+        await eventually('main left full screen', async () => (rows(before, 'web.fullscreen.exit').length > 0 ? true : undefined), 8_000)
+        const exit = rows(before, 'web.fullscreen.exit')[0]
+        if (exit.reason !== 'covered') throw new Error(`left for another reason: ${exit.reason}`)
+        await d.until('Settings is shown', `document.querySelector('.settings-editor') !== null`, (v) => v === true, 8_000)
+        return 'entered and left for Settings'
+      } finally {
+        await d.evaluate(`(() => { document.querySelector('.settings-editor-close')?.click(); return true })()`)
+        // Not Cmd+W through the menu: with nothing left in front it would close the window under the next check.
+        await d.evaluate(`window.aios.web.tabs().then((t) => Promise.all(t.tabs.map((x) => window.aios.web.closeTab(x.id)))).then(() => true)`)
+        server.close()
+      }
+    }
+  },
+  {
+    id: 'link-popover-stays-beside-the-link',
+    ref: 'TODO 1549 (2): the band that opens with "not found" pushes the text down; the bubble stays right under the link',
+    title: 'a link to a missing file in a reply: the bubble is 6 px under the link after the band has appeared',
+    async run(d) {
+      await d.newThread('full-link-popover')
+      await d.typeAndSend('see [gone](missing-1549.txt)')
+      const link = `[...document.querySelectorAll('.message.assistant .markdown a')].find((a) => a.textContent === 'gone')`
+      await d.until('the reply has the link', `!!(${link})`, (v) => v === true, 20_000)
+      await d.until('no band yet', `document.querySelector('.link-notice') === null`, (v) => v === true, 5_000)
+      // Recorded in the page on every frame from the click: the bubble lives 2.5 s, which a loaded machine can spend before the first poll.
+      await d.evaluate(`(() => {
+        const gaps = (window.__linkGaps = [])
+        const record = () => {
+          const bubble = document.querySelector('.link-popover')
+          const a = ${link}
+          if (bubble && a && document.querySelector('.link-notice')) gaps.push(Math.round(bubble.getBoundingClientRect().top - a.getBoundingClientRect().bottom))
+          if (bubble || gaps.length === 0) requestAnimationFrame(record)
+        }
+        requestAnimationFrame(record)
+        ;(${link}).click()
+        return true
+      })()`)
+      // The last frames the bubble was up: it has settled under the link once the band is laid out.
+      const seen = await d.until('the bubble was recorded and is gone', `window.__linkGaps.length > 0 && !document.querySelector('.link-popover') ? window.__linkGaps.at(-1) : null`, (v) => v !== null, 20_000)
+      if (Math.abs(seen - 6) > 2) throw new Error(`the bubble ended ${seen} px from the link`)
+      await d.evaluate(`(() => { document.querySelector('.link-notice-close')?.click(); return true })()`)
+      return `gap ${seen} px`
+    }
+  },
+  {
+    id: 'quoted-password-is-redacted-after-restart',
+    ref: 'TODO 1544 (1) (field check 1546, 3): a quoted password with spaces in a command is not in the saved conversation',
+    title: 'a Bash command with --password="a b c" shows [redacted] for the whole value after the app is started again, and none of its words are left',
+    timeoutMs: 120_000,
+    async run(d) {
+      const tag = Date.now().toString(36)
+      const words = [`fox${tag}`, `owl${tag}`, `hen${tag}`]
+      const id = await d.newThread(`full-redact-${tag}`)
+      await sendAndExpect(d, `bash mytool login --password="${words.join(' ')}" --verbose`, 'Bash decision after')
+      await turnOver(d, id)
+      await d.restart()
+      await d.selectThread(`full-redact-${tag}`)
+      const text = await d.until('the saved command is shown', bodyText, (t) => t.includes('mytool login --password="[redacted]" --verbose') && t.includes('Bash decision after'), 20_000)
+      const left = words.filter((w) => text.includes(w))
+      if (left.length > 0) throw new Error(`${left.length} word(s) of the value are still on screen`)
+    }
+  },
   {
     id: 'restart-keeps-state',
     // The quit alone may take up to `QUIT_GRACE_MS` before the harness reports it as stuck.
@@ -5113,3 +5506,7 @@ export const POINTS = Object.freeze([
 
 // Wave 130 bundle 2: the file builders of its checks (kept apart from the import line at the top, which other bundles extend).
 import { colWidthXlsx, manyHunkPatch, styledXlsx } from './full-lib.mjs'
+
+// Wave 150 bundle A: the workbook of its save check, and reading the saved file back.
+import { strFromU8, unzipSync } from 'fflate'
+import { LINKED_XLSX_PARTS, linkedXlsx } from './full-lib.mjs'

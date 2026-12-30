@@ -252,6 +252,7 @@ describe('buttons in the error band (TODO 547, jsdom)', () => {
         })
       },
       app: {
+        onMenuCommand: () => () => {},
         openExternal: vi.fn(async (url: string) => {
           calls.push(`external:${url}`)
           return true

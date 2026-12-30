@@ -82,10 +82,21 @@ describe('format', () => {
     )
   })
 
-  it('the copy string of the distributed version (commit is unknown) writes the date as Build date', () => {
-    const lines = formatBuildCopyText({ ...BUILD, commit: 'unknown' }, RUNTIME).split('\n')
-    expect(lines[2]).toBe(`Build date: ${BUILD.date}`)
-    expect(lines.some((line) => line.startsWith('Commit date'))).toBe(false)
+  it('the copy string of the distributed version (commit is unknown) has no commit line and writes the date as Build date', () => {
+    expect(formatBuildCopyText({ ...BUILD, commit: 'unknown' }, RUNTIME)).toBe(
+      [
+        'Version: 0.17.0',
+        `Build date: ${BUILD.date}`,
+        'Electron: 38.0.0',
+        'Chromium: 140.0.0.0',
+        'Node.js: 22.19.0',
+        'V8: 14.0.0-electron.0',
+        'OS: Darwin arm64 25.6.0'
+      ].join('\n')
+    )
+    const values = aboutPanelValues({ ...BUILD, commit: 'unknown' }, RUNTIME)
+    expect(`${values.version}\n${values.credits}`).not.toContain('unknown')
+    expect(values.credits).toContain('Build date:')
   })
 
   it('About panel values: applicationVersion is the version, version is the commit and local date and time, credits is the copy string', () => {

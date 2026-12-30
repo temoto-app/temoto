@@ -57,7 +57,7 @@ function stubApi(): void {
     certificateStatus: vi.fn(async () => ({ trustable: false, changed: false, fingerprint: null })),
     trustCertificate: vi.fn(async () => false)
   }
-  ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true) }, fs: { resolveLink } }
+  ;(window as unknown as { aios: unknown }).aios = { web, app: { openExternal: vi.fn(async () => true), onMenuCommand: () => () => {} }, fs: { resolveLink } }
 }
 
 /** Flushes the focus queued in rAF. */

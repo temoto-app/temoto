@@ -10,7 +10,7 @@ describe('smoke menu command (TODO 1391)', () => {
   })
 
   it('accepts only the allowed command names, with surrounding whitespace ignored', () => {
-    expect(SMOKE_MENU_COMMANDS).toEqual(['closeTabOrWindow', 'toggleViewerMaximized'])
+    expect(SMOKE_MENU_COMMANDS).toEqual(['closeTabOrWindow', 'toggleViewerMaximized', 'openSettings'])
     expect(parseSmokeMenuCommand('closeTabOrWindow\n')).toBe('closeTabOrWindow')
     expect(parseSmokeMenuCommand('toggleSidebar')).toBeNull()
     expect(parseSmokeMenuCommand('')).toBeNull()

@@ -449,3 +449,37 @@ export function manyHunkPatch(count) {
   }
   return `${out.join('\n')}\n`
 }
+
+/**
+ * TODO 1212 (field check 1223): a workbook whose first sheet holds a table (A1:B3), a sum under it (B5) and a reference to another workbook, plus a
+ * pivot cache. `LINKED_XLSX_PARTS` are the parts an edit of one cell must leave as they are.
+ */
+export const LINKED_XLSX_PARTS = Object.freeze(['xl/tables/table1.xml', 'xl/externalLinks/externalLink1.xml', 'xl/externalLinks/_rels/externalLink1.xml.rels', 'xl/pivotCache/pivotCacheDefinition1.xml', 'xl/worksheets/_rels/sheet1.xml.rels'])
+export function linkedXlsx() {
+  const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const sheetml = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+  const text = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`
+  const rels = (rows) => `${OOXML}<Relationships xmlns="${OOXML_PKG_REL}">${rows.map(([id, type, target, extra = '']) => `<Relationship Id="${id}" Type="${OOXML_REL}/${type}" Target="${target}"${extra}/>`).join('')}</Relationships>`
+  const parts = [
+    ['/xl/workbook.xml', 'sheet.main'],
+    ['/xl/worksheets/sheet1.xml', 'worksheet'],
+    ['/xl/tables/table1.xml', 'table'],
+    ['/xl/externalLinks/externalLink1.xml', 'externalLink'],
+    ['/xl/pivotCache/pivotCacheDefinition1.xml', 'pivotCacheDefinition']
+  ]
+  return zipText({
+    '[Content_Types].xml': `${OOXML}<Types xmlns="${OOXML_TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${parts.map(([name, type]) => `<Override PartName="${name}" ContentType="${sheetml}.${type}+xml"/>`).join('')}</Types>`,
+    '_rels/.rels': rels([['rId1', 'officeDocument', 'xl/workbook.xml']]),
+    'xl/_rels/workbook.xml.rels': rels([['rId1', 'worksheet', 'worksheets/sheet1.xml'], ['rId2', 'externalLink', 'externalLinks/externalLink1.xml'], ['rId3', 'pivotCacheDefinition', 'pivotCache/pivotCacheDefinition1.xml']]),
+    'xl/workbook.xml': `${OOXML}<workbook xmlns="${S}" xmlns:r="${OOXML_REL}"><sheets><sheet name="Linked" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rId2"/></externalReferences><pivotCaches><pivotCache cacheId="1" r:id="rId3"/></pivotCaches></workbook>`,
+    'xl/worksheets/sheet1.xml':
+      `${OOXML}<worksheet xmlns="${S}" xmlns:r="${OOXML_REL}"><sheetData><row r="1">${text('A1', 'Name')}${text('B1', 'Val')}</row>` +
+      `<row r="2">${text('A2', 'linked-x')}<c r="B2"><v>2</v></c></row><row r="3">${text('A3', 'linked-y')}<c r="B3"><v>3</v></c></row>` +
+      '<row r="5"><c r="B5"><f>SUM(B2:B3)</f><v>5</v></c><c r="C5"><f>[1]Ext!A1</f><v>9</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>',
+    'xl/worksheets/_rels/sheet1.xml.rels': rels([['rId1', 'table', '../tables/table1.xml']]),
+    'xl/tables/table1.xml': `${OOXML}<table xmlns="${S}" id="1" name="T1" displayName="T1" ref="A1:B3"><autoFilter ref="A1:B3"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Val"/></tableColumns></table>`,
+    'xl/externalLinks/externalLink1.xml': `${OOXML}<externalLink xmlns="${S}"><externalBook xmlns:r="${OOXML_REL}" r:id="rId1"><sheetNames><sheetName val="Ext"/></sheetNames></externalBook></externalLink>`,
+    'xl/externalLinks/_rels/externalLink1.xml.rels': rels([['rId1', 'externalLinkPath', 'other.xlsx', ' TargetMode="External"']]),
+    'xl/pivotCache/pivotCacheDefinition1.xml': `${OOXML}<pivotCacheDefinition xmlns="${S}" recordCount="0"><cacheSource type="worksheet"><worksheetSource name="T1"/></cacheSource><cacheFields count="2"><cacheField name="Name"/><cacheField name="Val"/></cacheFields></pivotCacheDefinition>`
+  })
+}

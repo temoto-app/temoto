@@ -10,6 +10,8 @@
  * The decision (`shouldHideWebView`) is a pure function, tested by `test/web-cover.test.ts`.
  */
 
+import type { MenuCommand } from '@shared/ipc.js'
+
 export interface CoverRect {
   readonly left: number
   readonly top: number
@@ -57,6 +59,18 @@ export function shouldHideWebView(view: CoverRect, covers: readonly CoverRect[])
  */
 export function coverTarget(pane: CoverRect, viewport: CoverRect, fullscreen: boolean): CoverRect {
   return fullscreen ? viewport : pane
+}
+
+/**
+ * TODO 1549-1: menu commands that bring up a screen outside the viewer (the settings, which take ThreadPane's place, and the sidebar
+ * modes). While Web content is full screen the view covers the whole window, so these leave full screen first - otherwise the screen
+ * opens underneath. The others that open a screen already leave it by the cover (the new-thread dialog, Help and release notes as a
+ * temporary view, ⌘W / ⌃Tab by the tab changing).
+ */
+const SCREEN_COMMANDS: ReadonlySet<MenuCommand> = new Set(['openSettings', 'showThreads', 'showFiles', 'showSearch', 'showExtensions'])
+
+export function leavesWebFullscreen(command: MenuCommand): boolean {
+  return SCREEN_COMMANDS.has(command)
 }
 
 /** Collects the rectangles of covers in the document (the only place that touches the DOM). */

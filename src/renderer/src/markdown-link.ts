@@ -23,7 +23,7 @@ import { slackMessageOf } from '@shared/slack-link.js'
 import { useStore } from './store.js'
 import { revealFolderInFiles } from './shortcut-actions.js'
 import { useThreads } from './threadStore.js'
-import { hasLinkNextSteps, popoverKindFor, useLinkNotice, useLinkPopover } from './linkNoticeStore.js'
+import { hasLinkNextSteps, popoverKindFor, useLinkNotice, useLinkPopover, type LinkAnchor } from './linkNoticeStore.js'
 import { openWebUrl } from './webStore.js'
 
 /** How long (ms) to keep the "not found" band up. Pressing it dismisses it earlier (the existing behavior of `app-error`). */
@@ -111,7 +111,7 @@ export function openLinkHref(
   /** Called instead of the band when it could not be resolved (`link-not-found`) (TODO 970: if it looks like a host name, open it in Web). */
   onNotFound?: () => void,
   /** TODO 995: position of the pressed link (viewport). If given, a bubble is shown next to it when unresolved (not found / excluded). */
-  anchor?: { x: number; y: number },
+  anchor?: LinkAnchor,
   /** TODO 1376 (review): true only from a human handler (a click in the timeline, the address bar). A viewer's iframe message leaves it false. */
   user = false,
   /** TODO 1486: the only folder the answer names, a further base for a relative link. */

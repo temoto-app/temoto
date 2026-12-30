@@ -45,10 +45,36 @@ export function hasLinkNextSteps(failure: LinkFailure): boolean {
  */
 export const LINK_POPOVER_MS = 2500
 
-export interface LinkPopoverState {
-  /** Position on screen (viewport): the bottom left of the pressed link. */
+/** Where the bubble goes: the bottom left of the pressed link (viewport). */
+export interface LinkAnchor {
   readonly x: number
   readonly y: number
+  /**
+   * TODO 1549-2: where the link is now (`linkFollow`). The band that opens with the bubble pushes the text down, so the position
+   * taken at the click goes stale.
+   */
+  readonly follow?: () => LinkFollow
+}
+
+/** A point to stay beside; null to stay where it is (the link is gone or scrolled away); 'hidden' to close the bubble. */
+export type LinkFollow = { readonly x: number; readonly y: number } | null | 'hidden'
+
+/**
+ * Where `link` is now, for the bubble beside it. A link with no size is in a hidden pane (the settings in its place): the bubble
+ * closes, as it does when the viewer is maximized (TODO 1511). One scrolled out of the timeline is not chased to the window's edge.
+ */
+export function linkFollow(link: Element): () => LinkFollow {
+  return () => {
+    if (!link.isConnected) return null
+    const now = link.getBoundingClientRect()
+    if (now.width === 0 && now.height === 0) return 'hidden'
+    const view = link.closest('.thread-body')?.getBoundingClientRect()
+    if (view !== undefined && (now.bottom <= view.top || now.top >= view.bottom)) return null
+    return { x: now.left, y: now.bottom }
+  }
+}
+
+export interface LinkPopoverState extends LinkAnchor {
   readonly kind: 'notFound' | 'denied'
   /** A serial number to avoid forgetting to clear, or clearing the wrong one. */
   readonly seq: number
@@ -56,7 +82,7 @@ export interface LinkPopoverState {
 
 interface LinkPopoverStore {
   readonly popover: LinkPopoverState | null
-  show(anchor: { x: number; y: number }, kind: LinkPopoverState['kind']): void
+  show(anchor: LinkAnchor, kind: LinkPopoverState['kind']): void
   clear(): void
 }
 
@@ -68,7 +94,7 @@ export const useLinkPopover = create<LinkPopoverStore>((set, get) => ({
   show(anchor, kind): void {
     if (popoverTimer !== null) clearTimeout(popoverTimer)
     const seq = ++popoverSeq
-    set({ popover: { x: anchor.x, y: anchor.y, kind, seq } })
+    set({ popover: { x: anchor.x, y: anchor.y, ...(anchor.follow === undefined ? {} : { follow: anchor.follow }), kind, seq } })
     popoverTimer = setTimeout(() => {
       popoverTimer = null
       if (get().popover?.seq === seq) set({ popover: null })

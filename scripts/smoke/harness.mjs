@@ -450,6 +450,18 @@ export async function launch({ keep = false } = {}) {
         { timeoutMs }
       )
     },
+    /** Run `expr` as if the person had just acted (`userGesture`) in the Web view page whose URL starts with `prefix`. */
+    async inWebPage(prefix, expr) {
+      const target = (await listTargets(port)).find((t) => t.type === 'page' && typeof t.url === 'string' && t.url.startsWith(prefix))
+      if (target === undefined) return { ok: false, seen: 'no web page target' }
+      const frame = await CdpSession.connect(target.webSocketDebuggerUrl)
+      try {
+        const res = await frame.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, userGesture: true })
+        return res.exceptionDetails ? { ok: false, seen: res.exceptionDetails.text } : { ok: true, value: res.result?.value }
+      } finally {
+        frame.close()
+      }
+    },
     /** The JSON rows of the app's own log files (`<userData>/logs/`), oldest first. */
     appLog: readAppLog,
     /**

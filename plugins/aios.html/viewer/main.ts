@@ -48,7 +48,7 @@ let editor: Editor | null = null
 /** The `resource` received last (items 309-2 / 303). So that a resend of the same file does not redraw. */
 let received: ReceivedResource | null = null
 let banner: HTMLDivElement | null = null
-/** The URI of the file whose external-reference banner was closed (TODO 1074). Only for that file, and not persisted. */
+/** The URI of the file whose external-reference banner was closed (TODO 1074). Only while that file stays shown (TODO 1549-3). */
 let dismissedUri: string | null = null
 
 /**
@@ -208,6 +208,8 @@ bridge.onResource((event) => {
   const prev = received
   const next = receivedOf(event)
   received = next
+  // TODO 1549-3: this iframe lives on from one HTML file to the next; after another file was shown the band comes back.
+  if (event.uri !== uri) dismissedUri = null
   uri = event.uri
   if (event.resource.kind === 'error') {
     message(

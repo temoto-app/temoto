@@ -133,6 +133,9 @@ describe('problem report', () => {
     // TODO 1544: a quoted value inside the JSON of a line. The line can still be read as JSON.
     const line = sanitizeLogLine(JSON.stringify({ event: 'a', message: `x password="S3cret two" y password='S3cret three'`, code: 1 }), HOME, 'alice')
     expect(JSON.parse(line!.line)).toEqual({ event: 'a', message: `x password=[redacted] y password='[redacted]'`, code: 1 })
+    // TODO 1547: a string with a prefix, and an escaped quote (in the JSON of the line it has two backslashes).
+    const strings = sanitizeLogLine(JSON.stringify({ event: 'a', message: `x password=b"S3cret two" y password='it\\'s S3cret three' z`, code: 1 }), HOME, 'alice')
+    expect(JSON.parse(strings!.line)).toEqual({ event: 'a', message: 'x password=[redacted] y password=[redacted] z', code: 1 })
     expect(sanitizeLogLine('[1,2]', HOME, 'alice')).toBeNull()
     expect(sanitizeLogLine('plain', HOME, 'alice')).toBeNull()
   })
