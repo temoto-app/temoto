@@ -127,7 +127,7 @@ describe('SearchHistoryList', () => {
       ;(items[0] as HTMLElement).click()
     })
     expect(onPick).toHaveBeenCalledWith(f('a'))
-    expect(items[1]?.querySelector('.search-history-mode')?.textContent).toBe('🔍')
+    expect(items[1]?.querySelector('.search-history-mode')?.getAttribute('data-mode')).toBe('names')
     await act(async () => {
       ;(host.querySelectorAll('.search-history-remove')[0] as HTMLElement).click()
     })

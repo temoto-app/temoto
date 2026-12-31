@@ -86,7 +86,7 @@ describe('host: selectionSearchMenuItems (TODO 630 / 1030)', () => {
       'search-selection-conversation'
     ])
     expect(items.map((item) => item.label)).toEqual([
-      'Search files for "hello world"',
+      'Search contents for "hello world"',
       'Search file names for "hello world"',
       'Search conversations for "hello world"'
     ])
@@ -105,7 +105,7 @@ describe('host: selectionSearchMenuItems (TODO 630 / 1030)', () => {
   it('a cut term gets an ellipsis for display only', () => {
     const line = 'a'.repeat(SELECTION_SEARCH_MAX + 1)
     const items = selectionSearchMenuItems(line, t, vi.fn())
-    expect(items[0]?.label).toBe(`Search files for "${'a'.repeat(SELECTION_SEARCH_MAX)}…"`)
+    expect(items[0]?.label).toBe(`Search contents for "${'a'.repeat(SELECTION_SEARCH_MAX)}…"`)
   })
 
   it('a whitespace-only selection shows no item', () => {

@@ -16,9 +16,11 @@
  * Shortcuts (items 48 / 189): Cmd+Shift+F (and Cmd+F outside the viewer) / Cmd+P / Cmd+K are caught by `App.tsx`, and
  * focus comes to the input field here through `searchStore.requestFocus`.
  *
- * Icons (item 47, 5.5.3): **the emoji at the head of the placeholder** doubles as the box's icon
- * (document / magnifier / speech balloon, the strings are identical to qlm). An SVG in the input field would take up width, so
- * none is placed; qlm also removed its SVG for the same reason.
+ * Icons (5.5.3, owner decision 2026-12-31): a line icon at the left end of each box (`SearchBoxIcon`: page / tag / speech balloon), and
+ * the placeholder names only what is searched ("Contents" / "File names" / "Conversations"), so the three are told apart at a glance.
+ *
+ * Scope (owner decision 2026-12-31): the toggle at the right end of each box chooses "this working folder only" (the default) or
+ * "everywhere", per box and per conversation (`searchScopeStore.ts`). It only changes what is laid out (`regionRows`' `only`).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
@@ -47,6 +49,8 @@ import { Tooltip } from './Tooltip.js'
 import { isDraggableHit, startHitDrag } from '../search-drag.js'
 import { TranscriptContinueDialog } from './TranscriptContinue.js'
 import { SearchCaseBadge } from './SearchCaseBadge.js'
+import { ScopeIcon, SearchBoxIcon } from '../icons/SearchBoxIcons.js'
+import { scopeOf, useSearchScope } from '../searchScopeStore.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import { openButtonLabelKey, pathContextMenuItems } from '../path-context-menu.js'
 import { FileIcon } from '../icons/file-icons/FileIcon.js'
@@ -145,6 +149,53 @@ function SearchFailureNotice({
   )
 }
 
+/**
+ * The scope toggle at the right end of a box: a folder (this working folder only) or a globe (everywhere). Pressing it does not take
+ * the focus away from the field. `folder` is null when there is nothing to narrow to (no conversation / no working folder).
+ */
+function ScopeToggle({
+  target,
+  threadId,
+  folder,
+  disabled,
+  t
+}: {
+  readonly target: SearchTarget
+  readonly threadId: string | null
+  readonly folder: string | null
+  readonly disabled: boolean
+  readonly t: Translate
+}): React.JSX.Element {
+  const table = useSearchScope((state) => state.table)
+  const toggle = useSearchScope((state) => state.toggle)
+  const available = threadId !== null && folder !== null
+  const scope = available ? scopeOf(table, threadId, target) : 'global'
+  const label = !available
+    ? t('search.scope.unavailable')
+    : scope === 'local'
+      ? t('search.scope.local', { path: folder })
+      : t('search.scope.global')
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        className="search-scope-toggle"
+        data-scope={scope}
+        aria-label={label}
+        aria-pressed={scope === 'global'}
+        disabled={disabled || !available}
+        tabIndex={-1}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          if (threadId !== null) toggle(threadId, target)
+        }}
+      >
+        <ScopeIcon scope={scope} />
+      </button>
+    </Tooltip>
+  )
+}
+
 export function SearchMode(): React.JSX.Element {
   const fileHits = useSearch((state) => state.fileHits)
   const nameHits = useSearch((state) => state.nameHits)
@@ -153,6 +204,11 @@ export function SearchMode(): React.JSX.Element {
   const nameCwd = useSearch((state) => state.nameCwd)
   const refreshForCwd = useSearch((state) => state.refreshForCwd)
   const cwdUri = useThreads(selectActiveCwd)
+  const threadId = useThreads((state) => state.activeThreadId)
+  const scopeTable = useSearchScope((state) => state.table)
+  const fileScope = scopeOf(scopeTable, threadId, 'files')
+  const nameScope = scopeOf(scopeTable, threadId, 'names')
+  const conversationScope = scopeOf(scopeTable, threadId, 'conversation')
   const conversationHits = useSearch((state) => state.conversationHits)
   const conversationCwd = useSearch((state) => state.conversationCwd)
   const fileMissingChars = useSearch((state) => state.fileMissingChars)
@@ -310,8 +366,10 @@ export function SearchMode(): React.JSX.Element {
       cwdRows: readonly Row[],
       allCount: string,
       allRows: readonly Row[],
-      /** The one line when the cwd section has 0 hits (item 292). For conversations (TODO 1096) the wording says "in conversations". */
-      cwdEmpty: (path: string) => string = (path) => t('search.region.cwdEmpty', { path })
+      /** The box looks only at the working folder (the scope toggle). */
+      local: boolean,
+      /** The wording of the one line when the cwd section has 0 hits (item 292): the files' or the conversations' (TODO 1096). */
+      conversations = false
     ): void => {
       out.push(
         ...regionRows<Row>({
@@ -323,8 +381,11 @@ export function SearchMode(): React.JSX.Element {
           labels: {
             cwd: t('search.region.cwd'),
             all: t('search.region.all'),
-            cwdEmpty
-          }
+            cwdEmpty: (path) => t(conversations ? 'search.region.cwdConversationEmpty' : 'search.region.cwdEmpty', { path }),
+            cwdOnlyEmpty: (path, count) =>
+              t(conversations ? 'search.region.cwdConversationOnlyEmpty' : 'search.region.cwdOnlyEmpty', { path, count })
+          },
+          ...(local ? { only: 'cwd' as const } : {})
         })
       )
     }
@@ -354,17 +415,20 @@ export function SearchMode(): React.JSX.Element {
         fileHits.map((hit) => ({ kind: 'hit', id: `f-${hit.id}`, hit, section: 'files' }))
       )
     } else if (rangeUri === null && fileHits.length + fileCwdHits.length > 0) {
+      // `local` narrows only when the folder's section was searched; the heading then counts what is laid out.
+      const local = fileScope === 'local' && fileCwd !== null
       out.push({
         kind: 'header',
         id: 'h-files',
-        label: t('search.section.files', { count: fileHits.length + fileCwdHits.length })
+        label: t('search.section.files', { count: local ? fileCwdHits.length : fileHits.length + fileCwdHits.length })
       })
       regions(
         'f',
         fileCwd === null ? null : { uri: fileCwd.uri, count: `${fileCwdHits.length}` },
         fileCwdHits.map((hit) => ({ kind: 'hit', id: `fc-${hit.id}`, hit, section: 'files' })),
         `${fileHits.length}`,
-        fileHits.map((hit) => ({ kind: 'hit', id: `f-${hit.id}`, hit, section: 'files' }))
+        fileHits.map((hit) => ({ kind: 'hit', id: `f-${hit.id}`, hit, section: 'files' })),
+        local
       )
     }
     const nameCwdHits = rangeUri === null ? (nameCwd?.hits ?? NO_HITS) : NO_HITS
@@ -374,10 +438,11 @@ export function SearchMode(): React.JSX.Element {
         total > shown
           ? t('search.section.topOfTotal', { shown, total: total.toLocaleString() })
           : `${shown}`
-      const shown = nameHits.length + nameCwdHits.length
-      const total = nameOutcome.total + (nameCwd?.total ?? 0)
+      const local = nameScope === 'local' && rangeUri === null && nameCwd !== null
+      const shown = local ? nameCwdHits.length : nameHits.length + nameCwdHits.length
+      const total = local ? (nameCwd?.total ?? 0) : nameOutcome.total + (nameCwd?.total ?? 0)
       const note =
-        nameOutcome.scanTruncated || nameCwd?.scanTruncated === true
+        (!local && nameOutcome.scanTruncated) || nameCwd?.scanTruncated === true
           ? t('search.section.truncatedSuffix')
           : ''
       out.push({
@@ -398,17 +463,21 @@ export function SearchMode(): React.JSX.Element {
           : { uri: nameCwd.uri, count: countOf(nameCwdHits.length, nameCwd.total) },
         nameCwdHits.map((hit) => ({ kind: 'name', id: `nc-${hit.id}`, hit, section: 'names' })),
         countOf(nameHits.length, nameOutcome.total),
-        nameHits.map((hit) => ({ kind: 'name', id: `n-${hit.id}`, hit, section: 'names' }))
+        nameHits.map((hit) => ({ kind: 'name', id: `n-${hit.id}`, hit, section: 'names' })),
+        local
       )
     }
     // Conversations also use the two sections "this working folder" then "everywhere" (TODO 1096). The cwd is the active thread's cwd, and
     // messages of threads that ran under it come first. The range (TODO 437) is not applied to conversations.
     const conversationCwdHits = conversationCwd?.hits ?? NO_HITS
     if (conversationHits.length + conversationCwdHits.length > 0) {
+      const local = conversationScope === 'local' && conversationCwd !== null
       out.push({
         kind: 'header',
         id: 'h-conv',
-        label: t('search.section.conversation', { count: conversationHits.length + conversationCwdHits.length })
+        label: t('search.section.conversation', {
+          count: local ? conversationCwdHits.length : conversationHits.length + conversationCwdHits.length
+        })
       })
       regions(
         'c',
@@ -416,11 +485,12 @@ export function SearchMode(): React.JSX.Element {
         conversationCwdHits.map((hit) => ({ kind: 'hit', id: `cc-${hit.id}`, hit, section: 'conversation' })),
         `${conversationHits.length}`,
         conversationHits.map((hit) => ({ kind: 'hit', id: `c-${hit.id}`, hit, section: 'conversation' })),
-        (path) => t('search.region.cwdConversationEmpty', { path })
+        local,
+        true
       )
     }
     return out
-  }, [fileHits, fileCwd, nameHits, nameOutcome, nameCwd, conversationHits, conversationCwd, homeUri, t, rangeUri])
+  }, [fileHits, fileCwd, nameHits, nameOutcome, nameCwd, conversationHits, conversationCwd, homeUri, t, rangeUri, fileScope, nameScope, conversationScope])
 
   // TODO 896 (review fix): plugin sections come after the three local ones (external searches arrive late, so they must not push earlier rows down).
   // Keep it in a separate memo from the local rows so a plugin response or typing in a field does not reset the cursor of the local results.
@@ -700,6 +770,9 @@ export function SearchMode(): React.JSX.Element {
     )
   }
 
+  // The folder the scope toggle narrows to, as its tooltip names it.
+  const scopeFolder = cwdUri === null ? null : folderLabel(cwdUri, homeUri)
+
   return (
     <>
       {continuing !== null ? (
@@ -708,6 +781,7 @@ export function SearchMode(): React.JSX.Element {
       <div className="sidebar-header search-header">
         {range !== null && <RangeBadge range={range} homeUri={homeUri} t={t} onClear={clearRange} />}
         <div className="search-input-wrap">
+          <span className="search-box-icon"><SearchBoxIcon target="files" /></span>
           <input
             ref={fileInput}
             className="search-input"
@@ -731,12 +805,14 @@ export function SearchMode(): React.JSX.Element {
             />
           ) : null}
           <SearchCaseBadge shown={fileCaseSensitive && fileDraft.trim() !== ''} />
+          {range === null ? <ScopeToggle target="files" threadId={threadId} folder={scopeFolder} disabled={filesLocked} t={t} /> : null}
         </div>
         <SearchFailureNotice failure={fileFailure} t={t} onRetry={() => setFileQuery(fileDraft)} />
         {fileMissingChars > 0 && (
           <div className="search-hint">{t('search.hint.missingChars', { n: fileMissingChars })}</div>
         )}
         <div className="search-input-wrap">
+          <span className="search-box-icon"><SearchBoxIcon target="names" /></span>
           <input
             ref={nameInput}
             className="search-input"
@@ -761,9 +837,11 @@ export function SearchMode(): React.JSX.Element {
             />
           ) : null}
           <SearchCaseBadge shown={nameCaseSensitive && nameDraft.trim() !== ''} />
+          {range === null ? <ScopeToggle target="names" threadId={threadId} folder={scopeFolder} disabled={filesLocked} t={t} /> : null}
         </div>
         <SearchFailureNotice failure={nameFailure} t={t} onRetry={() => setNameQuery(nameDraft)} />
         <div className="search-input-wrap">
+          <span className="search-box-icon"><SearchBoxIcon target="conversation" /></span>
           <input
             ref={conversationInput}
             className="search-input"
@@ -788,6 +866,7 @@ export function SearchMode(): React.JSX.Element {
           <SearchCaseBadge
             shown={conversationCaseSensitive && conversationDraft.trim() !== ''}
           />
+          <ScopeToggle target="conversation" threadId={threadId} folder={scopeFolder} disabled={false} t={t} />
         </div>
         <SearchFailureNotice
           failure={conversationFailure}

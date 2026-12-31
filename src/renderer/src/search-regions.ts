@@ -35,12 +35,30 @@ export interface RegionInput<R> {
     readonly all: string
     /** The sentence "not found" with `path` filled in. */
     readonly cwdEmpty: (path: string) => string
+    /** The same for `only: 'cwd'`: nothing is shown from elsewhere, and `elsewhere` says how many hits wait there. */
+    readonly cwdOnlyEmpty?: (path: string, elsewhere: string) => string
   }
+  /**
+   * `'cwd'`: the box looks only at the working folder (the scope toggle is `local`). The "everywhere" section is not laid out; when
+   * the folder has no hit but elsewhere has, one line says so. Without a cwd section (`cwd === null`) there is nothing to narrow to,
+   * so everything is shown as usual.
+   */
+  readonly only?: 'cwd'
 }
 
 export function regionRows<R>(input: RegionInput<R>): (RegionHeadRow | RegionNoteRow | R)[] {
   const { prefix, cwd, cwdRows, allCount, allRows, labels } = input
   const out: (RegionHeadRow | RegionNoteRow | R)[] = []
+  if (input.only === 'cwd' && cwd !== null) {
+    if (cwdRows.length === 0 && allRows.length === 0) return out
+    out.push({ kind: 'region', id: `${prefix}-r-cwd`, label: labels.cwd, path: cwd.path, count: cwd.count })
+    if (cwdRows.length > 0) out.push(...cwdRows)
+    else {
+      const text = (labels.cwdOnlyEmpty ?? labels.cwdEmpty)(cwd.path, allCount)
+      out.push({ kind: 'note', id: `${prefix}-r-cwd-empty`, text })
+    }
+    return out
+  }
   if (cwd !== null && (cwdRows.length > 0 || allRows.length > 0)) {
     out.push({
       kind: 'region',

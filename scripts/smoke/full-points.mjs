@@ -275,6 +275,13 @@ const openExtensions = (d) =>
   d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Extensions|拡張機能/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (item && !item.classList.contains('active')) item.click(); return !!item })()`)
 
 /** Put the sidebar back on the conversation list (a check that opened Extensions must not leave the next ones without rows). */
+
+/**
+ * Switches one search box (0 = contents, 1 = file names, -1 = conversations) of the shown conversation to "everywhere". The default
+ * is the conversation's working folder only, which hides the hits these points place elsewhere.
+ */
+const searchEverywhere = (d, index) =>
+  d.evaluate(`(() => { const b = [...document.querySelectorAll('.search-header .search-input-wrap')].at(${index})?.querySelector('.search-scope-toggle'); if (b && !b.disabled && b.dataset.scope === 'local') b.click(); return true })()`)
 const showThreadsMode = (d) =>
   eventually('the sidebar shows the conversation list', async () => {
     const state = await d.evaluate(`(() => {
@@ -1575,6 +1582,7 @@ export const POINTS = Object.freeze([
       if (opened !== true) throw new Error('no Search item in the activity bar')
       try {
         await eventually('the file name input takes the focus', async () => ((await d.evaluate(`(() => { const i = ${input}; if (!i || i.disabled) return false; i.focus(); return document.activeElement === i })()`)) ? true : undefined), 10_000)
+        await searchEverywhere(d, 1)
         await d.send('Input.insertText', { text: word })
         await d.untilViewer('the first hit is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`body of ${word}`))
         const kept = await d.evaluate(`(() => { const i = ${input}; return { value: i.value, focused: document.activeElement === i } })()`)
@@ -3099,8 +3107,8 @@ export const POINTS = Object.freeze([
       // The first row of a long turn that keeps adding rows (100 rows, then 250 ms, 30 times).
       await d.typeAndSend('bulk 3000 250')
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Search|検索/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (!item) return false; item.click(); return true })()`)
-      await eventually('the conversation search input is there', async () => ((await d.evaluate(`!![...document.querySelectorAll('.search-header .search-input')].find((i) => !i.disabled && i.placeholder.includes('💬'))`)) ? true : undefined), 10_000)
-      await d.evaluate(`(() => { const input = [...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('💬')); input.focus(); return true })()`)
+      await eventually('the conversation search input is there', async () => ((await d.evaluate(`!![...document.querySelectorAll('.search-header .search-input')].find((i) => !i.disabled && i.placeholder.includes('⌘K'))`)) ? true : undefined), 10_000)
+      await d.evaluate(`(() => { const input = [...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('⌘K')); input.focus(); return true })()`)
       await d.send('Input.insertText', { text: token })
       await d.until('a conversation hit is listed', `(() => document.querySelectorAll('.search-hit').length)()`, (n) => n >= 1, 15_000)
       const running = () => d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`)
@@ -3438,6 +3446,8 @@ export const POINTS = Object.freeze([
         await d.selectThread(`region-${key}-${tag}`)
         await d.evaluate(`(() => { const i = [...document.querySelectorAll('.activity-item')].find((e) => /^(Search|検索)/.test(e.getAttribute('aria-label') || '')); if (!i.classList.contains('active')) i.click(); return true })()`)
         await d.until('the conversation search field is focused and empty', `(() => { const e = [...document.querySelectorAll('.search-header .search-input')].at(-1); if (!e || e.disabled) return false; e.focus(); e.select(); return document.activeElement === e })()`, (v) => v === true, 10_000)
+        // The two sections are what the box shows when it looks everywhere.
+        await searchEverywhere(d, -1)
         await d.send('Input.insertText', { text: word })
         // An earlier point can leave a word in the name or content field, and those sections list their own regions above
         // the conversations. Read from the last heading of this working folder down: that is the conversation section.

@@ -3,6 +3,14 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.153.2] - 2026-12-31
+
+### Changed
+
+- The three search boxes are now labelled Contents, File names and Conversations, with line icons in place of emoji.
+- Each search box has a local / global switch: local (the default) narrows results to the current working folder, and the choice is remembered per box and per conversation.
+- The empty viewer now always shows an input box in its header, replacing the large box in the middle.
+
 ## [0.153.1] - 2026-12-31
 
 ### Changed

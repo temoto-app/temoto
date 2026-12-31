@@ -151,7 +151,7 @@ export const en: Messages = {
   'sidebar.scan.rescan': 'Rescan',
 
   // ---- SearchMode ----
-  'search.section.files': 'Files ({count})',
+  'search.section.files': 'Contents ({count})',
   'search.section.names': 'File names ({count})',
   'search.section.conversation': 'Conversation ({count})',
   'search.section.topOfTotal': 'Top {shown} of {total}',
@@ -163,6 +163,13 @@ export const en: Messages = {
   // TODO 1096: the conversation search's "This folder" region is empty (same shape as item 292).
   'search.region.cwdConversationEmpty': 'Nothing found in conversations in {path} — showing other conversations',
   // TODO 437: the Search view's scope (Files tree folder -> "Find in Folder").
+  // The box's scope toggle is "this folder only" and the folder has no hit ({count} = the hits elsewhere).
+  'search.region.cwdOnlyEmpty': 'Nothing found in {path} — {count} elsewhere (switch the box to Everywhere)',
+  'search.region.cwdConversationOnlyEmpty': 'Nothing found in conversations in {path} — {count} in other conversations (switch the box to Everywhere)',
+  // The scope toggle at the right end of each search box.
+  'search.scope.local': 'Searching {path} only — click to search everywhere',
+  'search.scope.global': 'Searching everywhere — click to search this folder only',
+  'search.scope.unavailable': 'Searching everywhere (this conversation has no working folder)',
   'search.region.range': 'Scope',
   'search.range.label': 'Scope:',
   'search.range.clear': 'Clear scope (search everywhere)',
@@ -174,9 +181,9 @@ export const en: Messages = {
   'search.failure.timeout': 'The search timed out.',
   'search.failure.failed': 'The search failed.',
   'search.failure.retry': 'Retry',
-  'search.placeholder.files': '📄 Search files ({key})',
-  'search.placeholder.names': '🔍 Search file names ({key})',
-  'search.placeholder.conversation': '💬 Search conversations ({key})',
+  'search.placeholder.files': 'Contents ({key})',
+  'search.placeholder.names': 'File names ({key})',
+  'search.placeholder.conversation': 'Conversations ({key})',
   // TODO 896: the extension-search section. The lookup runs on Enter or when typing pauses.
   'search.plugin.placeholder': '🌐 Search {title} (Enter)',
   'search.plugin.title': 'Searches {title} when you press Enter or stop typing',
@@ -615,7 +622,7 @@ export const en: Messages = {
   'viewer.draftConflict.changedWhileAway': 'This file changed on disk while you were away. Your unsaved changes are kept',
   'viewer.draftConflict.autoSaveSkipped': 'This file changed on disk, so it was not saved automatically. Your unsaved changes are kept',
   // TODO 630: right-click a selection in the viewer to search for it (⌘⇧F, owner decision (a)).
-  'viewer.contextMenu.searchFiles': 'Search files for "{query}"',
+  'viewer.contextMenu.searchFiles': 'Search contents for "{query}"',
   'viewer.contextMenu.searchNames': 'Search file names for "{query}"',
   'viewer.contextMenu.searchConversations': 'Search conversations for "{query}"',
   'viewer.contextMenu.searchGoogle': 'Search Google for "{query}"',
@@ -1273,7 +1280,7 @@ export const en: Messages = {
   'shortcuts.reserved.edit': 'the Edit menu (Copy, Paste, …)',
   'shortcuts.reserved.app': 'app / window commands',
   'shortcuts.reserved.view': 'the View menu (Zoom, Developer Tools, …)',
-  'shortcuts.command.search.files': 'Search file contents',
+  'shortcuts.command.search.files': 'Search contents',
   'shortcuts.command.search.names': 'Search file names',
   'shortcuts.command.search.conversation': 'Search conversations',
   'shortcuts.command.find': 'Find in place (thread, web page; elsewhere searches file contents)',
@@ -1402,7 +1409,7 @@ export const en: Messages = {
   'search.history.label': 'Recent searches',
   'search.history.remove': 'Remove "{query}" from history',
   'search.history.clear': 'Clear search history',
-  'search.history.mode.files': 'Search files',
+  'search.history.mode.files': 'Search contents',
   'search.history.mode.names': 'Search file names',
   'search.history.mode.conversation': 'Search conversations',
   'search.title.conversation': '⌘K / Ctrl+K — conversations in all threads and imported transcripts',

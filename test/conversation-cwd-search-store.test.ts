@@ -192,6 +192,11 @@ describe('two conversation sections on the Search screen (TODO 1096)', () => {
         refreshForCwd: () => undefined
       })
     })
+    // The two sections are what the box shows when its scope toggle is "everywhere" (the default is the working folder only).
+    const { useSearchScope } = await import('../src/renderer/src/searchScopeStore.js')
+    const { useThreads } = await import('../src/renderer/src/threadStore.js')
+    const active = useThreads.getState().activeThreadId
+    act(() => useSearchScope.setState({ table: active === null ? {} : { [active]: { conversation: 'global' } } }))
     const { SearchMode } = await import('../src/renderer/src/components/SearchMode.js')
     act(() => reactRoot.render(createElement(SearchMode)))
   }

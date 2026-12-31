@@ -50,4 +50,28 @@ describe('item 292: regionRows', () => {
     })
     expect(rows).toEqual([])
   })
+
+  // Owner decision 2026-12-31: the box's scope toggle is "this folder only".
+  describe("only: 'cwd'", () => {
+    const only = { ...labels, cwdOnlyEmpty: (p: string, n: string) => `none in ${p}, ${n} elsewhere` }
+    it('lays out the folder section alone', () => {
+      const rows = regionRows({ prefix: 'n', cwd: { path: '~/x/', count: '1' }, cwdRows: [hit('c')], allCount: '2', allRows: [hit('a'), hit('b')], labels: only, only: 'cwd' })
+      expect(rows).toEqual([{ kind: 'region', id: 'n-r-cwd', label: 'This folder', path: '~/x/', count: '1' }, hit('c')])
+    })
+
+    it('says how many hits wait elsewhere when the folder has none', () => {
+      const rows = regionRows({ prefix: 'n', cwd: { path: '~/x/', count: '0' }, cwdRows: [], allCount: '2', allRows: [hit('a'), hit('b')], labels: only, only: 'cwd' })
+      expect(kinds(rows)).toEqual(['region', 'note'])
+      expect(rows[1]).toMatchObject({ text: 'none in ~/x/, 2 elsewhere' })
+    })
+
+    it('shows nothing when there is no hit anywhere', () => {
+      expect(regionRows({ prefix: 'n', cwd: { path: '~/x/', count: '0' }, cwdRows: [], allCount: '0', allRows: [], labels: only, only: 'cwd' })).toEqual([])
+    })
+
+    it('shows everything when the folder section was not searched', () => {
+      const rows = regionRows({ prefix: 'n', cwd: null, cwdRows: [], allCount: '1', allRows: [hit('a')], labels: only, only: 'cwd' })
+      expect(kinds(rows)).toEqual(['region', 'hit'])
+    })
+  })
 })

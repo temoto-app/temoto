@@ -177,7 +177,12 @@ function RecentlyOpened(): React.JSX.Element | null {
   )
 }
 
-export function StartScreen(): React.JSX.Element {
+export function StartScreen({
+  frame
+}: {
+  /** Places the input field (the viewer's heading) and the rest (the body). */
+  readonly frame: (field: React.JSX.Element, body: React.JSX.Element) => React.JSX.Element
+}): React.JSX.Element {
   const threadId = useThreads((state) => state.activeThreadId)
   /** What is typed, for the conversation it was typed in: another conversation starts empty. */
   const [typed, setTyped] = useState<{ readonly threadId: string | null; readonly text: string }>({ threadId: null, text: '' })
@@ -185,13 +190,20 @@ export function StartScreen(): React.JSX.Element {
   // The favicons (once per window; the Sidebar usually has done it already).
   useEffect(() => initWeb(), [])
   return (
-    <div className="start-screen">
-      <StartInput text={text} onText={(next) => setTyped({ threadId, text: next })} />
-      {/* Hidden, not removed: clearing the field shows them at once, without asking main and git again. */}
-      <div className="start-lists" hidden={text.trim() !== ''}>
-        <RecentlyOpened />
-        <ChangedFiles />
-      </div>
-    </div>
+    <StartInput text={text} onText={(next) => setTyped({ threadId, text: next })}>
+      {(field, candidates) =>
+        frame(
+          field,
+          <div className="start-screen">
+            {candidates}
+            {/* Hidden, not removed: clearing the field shows them at once, without asking main and git again. */}
+            <div className="start-lists" hidden={text.trim() !== ''}>
+              <RecentlyOpened />
+              <ChangedFiles />
+            </div>
+          </div>
+        )
+      }
+    </StartInput>
   )
 }

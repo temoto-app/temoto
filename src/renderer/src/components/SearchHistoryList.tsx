@@ -5,12 +5,11 @@
  * Up/Down / Enter / Esc are handled by the field's keydown (`SearchMode.tsx`); this component only shows and can be pressed.
  * Individual deletion is the remove mark at the right of a row, and "clear all search history" at the end clears everything. Search terms are only displayed and never go to the log.
  */
-import type { SearchHistoryEntry, SearchHistoryMode } from '@shared/search-history.js'
+import type { SearchHistoryEntry } from '@shared/search-history.js'
 import { useSearchHistory } from '../searchHistoryStore.js'
 import { useT } from '../i18n/index.js'
+import { SearchBoxIcon } from '../icons/SearchBoxIcons.js'
 
-/** The mode mark (the same emoji as the field's placeholder). The meaning is kept in `title` / `aria-label`. */
-const MODE_ICON: Readonly<Record<SearchHistoryMode, string>> = { files: '📄', names: '🔍', conversation: '💬' }
 
 export function SearchHistoryList({
   items,
@@ -41,8 +40,9 @@ export function SearchHistoryList({
           className={`search-history-item${index === cursor ? ' active' : ''}`}
           onClick={() => onPick({ query, mode })}
         >
-          <span className="search-history-mode" title={t(`search.history.mode.${mode}`)} aria-label={t(`search.history.mode.${mode}`)}>
-            {MODE_ICON[mode]}
+          {/* The mode mark: the same icon as the box it belongs to. The meaning is kept in `title` / `aria-label`. */}
+          <span className="search-history-mode" data-mode={mode} title={t(`search.history.mode.${mode}`)} aria-label={t(`search.history.mode.${mode}`)}>
+            <SearchBoxIcon target={mode} size={12} />
           </span>
           <span className="search-history-query">{query}</span>
           <button

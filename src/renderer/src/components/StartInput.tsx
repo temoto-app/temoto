@@ -1,5 +1,6 @@
 /**
- * The start screen's one-line input (TODO 1520, ARCHITECTURE.md 5.2): a URL, words to search, or a file name. The rules are in
+ * The start screen's one-line input (TODO 1520, ARCHITECTURE.md 5.2): a URL, words to search, or a file name. The field sits in the
+ * viewer's heading, in the place of a shown file's address bar; its candidates are listed in the body. The rules are in
  * `start-input.ts`, the lookups in `useStartLookups.ts`. The text belongs to the parent, which hides its lists while there is any.
  *
  * Enter before the file names have answered waits for them (`armed`), because the default row depends on them. It is taken back by any
@@ -31,7 +32,16 @@ function openRow(row: StartRow): void {
   else openExternalLink(row.url, {}, true)
 }
 
-export function StartInput({ text, onText }: { readonly text: string; readonly onText: (text: string) => void }): React.JSX.Element {
+export function StartInput({
+  text,
+  onText,
+  children
+}: {
+  readonly text: string
+  readonly onText: (text: string) => void
+  /** Places the two parts: the field goes to the viewer's heading (where a shown file has its address bar), the candidates to the body. */
+  readonly children: (field: React.JSX.Element, candidates: React.JSX.Element | null) => React.JSX.Element
+}): React.JSX.Element {
   const t = useT()
   const cwdUri = useThreads(selectActiveCwd)
   const input = useRef<HTMLInputElement | null>(null)
@@ -98,12 +108,12 @@ export function StartInput({ text, onText }: { readonly text: string; readonly o
     }
   }
 
-  return (
-    <div className="start-input">
+  const field = (
+    <span className="start-input viewer-address-wrap">
       <input
         ref={input}
         type="text"
-        className="search-input"
+        className="viewer-path viewer-address"
         value={text}
         placeholder={t('start.input.placeholder')}
         aria-label={t('start.input.label')}
@@ -118,26 +128,28 @@ export function StartInput({ text, onText }: { readonly text: string; readonly o
         onBlur={() => setArmed(false)}
         onKeyDown={onKeyDown}
       />
-      {rows.length === 0 ? null : (
-        <ul id={listId} className="start-candidates" role="listbox" aria-label={t('viewer.address.suggestions')}>
-          {rows.map((row, index) => (
-            <li
-              key={startRowKey(row)}
-              id={`${listId}-${index}`}
-              role="option"
-              aria-selected={row === active}
-              className={`start-row start-candidate-${row.kind}${row === active ? ' active' : ''}`}
-              // Keep the focus in the field.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => openRow(row)}
-            >
-              <Candidate row={row} cwdUri={cwdUri} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    </span>
   )
+  const candidates =
+    rows.length === 0 ? null : (
+      <ul id={listId} className="start-candidates" role="listbox" aria-label={t('viewer.address.suggestions')}>
+        {rows.map((row, index) => (
+          <li
+            key={startRowKey(row)}
+            id={`${listId}-${index}`}
+            role="option"
+            aria-selected={row === active}
+            className={`start-row start-candidate-${row.kind}${row === active ? ' active' : ''}`}
+            // Keep the focus in the field.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => openRow(row)}
+          >
+            <Candidate row={row} cwdUri={cwdUri} />
+          </li>
+        ))}
+      </ul>
+    )
+  return children(field, candidates)
 }
 
 function Candidate({ row, cwdUri }: { readonly row: StartRow; readonly cwdUri: string | null }): React.JSX.Element {

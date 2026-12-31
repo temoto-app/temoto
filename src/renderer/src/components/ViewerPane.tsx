@@ -1396,23 +1396,28 @@ function FileViewerPane(): React.JSX.Element {
   if (uri === null) {
     return (
       <div className="viewer-pane empty start">
-        {/* TODO 1521: the way forward again (and back from a start page Cmd+T pushed). No heading while there is nowhere to go. */}
-        {nav.back || nav.forward ? (
-          <div className="viewer-header" style={accent}>
-            <ViewerNavGroup nav={nav} />
-          </div>
-        ) : null}
-        <div
-          className={drop.dragging ? 'viewer-body viewer-dropping' : 'viewer-body'}
-          onDragOver={drop.handlers.onDragOver}
-          onDragLeave={drop.handlers.onDragLeave}
-          onDrop={drop.handlers.onDrop}
-        >
-          <StartScreen />
-          {drop.dragging ? (
-            <div className="viewer-drop-overlay" onPointerMove={drop.handlers.onPointerMove} onPointerDown={drop.handlers.onPointerDown} />
-          ) : null}
-        </div>
+        {/* The heading is always there: back / forward (TODO 1521) and the input field, where a shown file has its address bar. */}
+        <StartScreen
+          frame={(field, body) => (
+            <>
+              <div className="viewer-header" style={accent}>
+                <ViewerNavGroup nav={nav} />
+                {field}
+              </div>
+              <div
+                className={drop.dragging ? 'viewer-body viewer-dropping' : 'viewer-body'}
+                onDragOver={drop.handlers.onDragOver}
+                onDragLeave={drop.handlers.onDragLeave}
+                onDrop={drop.handlers.onDrop}
+              >
+                {body}
+                {drop.dragging ? (
+                  <div className="viewer-drop-overlay" onPointerMove={drop.handlers.onPointerMove} onPointerDown={drop.handlers.onPointerDown} />
+                ) : null}
+              </div>
+            </>
+          )}
+        />
       </div>
     )
   }

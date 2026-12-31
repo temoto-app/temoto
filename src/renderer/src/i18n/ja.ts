@@ -154,7 +154,7 @@ export const ja = {
   'sidebar.scan.rescan': '再走査',
 
   // ---- SearchMode (TODO 46 / 55 / 66) ----
-  'search.section.files': 'ファイル ({count})',
+  'search.section.files': '本文 ({count})',
   'search.section.names': 'ファイル名 ({count})',
   'search.section.conversation': '会話 ({count})',
   'search.section.topOfTotal': '上位 {shown} / 全体 {total}',
@@ -166,6 +166,13 @@ export const ja = {
   // TODO 1096: the conversation search's "this working folder" section has 0 hits (the same shape as item 292).
   'search.region.cwdConversationEmpty': '{path} の会話には見つかりませんでした — 以下は他の会話の結果です',
   // TODO 437: the scope of the Search screen ("Search in this folder" from a folder in the Files tree).
+  // The box's scope toggle is "this folder only" and the folder has no hit ({count} = the hits elsewhere).
+  'search.region.cwdOnlyEmpty': '{path} には見つかりませんでした — 他の場所に {count} 件 (欄の右端で「全域」に切り替え)',
+  'search.region.cwdConversationOnlyEmpty': '{path} の会話には見つかりませんでした — 他の会話に {count} 件 (欄の右端で「全域」に切り替え)',
+  // The scope toggle at the right end of each search box.
+  'search.scope.local': '{path} だけを検索中 — クリックで全域を検索',
+  'search.scope.global': '全域を検索中 — クリックでこの作業フォルダだけを検索',
+  'search.scope.unavailable': '全域を検索中 (この会話には作業フォルダがありません)',
   'search.region.range': '範囲',
   'search.range.label': '範囲:',
   'search.range.clear': '範囲を外す (全域で検索)',
@@ -177,9 +184,9 @@ export const ja = {
   'search.failure.timeout': '検索が時間切れになりました。',
   'search.failure.failed': '検索できませんでした。',
   'search.failure.retry': '再試行',
-  'search.placeholder.files': '📄 資料検索 ({key})',
-  'search.placeholder.names': '🔍 File名検索 ({key})',
-  'search.placeholder.conversation': '💬 会話検索 ({key})',
+  'search.placeholder.files': '本文 ({key})',
+  'search.placeholder.names': 'ファイル名 ({key})',
+  'search.placeholder.conversation': '会話 ({key})',
   // TODO 896: the extension-search section. The lookup runs on Enter or when typing pauses.
   'search.plugin.placeholder': '🌐 {title}を検索 (Enter)',
   'search.plugin.title': 'Enter を押すか入力が止まると {title} を検索します',
@@ -616,7 +623,7 @@ export const ja = {
   'viewer.draftConflict.changedWhileAway': '離れている間にディスク上で変更されました。未保存の変更は残っています',
   'viewer.draftConflict.autoSaveSkipped': 'ディスク上で変更されていたので自動保存しませんでした。未保存の変更は残っています',
   // TODO 630: search from the right-click on a string selected in the viewer (⌘⇧F, owner decision (a)).
-  'viewer.contextMenu.searchFiles': '「{query}」をファイルの本文から検索',
+  'viewer.contextMenu.searchFiles': '「{query}」を本文から検索',
   'viewer.contextMenu.searchNames': '「{query}」をファイル名から検索',
   'viewer.contextMenu.searchConversations': '「{query}」を会話から検索',
   'viewer.contextMenu.searchGoogle': '「{query}」を Google で検索',
@@ -1404,7 +1411,7 @@ export const ja = {
   'search.history.label': '最近の検索',
   'search.history.remove': '履歴から「{query}」を消す',
   'search.history.clear': '検索履歴をすべて消す',
-  'search.history.mode.files': 'ファイル内を検索',
+  'search.history.mode.files': '本文を検索',
   'search.history.mode.names': 'ファイル名を検索',
   'search.history.mode.conversation': '会話内を検索',
   'search.title.conversation': '⌘K / Ctrl+K — 全スレッドの会話と取り込んだ転写',
