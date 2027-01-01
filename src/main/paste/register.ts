@@ -12,6 +12,7 @@ import { CAPTURE_HEADSUP_SHOWN } from '../../common/settings-keys.js'
 import { captureScreenRegion, createCaptureHeadsUp, execScreencapture } from './screen-capture.js'
 import { hostPlatform } from '../../common/os/platform.js'
 import { screenAccessStatus } from '../os/electron.js'
+import { getSmokeSeams } from '../smoke-seams.js'
 
 export function registerPasteImageHandler(settings: AppSettingsStore | null = null): void {
   ipcMain.handle(
@@ -42,7 +43,8 @@ export function registerPasteImageHandler(settings: AppSettingsStore | null = nu
         {
           platform: hostPlatform(),
           screenAccess: screenAccessStatus,
-          hideWindows: () => {
+          // A smoke run records the capture instead of starting it (TODO 1552, `smoke-seams.ts`; null in a normal launch).
+          hideWindows: getSmokeSeams()?.hideWindows ?? (() => {
             const origin = BrowserWindow.fromWebContents(event.sender)
             const hidden = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible())
             for (const w of hidden) w.hide()
@@ -50,8 +52,8 @@ export function registerPasteImageHandler(settings: AppSettingsStore | null = nu
               for (const w of hidden) if (!w.isDestroyed()) w.show()
               if (origin !== null && !origin.isDestroyed()) origin.focus()
             }
-          },
-          run: execScreencapture,
+          }),
+          run: getSmokeSeams()?.runScreencapture ?? execScreencapture,
           wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
         },
         { keepWindows: keepWindows === true },

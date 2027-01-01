@@ -156,6 +156,12 @@ interface PendingPageDialog {
   readonly type: 'alert' | 'confirm' | 'beforeunload'
   readonly kind: 'cdp' | 'unload'
   readonly dest?: string
+  /** TODO 1569 (15): `dest` is where the page itself was going (`pageMove`), not a load of this host. */
+  readonly byPage?: boolean
+  /** TODO 1569 (15): the page refused a move of its own, so a load of this host may still be on its way ("Stay" does not end that one). */
+  readonly moveHeld?: boolean
+  /** TODO 1569 (14): the load held back is the person's own (`userNavigation`), so "Leave" goes on with it as theirs. */
+  readonly byPerson?: boolean
   /** TODO 1564: `loadSeq` of the view when the page held the load back (a later load is not undone by "Stay"). */
   readonly seq?: number
 }
@@ -167,6 +173,28 @@ interface BrokenPage {
   readonly event: Extract<WebViewEvent, { kind: 'failed' | 'gone' }>
   /** Whether the renderer has the band for it now (it takes the band off when it asks for a load). */
   announced: boolean
+}
+
+/**
+ * TODO 1376 (review) / 1569 (14): one navigation the person started, which may lead to one open outside the app. It belongs to that
+ * navigation: `from` is the address it started at, and once it is over without a page, `ended` is the address it had come to.
+ */
+interface UserNavigation {
+  /** The time of the person's input. */
+  readonly at: number
+  readonly from: string
+  /** Electron says `will-download` only after `did-stop-loading` (measured), so the navigation's own download comes when it is already over. */
+  ended?: string | undefined
+}
+
+/** The address as Chromium writes it (`loadURL` is given what was typed: spaces, no trailing slash). */
+function canonicalUrl(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
 }
 
 /** The part of electron's `WebContentsView` that is used here. */
@@ -370,6 +398,10 @@ export class WebViewHost {
   private readonly pageDialogs = new Map<WebViewLike, PendingPageDialog>()
   /** TODO 1404: views whose next `beforeunload` is let through (the person pressed "Leave"). Spent by that navigation or when loading stops. */
   private readonly leaveOnce = new WeakSet<WebViewLike>()
+  /** TODO 1569 (15): the id of a view's main frame in the debugger's events. */
+  private readonly mainFrame = new WeakMap<WebViewLike, string>()
+  /** TODO 1569 (15): where the page of a view is asking to go, until that is under way or given up (see `onFrameEvent`). */
+  private readonly pageMove = new WeakMap<WebViewLike, string>()
   private readonly dialogFlood = new WeakMap<WebViewLike, DialogFlood>()
   private dialogSeq = 0
   /**
@@ -472,9 +504,9 @@ export class WebViewHost {
   private readonly activatedAt = new WeakMap<WebViewLike, number>()
   /**
    * TODO 1376 (review): a view whose navigation in flight was started by the user (`load` with `user`, or a link clicked in the page right after
-   * an input). Lets the one external open that navigation leads to pass whatever the server's delay; dropped when the navigation settles.
+   * an input). Lets the one external open that navigation leads to pass; dropped when a page commits, the next load starts, or it is stopped.
    */
-  private readonly userNavigation = new WeakMap<WebViewLike, number>()
+  private readonly userNavigation = new WeakMap<WebViewLike, UserNavigation>()
   /** TODO 1388: the views made in the AI's own session (for the AI's tabs). A view never changes session; a mismatch makes a new view. */
   private readonly agentViews = new WeakSet<WebViewLike>()
   /**
@@ -870,7 +902,7 @@ export class WebViewHost {
     // The AI's `openUrl`, a restored tab and the AI's background reads do not pass `user`.
     // Never for a local page (its rule stays "one open per input in the view") and never for a background view (the AI's reading).
     this.userNavigation.delete(view)
-    if (options?.user === true && !this.localEntry.has(view) && !this.background.has(view)) this.userNavigation.set(view, this.deps.now?.() ?? Date.now())
+    if (options?.user === true && !this.localEntry.has(view) && !this.background.has(view)) this.userNavigation.set(view, { at: this.nowMs(), from: url })
     // TODO 1388 (3.1): a person loaded another address in the AI's tab (the URL field, History): the AI is told once.
     if (options?.user === true && this.agentViews.has(view)) this.deps.onAgentTabTouched?.(key)
     // TODO 1427 item 10: the view's current page is being left: its last scroll is read while it is still there.
@@ -1126,6 +1158,8 @@ export class WebViewHost {
   }
 
   stop(): void {
+    // A stopped navigation has no download to come.
+    if (this.view !== null) this.userNavigation.delete(this.view)
     this.alive()?.stop()
   }
 
@@ -1391,7 +1425,9 @@ export class WebViewHost {
     view: WebViewLike,
     url: string,
     via: 'navigate' | 'redirect' | 'window-open' | 'download',
-    mainFrame = true
+    mainFrame = true,
+    /** A download: every address it went through, the first one asked for first (`DownloadItem.getURLChain()`). */
+    chain: readonly string[] = [url]
   ): boolean {
     const now = this.deps.now?.() ?? Date.now()
     const shown = this.view === view && this.wantVisible && !this.background.has(view)
@@ -1402,16 +1438,21 @@ export class WebViewHost {
     // Security review: the grant covers only what that navigation itself leads to - a redirect of the main frame, or the download of
     // the navigation's own destination. A `window.open`, a script's `location = 'mailto:…'` or a download of some other URL comes from
     // the page, not from the person, and needs an input in the view like any other.
-    const startedAt = this.userNavigation.get(view)
+    // TODO 1569 (14): a download is the navigation's own when it went from the address the navigation started at to the one it came to. It is
+    // told after the navigation is over (`ended`); a redirect is not, so one that comes later belongs to something else.
+    const navigation = this.userNavigation.get(view)
     const ownResult =
-      (via === 'redirect' && mainFrame) || (via === 'download' && url === (this.pending.get(view) ?? this.target.get(view)))
+      navigation !== undefined &&
+      ((via === 'redirect' && mainFrame && navigation.ended === undefined) ||
+        (via === 'download' &&
+          canonicalUrl(url) === canonicalUrl(navigation.ended ?? this.pending.get(view) ?? this.target.get(view)) &&
+          chain.some((step) => canonicalUrl(step) === canonicalUrl(navigation.from))))
     const byNavigation =
       decision === 'no-gesture' &&
       ownResult &&
       !this.localEntry.has(view) &&
-      startedAt !== undefined &&
-      now - startedAt >= 0 &&
-      now - startedAt <= LOCAL_EXTERNAL_ACTIVATION_MS
+      now - navigation.at >= 0 &&
+      now - navigation.at <= LOCAL_EXTERNAL_ACTIVATION_MS
     if (byNavigation) decision = 'open'
     if (decision !== 'open') {
       log.warn('web.external.blocked', { via, reason: decision, protocol: protocolOf(url), local: this.localEntry.has(view) })
@@ -1428,12 +1469,13 @@ export class WebViewHost {
 
   /**
    * TODO 1376 (15): the Web session's `will-download` hands the download's URL to the OS browser. The same gate as a link: only after
-   * the user's input in the page that started it. Returns false if no view of this host has `contentsId`.
+   * the user's input in the page that started it, or as the result of the navigation the person started. `chain`: `getURLChain()` of the
+   * download. Returns 'no-view' if no view of this host has `contentsId`.
    */
-  openDownloadExternal(contentsId: number, url: string): 'opened' | 'blocked' | 'no-view' {
+  openDownloadExternal(contentsId: number, url: string, chain?: readonly string[]): 'opened' | 'blocked' | 'no-view' {
     for (const view of this.views.values()) {
       if (view.webContents.isDestroyed() || view.webContents.id !== contentsId) continue
-      return this.openGatedExternal(view, url, 'download') ? 'opened' : 'blocked'
+      return this.openGatedExternal(view, url, 'download', true, chain) ? 'opened' : 'blocked'
     }
     return 'no-view'
   }
@@ -1515,6 +1557,29 @@ export class WebViewHost {
   }
 
   /**
+   * TODO 1569 (15): a move the page starts (`location = …`, a link) runs its `beforeunload` before electron hears of it: there is no
+   * `will-navigate`, and no event of electron has the address. `Page.frameRequestedNavigation` has it, just before `will-prevent-unload`
+   * (measured). It is taken back when the move is given up (`frameClearedScheduledNavigation`) or under way (then `will-navigate` came).
+   * A form sent with POST and a reload are not remembered: loading their address would be something else.
+   */
+  private onFrameEvent(view: WebViewLike, method: unknown, params: unknown): void {
+    const p = typeof params === 'object' && params !== null ? (params as Record<string, unknown>) : {}
+    if (method === 'Page.frameNavigated') {
+      const frame = p['frame'] as { id?: unknown; parentId?: unknown } | undefined
+      if (typeof frame?.id !== 'string' || frame.parentId !== undefined) return
+      this.mainFrame.set(view, frame.id)
+      this.pageMove.delete(view)
+      return
+    }
+    if (p['frameId'] === undefined || p['frameId'] !== this.mainFrame.get(view)) return
+    if (method === 'Page.frameRequestedNavigation') {
+      const { url, reason, disposition } = p
+      if (typeof url === 'string' && disposition === 'currentTab' && reason !== 'formSubmissionPost' && reason !== 'reload') this.pageMove.set(view, url)
+      else this.pageMove.delete(view)
+    } else if (method === 'Page.frameStartedNavigating' || method === 'Page.frameClearedScheduledNavigation') this.pageMove.delete(view)
+  }
+
+  /**
    * `will-prevent-unload`: the page asked to stay (`beforeunload`). Synchronous: `preventDefault()` = leave. The AI's tab always leaves, a tab
    * nobody sees stays, and the tab in front stays and asks - "Leave" repeats the navigation with `leaveOnce` set.
    */
@@ -1529,10 +1594,23 @@ export class WebViewHost {
       log.info('web.dialog.auto', { type: 'beforeunload', audience, leave: false })
       return
     }
-    // The navigation the page held back: a load()'s address is `target` (set at once), a page's own navigation is `pending`.
+    // The navigation the page held back: a load()'s address is `target` (set at once), a page's own navigation is `pageMove`, or `pending`
+    // once it is under way. While a load this host was asked for is on its way, the question is about that one, whatever the page tries.
     // The person's back / forward go through load() too (the renderer owns that history), so there is nothing else to repeat.
-    const dest = this.pending.get(view) ?? this.target.get(view)
-    const held = { type: 'beforeunload', kind: 'unload', seq: this.loadSeq.get(view) ?? 0, ...(dest === undefined ? {} : { dest }) } as const
+    const target = this.target.get(view)
+    const asked = target !== (this.broken.get(view)?.url ?? this.committed.get(view))
+    const move = asked ? undefined : this.pageMove.get(view)
+    const navigation = this.userNavigation.get(view)
+    const dest = move ?? this.pending.get(view) ?? target
+    const held = {
+      type: 'beforeunload',
+      kind: 'unload',
+      seq: this.loadSeq.get(view) ?? 0,
+      byPage: move !== undefined,
+      moveHeld: this.pageMove.has(view),
+      byPerson: asked && navigation !== undefined && navigation.ended === undefined,
+      ...(dest === undefined ? {} : { dest })
+    } as const
     // A dialog is already open on this view (a confirm the page is stopped on): keep it; this one stays without asking.
     const open = this.pageDialogs.get(view)
     if (open !== undefined) {
@@ -1561,11 +1639,15 @@ export class WebViewHost {
       this.answerCdpDialog(view, accept)
       return true
     }
-    if (accept) {
+    const current = pending.seq === (this.loadSeq.get(view) ?? 0)
+    if (accept && current && pending.byPage === true && pending.dest !== undefined) this.leaveForPage(view, pending.dest)
+    else if (accept) {
       // "Leave": the page has already refused once, so repeat the navigation with this one let through.
       this.leaveOnce.add(view)
       // Another address asked for since the question (its own answer from the page not in yet) is the one to go to.
-      const dest = pending.seq === (this.loadSeq.get(view) ?? 0) ? pending.dest : this.target.get(view)
+      const dest = current ? pending.dest : this.target.get(view)
+      // The press on "Leave" is the person's input for the load they had asked for.
+      if (current && pending.byPerson === true && dest !== undefined) this.userNavigation.set(view, { at: this.nowMs(), from: dest })
       if (dest !== undefined) {
         this.target.set(view, dest)
         this.startLoad(view, dest).catch(() => undefined)
@@ -1574,9 +1656,32 @@ export class WebViewHost {
     return true
   }
 
-  /** TODO 1564: the page stays after its `beforeunload`: the load it held back is over (unless another one was asked for since). */
+  /**
+   * TODO 1569 (15): "Leave" for a move of the page itself: the page is asked to make the move again, with this one let through. The address is the
+   * page's choice, so it is judged like any other move of the page; one that is not a page leaves this one as it is.
+   */
+  private leaveForPage(view: WebViewLike, url: string): void {
+    this.userNavigation.delete(view)
+    const decision = this.decide(view, url)
+    if (decision !== 'allow') {
+      log.warn('web.navigate.blocked', { kind: 'leave', protocol: protocolOf(url) })
+      if (decision === 'external') this.openGatedExternal(view, url, 'navigate')
+      return
+    }
+    // The page repeats its own move, so the request reaches the server as the page's (a load started from here would be the browser's own:
+    // SameSite=Strict cookies and `Sec-Fetch-Site: none`, also behind a redirect). `will-navigate` then treats it like any move of the page.
+    this.leaveOnce.add(view)
+    const run = view.webContents.executeJavaScriptInIsolatedWorld
+    if (run === undefined) {
+      view.webContents.reload()
+      return
+    }
+    run.call(view.webContents, PAGE_TEXT_WORLD_ID, [{ code: `location.href = ${JSON.stringify(url)}` }]).catch(() => undefined)
+  }
+
+  /** TODO 1564: the page stays after its `beforeunload`: the load it held back is over (unless another one was asked for since, or it was the page's own move and no load). */
   private stayed(view: WebViewLike, dialog: PendingPageDialog, leaving = false): void {
-    this.settle(view, { force: dialog.seq === (this.loadSeq.get(view) ?? 0), leaving })
+    this.settle(view, { force: dialog.moveHeld !== true && dialog.seq === (this.loadSeq.get(view) ?? 0), leaving })
   }
 
   /** Drops the pending dialog of `view`: answered the way an unseen tab would be (so the page is never left stopped), and the band cleared. */
@@ -1667,7 +1772,7 @@ export class WebViewHost {
           const at = this.deps.now?.() ?? Date.now()
           // The grant keeps the time of the input itself (not of this navigation), so a late navigation cannot stretch the window;
           // a navigation the page started on its own takes over the view and inherits nothing.
-          if (!local && stamp !== undefined && at - stamp >= 0 && at - stamp <= LOCAL_EXTERNAL_ACTIVATION_MS) this.userNavigation.set(view, stamp)
+          if (!local && stamp !== undefined && at - stamp >= 0 && at - stamp <= LOCAL_EXTERNAL_ACTIVATION_MS && typeof url === 'string') this.userNavigation.set(view, { at: stamp, from: url })
           else this.userNavigation.delete(view)
           this.pageInitiated.add(view)
           if (typeof url === 'string' && !isEmbedRefusedLogin(url)) this.started.set(view, url)
@@ -1731,6 +1836,7 @@ export class WebViewHost {
       if (method === 'Page.javascriptDialogOpening') this.onPageDialogOpening(view, params)
       // The band of a `beforeunload` has no open dialog behind it (see `onPreventUnload`): the end of another dialog is not its end.
       else if (method === 'Page.javascriptDialogClosed' && this.pageDialogs.get(view)?.kind === 'cdp') this.forgetPageDialog(view)
+      else this.onFrameEvent(view, method, params)
     })
     contents.on('will-prevent-unload', ((event: { preventDefault(): void }) => this.onPreventUnload(view, event)) as never)
 
@@ -1784,11 +1890,26 @@ export class WebViewHost {
       )
     }) as never)
     contents.on('did-start-loading', (() => send({ kind: 'loading', loading: true })) as never)
+    // TODO 1569 (14): a navigation of the person that is over waits for its download. The next one of the main frame (a reload, back) ends the
+    // wait, and so does a frame that goes to the same address: that download would be the page's. Any other frame does not count: a page
+    // whose frame keeps reloading starts one between the end of the load and `will-download` (measured).
+    const otherNavigation = (event: NavigateEventLike & { readonly isSameDocument?: boolean }): void => {
+      const navigation = this.userNavigation.get(view)
+      if (navigation?.ended === undefined || event.isSameDocument === true) return
+      if (event.isMainFrame !== false || canonicalUrl(event.url) === canonicalUrl(navigation.from)) this.userNavigation.delete(view)
+    }
+    contents.on('did-start-navigation', otherNavigation as never)
+    contents.on('did-redirect-navigation', otherNavigation as never)
     contents.on('did-stop-loading', (() => {
       this.leaveOnce.delete(view)
+      // TODO 1569 (14): the person's navigation is over without a page (a commit has taken the grant off already). If it is a download, that
+      // comes next. Not the end of the preparation's `about:blank`, nor of an earlier load.
+      const navigation = this.userNavigation.get(view)
+      if (navigation !== undefined && !this.preparing.has(view) && contents.isLoading?.() !== true) {
+        navigation.ended ??= this.pending.get(view) ?? this.target.get(view)
+      }
       // Drop the destination of a navigation that ended unsettled (a download, 204). `settle` does the same for `target`.
       this.pending.delete(view)
-      this.userNavigation.delete(view)
       send({ kind: 'loading', loading: false })
       this.settle(view)
       this.tryRestore(view)

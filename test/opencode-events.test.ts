@@ -3,12 +3,17 @@
  * (`test/fixtures/opencode-events.jsonl`, only the paths replaced). The model is not called.
  */
 import { describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3-multiple-ciphers'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OpenCodeEventMapper, summarizeToolInput, type ServerEvent } from '../src/main/session/adapter-opencode/events.js'
 import { loadOpenCodeTable } from '../src/main/session/adapter-opencode/compat.js'
 import { mcpServersOf, mcpToolNameOf } from '../src/main/session/adapter-opencode/mcp.js'
 import type { AiosEvent } from '../src/shared/agent.js'
+import { runMigrations } from '../src/common/migrations.js'
+import { MAX_ARG_CHARS } from '../src/common/clip-json.js'
+import { ThreadStore } from '../src/main/session/store.js'
+import { toolUsePayload } from '../src/main/session/adapter/parse.js'
 
 const table = loadOpenCodeTable()
 const fixture: ServerEvent[] = readFileSync(join(__dirname, 'fixtures/opencode-events.jsonl'), 'utf8')
@@ -381,5 +386,58 @@ describe('TODO 1066: wraps the failure of an unloadable model in a broken-downlo
     const error = end.events.find((e) => e.kind === 'error')
     expect(error?.kind === 'error' && error.payload.message).toBe("model 'gpt-oss:20b' not found")
     expect(broken).toEqual([])
+  })
+})
+
+describe('tool arguments are cut before they are saved (TODO 1531)', () => {
+  /** One `tool_use` through the save choke point and back. */
+  const saved = (event: AiosEvent): Extract<AiosEvent, { kind: 'tool_use' }>['payload'] => {
+    const db = new Database(':memory:')
+    try {
+      runMigrations(db)
+      const store = new ThreadStore(db, '/Users/tester')
+      store.createThread({ id: 't1', title: 't', cwd: '/Users/tester/work', allowedDirs: [], retention: 'forever', backend: 'agent-cli', modelId: null, thinking: null })
+      const thread = store.getThread('t1')
+      if (thread === null) throw new Error('no thread')
+      store.appendEvents(thread, 's1', [event])
+      const row = store.readTimeline('t1').find((e) => e.kind === 'tool_use')
+      if (row?.kind !== 'tool_use') throw new Error('not saved')
+      return row.payload
+    } finally {
+      db.close()
+    }
+  }
+  const call = (input: unknown): AiosEvent => {
+    let seq = 0
+    const mapper = new OpenCodeEventMapper(table, { sessionId: 's1', threadId: 't1', backendSessionId: 'ses_x', now: () => 1, newId: () => `s1:${(seq += 1)}` })
+    mapper.map({ type: table.events.toolInputStarted, data: { sessionID: 'ses_x', id: 'call_1', name: 'write' } })
+    const mapped = mapper.map({ type: table.events.toolCalled, data: { sessionID: 'ses_x', id: 'call_1', input } })
+    const event = mapped.events[0]
+    if (event === undefined) throw new Error('no event')
+    return event
+  }
+
+  it('cuts the body of a large write at the storage limit and keeps the path', () => {
+    const body = 'line of a file\n'.repeat(10_000)
+    const event = call({ filePath: '/Users/tester/work/a.txt', content: body, edits: [{ newString: body }] })
+    // The live event keeps the whole arguments (the approval and the diff read them); only the saved row is cut.
+    expect(event.kind === 'tool_use' && (event.payload.input as { content: string }).content).toBe(body)
+    const payload = saved(event)
+    const cut = `${body.slice(0, MAX_ARG_CHARS)}… (${body.length} chars)`
+    expect(payload.input).toEqual({ filePath: '/Users/tester/work/a.txt', content: cut, edits: [{ newString: cut }] })
+    expect(payload.truncated).toBe(true)
+  })
+
+  it('leaves short arguments as they are', () => {
+    const payload = saved(call({ command: 'ls' }))
+    expect(payload.input).toEqual({ command: 'ls' })
+    expect(payload.truncated).toBe(false)
+  })
+
+  it('does not cut a second time what an adapter already cut', () => {
+    const cut = toolUsePayload('Write', 'toolu_1', { file_path: '/a', content: 'x'.repeat(5_000) })
+    const payload = saved({ id: 's1:1', sessionId: 's1', threadId: 't1', ts: 1, actor: 'main', kind: 'tool_use', payload: cut })
+    expect(payload.input).toEqual(cut.input)
+    expect(payload.truncated).toBe(true)
   })
 })

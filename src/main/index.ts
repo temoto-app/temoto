@@ -106,6 +106,7 @@ import { badgeThreadOf, countBadge, recentThreadRows, trayThreadLists, type Badg
 import { GATEWAY_TOOL_PREFIX, type ApprovalItem, type ViewerCommand } from '@shared/thread.js'
 import { widenPathForGuiLaunch } from './path-env.js'
 import { openExternalChecked } from './open-external.js'
+import { openUrlWithOs } from './os/shell-open.js'
 import { navFromAppCommand, navFromSwipe, type ViewerNavCommand } from './navigation-gesture.js'
 import { shouldForwardViewerFind } from './viewer-find-key.js'
 import { installMenus, type InstalledMenus } from './menu.js'
@@ -1365,7 +1366,7 @@ function createWindow(
       recoveryHandles.get(window)?.loadAgain()
       return { action: 'deny' }
     }
-    void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
+    void openExternalChecked(url, openUrlWithOs, 'window-open')
     return { action: 'deny' }
   })
   // TODO 1319: the one navigation that is not refused: the failure page's "Load Again" link (a fixed address, `recovery-page.ts`).

@@ -47,10 +47,12 @@ describe('smoke seams (TODO 1391)', () => {
     })
     await expect(launcher.open('file:///work/a.txt', { line: 3 })).resolves.toBe(true)
     seams.revealInFileManager('/work/b.txt')
+    await expect(seams.openExternal('https://files.example/x.zip')).resolves.toBe('recorded')
     const lines = readFileSync(join(userData, 'smoke-external.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     expect(lines).toEqual([
       { via: 'exec', file: 'code', args: ['-g', '/work/a.txt:3'] },
-      { via: 'reveal', path: '/work/b.txt' }
+      { via: 'reveal', path: '/work/b.txt' },
+      { via: 'url', url: 'https://files.example/x.zip' }
     ])
   })
 })

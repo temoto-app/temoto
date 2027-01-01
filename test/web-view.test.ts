@@ -819,7 +819,7 @@ describe('TODO 1376 (review): which loads may lead to an external open', () => {
     expect(external).toEqual([])
     // The redirect chain of the navigation itself still passes: the destination follows the redirect.
     views[0]!.webContents.emit('will-redirect', navEvent('https://cdn.example.com/start.zip'))
-    expect(host.openDownloadExternal(70, 'https://cdn.example.com/start.zip')).toBe('opened')
+    expect(host.openDownloadExternal(70, 'https://cdn.example.com/start.zip', ['https://example.com/start', 'https://cdn.example.com/start.zip'])).toBe('opened')
   })
 
   it('security review: once the navigation commits, the page cannot spend the grant', async () => {

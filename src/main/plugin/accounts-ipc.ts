@@ -6,7 +6,8 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { dialog, ipcMain, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { openUrlWithOs } from '../os/shell-open.js'
 import { IpcChannel } from '@shared/ipc.js'
 import type { PluginAccountResult, PluginAccountStatus } from '@shared/plugin-account.js'
 import { GOOGLE_CLIENT_FILE_HINT } from '../capability/google-credentials.js'
@@ -58,6 +59,6 @@ export function registerPluginAccountHandlers(accounts: PluginAccounts): void {
 }
 
 /** Opens the consent screen in the default browser (Google refuses an embedded browser, 721). */
-export function openInDefaultBrowser(url: string): Promise<void> {
-  return shell.openExternal(url)
+export async function openInDefaultBrowser(url: string): Promise<void> {
+  await openUrlWithOs(url)
 }

@@ -23,7 +23,6 @@ import {
   WebContentsView,
   ipcMain,
   session,
-  shell,
   type IpcMainInvokeEvent,
   type Session,
   type WebContents
@@ -40,6 +39,7 @@ import {
   type WebTabsState
 } from '@shared/web-tabs.js'
 import { openExternalChecked } from '../open-external.js'
+import { openUrlWithOs } from '../os/shell-open.js'
 import { windowOfView } from '../viewer-capture.js'
 import { log, errorFields } from '../../common/logger.js'
 import { reasonError } from '@shared/reason.js'
@@ -123,7 +123,7 @@ function noPrint(ses: Session): void {
 }
 
 /** TODO 1376 (15): set by `registerWebViewHandlers`; hands a download's URL to the owning window's host ('no-view' if no host owns the page). */
-let downloadHandoff: ((contentsId: number, url: string) => 'opened' | 'blocked' | 'no-view') | null = null
+let downloadHandoff: ((contentsId: number, url: string, chain: readonly string[]) => 'opened' | 'blocked' | 'no-view') | null = null
 
 /**
  * TODO 1388 (7.6.10 9., owner decision 2026-12-09): the AI's own persistent session. Tabs the AI opened (`opener === 'agent'`) are shown
@@ -407,7 +407,7 @@ function webSession(productName: string): Session {
     try {
       // `contents` can be null or already destroyed (the page went away): then there is no owner and the download is dropped.
       if (downloadHandoff !== null && contents !== null && contents !== undefined && !contents.isDestroyed()) {
-        outcome = downloadHandoff(contents.id, url)
+        outcome = downloadHandoff(contents.id, url, item.getURLChain())
       }
     } catch {
       outcome = 'no-view'
@@ -879,7 +879,7 @@ export function registerWebViewHandlers(
       if (owner !== undefined && hosts.get(owner.windowId)?.currentPageId() === contentsId) sendMediaState(owner.windowId)
     }
   })
-  downloadHandoff = (contentsId, url) => hostOfPage(contentsId)?.openDownloadExternal(contentsId, url) ?? 'no-view'
+  downloadHandoff = (contentsId, url, chain) => hostOfPage(contentsId)?.openDownloadExternal(contentsId, url, chain) ?? 'no-view'
   installWebPermissions(webSession(productName), media)
   /** The window's current page as main reads it (for the page info). Null if none. */
   const currentPageOf = (event: IpcMainInvokeEvent): ReturnType<typeof pageFacts> | null => {
@@ -1119,7 +1119,7 @@ export function registerWebViewHandlers(
       onAgentPageChoseLoad: (contentsId, openerUrl, url) => agentRequests.pageChoseLoad(contentsId, openerUrl, url),
       onAgentBrowserLoad: (contentsId, url) => agentRequests.browserChoseLoad(contentsId, url),
       openExternal: (url) => {
-        void openExternalChecked(url, (target) => shell.openExternal(target), 'window-open')
+        void openExternalChecked(url, openUrlWithOs, 'window-open')
       },
       send: (payload: WebViewEvent) => {
         if (!window.isDestroyed()) window.webContents.send(IpcEvent.webEvent, payload)

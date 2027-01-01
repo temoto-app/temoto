@@ -4,7 +4,7 @@
  * `open-external.ts` (http / https / mailto only) is not widened. The renderer passes only `kind`, not a URL, and
  * main looks up a fixed URL from the table here. An unknown `kind` opens nothing and returns `false`.
  * One of the OS layer (`src/main/os/`, TODO 986): the URLs of the OS settings screens (`x-apple.…`) are placed only here.
- * `electron` is not imported (runs in Vitest). The function that opens (`shell.openExternal`) is passed in by the caller.
+ * `electron` is not imported (runs in Vitest). The function that opens (`openUrlWithOs`) is passed in by the caller.
  */
 import { log, errorFields } from '../../common/logger.js'
 import { hostPlatform, isMac } from '../../common/os/platform.js'
@@ -26,7 +26,7 @@ export function isSystemSettingsKind(value: unknown): value is Kind {
 /** `true` only when it opened. `false` for an unknown kind, non-macOS, or when it could not open (the reason goes to the structured log). */
 export async function openSystemSettings(
   kind: unknown,
-  open: (url: string) => Promise<void>,
+  open: (url: string) => Promise<unknown>,
   platform: NodeJS.Platform = hostPlatform()
 ): Promise<boolean> {
   if (!isSystemSettingsKind(kind)) {

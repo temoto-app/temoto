@@ -3,6 +3,22 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.154.1] - 2027-01-01
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.154.0 as a build; there are no other user-visible changes.
+
+## [0.154.0] - 2027-01-01
+
+### Fixed
+
+- A download link typed into the web view's address bar is now handed to your default browser even when the page you were on keeps loading things in the background.
+- When a page asks "Leave site?" after it tried to move to another page by itself, choosing Leave now goes to that page instead of reloading the current one.
+- Secrets written as plain quoted strings (`token = "…"`, `secret = "…"`) or assigned through a subscript (`os.environ["TOKEN"] = …`, `headers["Authorization"] = …`) are now masked before a conversation is saved.
+- Gmail import no longer stalls on a message with an extremely long From or To header.
+- With a backend other than the default one, large tool arguments (such as the full text of a file being written) are now trimmed before the conversation is saved.
+
 ## [0.153.2] - 2026-12-31
 
 ### Changed

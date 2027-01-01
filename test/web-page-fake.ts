@@ -13,6 +13,15 @@ export class Page extends EventEmitter {
   readonly asked: string[] = []
   /** The address of the load in flight. */
   flight: string | null = null
+  /** The debugger of the chrome shim. Its `Page.*` events come in the order measured in `docs/notes/wave154.md` (bundle B). */
+  readonly debugger = Object.assign(new EventEmitter(), {
+    attach: () => undefined,
+    isAttached: () => true,
+    sendCommand: () => Promise.resolve({})
+  })
+  cdp(method: string, params: object): void {
+    this.debugger.emit('message', {}, `Page.${method}`, params)
+  }
 
   private start(url: string): void {
     this.flight = url
@@ -41,8 +50,20 @@ export class Page extends EventEmitter {
     this.start(url)
     this.emit('will-navigate', { url, isMainFrame: true, preventDefault: () => undefined })
   }
+  /**
+   * The page starts a move (`location = …`, a link, a form) and its own `beforeunload` holds it back: electron says `will-prevent-unload`
+   * and nothing else, and only the debugger has the address.
+   */
+  heldMove(url: string, reason = 'scriptInitiated', frameId = 'main'): void {
+    this.cdp('frameRequestedNavigation', { frameId, url, reason, disposition: 'currentTab' })
+    this.cdp('javascriptDialogOpening', { frameId, type: 'beforeunload', message: '' })
+    this.emit('will-prevent-unload', { preventDefault: () => undefined })
+    this.cdp('javascriptDialogClosed', { frameId, result: false })
+    this.cdp('frameClearedScheduledNavigation', { frameId })
+  }
   commit(url = this.flight ?? ''): void {
     this.url = url
+    this.cdp('frameNavigated', { frame: { id: 'main' } })
     this.emit('did-navigate', {}, url)
     this.stopLoading()
   }

@@ -1351,8 +1351,15 @@ export const POINTS = Object.freeze([
     title: 'Log in records one Terminal launch and shows the waiting note, Cancel ends it, and the message is resent by itself once the login is back',
     async run(d) {
       const marker = join(d.tmpDir, 'loggedout')
+      // The app must have read "logged in" before the marker appears: run alone, this check can start before that first read, and the
+      // send is then refused as logged out instead of stopping on the expired login (TODO 1552).
+      await d.until('the app has read that it is logged in', `(async () => (await window.aios.agent.status())?.loggedIn ?? null)()`, (v) => v === true, 20_000)
       writeFileSync(marker, '1')
       rmSync(join(d.tmpDir, 'authfail.done'), { force: true })
+      // This check presses "Log in" itself. With the automatic login on (the default) the app starts the wait on its own whenever the
+      // expiry comes more than 2 s after the last login check (a run of this check alone), and the button is never shown (TODO 1552).
+      const autoLogin = await d.evaluate(`window.aios.agent.getAutoLogin()`)
+      await d.evaluate(`window.aios.agent.setAutoLogin(false)`)
       try {
         await d.newThread('full-auth-wait')
         const prompt = `authfail ${Date.now().toString(36)} wait`
@@ -1380,6 +1387,7 @@ export const POINTS = Object.freeze([
         await d.until('the message is answered without pressing Send again', bodyText, (t) => t.includes(`Back after login: ${prompt}`), 30_000)
       } finally {
         rmSync(marker, { force: true })
+        await d.evaluate(`window.aios.agent.setAutoLogin(${autoLogin === true})`)
       }
     }
   },
@@ -4819,8 +4827,8 @@ export const POINTS = Object.freeze([
   },
   {
     id: 'open-in-editor-is-recorded',
-    ref: 'TODO 1549 (13): "Open in editor" and "Show in Finder" start no other app in a smoke run, and what would have been started is recorded',
-    title: 'press "Open in editor" on a shown file: one command is recorded and no editor runs; then show it in Finder: recorded too',
+    ref: 'TODO 1549 (13) / 1552: "Open in editor", "Show in Finder", a link, the default app, system settings and screen capture start nothing outside the app in a smoke run, and each request is recorded',
+    title: 'press "Open in editor" on a shown file: one command is recorded and no editor runs; then Finder, a link, the default app, system settings and a screen capture: recorded too',
     async run(d) {
       const tag = Date.now().toString(36)
       const path = join(d.work, `full-editor-${tag}.txt`)
@@ -4847,7 +4855,22 @@ export const POINTS = Object.freeze([
         throw new Error(`what was recorded for Finder: ${JSON.stringify(shown)}`)
       }
       if (existsSync(join(d.tmpDir, 'stray-editor.log'))) throw new Error('an editor command was really run')
-      return `${editor[0].file} ${editor[0].args.length} arg(s), then Finder`
+      // The other ways out (TODO 1552). The link goes first: it shows the seams are installed before anything that would put up a window.
+      const video = join(d.work, `full-editor-${tag}.avi`)
+      writeFileSync(video, 'not a video')
+      const seen = recorded().length
+      await d.evaluate(`window.aios.app.openExternal('https://example.invalid/${tag}').then(() => true)`)
+      await d.evaluate(`window.aios.editor.openDefaultApp(${JSON.stringify(`file://${video}`)}, 'aios.video').then(() => true)`)
+      await d.evaluate(`window.aios.app.openSystemSettings('camera').then(() => true)`)
+      const captured = await d.evaluate(`window.aios.paste.capture(true)`)
+      const out = recorded().slice(seen)
+      // Without the screen recording permission the app refuses before it would start the capture.
+      const wantCapture = captured?.reason !== 'capture-permission'
+      const vias = ['url', 'openPath', 'url', ...(wantCapture ? ['capture'] : [])]
+      if (JSON.stringify(out.map((row) => row.via)) !== JSON.stringify(vias) || out[0].url !== `https://example.invalid/${tag}` || !out[1].path.endsWith(`full-editor-${tag}.avi`) || !out[2].url.includes('Privacy_Camera')) {
+        throw new Error(`what was recorded for the other ways out: ${JSON.stringify(out)} (capture answered ${JSON.stringify(captured?.reason)})`)
+      }
+      return `${editor[0].file} ${editor[0].args.length} arg(s), then Finder, then ${vias.join(' / ')}`
     }
   },
   // ---- Wave 136 bundle F (TODO 1485) ----
@@ -5537,6 +5560,88 @@ export const POINTS = Object.freeze([
         return `order for a download: ${order.join(', ')}`
       } finally {
         await showThreadsMode(d)
+        await d.evaluate(`window.aios.web.tabs().then((t) => Promise.all(t.tabs.map((x) => window.aios.web.closeTab(x.id)))).then(() => true)`)
+        server.closeAllConnections()
+        server.close()
+      }
+    }
+  },
+  // ---- Wave 154 bundle B (TODO 1569-14 / 15) ----
+  {
+    id: 'web-person-download-and-page-move',
+    ref: 'TODO 1569 (14 / 15): a download typed in the address field goes to the OS browser (recorded only); "Leave" on a move of the page itself goes where the page was going',
+    title: 'a typed download is handed out once, in a tab with a page, in a new tab and behind a redirect; also while a frame keeps reloading; one the page starts gets the band; Leave after location = … opens that page',
+    timeoutMs: 90_000,
+    async run(d) {
+      const { createServer } = await import('node:http')
+      const { existsSync, readFileSync } = await import('node:fs')
+      const { join } = await import('node:path')
+      const server = createServer((request, response) => {
+        if (request.url.startsWith('/dl')) return void response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename=x.bin' }).end('x')
+        if (request.url === '/to-dl') return void response.writeHead(302, { location: '/dl?redirected' }).end()
+        if (request.url === '/busy') return void response.writeHead(200, { 'content-type': 'text/html' }).end('<title>/busy</title><input id="i"><iframe src="/again"></iframe><iframe src="/again"></iframe><iframe src="/again"></iframe><iframe src="/again"></iframe>')
+        if (request.url === '/again') return void response.writeHead(200, { 'content-type': 'text/html' }).end('<script>onload = () => { const c = new MessageChannel(); c.port1.onmessage = () => location.reload(); c.port2.postMessage(0) }</script>')
+        const hold = request.url === '/hold' ? `<script>onbeforeunload = (e) => { e.preventDefault(); e.returnValue = 'x' }</script>` : ''
+        response.writeHead(200, { 'content-type': 'text/html' }).end(`<title>${request.url}</title><input id="i">${hold}`)
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const at = (path) => `http://127.0.0.1:${server.address().port}${path}`
+      const press = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+        for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers })
+      }
+      const type = async (url) => {
+        await d.evaluate(`(() => { window.focus(); const e = document.querySelector('.web-address-input'); e.blur(); e.focus(); e.select(); return true })()`)
+        await d.send('Input.insertText', { text: url })
+        await d.until('the address is typed', `(() => { const e = document.querySelector('.web-address-input'); return document.activeElement === e ? e.value : null })()`, (v) => v === url, 5_000)
+        await press('Enter', 'Enter', 13)
+      }
+      const typeInNewTab = async (url) => {
+        await press('t', 'KeyT', 84, 4)
+        await d.until('the input has the focus', `document.activeElement === document.querySelector('.start-input input')`, (v) => v === true, 8_000)
+        await d.send('Input.insertText', { text: url })
+        await press('Enter', 'Enter', 13)
+      }
+      const shows = (what, path) => eventually(what, async () => ((await d.inWebPage(at(path), `location.pathname === ${JSON.stringify(path)} && document.getElementById('i') !== null`)).value === true ? true : undefined), 15_000)
+      const file = join(d.userData, 'smoke-external.jsonl')
+      const handed = () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((row) => row.via === 'url' && row.url.startsWith(at('/'))).map((row) => row.url.slice(at('').length)) : [])
+      const expectHanded = (what, want) => eventually(what, async () => (JSON.stringify(handed()) === JSON.stringify(want) ? true : undefined), 10_000)
+      const blocked = (skip) => d.appLog().slice(skip).filter((row) => row.event === 'web.download.blocked').length
+      try {
+        await d.newThread('full-web-person-nav')
+        await typeInNewTab(at('/page'))
+        await shows('the first page', '/page')
+        const skip = d.appLog().length
+        await type(at('/dl?typed'))
+        await expectHanded('the typed download is handed out', ['/dl?typed'])
+        await d.until('the address is the page again', `document.querySelector('.web-address-input')?.value ?? null`, (v) => v === at('/page'), 8_000)
+        await type(at('/to-dl'))
+        await expectHanded('behind a redirect', ['/dl?typed', '/dl?redirected'])
+        await typeInNewTab(at('/dl?fresh'))
+        await expectHanded('as the first load of a new tab', ['/dl?typed', '/dl?redirected', '/dl?fresh'])
+        // A frame that keeps reloading may start a load between the end of the typed one and its download. Only now and then (1 run in 3 failed
+        // before the fix), so the sure guard is `test/web-person-navigation.test.ts`.
+        await typeInNewTab(at('/busy'))
+        await shows('the page with a frame that keeps reloading', '/busy')
+        const want = ['/dl?typed', '/dl?redirected', '/dl?fresh']
+        for (let n = 1; n <= 20; n++) {
+          await type(at(`/dl?busy${n}`))
+          want.push(`/dl?busy${n}`)
+          await expectHanded(`with a busy frame, try ${n}`, want)
+        }
+        if (blocked(skip) !== 0) throw new Error('a typed download was also stopped')
+
+        await typeInNewTab(at('/hold'))
+        await shows('the page that holds', '/hold')
+        await d.inWebPage(at('/hold'), `(() => { const a = document.createElement('a'); a.href = '/dl?page'; a.download = ''; document.body.append(a); a.click(); return true })()`)
+        await eventually('the download of the page is stopped', async () => (blocked(skip) === 1 ? true : undefined))
+        await d.inWebPage(at('/hold'), `(() => { setTimeout(() => { location = '/next#part' }, 0); return true })()`)
+        await d.until('the band asks', `document.querySelector('[data-testid="web-page-dialog"]') !== null`, (v) => v === true, 10_000)
+        await d.evaluate(clickSelector(`[data-testid="web-page-dialog"] .web-dialog-accept`))
+        await shows('Leave goes where the page was going', '/next')
+        await d.until('its address', `document.querySelector('.web-address-input')?.value ?? null`, (v) => v === at('/next#part'), 8_000)
+        if (handed().length !== want.length) throw new Error(`handed out: ${handed().join(', ')}`)
+        return `handed out ${handed().length}`
+      } finally {
         await d.evaluate(`window.aios.web.tabs().then((t) => Promise.all(t.tabs.map((x) => window.aios.web.closeTab(x.id)))).then(() => true)`)
         server.closeAllConnections()
         server.close()

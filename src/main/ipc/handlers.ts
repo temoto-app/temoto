@@ -82,6 +82,7 @@ import type { AutoSavePreference } from '../auto-save.js'
 import { settingsSnapshot } from '../settings-snapshot.js'
 import { log, errorFields } from '../../common/logger.js'
 import { openExternalChecked } from '../open-external.js'
+import { openPathWithOs, openUrlWithOs } from '../os/shell-open.js'
 import { openSystemSettings } from '../os/system-settings.js'
 import { generationTools } from '../os/generation-tools.js'
 import { createThreadFromDrop, kindOfPath, type OpenRequests } from '../drop.js'
@@ -667,7 +668,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     openInDefaultAppForHost(
       {
         assertAllowed: (target, isDirectory, access) => fs.assertAllowed(target, isDirectory, access),
-        open: (path) => shell.openPath(path),
+        open: openPathWithOs,
         openEditor: (value) => editor.open(value)
       },
       uri
@@ -700,7 +701,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     openWithDefaultApp(
       {
         assertAllowed: (value, isDirectory) => fs.assertAllowed(value, isDirectory),
-        open: (path) => shell.openPath(path),
+        open: openPathWithOs,
         isBundledPlugin: (id) => plugins.isBundled(id),
         audit: (entry) => audit.record(entry)
       },
@@ -752,12 +753,12 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // Open in an external browser (5.1). Even if the renderer has already dispatched it, **it is re-validated here**.
   // Even the type is not trusted, so it is passed as unknown without going through asString (refusals are logged).
   ipcMain.handle(IpcChannel.appOpenExternal, (_event, url: unknown) => {
-    return openExternalChecked(url, (target) => shell.openExternal(target), 'ipc')
+    return openExternalChecked(url, openUrlWithOs, 'ipc')
   })
 
   // TODO 967: fixed entries of the system settings. The URL is not taken from the renderer; it is looked up from `kind` in main's table.
   ipcMain.handle(IpcChannel.appOpenSystemSettings, (_event, kind: unknown) =>
-    openSystemSettings(kind, (target) => shell.openExternal(target))
+    openSystemSettings(kind, openUrlWithOs)
   )
   // TODO 1327: the per-window layout. The values from the renderer are re-validated; a report whose booleans are broken is dropped whole
   // (the stored value stays), and a size that fails its check keeps the stored size (`WindowLayouts.report`). `viewerShown` (on screen now, folded to the strip counts as not) is kept apart from the remembered layout.

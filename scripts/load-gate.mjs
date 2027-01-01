@@ -13,11 +13,23 @@ import { loadavg as osLoadavg } from 'node:os'
 export const LOAD_LIMIT = 30
 export const LOAD_WAIT_MINUTES = 30
 export const LOAD_POLL_MS = 15_000
+/** What is left for the load after a long wait for the mark. The 1-minute average of the check that has just ended falls well within it. */
+export const LOAD_WAIT_AFTER_LOCK_MINUTES = 5
 
 /** A number of 0 or more from the environment, else the default (an unset, empty or unreadable value never turns the gate off). */
-function setting(value, fallback) {
+export function setting(value, fallback) {
   const n = value === undefined || value.trim() === '' ? NaN : Number(value)
   return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+/**
+ * The longest wait (minutes) for the load once the mark of `check-lock.mjs` is taken: what the wait for the mark left of the shared limit, but
+ * at least LOAD_WAIT_AFTER_LOCK_MINUTES, or a run whose turn came late would give up on the load its predecessor left behind. A limit set
+ * lower than that stays the limit (`0` still does not wait).
+ */
+export function loadWaitAfterLock(waitedMs, env = process.env) {
+  const minutes = setting(env.AIOS_LOAD_WAIT_MINUTES, LOAD_WAIT_MINUTES)
+  return Math.max(Math.ceil(minutes - waitedMs / 60_000), Math.min(minutes, LOAD_WAIT_AFTER_LOCK_MINUTES))
 }
 
 /**

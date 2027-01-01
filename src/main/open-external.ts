@@ -23,7 +23,8 @@ export { isOpenableExternally, externalUrlProtocol } from '@shared/open-external
 /** Which path the request came from. For separating log entries. */
 export type ExternalOpenOrigin = 'ipc' | 'window-open'
 
-export type ExternalOpener = (url: string) => Promise<void>
+/** Resolves `'recorded'` when nothing was handed to the OS (a smoke run only notes the URL, `smoke-seams.ts`). */
+export type ExternalOpener = (url: string) => Promise<void | 'recorded'>
 
 function hostOf(url: string): string | null {
   try {
@@ -56,8 +57,9 @@ export async function openExternalChecked(
     return false
   }
   try {
-    await open(url)
-    log.info('open-external.opened', { origin, protocol, host: hostOf(url) })
+    // The smoke test fails a run whose log says `opened`, so a URL that never left the app is logged under another name.
+    const outcome = await open(url)
+    log.info(outcome === 'recorded' ? 'open-external.recorded' : 'open-external.opened', { origin, protocol, host: hostOf(url) })
     return true
   } catch (err) {
     log.warn('open-external.failed', { origin, protocol, ...errorFields(err) })

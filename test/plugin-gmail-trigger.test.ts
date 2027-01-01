@@ -13,7 +13,9 @@ import type { GmailMessage } from '../plugins/aios.gmail/host/message.js'
 import { matchesSettingFormat } from '../src/shared/setting-format.js'
 import { resolvePluginSettings } from '../src/shared/plugin-settings.js'
 import {
+  addressesOf,
   isAllowEntry,
+  MAX_ADDRESS_HEADER_CHARS,
   aligned,
   authenticated,
   DEFAULT_TRIGGER_SETTINGS,
@@ -788,5 +790,76 @@ describe('notices from sync', () => {
     fake.settings = { allowFrom: ['other.com'] }
     await runAll(fake, settled())
     expect(fake.emitted).toEqual([])
+  })
+})
+
+describe('reading addresses stays proportional to the header (TODO 1569)', () => {
+  /** The regular expressions `addressesOf` replaced, kept here as the specification of its result. */
+  const before = (value: string): string[] => {
+    const stripped = value.replace(/"(?:[^"\\]|\\.)*"/g, ' ').replace(/\([^)]*\)/g, ' ')
+    const found = stripped.match(/[^\s<>,;:"()[\]]+@[^\s<>,;:"()[\]]+/g) ?? []
+    return found.map((address) => address.toLowerCase().replace(/\.+$/, ''))
+  }
+
+  const NORMAL: [string, string[]][] = [
+    ['a@example.com', ['a@example.com']],
+    ['Alice <Alice@Example.COM>', ['alice@example.com']],
+    ['"Smith, Alice" <alice@example.com>, Bob <bob@example.com>', ['alice@example.com', 'bob@example.com']],
+    ['"a@fake.example" <real@example.com>', ['real@example.com']],
+    ['"He said \\"hi\\" <x@fake.example>" <y@example.com>', ['y@example.com']],
+    ['alice@example.com (work, old@fake.example)', ['alice@example.com']],
+    ['team: a@example.com, b@example.com;', ['a@example.com', 'b@example.com']],
+    ['山田 太郎 <taro@example.co.jp>', ['taro@example.co.jp']],
+    ['=?UTF-8?B?5bGx55Sw?= <taro@example.co.jp>', ['taro@example.co.jp']],
+    ['"山田, 太郎" <taro@example.co.jp>; hanako@example.jp.', ['taro@example.co.jp', 'hanako@example.jp']],
+    ['user@[192.0.2.1]', []],
+    ['undisclosed-recipients:;', []],
+    ['@example.com, user@, a@b@c', ['a@b@c']]
+  ]
+  it('reads the usual header forms as before', () => {
+    for (const [value, expected] of NORMAL) {
+      expect(addressesOf(value), value).toEqual(expected)
+      expect(before(value), value).toEqual(expected)
+    }
+  })
+
+  it('gives the same result as the expressions it replaced on random input', () => {
+    const alphabet = ['"', '"', '\\', '(', ')', '<', '>', '[', ']', ',', ';', ':', '@', '@', '.', ' ', '\n', '\u2028', 'a', 'B', '日']
+    let seed = 1569
+    const random = (n: number): number => {
+      seed = (seed * 48271) % 2147483647
+      return seed % n
+    }
+    for (let round = 0; round < 20_000; round += 1) {
+      let value = ''
+      for (let length = random(24); length > 0; length -= 1) value += alphabet[random(alphabet.length)]
+      expect(addressesOf(value), JSON.stringify(value)).toEqual(before(value))
+    }
+  })
+
+  // Compares 100,000 with 1,000,000 characters rather than a fixed number of milliseconds (the suite runs under load).
+  // A step that rescans the input makes the larger one about 100 times slower, and far beyond the test timeout.
+  it.each(['a', '<', '"', '"\\', '(', ',', '@', '.', 'a@', '.a', '"a', '<a@b.c>,', '()', '""'])(
+    'takes time in proportion for a header of repeated %s',
+    (unit) => {
+      const fastest = (length: number): number => {
+        const value = unit.repeat(Math.ceil(length / unit.length)).slice(0, length)
+        let best = Number.POSITIVE_INFINITY
+        for (let run = 0; run < 3; run += 1) {
+          const started = performance.now()
+          addressesOf(value)
+          best = Math.min(best, performance.now() - started)
+        }
+        return best
+      }
+      const small = fastest(MAX_ADDRESS_HEADER_CHARS / 10)
+      expect(fastest(MAX_ADDRESS_HEADER_CHARS)).toBeLessThan(Math.max(small, 5) * 50)
+    }
+  )
+
+  it('reads no address from a header over the limit', () => {
+    const value = `me@example.com,${' '.repeat(MAX_ADDRESS_HEADER_CHARS)}`
+    expect(addressesOf(value.slice(0, MAX_ADDRESS_HEADER_CHARS))).toEqual(['me@example.com'])
+    expect(addressesOf(value)).toEqual([])
   })
 })

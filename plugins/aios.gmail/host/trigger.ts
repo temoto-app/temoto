@@ -166,11 +166,83 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/** Addresses inside a header value (lowercase). Display names inside quotes are dropped first. */
+/**
+ * The longest header value `addressesOf` reads. Real address headers are far shorter. A longer one yields no address (the closed side:
+ * cutting it instead could leave half an address that reads as someone else's).
+ */
+export const MAX_ADDRESS_HEADER_CHARS = 1_000_000
+
+/** Whether `.` in a regular expression would match this character (what may follow a `\` inside a quoted string). */
+function escapable(ch: string | undefined): boolean {
+  return ch !== undefined && ch !== '\n' && ch !== '\r' && ch !== '\u2028' && ch !== '\u2029'
+}
+
+/**
+ * Replace each closed quoted string with a space, in one pass. When a quote does not close, every later `"` up to the point where
+ * reading stopped was an escaped one inside it and cannot close either, so reading resumes after that point (never rescanned).
+ */
+function dropQuoted(text: string): string {
+  const parts: string[] = []
+  let kept = 0
+  let open = text.indexOf('"')
+  while (open !== -1) {
+    let i = open + 1
+    let closed = false
+    while (i < text.length) {
+      const ch = text[i]
+      if (ch === '"') {
+        closed = true
+        break
+      }
+      if (ch !== '\\') i += 1
+      else if (escapable(text[i + 1])) i += 2
+      else break
+    }
+    if (closed) {
+      parts.push(text.slice(kept, open), ' ')
+      kept = i + 1
+    }
+    open = text.indexOf('"', i + 1)
+  }
+  parts.push(text.slice(kept))
+  return parts.join('')
+}
+
+/** Replace each `( … )` (up to the first `)`) with a space. Once no `)` is left, no later `(` can close. */
+function dropComments(text: string): string {
+  const parts: string[] = []
+  let kept = 0
+  let open = text.indexOf('(')
+  while (open !== -1) {
+    const close = text.indexOf(')', open + 1)
+    if (close === -1) break
+    parts.push(text.slice(kept, open), ' ')
+    kept = close + 1
+    open = text.indexOf('(', kept)
+  }
+  parts.push(text.slice(kept))
+  return parts.join('')
+}
+
+function trimTrailingDots(text: string): string {
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 0x2e) end -= 1
+  return text.slice(0, end)
+}
+
+/**
+ * Addresses inside a header value (lowercase). Display names inside quotes are dropped first.
+ * An address is a whole run of non-delimiter characters with an `@` that is neither its first nor its last character.
+ * The time is proportional to the length (TODO 1569): the sender chooses these headers, so no step may rescan the input.
+ */
 export function addressesOf(value: string): string[] {
-  const stripped = value.replace(/"(?:[^"\\]|\\.)*"/g, ' ').replace(/\([^)]*\)/g, ' ')
-  const found = stripped.match(/[^\s<>,;:"()[\]]+@[^\s<>,;:"()[\]]+/g) ?? []
-  return found.map((address) => address.toLowerCase().replace(/\.+$/, ''))
+  if (value.length > MAX_ADDRESS_HEADER_CHARS) return []
+  const words = dropComments(dropQuoted(value)).match(/[^\s<>,;:"()[\]]+/g) ?? []
+  const found = words.filter((word) => {
+    const at = word.indexOf('@', 1)
+    return at !== -1 && at < word.length - 1
+  })
+  return found.map((address) => trimTrailingDots(address.toLowerCase()))
 }
 
 function domainOf(address: string): string {
@@ -340,7 +412,7 @@ function single(result: AuthResult, key: string): string | undefined {
 
 /** The domain of `user@example.com` / `@example.com` / `example.com` (a trailing `.` is dropped). */
 function domainPart(value: string): string {
-  return (value.includes('@') ? domainOf(value) : value).replace(/\.+$/, '')
+  return trimTrailingDots(value.includes('@') ? domainOf(value) : value)
 }
 
 /**

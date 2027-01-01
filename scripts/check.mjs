@@ -15,10 +15,12 @@
  *   Flaky cases are appended to `out/check/flaky.jsonl`, one line per case (material for 712).
  * - **If every test passed and the only error is vitest's `Timeout calling "onTaskUpdate"` unhandled error** (a load symptom, TODO 1365 item 16),
  *   the whole suite is run once more (`classifyUnhandledOnly`). A pass is recorded in `flaky.jsonl`; anything else is a failure as usual.
- * - When it finishes, it checks that no vitest process is left over (the pitfall of wave 34). This run waits for its own `spawnSync` to
+ * - When it finishes, it checks that no vitest process is left over (the pitfall of wave 34). This run waits for its own children to
  *   finish before going on, so it should leave nothing behind, but it also reports whether remnants of other runs exist.
  *
  * **It waits for a low machine load before it starts** (TODO 1499 item 23, `load-gate.mjs`), and does not start if the load stays high.
+ *
+ * **Only one check runs on this machine at a time** (TODO 1569 item 1, `check-lock.mjs`): a second one, from any checkout, waits for the first.
  *
  * **`npm run check:quick -- --since <commit>`** is the short form for the merges in the middle of a wave: the same stages, but only the tests the
  * change since that commit (uncommitted work included) can reach (`check-related.mjs`), with typecheck and lint side by side. It neither writes nor removes the
@@ -32,8 +34,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { Buffer } from 'node:buffer'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { acquireCheckLock, releaseOnExit } from './check-lock.mjs'
 import { runsEverything, testsByImport, testsByText } from './check-related.mjs'
-import { waitForLowLoad } from './load-gate.mjs'
+import { loadWaitAfterLock, waitForLowLoad } from './load-gate.mjs'
+import { ownedProcesses, parsePs, survivors } from './smoke/lib.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const OUT_DIR = join(ROOT, 'out', 'check')
@@ -54,10 +58,52 @@ const BUNDLE_TESTS = [
 ]
 const EXCLUDE_BUNDLE = BUNDLE_TESTS.flatMap((f) => ['--exclude', f])
 
+/** The stages running now. They are all async (`spawnSync` would hold back the signal handlers until the stage ends). */
+const children = new Set()
+let stopping = false
+
+function start(cmd, args, options) {
+  if (stopping) throw new Error('check: stopping')
+  const child = spawn(cmd, args, options)
+  children.add(child)
+  child.on('close', () => children.delete(child))
+  return child
+}
+
 function run(cmd, args) {
-  const res = spawnSync(cmd, args, { stdio: 'inherit', cwd: ROOT })
-  if (res.error !== undefined) throw res.error
-  return res.status ?? 1
+  return new Promise((resolve, reject) => {
+    const child = start(cmd, args, { stdio: 'inherit', cwd: ROOT })
+    child.on('error', reject)
+    child.on('close', (status) => resolve(status ?? 1))
+  })
+}
+
+function psRows() {
+  return parsePs(spawnSync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,command='], { encoding: 'utf8' }).stdout ?? '')
+}
+
+function kill(rows, signal) {
+  for (const { pid } of rows) {
+    try {
+      process.kill(pid, signal)
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** Ends the running stages with everything below them (a signal to `npm` / `npx` alone leaves the vitest workers running). */
+async function stopChildren() {
+  stopping = true
+  const rows = psRows()
+  const owned = [...children].flatMap((c) => ownedProcesses(rows, c.pid))
+  kill(owned, 'SIGTERM')
+  let left = owned
+  for (let i = 0; i < 20 && left.length > 0; i++) {
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 250))
+    left = survivors(owned, psRows())
+  }
+  kill(left, 'SIGKILL')
 }
 
 function relPath(absPath) {
@@ -139,7 +185,7 @@ export function classifyUnhandledOnly(report, output) {
  */
 export function spawnTee(cmd, args, options, sink = process.stderr) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, options)
+    const child = start(cmd, args, options)
     let stderr = ''
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk) => {
@@ -213,13 +259,9 @@ async function runTests(attempt = 1, files = []) {
   )
   const retryJsonPath = join(OUT_DIR, 'test-retry.json')
   if (existsSync(retryJsonPath)) rmSync(retryJsonPath)
-  const retry = spawnSync(
-    'npx',
-    ['vitest', 'run', '--reporter=default', '--reporter=json', `--outputFile=${retryJsonPath}`, ...failedFiles],
-    { stdio: 'inherit', cwd: ROOT }
-  )
+  const retryCode = await run('npx', ['vitest', 'run', '--reporter=default', '--reporter=json', `--outputFile=${retryJsonPath}`, ...failedFiles])
   const retryReport = readJson(retryJsonPath)
-  const { ok, flaky, stillFailed, reportMissing } = classifyRetry(failedFiles, retryReport, retry.status ?? 1)
+  const { ok, flaky, stillFailed, reportMissing } = classifyRetry(failedFiles, retryReport, retryCode)
   if (reportMissing) {
     console.error('check: could not read the rerun JSON report. Treating it as a failure.')
     return 1
@@ -238,7 +280,7 @@ async function runTests(attempt = 1, files = []) {
   if (!ok) {
     // Every file is passed, yet the re-run's exit code is non-zero (a problem in vitest itself). It fails on the safe side.
     console.error('check: the rerun exited non-zero (all passed in the JSON). Treating it as a failure.')
-    return retry.status ?? 1
+    return retryCode === 0 ? 1 : retryCode
   }
   return 0
 }
@@ -293,7 +335,7 @@ async function selectTests(since) {
 /** Runs a command with its output held back, so that two can run side by side; prints it when the command ends. */
 function runHeld(cmd, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = start(cmd, args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] })
     const chunks = []
     child.stdout.on('data', (c) => chunks.push(c))
     child.stderr.on('data', (c) => chunks.push(c))
@@ -322,9 +364,14 @@ async function runQuick(since) {
 
 async function step(name, fn) {
   console.log(`\n=== check: ${name} ===`)
-  const start = Date.now()
-  const code = await fn()
-  const ms = Date.now() - start
+  const begin = Date.now()
+  const code = await fn().catch((err) => {
+    if (stopping) return 1
+    throw err
+  })
+  const ms = Date.now() - begin
+  // `stopChildren` ends the process once the children are gone; do not report the stage they were killed in as a failure.
+  if (stopping) await new Promise(() => {})
   if (code !== 0) {
     console.error(`\ncheck: ${name} failed (${ms}ms, exit ${code})`)
     process.exit(code)
@@ -341,7 +388,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`check: ${opts}`)
     process.exit(2)
   }
-  if (!(await waitForLowLoad({ label: 'check' }))) process.exit(1)
+  // The mark first, then the load: the check that has just ended still shows in the average. Both share one longest wait, with a floor for the load.
+  const lock = await acquireCheckLock({ label: 'check', cwd: ROOT })
+  if (lock === null) process.exit(1)
+  releaseOnExit(lock, stopChildren)
+  const waitMinutes = loadWaitAfterLock(lock.waitedMs)
+  if (!(await waitForLowLoad({ label: 'check', env: { ...process.env, AIOS_LOAD_WAIT_MINUTES: String(waitMinutes) } }))) process.exit(1)
   if (opts.quick) {
     await runQuick(opts.since)
     reportLeftoverVitest()

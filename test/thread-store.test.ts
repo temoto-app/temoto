@@ -521,6 +521,13 @@ describe('ThreadStore — what may and may not be saved', () => {
     })
   })
 
+  it('a quoted value after a key, also one in a subscript, is masked before it is saved (TODO 1547 (14))', () => {
+    store.appendEvents(thread, 'session-1', [
+      event({ id: 'q1', kind: 'user_text', payload: { text: 'token = "SECSECSEC two" and os.environ["TOKEN"] = "SECSECSEC three"' } })
+    ])
+    expect(store.eventText('q1')?.text).toBe('token = "[redacted]" and os.environ["TOKEN"] = "[redacted]"')
+  })
+
   it('the model / thinking switch (settings_changed) goes through toPersistable and remains (T7)', () => {
     const written = store.appendEvents(thread, 'session-1', [
       event({

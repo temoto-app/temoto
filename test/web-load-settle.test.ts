@@ -547,7 +547,7 @@ describe('any order of events (TODO 1564 / 1565 / 1567)', () => {
           ask(urls[pick(4)]!)
           continue
         }
-        const what = pick(13)
+        const what = pick(14)
         trail.push(`${what}/${pages.indexOf(page)}`)
         if (what <= 1) ask(urls[pick(4)]!)
         else if (what === 2 && tabs.current.tabs.length < 5) {
@@ -570,6 +570,7 @@ describe('any order of events (TODO 1564 / 1565 / 1567)', () => {
           page.emit('did-stop-loading')
         } else if (what === 9) host.hide()
         else if (what === 10 && shows.get(page) === 'page' && page.flight === null) page.link(urls[pick(4)]!)
+        else if (what === 11 && shows.get(page) === 'page') page.heldMove(urls[pick(4)]!)
         else finish(page, pick(4))
         receive()
       }
