@@ -99,6 +99,18 @@ function extensionOf(name: string): string {
   return name.slice(dot + 1).toLowerCase()
 }
 
+/** The folders covered by both lists: for each pair where one contains the other, the inner one. Sorted, no duplicates. */
+function intersectFolders(a: readonly string[], b: readonly string[]): readonly string[] {
+  const out = new Map<string, string>()
+  for (const x of a) {
+    for (const y of b) {
+      const inner = isSameOrUnderPath(x, y) ? x : isSameOrUnderPath(y, x) ? y : null
+      if (inner !== null && !out.has(foldPath(inner))) out.set(foldPath(inner), inner)
+    }
+  }
+  return [...out.values()].sort()
+}
+
 export class FsAccess {
   private rules: ExclusionRules
   private allowedVolumes: readonly string[] = []
@@ -110,7 +122,7 @@ export class FsAccess {
 
   constructor(
     private readonly home: string = homedir(),
-    /** Explicit scan roots (for tests). If null, the whole PC. */
+    /** Explicit scan roots (a named profile's `roots`, TODO 1574, and tests). If null, the whole PC. */
     private readonly explicitRoots: readonly string[] | null = null,
     /** Where the "Applications" shortcut points (for tests, TODO 520). */
     private readonly applicationsDir: string = APPLICATIONS_DIR,
@@ -211,11 +223,20 @@ export class FsAccess {
    * The sidebar roots. First, shortcuts to macOS's standard folders (TODO 520, marked with `shortcut`,
    * ones that do not exist are not shown), then the home, then `/` as the entrance to the whole PC (the index now covers the whole PC, so
    * make it reachable from the list too - 12.7). A shortcut appears twice with the same folder inside `~/` (owner decision).
-   * When the scan roots are given explicitly (tests), no shortcuts are shown.
+   * When the scan roots are given explicitly (a named profile, tests), only those are shown, without shortcuts.
    */
   roots(): readonly FileEntry[] {
-    const entries: FileEntry[] = this.explicitRoots === null ? this.shortcutRoots() : []
-    for (const path of this.explicitRoots ?? [this.home, '/']) {
+    return this.rootEntries(this.explicitRoots)
+  }
+
+  /** The roots that must not be moved to the Trash: the ones shown, and the ones a named profile hides (TODO 1574). */
+  protectedRoots(): readonly FileEntry[] {
+    return this.explicitRoots === null ? this.roots() : [...this.roots(), ...this.rootEntries(null)]
+  }
+
+  private rootEntries(explicit: readonly string[] | null): readonly FileEntry[] {
+    const entries: FileEntry[] = explicit === null ? this.shortcutRoots() : []
+    for (const path of explicit ?? [this.home, '/']) {
       entries.push({
         uri: pathToUri(path),
         parentUri: null,
@@ -284,6 +305,8 @@ export class FsAccess {
    *
    * TODO 1352: this stays the full scope that is recorded on the thread. During the protected-folder deferral the launch leaves the deferred
    * places out of what it passes (`TccDeferralGate.launchDirs`, `./tcc-deferral.ts`), so a thread made in the first 3 days gets them back later.
+   *
+   * TODO 1574: with explicit roots, only the part of that scope inside them (never wider: a root outside it, such as `/`, adds nothing).
    */
   defaultReferenceDirs(): readonly string[] {
     const dirs: string[] = []
@@ -312,7 +335,7 @@ export class FsAccess {
       // It does not exist in an environment where it is unused.
     }
     dirs.sort()
-    return dirs
+    return this.explicitRoots === null ? dirs : intersectFolders(dirs, this.explicitRoots)
   }
 
   /**

@@ -33,10 +33,15 @@ function reuse(previous: ThreadSummary | undefined, next: ThreadSummary): Thread
   const runtime = same(previous.runtime, next.runtime)
     ? previous.runtime
     : reuseUsage(previous.runtime, next.runtime)
-  if (thread === previous.thread && runtime === previous.runtime && previous.preview === next.preview) {
+  if (
+    thread === previous.thread &&
+    runtime === previous.runtime &&
+    previous.preview === next.preview &&
+    previous.localPage === next.localPage
+  ) {
     return previous
   }
-  return { thread, runtime, preview: next.preview }
+  return { ...next, thread, runtime }
 }
 
 /**

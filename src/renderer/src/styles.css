@@ -293,6 +293,8 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
   color: var(--fg-dim);
 }
 .titlebar .warning { color: var(--warn-fg); -webkit-app-region: no-drag; }
+/* TODO 1574: the name of a named profile, beside the product name. It stays part of the drag region. */
+.titlebar .profile-badge { padding: 1px 7px; border: 1px solid var(--line); border-radius: 9px; font-size: 11px; line-height: 14px; color: var(--fg-strong); }
 
 .workspace { flex: 1 1 auto; display: flex; min-height: 0; }
 

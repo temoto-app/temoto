@@ -97,6 +97,8 @@ export interface FileSearchResult {
    * The renderer shows an `Aa` badge to the right of the search field. Absent is the same as false.
    */
   readonly caseSensitive?: boolean
+  /** Only the beginning of a too long term was searched (`search-limits.ts`, TODO 1569). */
+  readonly queryClipped?: boolean
   /** Discarded because typing moved on. The result must not be shown on screen. */
   readonly cancelled: boolean
   readonly tookMs: number
@@ -273,6 +275,12 @@ export interface LogInfo {
   readonly dir: string | null
 }
 
+/** The mark of a named profile (TODO 1574): its name, and whether the title bar shows it (`hideBadge` in the profile's settings file). */
+export interface ProfileBadge {
+  readonly name: string
+  readonly badge: boolean
+}
+
 export interface AppInfo {
   readonly productName: string
   /**
@@ -297,8 +305,11 @@ export interface AppInfo {
    * If launched with a non-default `userData` (`--user-data-dir`, plan A, item 192), the path of that
    * directory. null for the default (the renderer shows no band). It exists to **tell a proxy-verification
    * duplicate window apart from the real one**, added after TODO 186 (a mix-up that led to a force push).
+   * Also null in a named profile, which shows `profile` instead (TODO 1574).
    */
   readonly userDataLabel: string | null
+  /** The named profile (`--profile=<name>`, TODO 1574). null for the default profile and for a `--user-data-dir` copy. */
+  readonly profile: ProfileBadge | null
   /**
    * Whether it was started with `AIOS_DISABLE_AGENT=1` (items 186 / 192). A value so the band (shown when `userDataLabel` is
    * not null) can also say that sending is disabled. It can be set independently of a non-default userData (a development use of running a worktree build

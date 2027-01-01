@@ -460,6 +460,12 @@ export function App(): React.JSX.Element {
       <header className="titlebar">
         <NavButtons />
         <span className="product">{productNameFor(t, baseProductName, userDataLabel)}</span>
+        {/* TODO 1574: the name of the profile, unless its settings file hides it. */}
+        {appInfo?.profile?.badge === true ? (
+          <span className="profile-badge" title={t('app.profileBadge.title', { name: appInfo.profile.name })}>
+            {appInfo.profile.name}
+          </span>
+        ) : null}
         {appInfo?.storage === 'memory-only' ? (
           // TODO 1129: an explanation per reason. When the key is missing or cannot be decrypted, say "cannot open the DB" rather than "encryption unavailable".
           <span

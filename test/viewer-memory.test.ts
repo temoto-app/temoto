@@ -34,6 +34,13 @@ describe('recallViewer', () => {
     expect(recallViewer(threads, new Map(), 'missing')).toBe(CLOSED_VIEWER)
   })
 
+  it('TODO 1580: returns the local page of this launch before its file, and a write that has not reached main before both', () => {
+    const page = `aios-local://${'a'.repeat(32)}/a.html`
+    const rows = { a: { ...summary('a', 'file:///a.html', 'needle'), localPage: page } }
+    expect(recallViewer(rows, new Map(), 'a')).toEqual({ uri: page, highlight: null })
+    expect(recallViewer(rows, new Map([['a', { uri: 'file:///b.md', highlight: null }]]), 'a').uri).toBe('file:///b.md')
+  })
+
   it('prefers writes that have not reached main (including closed)', () => {
     const pending = new Map<string, ViewerMemory>([['a', { uri: null, highlight: null }]])
     expect(recallViewer(threads, pending, 'a')).toEqual({ uri: null, highlight: null })

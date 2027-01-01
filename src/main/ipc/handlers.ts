@@ -90,6 +90,7 @@ import type { WindowLayouts } from '../windows.js'
 import { parseWindowLayout, type WindowLayout } from '@shared/window-layout.js'
 import { realScopeUri, remapScopedResult } from '../fs/scope-alias.js'
 import { resolveLinkRequest, resolveLinkWithSearch } from '../fs/link.js'
+import { clipSearchQuery } from '@shared/search-limits.js'
 import { checkDropLinks } from '../fs/drop-links.js'
 import { dropTraceEventName, sanitizeDropTrace } from '@shared/drop-link.js'
 import { sanitizeWorkspaceCopyFailure } from '@shared/workspace-copy-log.js'
@@ -834,7 +835,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       const max = typeof limit === 'number' && Number.isFinite(limit) ? Math.trunc(limit) : undefined
       const scope = allowedScope(scopeUri)
       if (scope === 'denied') return emptyFileSearch()
-      const result = await index.searchFiles(asString(query, 'query'), max, allowedCwd(cwdUri), scope)
+      const term = clipSearchQuery(asString(query, 'query'))
+      const found = await index.searchFiles(term.query, max, allowedCwd(cwdUri), scope)
+      const result = term.clipped && !found.cancelled ? { ...found, queryClipped: true } : found
       // TODO 1420: a scope given through a symlink is answered with real paths; give them back under the scope's own form.
       if (scope === undefined) return result
       const real = await realScopeUri(scope)
@@ -884,7 +887,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         gate: fs,
         policy: {
           home: fs.homePath,
-          keepExact: () => [...fs.roots().map((root) => uriToPath(root.uri)), ...(deps.trashKeepExact ?? [])],
+          keepExact: () => [...fs.protectedRoots().map((root) => uriToPath(root.uri)), ...(deps.trashKeepExact ?? [])],
           keepTrees: deps.trashKeepTrees ?? [],
           workingFolders: () => sessions.runningWorkingFolders()
         },
@@ -1316,21 +1319,26 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         // The cwd section (item 100). Not used if there is a scope. If the choke point refuses, the section is not shown (the search continues).
         cwd = allowedCwd(cwdUri)
       }
-      return index.search(asString(query, 'query'), value, {
+      // TODO 1569: the length of the renderer's term is bounded here as well (the index does it for every caller).
+      const term = clipSearchQuery(asString(query, 'query'))
+      const response = await index.search(term.query, value, {
         ...(max === undefined ? {} : { limit: max }),
         ...(order === undefined ? {} : { seq: order, origin: searchOrigins.of(event.sender) }),
         ...(cwd === undefined ? {} : { cwdUri: cwd }),
         ...(threadIds === undefined ? {} : { threadIds }),
         ...(range === undefined ? {} : { scopeUri: range })
       })
+      return term.clipped && response.stale !== true ? { ...response, truncated: true, queryClipped: true } : response
     }
   )
   // In-thread search (TODO 496). The renderer's values are checked for type only (a thread id is a prefix-match string for the index, not a path).
   ipcMain.handle(IpcChannel.searchThread, (event, query: unknown, threadId: unknown, seq: unknown) => {
     const order = typeof seq === 'number' && Number.isFinite(seq) ? Math.trunc(seq) : undefined
-    return index.searchThread(asString(query, 'query'), asString(threadId, 'threadId'), {
+    const term = clipSearchQuery(asString(query, 'query'))
+    const found = index.searchThread(term.query, asString(threadId, 'threadId'), {
       ...(order === undefined ? {} : { seq: order, origin: searchOrigins.of(event.sender) })
     })
+    return term.clipped ? found.then((r) => (r.stale === true ? r : { ...r, truncated: true })) : found
   })
   // Builds at the moment the scope (TODO 437) is decided. **If the choke point refuses, it throws** (the renderer shows no badge).
   ipcMain.handle(IpcChannel.searchBuildScope, (_event, uri: unknown) => {

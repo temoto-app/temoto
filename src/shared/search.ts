@@ -102,6 +102,10 @@ export interface SearchResponse {
    */
   readonly tooShort?: boolean
   readonly missingChars?: number
+  /**
+   * The term was longer than the limit (`search-limits.ts`, TODO 1569) and only its beginning was searched. `truncated` is set with it.
+   */
+  readonly queryClipped?: boolean
 }
 
 /**

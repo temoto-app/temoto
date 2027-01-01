@@ -3,6 +3,7 @@
  * `test/viewer-memory.test.ts` tests it directly. The wiring is in `viewerMemory.ts` (hook).
  */
 import type { ThreadSummary, ViewerCommand } from '@shared/thread.js'
+import { isLocalHtmlUrl } from '@shared/local-html.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
 
 export interface ViewerMemory {
@@ -22,6 +23,7 @@ export const VIEWER_MEMORY_DEBOUNCE_MS = 300
 /**
  * Looks up a thread's memory. **Writes that have not yet reached main take priority**: if the user goes back and forth between threads during the
  * 300 ms throttle, the row that arrived from main is still stale.
+ * TODO 1580: the isolated local page of this launch, when that is what the conversation showed last, comes before its file.
  */
 export function recallViewer(
   threads: Readonly<Record<string, ThreadSummary>>,
@@ -30,7 +32,9 @@ export function recallViewer(
 ): ViewerMemory {
   const local = pending.get(threadId)
   if (local !== undefined) return local
-  const thread = threads[threadId]?.thread
+  const row = threads[threadId]
+  if (row?.localPage !== undefined) return { uri: row.localPage, highlight: null }
+  const thread = row?.thread
   if (thread === undefined || thread.lastViewerUri === null) return CLOSED_VIEWER
   return { uri: thread.lastViewerUri, highlight: thread.lastViewerHighlight }
 }
@@ -108,13 +112,14 @@ export function planViewerCommand(
   if (state.activeThreadId !== command.threadId) return { kind: 'ignore' }
   if (command.kind === 'open') {
     // For the same file the draft is not lost (ViewerPane re-reads only when the URI changes).
-    // A Web tab (openUrl, TODO 822) stays behind without breaking the file viewer (same as openDiff), so a draft is not a reason to stop.
-    const web = command.uri !== null && isWebViewerUrl(command.uri)
+    // A Web tab (openUrl, TODO 822; the local page of openFile, TODO 1575) stays behind without breaking the file viewer (same as openDiff), so a draft is not a reason to stop.
+    const web = command.uri !== null && (isWebViewerUrl(command.uri) || isLocalHtmlUrl(command.uri))
     if (state.dirty && !web && command.uri !== state.selectedUri) return { kind: 'keep' }
     return { kind: 'select', uri: command.uri, highlight: command.highlight, line: command.line ?? null, ...(command.page === undefined ? {} : { page: command.page }) }
   }
   if (state.selectedUri === null) return { kind: 'ignore' }
   if (state.dirty) return { kind: 'keep' }
-  if (command.uri !== null && command.uri !== state.selectedUri) return { kind: 'keep' }
+  const page = command.pageUrl !== undefined && command.pageUrl === state.selectedUri
+  if (command.uri !== null && command.uri !== state.selectedUri && !page) return { kind: 'keep' }
   return { kind: 'select', uri: null, highlight: null, line: null }
 }

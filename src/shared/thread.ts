@@ -543,6 +543,11 @@ export interface ThreadSummary {
   readonly runtime: ThreadRuntime
   /** A one-line preview of the latest message (already redacted). */
   readonly preview: string | null
+  /**
+   * TODO 1580: the isolated local HTML page (`aios-local:`) the conversation last showed, while `thread.lastViewerUri` holds its file. Kept in
+   * main's memory for this launch only, never stored. Absent when the last view was something else.
+   */
+  readonly localPage?: string
 }
 
 /**
@@ -1361,7 +1366,10 @@ export type ViewerCommand =
   | {
       readonly kind: 'open'
       readonly threadId: string
-      /** `file://` (the gateway's `openFile`) or an http(s) URL (`openUrl`, TODO 822 - the renderer opens it in a Web tab). */
+      /**
+       * `file://` (the gateway's `openFile`), an http(s) URL (`openUrl`, TODO 822 - the renderer opens it in a Web tab), or the `aios-local:`
+       * page main issued for an HTML file the AI wrote (`openFile`, TODO 1575 - the renderer shows it as it is and decides nothing).
+       */
       readonly uri: string
       readonly highlight: string | null
       /**
@@ -1388,7 +1396,13 @@ export type ViewerCommand =
       readonly agent?: AgentOpenSpec
     }
   /** If `uri` is null, close whatever is open. Otherwise, close only if that one is open. */
-  | { readonly kind: 'close'; readonly threadId: string; readonly uri: string | null }
+  | {
+      readonly kind: 'close'
+      readonly threadId: string
+      readonly uri: string | null
+      /** TODO 1575: the local page of the file `uri` in the conversation's row. If that page is what is open, it is closed the same way. */
+      readonly pageUrl?: string
+    }
   /**
    * The model tried to write to a file for which this window currently has a draft (second half of item 97).
    * **Unrelated to whether it is approved** (the default is auto-allow, T40) - it only informs. `uri` is a file that

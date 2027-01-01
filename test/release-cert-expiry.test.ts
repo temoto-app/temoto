@@ -170,7 +170,7 @@ describe('release.mjs wiring (TODO 1201)', () => {
   it('checks the certificate before the --dry-run exit, stops only on expired, and warns on warn', () => {
     const release = readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8')
     const check = release.indexOf('checkSigningCertificate({')
-    const dry = release.indexOf("if (args.has('--dry-run'))")
+    const dry = release.indexOf("const dryRun = args.has('--dry-run')")
     expect(check).toBeGreaterThan(-1)
     expect(dry).toBeGreaterThan(check)
     expect(release).toContain("if (certCheck.level === 'expired') die(certCheck.message)")
@@ -208,7 +208,7 @@ describe('a distributed build must be Developer ID signed (TODO 1365 item 14)', 
     expect(release).toContain("'--allow-dev-signing'")
     const expiry = release.indexOf("if (certCheck.level === 'expired')")
     const gate = release.indexOf('developerIdRequiredProblem({')
-    const dry = release.indexOf("if (args.has('--dry-run'))")
+    const dry = release.indexOf("const dryRun = args.has('--dry-run')")
     expect(gate).toBeGreaterThan(expiry)
     expect(dry).toBeGreaterThan(gate)
     expect(release).toContain("allowDevSigning: args.has('--allow-dev-signing')")

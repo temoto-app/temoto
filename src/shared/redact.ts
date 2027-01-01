@@ -699,13 +699,15 @@ interface SecretString extends RedactionRange {
   readonly name: string
   /** A string without a prefix, or after a subscript (TODO 1547 (14)): masked after the others, so that nothing those hide is lost. */
   readonly added: boolean
+  /** An `added` one that was taken for a message or a reference before TODO 1571: masked after all the others have settled (`settle`). */
+  readonly late: boolean
 }
 
 /**
  * TODO 1547: `passwordStrings` for the other keys. Their patterns stop before a quote, so nothing of `b"…"` was masked, and never read on after a mask:
  * the prefix and both quotes can stay (`b"[redacted]"`). A key inside a value of `password=` (`passwords`) or of another key is passed over, but a string
  * that is not closed reads up to the quote of the next one, so in the value of an `added` one the keys of the others are still read. The ranges are in
- * order; an `added` one may overlap others.
+ * order; an `added` one may overlap others. A `late` one hides no key after it: the strings found without it are all found with it.
  */
 function secretStrings(input: string, passwords: readonly RedactionRange[]): SecretString[] {
   const out: SecretString[] = []
@@ -745,12 +747,15 @@ function secretStrings(input: string, passwords: readonly RedactionRange[]): Sec
       const end = pieces.findIndex((piece, index) => index > own && open.outer !== '' && piece.text.startsWith(open.outer))
       if (end > 0) pieces = pieces.slice(0, end)
     }
-    const scheme = program === null ? secretInPlain(head, pieces, min, name) : secretInString(prefix, pieces, min, name === 'authorization-header')
+    const plain = program === null ? secretInPlain(head, pieces, min, name) : null
+    const scheme = program === null ? (plain?.scheme ?? null) : secretInString(prefix, pieces, min, name === 'authorization-header')
     if (scheme === null) continue
+    const late = plain?.late === true
     const text = pieces.map((piece) => piece.text).join('')
     const { open, close } = quotesKept(pieces, text)
-    const range = { start: open === '' ? at : start + open.length + scheme, end: start + text.length - close.length, name, added }
+    const range = { start: open === '' ? at : start + open.length + scheme, end: start + text.length - close.length, name, added, late }
     out.push(range)
+    if (late) continue
     lastEnd = Math.max(lastEnd, range.end)
     if (!added) programEnd = range.end
   }
@@ -895,8 +900,15 @@ function endsOutside(head: string, string: WordPiece, open: OpenQuotes, prefixed
 
 /** A value that stands for another one, or nothing but signs: `<your token>`, `[token]`, `{{ token }}`, `****`. */
 const PLAIN_STAND_IN_RE = /^(?:<.*>|\[.*\]|\{\{.*\}\}|[\W_]+)$/
-/** What is filled in later in a string without a prefix: `${A}`, `$A`, `$(a)`, `{a}`, `{a(b)}`, `{{ a }}`, `%s`, `%(a)s`, `<a>`. `${A:-value}` holds a value. */
-const PLAIN_FIELD_RE = /\$\{[\w.]+\}|\$[A-Za-z_]\w*|\$\([^()]*\)|\{\{[^{}]*\}\}|\{[\w.]*\}|\{[A-Za-z_][\w.]*[[(][^{}]*\}|%(?:\([\w.]+\))?[sdr](?!\w)|<[\w -]+>/g
+/**
+ * What is filled in later in a string in single quotes without a prefix: `${A}`, `$(a)`, `{a}`, `{a(b)}`, `{{ a }}`, `%s`, `%(a)s`, `<a>`. `${A:-value}` holds
+ * a value. So does `$A` (TODO 1571): nothing is filled in there, and the `$` is a character of the value (`'HW~$OrMfr}|1umsQ'`).
+ */
+const QUOTED_FIELD_RE = /\$\{[\w.]+\}|\$\([^()]*\)|\{\{[^{}]*\}\}|\{[\w.]*\}|\{[A-Za-z_][\w.]*[[(][^{}]*\}|%(?:\([\w.]+\))?[sdr](?!\w)|<[\w -]+>/g
+/** The same for a string in double quotes, where `$A` is a field as well. */
+const PLAIN_FIELD_RE = new RegExp(String.raw`\$[A-Za-z_]\w*|${QUOTED_FIELD_RE.source}`, 'g')
+/** References with brackets or backticks around them. A `$` and a name or a digit anywhere else is the value itself in single quotes. */
+const ENCLOSED_REFERENCE_RE = /\$\{[^{}]*\}|\$\{\{[^{}]*\}\}|\$\([^()]*\)|`[^`]*`/g
 /** A regular expression. */
 const REGEXP_RE = /^\[\^|\[\^?[^\]]*(?:a-z|A-Z|0-9|\\[wds])[^\]]*\]|\\[wdsWDS][+*{]|\(\?[:=!<]/
 /** A word of a sentence, or a short abbreviation or number in one. */
@@ -920,15 +932,25 @@ function looksLikeText(body: string, names: boolean): boolean {
   if (CJK_RE.test(body)) return true
   const words = body.trim().split(/\s+/)
   const named = names && ABOUT_KEY_RE.test(body)
-  return (
-    words.length > 1 &&
-    words.every((word) =>
-      word
-        .replace(/^\W+|\W+$/g, '')
-        .split(/[-./'\u2019]/)
-        .every((part) => TEXT_WORD_RE.test(part) || (named && NAME_WORDS.has(part)))
-    )
-  )
+  return words.length > 1 && words.every((word) => partsOf(word).every((part) => TEXT_WORD_RE.test(part) || (named && NAME_WORDS.has(part))))
+}
+
+/** The words of a compound (`read-only`, `don't`), without the signs around it. */
+const partsOf = (word: string): string[] => word.replace(/^\W+|\W+$/g, '').split(WORD_JOINT_RE)
+const WORD_JOINT_RE = /[-./'\u2019]/
+
+/** Letters of any script stay: a message in Russian with a number in it is no group of numbers. */
+const AROUND_WORD_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
+
+/**
+ * TODO 1571: whether what `looksLikeText` takes for a message is a value in groups: numbers alone (`1234 5678`), or four groups or more of one length, as an
+ * app password is shown (`abcd efgh ijkl mnop`). A message with such words is rare enough to be masked.
+ */
+function looksGrouped(body: string): boolean {
+  if (CJK_RE.test(body)) return false
+  const parts = body.trim().split(/\s+/).flatMap((word) => word.replace(AROUND_WORD_RE, '').split(WORD_JOINT_RE)).filter((part) => part !== '')
+  if (parts.length === 0) return false
+  return parts.every((part) => /^\d+$/.test(part)) || (parts.length >= 4 && parts.every((part) => part.length === parts[0]!.length))
 }
 
 /** The part of a value that the pattern of its key takes. */
@@ -942,25 +964,34 @@ const SEEN_RE: Readonly<Record<string, RegExp>> = {
 /**
  * `secretInString` for a string without a prefix. A label or a message is left to the pattern of the key (`name`). Any other value
  * that the pattern begins to mask goes on to the closing quote. For the rest the keys are too common: a stand-in, an expression or a regular expression is left as it is.
+ * `late` when it is a secret only by the closer look of TODO 1571.
  */
-function secretInPlain(head: string, pieces: readonly WordPiece[], min: number, name: string): number | null {
+function secretInPlain(head: string, pieces: readonly WordPiece[], min: number, name: string): { readonly scheme: number; readonly late: boolean } | null {
   const scheme = secretInString('', pieces, min, name === 'authorization-header')
   if (scheme === null) return null
   // `"""a b"""` is an empty string, the text and another empty one.
   const triple = bodyOf(pieces[0]!) === '' && pieces[1]?.quote === pieces[0]!.quote
   const body = bodyOf(pieces[triple ? 1 : 0]!).slice(scheme)
-  // The pattern may mask its first word; the rest of a message stays readable.
-  const names = name !== 'password'
-  if (looksLikeText(body, names)) return null
   const seen = pieces.length === 1 && pieces[0]!.quote.length === 1 && !UNSEEN_HEAD_RE.test(head)
-  const refers = REFERENCE_RE.test(body) || PLAIN_STAND_IN_RE.test(body)
-  if (refers && !seen) return null
+  if (isPlainSecret(body, seen, min, name, false, false)) return { scheme, late: false }
+  // A `$name` in single quotes is neither a reference nor a word of a message, except in a sentence in Japanese and the like.
+  const dollar = pieces[0]!.quote.endsWith("'") && !CJK_RE.test(body) && /\$\w/.test(body.replace(ENCLOSED_REFERENCE_RE, ''))
+  return isPlainSecret(body, seen, min, name, true, dollar) ? { scheme, late: true } : null
+}
+
+/** `seen`: the pattern of the key reads the value as well. `closer`: groups are no message (`looksGrouped`). `dollar`: a `$name` is part of the value. */
+function isPlainSecret(body: string, seen: boolean, min: number, name: string, closer: boolean, dollar: boolean): boolean {
+  // The pattern may mask its first word; the rest of a message stays readable.
+  const isText = (text: string): boolean => !dollar && looksLikeText(text, name !== 'password') && !(closer && looksGrouped(text))
+  if (isText(body)) return false
+  const refers = (!dollar && REFERENCE_RE.test(body)) || PLAIN_STAND_IN_RE.test(body)
+  if (refers && !seen) return false
   const taken = SEEN_RE[name]!.exec(body)?.[0] ?? ''
   // Nothing is left of it after the pattern.
-  if (taken !== '' && !isCodeLikeValue(taken)) return seen && taken === body.trimEnd() ? null : scheme
-  if (refers || isCodeLikeValue(body) || REGEXP_RE.test(body)) return null
-  const literal = body.replace(PLAIN_FIELD_RE, ' ')
-  return literal.replace(/\s+/g, ' ').trim().length < min || looksLikeText(literal, names) ? null : scheme
+  if (taken !== '' && !isCodeLikeValue(taken)) return !seen || taken !== body.trimEnd()
+  if (refers || isCodeLikeValue(body) || REGEXP_RE.test(body)) return false
+  const literal = body.replace(dollar ? QUOTED_FIELD_RE : PLAIN_FIELD_RE, ' ')
+  return literal.replace(/\s+/g, ' ').trim().length >= min && !isText(literal)
 }
 
 /** The part of a match that its replacement hides, from the start of the match: without the head and the tail it keeps. `maskAt` is where the mask is. */
@@ -1011,22 +1042,52 @@ const MAX_ROUNDS = 8
  */
 export function redactText(input: string): RedactionResult {
   const hits = new Set<string>()
+  return { text: settle(input, [], hits), hits: [...hits] }
+}
+
+/**
+ * `redactText`, in two steps. The first does without the `late` strings (`carried`, and those of `input`): one of them may take the key of the next string
+ * with it, whose value would no longer be recognised. They are masked in its result, which is then read with everything, so nothing the first step hid
+ * comes back.
+ */
+function settle(input: string, carried: readonly RedactionRange[], hits: Set<string>): string {
+  const first = settleStep(input, carried, hits, false)
+  if (first.late.length === 0 && !secretStrings(first.text, []).some((secret) => secret.late)) return first.text
+  return settleStep(maskAdded(first.text, first.late).text, [], hits, true).text
+}
+
+/** One of the steps of `settle`. Without `all` the `late` strings are only carried along and returned where they are afterwards. */
+function settleStep(
+  input: string,
+  carried: readonly RedactionRange[],
+  hits: Set<string>,
+  all: boolean
+): { readonly text: string; readonly late: readonly RedactionRange[] } {
   let text = input
-  let masked = false
+  let late = carried
+  let masked = all
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
     const found = passwordValues(text)
+    const strings = secretStrings(text, allPasswords(found))
+    if (round === 0 && !all) {
+      const own = strings.filter((secret) => secret.late)
+      if (own.length > 0) late = mergeRanges([...late, ...own])
+      for (const secret of own) hits.add(secret.name)
+    }
     // A string with a prefix may be recognised only now, by the masks before it. Like an `added` one it must not let the others read on.
-    const secrets = secretStrings(text, allPasswords(found)).map((secret) => (masked ? { ...secret, added: true } : secret))
+    const secrets = strings.filter((secret) => all || !secret.late).map((secret) => (masked ? { ...secret, added: true } : secret))
     const added = secrets.filter((secret) => secret.added)
-    const settled = redactPrograms(text, found, secrets, hits)
+    const settled = redactPrograms(text, found, secrets, hits, late)
     const before = text
-    text = maskAdded(settled.text, settled.added)
+    const shown = maskAdded(settled.text, settled.added)
+    late = settled.carried.length === 0 ? settled.carried : moveRanges(settled.carried, shown.edits)
+    text = shown.text
     if (text !== settled.text) {
       masked = true
       for (const secret of added) hits.add(secret.name)
-    } else if (text === before || (!masked && secretStrings(text, []).length === 0)) break
+    } else if (text === before || (!masked && !secretStrings(text, []).some((secret) => !secret.late))) break
   }
-  return { text, hits: [...hits] }
+  return { text, late }
 }
 
 /**
@@ -1034,22 +1095,25 @@ export function redactText(input: string): RedactionResult {
  * become a value without blanks, which the next reading takes as a whole, often with a quote or a brace of the line of JSON around it. A mask that lets
  * the others read on like that gets a blank of its own (`{'token':'[redacted] '}`), so that they go on seeing what they saw before.
  */
-function maskAdded(text: string, ranges: readonly RedactionRange[]): string {
+function maskAdded(text: string, ranges: readonly RedactionRange[]): { readonly text: string; readonly edits: readonly Edit[] } {
   const wide = new Set<number>()
   for (let round = 0; ; round += 1) {
     let out = ''
     let cursor = 0
     const masks: RedactionRange[] = []
+    const edits: Edit[] = []
     ranges.forEach((range, index) => {
       out += text.slice(cursor, range.start)
       masks.push({ start: out.length, end: out.length + MASK.length })
-      out += wide.has(index) ? `${MASK} ` : MASK
+      const mask = wide.has(index) ? `${MASK} ` : MASK
+      edits.push({ start: range.start, end: range.end, length: mask.length })
+      out += mask
       cursor = range.end
     })
     out += text.slice(cursor)
-    if (ranges.length === 0 || wide.size === ranges.length) return out
+    if (ranges.length === 0 || wide.size === ranges.length) return { text: out, edits }
     const next = redactPrograms(out, passwordValues(out), [], new Set()).text
-    if (next === out) return out
+    if (next === out) return { text: out, edits }
     // The part that changed, and the masks in it or next to it.
     let from = 0
     while (from < next.length && out[from] === next[from]) from += 1
@@ -1059,29 +1123,32 @@ function maskAdded(text: string, ranges: readonly RedactionRange[]): string {
     masks.forEach((mask, index) => {
       if (mask.end >= from && mask.start <= out.length - to) wide.add(index)
     })
-    if (wide.size === before) return out
+    if (wide.size === before) return { text: out, edits }
     if (round >= MAX_ROUNDS) ranges.forEach((_range, index) => wide.add(index))
   }
 }
 
-/** `redactText` without the `added` ones of `secrets` (all found in `input`, as `passwords`): those are returned where they are afterwards. */
+/** `redactText` without the `added` ones of `secrets` (all found in `input`, as `passwords`): those are returned where they are afterwards, and so is `late`. */
 function redactPrograms(
   input: string,
   passwords: PasswordValues,
   secrets: readonly SecretString[],
-  hits: Set<string>
-): { readonly text: string; readonly added: readonly RedactionRange[] } {
+  hits: Set<string>,
+  late: readonly RedactionRange[] = []
+): { readonly text: string; readonly added: readonly RedactionRange[]; readonly carried: readonly RedactionRange[] } {
   let text = input
   let { words, strings } = passwords
   let programs = secrets.filter((secret) => !secret.added)
   let added: readonly RedactionRange[] = mergeRanges(secrets.filter((secret) => secret.added))
+  let carried = late
   let masked = false
   for (let round = 0; round < MAX_ROUNDS; round += 1) {
-    const settled = redactPasswords(text, words, strings, [programs, added], hits)
+    const settled = redactPasswords(text, words, strings, [programs, added, carried], hits)
     const before = text
     const ranges = settled.carried[0]!
     text = maskRanges(settled.text, ranges)
     added = moveRanges(settled.carried[1]!, ranges.map(asEdit))
+    carried = moveRanges(settled.carried[2]!, ranges.map(asEdit))
     if (text !== settled.text) {
       masked = true
       for (const secret of programs) hits.add(secret.name)
@@ -1091,7 +1158,7 @@ function redactPrograms(
     strings = found.strings
     programs = secretStrings(text, allPasswords(found)).filter((secret) => !secret.added)
   }
-  return { text, added }
+  return { text, added, carried }
 }
 
 interface PasswordValues {
@@ -1366,17 +1433,20 @@ export function redactSlice(text: string, context: RedactionContext): RedactionR
   const inside = secrets
     .map((secret) => ({ ...secret, start: Math.max(secret.start - offset, 0), end: Math.min(secret.end - offset, text.length) }))
     .filter((secret) => secret.end > secret.start)
-  if (inside.length > 0) {
+  // The late ones may overlap each other.
+  let late: readonly RedactionRange[] = moveRanges(mergeRanges(inside.filter((secret) => secret.late)), edits)
+  if (inside.length > 0) masked = true
+  if (inside.some((secret) => !secret.late)) {
     const moved = [false, true].flatMap((added) =>
-      moveRanges(inside.filter((secret) => secret.added === added), edits).map((range) => ({ ...range, name: 'window', added }))
+      moveRanges(inside.filter((secret) => !secret.late && secret.added === added), edits).map((range) => ({ ...range, name: 'window', added, late: false }))
     )
-    const settled = redactPrograms(out, passwordValues(out), moved, hits)
-    out = maskAdded(settled.text, settled.added)
-    masked = true
+    const settled = redactPrograms(out, passwordValues(out), moved, hits, late)
+    const shown = maskAdded(settled.text, settled.added)
+    out = shown.text
+    late = moveRanges(settled.carried, shown.edits)
   }
-  const second = redactText(out)
-  for (const hit of second.hits) hits.add(hit)
-  return { text: second.text, hits: masked ? ['window', ...hits] : [...hits] }
+  out = settle(out, late, hits)
+  return { text: out, hits: masked ? ['window', ...hits] : [...hits] }
 }
 
 /** TODO 858: whether a key name is sensitive. Remove `_` `-`, lowercase it, and judge by the end (`max_tokens` / `tokenizer` do not match). */

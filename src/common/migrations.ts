@@ -5,7 +5,7 @@
 import type { Database } from 'better-sqlite3-multiple-ciphers'
 import { log } from './logger.js'
 import { foldPath } from './uri.js'
-import { clipPermissionInput } from './clip-json.js'
+import { clipPermissionInput, exceedsStoredLimits, isRecord, storedToolInput } from './clip-json.js'
 import type { JsonValue } from '../shared/agent.js'
 import { webHostOf } from '@shared/web-view.js'
 
@@ -1256,8 +1256,34 @@ export const MIGRATIONS: readonly Migration[] = [
       );
       CREATE INDEX IF NOT EXISTS thread_viewer_recents_opened ON thread_viewer_recents(opened_at);
     `
+  },
+  {
+    version: 56,
+    name: 'clip-tool-use-input',
+    // TODO 1571: `tool_use` rows saved before TODO 1531 by a backend that hands its arguments over whole still hold the body of a write
+    // (constraint 9). They are cut by the rule of save time (common/clip-json.ts). Only rows not marked as already cut, and only those the
+    // limits would change, are rewritten, so a second run changes nothing. The two conditions in front of the function keep it off the rest
+    // (a string over the limit or an array over the item limit cannot fit in 100 characters). `payload_bytes = -1` marks the rewritten rows.
+    up: `
+      UPDATE thread_events SET payload = aios_clip_tool_use_payload(payload), payload_bytes = -1
+       WHERE kind = 'tool_use' AND length(payload) > 100 AND instr(payload, '"truncated":false') > 0
+         AND aios_tool_use_over_limit(payload);
+      UPDATE thread_events SET payload_bytes = length(CAST(payload AS BLOB)) WHERE payload_bytes = -1;
+    `
   }
 ]
+
+/** The parsed payload of a `tool_use` row whose arguments are not yet cut and are over the limits; null for anything else (broken JSON too). */
+function uncutToolUse(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string') return null
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!isRecord(parsed) || parsed['truncated'] === true || !exceedsStoredLimits(parsed['input'])) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
 
 /**
  * Functions callable from a migration's SQL. SQLite's lower() folds only ASCII,
@@ -1276,6 +1302,17 @@ function registerMigrationFunctions(db: Database): void {
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || !('input' in parsed)) return value
       const record = parsed as Record<string, unknown>
       return JSON.stringify({ ...record, input: clipPermissionInput(record['input'] as JsonValue) })
+    } catch {
+      return value
+    }
+  })
+  // TODO 1571: migration 56.
+  db.function('aios_tool_use_over_limit', { deterministic: true }, (value: unknown) => (uncutToolUse(value) === null ? 0 : 1))
+  db.function('aios_clip_tool_use_payload', { deterministic: true }, (value: unknown) => {
+    const record = uncutToolUse(value)
+    if (record === null) return value
+    try {
+      return JSON.stringify({ ...record, ...storedToolInput(record['input'] as JsonValue, false) })
     } catch {
       return value
     }

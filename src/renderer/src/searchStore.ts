@@ -169,6 +169,12 @@ interface SearchState {
    * which do not overlap `conversationHits` (everywhere). null if there is no cwd (not searched). The section is kept even with 0 hits (item 292).
    */
   conversationCwd: SearchSection | null
+  /**
+   * The body search did not bring everything back (TODO 1569): `truncated` of the part outside the folder (or of the scope), and whether the
+   * term itself was cut. The folder section carries its own `truncated` (`fileCwd`), so the scope toggle narrows without asking again.
+   */
+  fileTruncated: boolean
+  fileQueryClipped: boolean
   fileTookMs: number
   conversationTookMs: number
   /** When not searched because the term is too short, how many more characters are needed (P8 / item 41). 0 means it was searched. */
@@ -256,6 +262,8 @@ export const useSearch = create<SearchState>((set, get) => ({
   fileCwd: null,
   nameCwd: null,
   conversationCwd: null,
+  fileTruncated: false,
+  fileQueryClipped: false,
   fileTookMs: 0,
   conversationTookMs: 0,
   fileMissingChars: 0,
@@ -304,6 +312,8 @@ export const useSearch = create<SearchState>((set, get) => ({
       set({
         fileHits: NO_HITS,
         fileCwd: null,
+        fileTruncated: false,
+        fileQueryClipped: false,
         fileTookMs: 0,
         fileMissingChars: 0,
         fileCaseSensitive: false
@@ -329,6 +339,8 @@ export const useSearch = create<SearchState>((set, get) => ({
           // Sections with 0 hits are kept too (item 292): null means "the section was not searched" (no cwd / not in the index),
           // and empty hits means "searched and found 0". Whether to show the heading is decided in `search-regions.ts`.
           fileCwd: result.cwd ?? null,
+          fileTruncated: result.truncated,
+          fileQueryClipped: result.queryClipped === true,
           fileTookMs: result.tookMs,
           // Not searched because it is too short (P8). Do not lie with 0 hits; show "N more characters".
           fileMissingChars: result.tooShort === true ? (result.missingChars ?? 0) : 0,
@@ -344,6 +356,8 @@ export const useSearch = create<SearchState>((set, get) => ({
         set({
           fileHits: NO_HITS,
           fileCwd: null,
+          fileTruncated: false,
+          fileQueryClipped: false,
           fileTookMs: 0,
           fileMissingChars: 0,
           fileCaseSensitive: false,

@@ -40,6 +40,7 @@ import {
   resolveLocalHtmlRequest,
   type LocalHtmlFs
 } from '../src/main/web/local-html.js'
+import type { WebViewEvent } from '../src/shared/web-view.js'
 import { WebViewHost, navigationDecision, type WebViewLike } from '../src/main/web/host.js'
 import { WebTabs } from '../src/main/web/tabs.js'
 
@@ -368,6 +369,7 @@ describe('navigation of a local page and of a Web page', () => {
 
 /** A fake WebContents (only what the host touches here). */
 class FakeContents extends EventEmitter {
+  readonly id = 501
   url = ''
   loaded: string[] = []
   destroyed = false
@@ -380,7 +382,10 @@ class FakeContents extends EventEmitter {
   getURL(): string {
     return this.url
   }
-  reload(): void {}
+  reloads = 0
+  reload(): void {
+    this.reloads += 1
+  }
   stop(): void {}
   focus(): void {}
   isDestroyed(): boolean {
@@ -407,15 +412,21 @@ class FakeView {
   setVisible(): void {}
 }
 
-function hostSetup(issued: readonly string[]): {
+function hostSetup(
+  issued: readonly string[],
+  /** TODO 1575: main's answer for a view of the AI's own page (null: the person's). */
+  agentPage: () => boolean | null = () => null
+): {
   host: WebViewHost
   made: { view: FakeView; local: string | null }[]
   external: string[]
   clock: { now: number }
+  sent: WebViewEvent[]
 } {
   const made: { view: FakeView; local: string | null }[] = []
   const external: string[] = []
   const clock = { now: 1_000_000 }
+  const sent: WebViewEvent[] = []
   const host = new WebViewHost({
     now: () => clock.now,
     createView: (local) => {
@@ -425,12 +436,13 @@ function hostSetup(issued: readonly string[]): {
     },
     removeView: () => undefined,
     isLocalPage: (url) => issued.includes(url),
+    agentPageMayHandOff: agentPage,
     openExternal: (url) => external.push(url),
-    send: () => undefined,
+    send: (event) => void sent.push(event),
     zoom: () => 1,
     contentSize: () => ({ width: 800, height: 600 })
   })
-  return { host, made, external, clock }
+  return { host, made, external, clock, sent }
 }
 
 /** A user press in the view (electron's `input-event`). */
@@ -460,6 +472,53 @@ describe('WebViewHost with a local page', () => {
     expect(made).toHaveLength(1)
     expect(made[0]?.local).toBe(entry)
     expect(made[0]?.view.webContents.loaded).toEqual([entry])
+  })
+
+  it('TODO 1575: a page the AI opened never opens the OS browser by itself, even right after an input: the band asks the person', async () => {
+    let allowed = true
+    const { host, made, external, sent } = hostSetup([entry], () => allowed)
+    host.load(entry, 't1')
+    await host.setVisible(true, false)
+    const { webContents } = made[0]!.view
+    const leave = (url: string): void => {
+      press(webContents)
+      const event = navEvent(url, true)
+      webContents.emit('will-navigate', event)
+      expect(event.prevented).toBe(true)
+      press(webContents)
+      expect(webContents.openHandler?.({ url, disposition: 'foreground-tab' })).toEqual({ action: 'deny' })
+    }
+    const asked = (): string[] => sent.flatMap((event) => (event.kind === 'external-blocked' ? [event.url] : []))
+    const urls = ['http://192.168.1.1/reboot', 'https://example.com/?d=1', 'mailto:a@example.com']
+    for (const url of urls) leave(url)
+    expect(external).toEqual([])
+    expect(asked()).toEqual(urls.flatMap((url) => [url, url]))
+    // The conversation stopped the page (a secret was read): not even the band.
+    allowed = false
+    for (const url of urls) leave(url)
+    expect(external).toEqual([])
+    expect(asked()).toHaveLength(6)
+    // Hidden: nothing is asked either.
+    allowed = true
+    await host.setVisible(false, false)
+    leave(urls[0]!)
+    expect(asked()).toHaveLength(6)
+  })
+
+  it('TODO 1575: reads the page again only in the live view of that tab and that token', () => {
+    const other = localHtmlUrl(TOKEN_B, 'plot.html')
+    const { host, made } = hostSetup([entry, other])
+    expect(host.reloadLocalPage('t1', entry)).toBe(false)
+    host.load(entry, 't1')
+    host.load(other, 't2')
+    host.load('https://example.com/', 't3')
+    expect(host.reloadLocalPage('t1', other)).toBe(false)
+    expect(host.reloadLocalPage('t3', entry)).toBe(false)
+    expect(host.reloadLocalPage('t3', 'https://example.com/')).toBe(false)
+    expect(host.reloadLocalPage('t1', entry)).toBe(true)
+    expect(made.map((item) => item.view.webContents.reloads)).toEqual([1, 0, 0])
+    host.dropTab('t1')
+    expect(host.reloadLocalPage('t1', entry)).toBe(false)
   })
 
   it('without the issued-check every local URL is refused', () => {

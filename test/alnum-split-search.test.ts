@@ -167,7 +167,8 @@ describe('TODO 1560: long pasted words', () => {
     }
     for (const [name, paste] of Object.entries(pastes)) {
       const alone = paste.split(/\s+/).map((word) => buildMatchQuery(word, tokenizer))
-      expect(buildMatchQuery(paste, tokenizer), name).toBe(alone.filter((match) => match !== null).join(' AND '))
+      // A repeated word is asked once (TODO 1569).
+      expect(buildMatchQuery(paste, tokenizer), name).toBe([...new Set(alone.filter((match) => match !== null))].join(' AND '))
     }
   })
 })

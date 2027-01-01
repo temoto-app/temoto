@@ -49,7 +49,11 @@ const MAX_BUFFER_BYTES = 8 * 1024 * 1024
  */
 export const EXIT_GRACE_MS = 500
 
-export const runShellCommand: ShellRunner = async (request) => {
+/** The startup flags of the normal `!`: a login shell, so that the user's own PATH is there. */
+const LOGIN_SHELL_FLAGS: readonly string[] = ['-lc']
+
+/** A runner that starts zsh with `flags` before the command. Only the smoke seams ask for other flags than the login shell's. */
+export const makeShellRunner = (flags: readonly string[]): ShellRunner => async (request) => {
   const started = Date.now()
   const elapsed = (): number => Date.now() - started
   try {
@@ -75,7 +79,7 @@ export const runShellCommand: ShellRunner = async (request) => {
     let grace: NodeJS.Timeout | null = null
     // As with `execFile`, pass arguments as an array (aios does not build a shell string). `detached` creates
     // a new process group, and a timeout stops the whole group.
-    const child = spawn(SHELL_PATH, ['-lc', request.command], {
+    const child = spawn(SHELL_PATH, [...flags, request.command], {
       cwd: request.cwd,
       env,
       detached: true,
@@ -160,6 +164,8 @@ export const runShellCommand: ShellRunner = async (request) => {
     })
   })
 }
+
+export const runShellCommand: ShellRunner = makeShellRunner(LOGIN_SHELL_FLAGS)
 
 /** Buffers the child's output. After the limit is exceeded, later output is discarded and false is returned. */
 class Collector {

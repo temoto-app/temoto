@@ -156,6 +156,7 @@ export const en: Messages = {
   'search.section.conversation': 'Conversation ({count})',
   'search.section.topOfTotal': 'Top {shown} of {total}',
   'search.section.truncatedSuffix': ' · truncated',
+  'search.section.partial': 'Only some of the results are shown',
   'search.region.cwd': 'This folder',
   'search.region.all': 'Everywhere',
   'search.region.count': '({count})',
@@ -1455,6 +1456,7 @@ export const en: Messages = {
   // Wave 14 bundle S
   // item 225: mark a non-default-userData window as a duplicate in the titlebar / product name too
   // (not just the banner), so it cannot be mistaken for the real window even without reading the banner.
+  'app.profileBadge.title': 'Profile: {name}',
   'app.productName.duplicate': '{name} (copy)',
   'app.title.duplicate': '{name} (copy) — {path}',
 

@@ -30,8 +30,9 @@ import { positionOf } from '@shared/viewer-position.js'
 import { acceptDraftConflict } from './draft-conflict.js'
 import { planExternalChange } from './viewer-external-change.js'
 import { WEB_BLANK_URL } from '@shared/web-tabs.js'
+import { isLocalHtmlUrl } from '@shared/local-html.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
-import { loadShownWebPage, openAgentWebUrl } from './webStore.js'
+import { loadShownWebPage, openAgentWebUrl, showLocalHtmlPage } from './webStore.js'
 import { jumpToSetting } from './settingsJump.js'
 import { ViewerShownReporter } from './viewer-shown.js'
 import type { DiffPayload } from '@shared/plugin.js'
@@ -272,6 +273,11 @@ export function useViewerMemory(): void {
         // (if a tab for the same page exists just move to it, otherwise a new tab - do not add a tab on every request).
         if (plan.uri !== null && isWebViewerUrl(plan.uri)) {
           openAgentWebUrl(plan.uri, command.kind === 'open' ? command.agent : undefined)
+          return
+        }
+        // TODO 1575: main opened an HTML file the AI wrote as an isolated local page. Shown like the one of the heading button.
+        if (plan.uri !== null && isLocalHtmlUrl(plan.uri)) {
+          showLocalHtmlPage(plan.uri)
           return
         }
         // The line (item 273) is only passed as a one-shot instruction and is not written to the memory (the subscription does not look at lines).

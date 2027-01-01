@@ -44,9 +44,9 @@ import { acceptViewerPosition } from '@shared/viewer-position.js'
 import { recordViewerPosition, revertWebPage, viewerGenerationFor } from '../viewerHistory.js'
 import { noteWebShown, takeWebRestore, webPositionOwner } from '../web-position.js'
 import { useThreads } from '../threadStore.js'
-import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, toggleFavorite, useWeb } from '../webStore.js'
+import { activeTabTitle, initWebRows, isClosingShownWebTab, isFavoriteUrl, loadWebPage, toggleFavorite, useWeb } from '../webStore.js'
 import { StarIcon } from '../icons/StarIcon.js'
-import { markUserLoad, takeUserLoad } from '../user-load.js'
+import { markUserLoad } from '../user-load.js'
 import { useViewerLayout } from '../windowLayout.js'
 import { UNTRUSTABLE_CERTIFICATE, isCertificateError, type WebCertificateStatus } from '@shared/web-certs.js'
 import { EMPTY_WEB_MEDIA_STATE, type WebMediaState } from '@shared/web-media.js'
@@ -348,7 +348,7 @@ export function WebViewerPane({
     setFind(CLOSED_FIND)
     setExternalBlocked(null)
     // The mark comes only from a human handler (address bar, link, History / Favorite); a restored or AI selection finds none.
-    void window.aios.web.load(uri, takeUserLoad(uri))
+    void loadWebPage(uri)
   }, [uri, waiting, blank, activeTabId])
 
   // TODO 1427 item 10: the display position to return to (the viewer's back / forward, a conversation switch, a restart) goes to main, which
@@ -393,7 +393,7 @@ export function WebViewerPane({
         viewUrl.current = uri
         viewTab.current = activeTabId
         markUserLoad(uri)
-        void window.aios.web.load(uri, takeUserLoad(uri))
+        void loadWebPage(uri)
       } else void window.aios.web.reload()
       return
     }
@@ -504,7 +504,7 @@ export function WebViewerPane({
     viewTab.current = activeTabId
     setFailure(null)
     markUserLoad(uri)
-    void window.aios.web.load(uri, takeUserLoad(uri))
+    void loadWebPage(uri)
   }, [released, uri, activeTabId])
 
   const reload = useCallback(() => {
@@ -514,7 +514,7 @@ export function WebViewerPane({
       viewUrl.current = uri
       viewTab.current = activeTabId
       markUserLoad(uri)
-      void window.aios.web.load(uri, takeUserLoad(uri))
+      void loadWebPage(uri)
     } else void window.aios.web.reload()
   }, [uri, released, activeTabId])
 

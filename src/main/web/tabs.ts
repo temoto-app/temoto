@@ -13,6 +13,7 @@
  * - `AgentOpenTickets` lets main tell a tab the AI opened (`openUrl`) from one a person opened, from main's own evidence only.
  * - On shutdown (`shutdown`) pending writes are flushed and nothing is written afterwards (nothing is written after the DB is closed, 12.9).
  */
+import { localHtmlTokenOf } from '@shared/local-html.js'
 import {
   WEB_BLANK_URL,
   cleanWebTitle,
@@ -475,6 +476,21 @@ export class WebTabs {
     return { tabId: tab.id, url: tab.url }
   }
 
+  /**
+   * TODO 1580: the window's renderer was reloaded. A local page in front is not "the tab the person is on" for what the new renderer restores:
+   * no current tab, as after a conversation switch. Other tabs stay current as before.
+   */
+  leaveLocalPage(): void {
+    if (localHtmlTokenOf(this.activeTab?.url) === null) return
+    this.activeId = null
+    this.emit()
+  }
+
+  /** TODO 1580: the tab of the row the window shows that holds the local page of `token` (null if none). */
+  localPageTab(token: string): WebTab | null {
+    return this.rowTabs().find((tab) => localHtmlTokenOf(tab.url) === token) ?? null
+  }
+
   /** The favicon (data URL). `forUrl` is the tab's URL at the time of fetching - dropped if the tab moved on while fetching. */
   favicon(tabId: string, forUrl: string, dataUrl: string | null): void {
     const tab = this.tab(tabId)
@@ -671,6 +687,10 @@ export class AgentOpenTickets {
  * already made for it; anything else is a person's tab. False at the tab limit.
  */
 export function openTabWithTicket(tabs: WebTabs, tickets: AgentOpenTickets, view: number, url: unknown, ticket: unknown): boolean {
+  // TODO 1575: one tab per local page in a row (the same file has one token). Two windows showing the conversation both get the AI's `openFile`.
+  const token = localHtmlTokenOf(url)
+  const same = token === null ? undefined : tabs.current.tabs.find((tab) => localHtmlTokenOf(tab.url) === token)
+  if (same !== undefined) return tabs.activate(same.id)
   const use = tickets.redeem(ticket, view, tabs.thread, url)
   if (use.kind === 'existing' && tabs.activate(use.tabId)) return true
   const state = tabs.open(url, use.kind === 'new' ? 'agent' : undefined)

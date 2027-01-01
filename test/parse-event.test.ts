@@ -480,6 +480,36 @@ describe('parseEvent: argument truncation (4.3.1 / constraint 10)', () => {
     expect(event.payload.summary).not.toContain('AKIAIOS')
   })
 
+  it('a secret across the 1,000-character or 200-character cut leaves no front behind, wherever the cut falls (TODO 1571)', () => {
+    const secrets: readonly (readonly [string, string])[] = [
+      ['AKIAIOSFODNN7EXAMPLE', 'AKIAIOS'],
+      [`ghp_${'aB3dE5fG7h'.repeat(4)}`, 'ghp_aB3'],
+      ['password=Zq9xK2mLp8Rt4Vw', 'Zq9x'],
+      ['API_KEY = "Zq9xK2mLp8Rt4VwNb6"', 'Zq9x'],
+      ['postgres://u:Zq9xK2mLp8@db.example.com/x', 'Zq9x'],
+      ['Authorization: Bearer Zq9xK2mLp8Rt4VwNb6Hy1', 'Zq9x']
+    ]
+    const leaks: string[] = []
+    for (const [secret, mark] of secrets) {
+      for (const cut of [MAX_ARG_CHARS, 200]) {
+        for (let back = 1; back < secret.length; back += 1) {
+          const text = `${'a '.repeat(cut).slice(0, cut - back - 1)} ${secret}${' tail'.repeat(300)}`
+          const line = JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { command: text, list: [text] } }]
+            }
+          })
+          const [event] = parseEvent(line, ctx)
+          if (event?.kind !== 'tool_use') throw new Error('no tool_use')
+          if (JSON.stringify(event.payload).includes(mark)) leaks.push(`${mark} cut=${cut} back=${back}`)
+        }
+      }
+    }
+    expect(leaks).toEqual([])
+  })
+
   it('the one-line progress report (progress.label) is also built from the input after redaction (TODO 1073)', () => {
     const line = JSON.stringify({
       type: 'assistant',

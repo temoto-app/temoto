@@ -19,6 +19,7 @@ import type { AiosEvent, ApprovalOutcome, JsonValue } from '@shared/agent.js'
 import type { DiffPayload } from '@shared/plugin.js'
 import type { FileEntry } from '@shared/types.js'
 import { reasonError } from '@shared/reason.js'
+import { mayOpenInWebView } from '@shared/local-html.js'
 import { isWebViewerUrl, MAX_EXTERNAL_URL_LENGTH } from '@shared/open-external.js'
 import {
   GATEWAY_TOOL_PREFIX,
@@ -78,6 +79,7 @@ import {
   type TabTextOutcome
 } from '../web/page-text.js'
 import { isInnerAgentHostKey, isPlainHttp } from '../web/agent-hosts.js'
+import { HTML_VIEWER_ID, type AgentLocalHtmlReason, type AgentLocalHtmlRequest } from '../web/agent-local-html.js'
 import type { AgentSiteResult } from '../web/agent-address.js'
 import type { AgentHostLevel } from '@shared/agent-browser.js'
 import {
@@ -93,6 +95,7 @@ import {
   type BrowserToolDeps,
   type GatewayAgentBrowser
 } from './gateway-browser.js'
+import { clipSearchQuery, MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_QUERY_WORDS } from '@shared/search-limits.js'
 
 /** The gateway's ViewerPane tools (7.6.2). Handled through a different entry point from the search tools. */
 const GATEWAY_VIEWER_KINDS: ReadonlySet<string> = new Set([
@@ -147,6 +150,10 @@ interface GatewayFileHit {
  * TODO 1225: in addition, it can narrow by the index source declared by a currently enabled extension (`GatewayRequestHost.pluginIndexSources`).
  */
 const GATEWAY_SEARCH_SOURCES: ReadonlySet<string> = new Set(['fs', 'conversation', 'transcript'])
+/** Told to the model when its query was cut (TODO 1569): the results match the beginning only, not the whole query. */
+const QUERY_CLIPPED_NOTE =
+  `The query was too long: only its beginning (at most ${MAX_SEARCH_QUERY_CHARS} characters and ${MAX_SEARCH_QUERY_WORDS} words) was searched. ` +
+  'Search again with fewer, more specific words.'
 
 /**
  * The conversation's working folder (TODO 633). If it moved into a worktree, that path: derived the same way as
@@ -303,6 +310,8 @@ export interface GatewayRequestHost {
    * TODO 1043: whether the thread has read a secret (a mark in the Broker's memory). If true, `openUrl` and plugin tools are also asked in the approval inbox. Omitted means false.
    */
   hasReadSecret?(threadId: string): boolean
+  /** TODO 1575: a tool call is asking to run: what an edit of the AI's own HTML file is about to change is read now, before the answer. */
+  noteToolCall?(threadId: string, toolName: string, toolUseId: string, input: unknown): void
   /**
    * TODO 1052: a window's (`webContents.id`) Web tabs (`WebViewHandle` in `src/main/web/register.ts`). If omitted, Web tabs are
    * not listed in `listOpenFiles`, and `getOpenUrlText` refuses.
@@ -555,6 +564,12 @@ export interface GatewayWebTabs {
    * the person's own load. False (or absent) when it cannot: the caller then remembers nothing.
    */
   holdRequestedTab?(threadId: string, url: string): boolean
+  /** TODO 1575: the isolated local page for the AI's `openFile` of an HTML file, or why it stays in Preview. Absent: always Preview. */
+  openAgentLocalHtml?(request: AgentLocalHtmlRequest): Promise<{ readonly ok: true; readonly url: string } | { readonly ok: false; readonly reason: AgentLocalHtmlReason }>
+  /** TODO 1575: the local page of `fileUri` in the conversation's row (null if it has none). */
+  localPageUrl?(threadId: string, fileUri: string): string | null
+  /** TODO 1580: the file of a local page, and whether the page is open in the conversation's own row (`SessionManager.setViewerState`). */
+  localPageOf?(threadId: string, url: string): { readonly fileUri: string; readonly own: boolean } | null
   /** TODO 1388: the AI's own tabs (browser control, `gateway-browser.ts`). Absent: the `browser*` tools refuse. */
   readonly agent?: GatewayAgentBrowser
 }
@@ -576,6 +591,10 @@ export const WEB_TAB_READ_CONSENT_SUMMARY =
  */
 export const RELEASED_TAB_ERROR =
   'That tab waits for the user to load it (the user took it back from you with Stop, or you asked to open it while no window showed this conversation). It is not loaded, read or captured until the user loads it; do not ask the user to load it for you.'
+
+/** TODO 1575: added to the result of `openFile` when the file opened as an isolated local page. */
+export const LOCAL_PAGE_NOTE =
+  'The page is shown in the built-in web view with its scripts running (isolated from other files and from signed-in sites). After you change the file, call openFile again to show the new version.'
 
 /** TODO 1052: the reason it could not be read -> a fixed English sentence returned to the model. */
 const TAB_TEXT_ERRORS: Readonly<Record<TabTextFailure, string>> = {
@@ -1081,6 +1100,7 @@ export class GatewayRequests {
     const toolName = typeof request.payload['toolName'] === 'string' ? request.payload['toolName'] : '?'
     const toolUseId =
       typeof request.payload['toolUseId'] === 'string' ? request.payload['toolUseId'] : null
+    if (toolUseId !== null) host.noteToolCall?.(threadId, toolName, toolUseId, request.payload['input'])
     // TODO 982: a drill stops everything outside the read-only allowlist **before any permission is looked at** (rules, the role's table,
     // "don't ask in this conversation", the default allow-everything, full delegation - none of them is reached), records it, and tells the
     // model to carry on as if it had run. The allowlist is the trigger's read-only one (`unattendedAllows`), not a separate table. A question
@@ -1904,7 +1924,9 @@ export class GatewayRequests {
           throw reasonError('invalid-value', { field: 'source' })
         }
         const sources = typeof rawSource === 'string' && rawSource !== '' ? [rawSource] : undefined
-        const result = await host.index.search(asString('query'), scope, {
+        // TODO 1569: a too long query is cut here (and again in the index), and the model is told.
+        const term = clipSearchQuery(asString('query'))
+        const result = await host.index.search(term.query, scope, {
           limit: asNumber('limit', 20),
           forAgent: true,
           ...(sources === undefined ? {} : { sources })
@@ -1933,7 +1955,8 @@ export class GatewayRequests {
               : {})
           })),
           total: result.total,
-          truncated: result.truncated,
+          truncated: result.truncated || term.clipped,
+          ...(term.clipped || result.queryClipped === true ? { note: QUERY_CLIPPED_NOTE } : {}),
           // smart case (TODO 291): a term containing capitals made it case-sensitive. The same rule as the UI.
           ...(result.caseSensitive === true ? { case_sensitive: true } : {})
         }
@@ -1982,7 +2005,8 @@ export class GatewayRequests {
         cwdUri = undefined
       }
     }
-    const result = await host.index.searchFilesForAgent(query, limit, cwdUri)
+    const term = clipSearchQuery(query)
+    const result = await host.index.searchFilesForAgent(term.query, limit, cwdUri)
     // A result cut off because the index is stopped / in the middle of a restart is not "0 hits". Returning an empty list would make the AI
     // conclude "that file does not exist", so make it a tool error and have it query again later (wave 71 review X).
     if (result.cancelled) {
@@ -2032,6 +2056,7 @@ export class GatewayRequests {
       hits: rest.hits,
       total: rest.total,
       truncated: rest.truncated,
+      ...(term.clipped || result.queryClipped === true ? { note: QUERY_CLIPPED_NOTE } : {}),
       ...(result.caseSensitive === true ? { case_sensitive: true } : {})
     }
   }
@@ -2123,7 +2148,11 @@ export class GatewayRequests {
       host.setViewerState(threadId, null, null)
       this.supersedePendingDiff(threadId)
       const views = host.viewsOf(threadId)
-      for (const viewId of views) host.onViewerCommand(viewId, { kind: 'close', threadId, uri: open })
+      // TODO 1575: the file may be on screen as its local page (its URL is not remembered, only the file).
+      const pageUrl = openIsFile ? (host.webTabs?.localPageUrl?.(threadId, open) ?? null) : null
+      for (const viewId of views) {
+        host.onViewerCommand(viewId, { kind: 'close', threadId, uri: open, ...(pageUrl === null ? {} : { pageUrl }) })
+      }
       log.info('gateway.viewer.close', { threadId, windows: views.length })
       return openIsFile
         ? { closed: true, path: uriToPath(open), windows: views.length }
@@ -2171,19 +2200,26 @@ export class GatewayRequests {
     const trimmed = typeof raw === 'string' ? raw.trim() : ''
     const highlight = trimmed === '' ? null : trimmed.slice(0, MAX_VIEWER_HIGHLIGHT)
     const uri = pathToUri(allowed)
+    const pageUrl = await this.agentLocalPage(threadId, uri, cwd, line !== null || page !== null || highlight !== null)
+    if (host.isStopped()) return { error: 'aios is shutting down' }
+    // The stored memory is the file, never the local page (its URL lives for one launch).
     // Do not leave the line in the memory (item 273, owner decision 2026-10-01). The line goes only into the instruction to the window.
     host.setViewerState(threadId, uri, highlight)
+    // TODO 1580: a page already in a tab (and maybe already in front, so that no window reports a change) is what the conversation shows now.
+    // One that gets its tab from the command below is remembered by the window that shows it.
+    if (pageUrl !== null) host.setViewerState(threadId, pageUrl, null)
     this.supersedePendingDiff(threadId)
     const views = host.viewsOf(threadId)
     // TODO 832 (1): a window with a draft may not obey an "open" for another file (the `keep` of `planViewerCommand`).
     // Ask only that window for a reply, and put whether it actually switched in the return value. A window with no draft always obeys, so it is not waited for.
-    const asked = views.filter((viewId) => host.hasViewerDraft(viewId))
+    // A local page opens in a Web tab, which leaves a draft alone (as `openUrl`).
+    const asked = pageUrl !== null ? [] : views.filter((viewId) => host.hasViewerDraft(viewId))
     const replies = asked.length > 0 ? host.expectViewerReplies(asked) : null
     for (const viewId of views) {
       host.onViewerCommand(viewId, {
         kind: 'open',
         threadId,
-        uri,
+        uri: pageUrl ?? uri,
         highlight,
         ...(line === null ? {} : { line }),
         ...(page === null ? {} : { page }),
@@ -2237,7 +2273,8 @@ export class GatewayRequests {
     }
     const notes = [
       ...(kept > 0 ? [`${kept} other window(s) kept a file with unsaved edits and did not switch.`] : []),
-      ...(unconfirmedNote === null ? [] : [unconfirmedNote])
+      ...(unconfirmedNote === null ? [] : [unconfirmedNote]),
+      ...(pageUrl === null ? [] : [LOCAL_PAGE_NOTE])
     ]
     return notes.length > 0
       ? {
@@ -2248,6 +2285,29 @@ export class GatewayRequests {
           note: notes.join(' ')
         }
       : { opened: true, path: allowed, windows: shown }
+  }
+
+  /**
+   * TODO 1575 (5.2.1 "local HTML"): the URL of the isolated local page if this `openFile` opens an HTML file with its scripts running, or null
+   * for Preview as before. Nothing in the call asks for it: main decides from what it knows. Why a file stayed in Preview is logged.
+   */
+  private async agentLocalPage(threadId: string, uri: string, cwd: string, positioned: boolean): Promise<string | null> {
+    const { host } = this
+    if (!mayOpenInWebView(HTML_VIEWER_ID, uri)) return null
+    const preview = (reason: string): null => {
+      log.info('gateway.viewer.htmlPreview', { threadId, path: uriToPath(uri), reason })
+      return null
+    }
+    const open = host.webTabs?.openAgentLocalHtml
+    if (open === undefined) return preview('not-allowed')
+    // Nobody is looking: the file waits in the memory and opens in Preview.
+    if (host.viewsOf(threadId).length === 0) return preview('no-window')
+    try {
+      const outcome = await open({ uri, threadId, cwd, positioned })
+      return outcome.ok ? outcome.url : preview(outcome.reason)
+    } catch {
+      return preview('failed')
+    }
   }
 
   /**

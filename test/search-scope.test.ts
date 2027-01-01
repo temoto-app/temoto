@@ -87,6 +87,8 @@ describe('the scope toggle in the Search view', () => {
       nameCwd: { uri: 'file:///w', hits: [hit('near', 'fs')], total: 1, truncated: false, scanTruncated: false },
       fileHits: [hit('body-far', 'fs')],
       fileCwd: { uri: 'file:///w', hits: [], total: 0, truncated: false },
+      fileTruncated: false,
+      fileQueryClipped: false,
       focusRequest: null,
       setFileQuery: () => undefined,
       setNameQuery: () => undefined,
@@ -127,6 +129,27 @@ describe('the scope toggle in the Search view', () => {
     expect(toggle(0).getAttribute('aria-pressed')).toBe('false')
     expect(host.textContent).not.toContain('body-far')
     expect(JSON.parse(localStorage.getItem(SEARCH_SCOPE_KEY) ?? '{}')).toEqual({ t1: { names: 'global' } })
+  })
+
+  it('says that the contents results are only a part, following the scope of the box (TODO 1569)', async () => {
+    const { useSearch } = await import('../src/renderer/src/searchStore.js')
+    const partial = (): boolean => host.textContent?.includes('Only some of the results are shown') === true
+    expect(partial()).toBe(false)
+    // Only the part outside the folder was cut short: nothing to say while the box looks at the folder alone.
+    await act(async () => useSearch.setState({ fileTruncated: true }))
+    expect(partial()).toBe(false)
+    await act(async () => toggle(0).click())
+    expect(partial()).toBe(true)
+    await act(async () => toggle(0).click())
+    await act(async () => useSearch.setState({ fileTruncated: false, fileCwd: { uri: 'file:///w', hits: [], total: 0, truncated: true } }))
+    expect(partial()).toBe(true)
+    // No hit anywhere, and still not "nothing".
+    await act(async () => useSearch.setState({ fileHits: [] }))
+    expect(partial()).toBe(true)
+    await act(async () => useSearch.setState({ fileCwd: null }))
+    expect(partial()).toBe(false)
+    await act(async () => useSearch.setState({ fileQueryClipped: true }))
+    expect(partial()).toBe(true)
   })
 
   it('remembers the value per conversation', async () => {

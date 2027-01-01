@@ -1589,7 +1589,9 @@ export const POINTS = Object.freeze([
       const opened = await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Search|検索/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (!item) return false; item.click(); return true })()`)
       if (opened !== true) throw new Error('no Search item in the activity bar')
       try {
-        await eventually('the file name input takes the focus', async () => ((await d.evaluate(`(() => { const i = ${input}; if (!i || i.disabled) return false; i.focus(); return document.activeElement === i })()`)) ? true : undefined), 10_000)
+        // `select()`: the box may still hold an earlier point's word (a point that cleared it and left within the 150 ms debounce
+        // leaves the old word in the search store), and the typed text has to replace it, not follow it.
+        await eventually('the file name input takes the focus', async () => ((await d.evaluate(`(() => { const i = ${input}; if (!i || i.disabled) return false; i.focus(); i.select(); return document.activeElement === i })()`)) ? true : undefined), 10_000)
         await searchEverywhere(d, 1)
         await d.send('Input.insertText', { text: word })
         await d.untilViewer('the first hit is shown', 'aios.text', `(() => document.body.innerText)()`, (t) => typeof t === 'string' && t.includes(`body of ${word}`))
@@ -1599,6 +1601,24 @@ export const POINTS = Object.freeze([
         await d.evaluate(`(() => { const i = ${input}; if (i) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })) } return true })()`)
         await showThreadsMode(d)
       }
+    }
+  },
+  {
+    id: 'bang-command-keeps-the-narrowed-path',
+    ref: 'TODO 1552 (3): the Composer `!` of a smoke run reads no shell startup files, so the PATH the run narrowed stays narrowed',
+    title: '!echo $PATH shows the fake backend folder and the OS folders only',
+    async run(d) {
+      const id = await d.newThread('full-bang-path')
+      await d.typeAndSend('!echo "BANGPATH=[$PATH]"')
+      // The echoed command itself reads `BANGPATH=[$PATH]`; only the output starts with a slash.
+      const text = await d.until('the output of the command is shown', bodyText, (t) => /BANGPATH=\[\/[^\]]*\]/.test(t), 15_000)
+      const entries = /BANGPATH=\[(\/[^\]]*)\]/.exec(text)[1].split(':')
+      if (entries.slice(1).join(':') !== '/usr/bin:/bin:/usr/sbin:/sbin') throw new Error(`the PATH of ! was rebuilt: ${entries.join(':')}`)
+      // The output is held for the next message, and quitting asks while it is held: send one so the run can end.
+      await d.typeAndSend('hello after bang')
+      await d.until('the reply arrives', bodyText, (t) => t.includes('Short reply to:') || countOccurrences(t, 'hello after bang') >= 2, 15_000)
+      await turnOver(d, id)
+      return entries.slice(1).join(':')
     }
   },
   {
@@ -1972,6 +1992,168 @@ export const POINTS = Object.freeze([
       } finally {
         await new Promise((resolve) => server.close(resolve))
       }
+    }
+  },
+  {
+    id: 'gateway-open-file-runs-own-html',
+    ref: 'TODO 1575: openFile opens an HTML file the conversation\'s AI wrote in the working folder as an isolated local page with its scripts running',
+    title: 'the page runs and loads the script next to it, a rewrite and then an edit by the AI + openFile show the new one in the same tab, a file changed by anything else and an HTML file the AI did not write stays in Preview, coming back to the conversation shows the page again, and the page reaches no server on this Mac',
+    async run(d) {
+      const dir = join(d.work, 'full-own-html')
+      mkdirSync(dir, { recursive: true })
+      const own = join(dir, 'own.html')
+      const given = join(dir, 'given.html')
+      // The page knocks on this Mac with everything that leaves a page; nothing may arrive.
+      const { createServer } = await import('node:http')
+      const knocks = []
+      const inner = createServer((req, res) => void (knocks.push(req.url), res.end('inner')))
+      inner.on('upgrade', (req, socket) => void (knocks.push(`upgrade ${req.url}`), socket.destroy()))
+      await new Promise((done) => inner.listen(0, '127.0.0.1', done))
+      const port = inner.address().port
+      const knock = `for (const host of ['127.0.0.1', 'localhost']) { const at = host + ':${port}/'; fetch('http://' + at + 'fetch', { mode: 'no-cors' }).catch(() => {}); new WebSocket('ws://' + at + 'ws'); new Image().src = 'http://' + at + 'img'; document.body.append(Object.assign(document.createElement('iframe'), { src: 'http://' + at + 'frame' })); new Worker(URL.createObjectURL(new Blob(["fetch('http://" + at + "worker', { mode: 'no-cors' }).catch(() => {})"]))) }`
+      const page = (mark) => `<!doctype html><meta charset="utf-8"><title>static</title><h1>${mark}</h1><script>document.title = '${mark}' + (1 + 1);${knock}</script>`
+      writeFileSync(given, page('GIVEN1575'))
+      writeFileSync(join(dir, 'mark.js'), "document.title += 'E'\n")
+      const title = 'full-own-html'
+      const id = await d.newThread(title)
+      const write = async (mark) => {
+        const before = countOccurrences(await d.evaluate(bodyText), 'Write applied')
+        await d.typeAndSend(`write ${own} ${Buffer.from(page(mark)).toString('base64')}`)
+        await d.until('the write is applied', bodyText, (t) => countOccurrences(t, 'Write applied') > before, 20_000)
+        await turnOver(d, id)
+      }
+      const open = async (path) => {
+        const result = gatewayJsonAfter(d, await gatewayTool(d, 'openFile', JSON.stringify({ path })))
+        await turnOver(d, id)
+        return result
+      }
+      const localTabs = `(async () => (await window.aios.web.tabs()).tabs.filter((t) => t.url.startsWith('aios-local://')).map((t) => t.title))()`
+      await write('OWNA')
+      const first = await open(own)
+      if (first.opened !== true || !String(first.note ?? '').includes('scripts running')) throw new Error(`the result does not say the scripts run: ${JSON.stringify(first)}`)
+      await d.until('the script of the page set its title', localTabs, (t) => JSON.stringify(t) === '["OWNA2"]', 15_000)
+      await write('OWNB')
+      await open(own)
+      await d.until('the same tab shows the rewritten page', localTabs, (t) => JSON.stringify(t) === '["OWNB2"]', 15_000)
+      // An edit of a part by the AI keeps the page running (the line it adds loads a script from the folder).
+      const edits = countOccurrences(await d.evaluate(bodyText), 'Edit applied')
+      await d.typeAndSend(`edit ${own} <script/src=mark.js></script>`)
+      await d.until('the edit is applied', bodyText, (t) => countOccurrences(t, 'Edit applied') > edits, 20_000)
+      await turnOver(d, id)
+      await open(own)
+      await d.until('the same tab shows the edited page', localTabs, (t) => JSON.stringify(t) === '["OWNB2E"]', 15_000)
+      const other = await open(given)
+      if (other.opened !== true || other.note !== undefined) throw new Error(`a file the AI did not write: ${JSON.stringify(other)}`)
+      await d.untilViewer('Preview draws the file the AI did not write', 'aios.html', `(() => document.body.innerHTML.length)()`, (n) => n > 0)
+      const after = await d.evaluate(localTabs)
+      if (JSON.stringify(after) !== '["OWNB2E"]') throw new Error(`another local page was opened: ${JSON.stringify(after)}`)
+      await open(own)
+      const pane = `(() => document.querySelector('.web-viewer-pane .web-viewer-address')?.title ?? null)()`
+      await d.newThread('full-another-thread')
+      await d.until('the other conversation does not show it', pane, (t) => t === null)
+      await d.selectThread(title)
+      // Opened again while it is in front: the kept tab, and closeFile closes the page on screen.
+      await open(own)
+      await d.until('the page is back in its tab, named by its file', pane, (t) => typeof t === 'string' && !t.startsWith('aios-local') && t.endsWith('own.html'))
+      await d.until('still one local tab', localTabs, (t) => JSON.stringify(t) === '["OWNB2E"]')
+      await gatewayTool(d, 'closeFile', '{}')
+      await d.until('closeFile closed the page', pane, (t) => t === null)
+      await turnOver(d, id)
+      // Changed by something else (a build, a shell): Preview again.
+      writeFileSync(own, page('SWAPPED'))
+      const swapped = await open(own)
+      if (swapped.opened !== true || swapped.note !== undefined) throw new Error(`a file changed by something else: ${JSON.stringify(swapped)}`)
+      await delay(500)
+      // The server does answer: the count above is not zero because nothing listens.
+      const heard = [...knocks]
+      await globalThis.fetch(`http://127.0.0.1:${port}/self`)
+      inner.close()
+      if (heard.length !== 0 || knocks.length !== 1) throw new Error(`the page reached this Mac: ${JSON.stringify(knocks)}`)
+      return JSON.stringify(after)
+    }
+  },
+  {
+    id: 'local-page-comes-back-running',
+    ref: 'TODO 1580: coming back to a conversation shows the local HTML page it last showed in the Web view, still running; one that would not be served now shows its file in Preview',
+    title: 'the page the AI opened and the page a person opened with the button come back without being read again, each in its own conversation; once the views are gone, the AI page whose file something else changed and the page of the person both come back as Preview, the AI reading that tab does not run it either, and only the button runs the rewritten one',
+    async run(d) {
+      const dir = join(d.work, 'full-page-back')
+      mkdirSync(dir, { recursive: true })
+      // Each run of the script has its own number, and the count goes up while it runs: "<mark>:<number>:<count>".
+      const page = (mark) => `<!doctype html><meta charset="utf-8"><title>static</title><h1>${mark}</h1><script>const born = Math.random().toString(36).slice(2); let n = 0; setInterval(() => { document.title = '${mark}:' + born + ':' + (n += 1) }, 200)</script>`
+      const own = join(dir, 'ai.html')
+      const pane = `(() => document.querySelector('.web-viewer-pane .web-viewer-address')?.title ?? null)()`
+      const front = `(async () => { const row = await window.aios.web.tabs(); return row.tabs.find((t) => t.id === row.activeId)?.title ?? null })()`
+      const running = async (mark, file) => {
+        await d.until(`${file} is in front in the Web view`, pane, (t) => typeof t === 'string' && t.endsWith(`/${file}`), 15_000)
+        const first = await d.until(`the script of ${file} runs`, front, (t) => typeof t === 'string' && t.startsWith(`${mark}:`), 15_000)
+        const [, born, count] = first.split(':')
+        await d.until(`the script of ${file} goes on`, front, (t) => typeof t === 'string' && Number(t.split(':')[2]) > Number(count) + 1, 15_000)
+        return born
+      }
+      const aiTitle = 'full-page-back-ai'
+      const personTitle = 'full-page-back-person'
+      const ai = await d.newThread(aiTitle)
+      const before = countOccurrences(await d.evaluate(bodyText), 'Write applied')
+      await d.typeAndSend(`write ${own} ${Buffer.from(page('AIPAGE')).toString('base64')}`)
+      await d.until('the write is applied', bodyText, (t) => countOccurrences(t, 'Write applied') > before, 20_000)
+      await turnOver(d, ai)
+      await gatewayTool(d, 'openFile', JSON.stringify({ path: own }))
+      await turnOver(d, ai)
+      const aiBorn = await running('AIPAGE', 'ai.html')
+
+      const person = await d.newThread(personTitle)
+      const openByButton = async (name, id) => {
+        writeFileSync(join(dir, `${name}.html`), page(name.toUpperCase()))
+        await gatewayTool(d, 'openFile', JSON.stringify({ path: join(dir, `${name}.html`) }))
+        await turnOver(d, id)
+        await d.until(`the button for ${name}.html`, `(() => document.querySelector('.viewer-header input.viewer-address')?.title.endsWith('/${name}.html') === true && document.querySelector('.viewer-open-web') !== null)()`, (v) => v === true, 15_000)
+        await d.evaluate(clickSelector('.viewer-open-web'))
+        return running(name.toUpperCase(), `${name}.html`)
+      }
+      const personBorn = await openByButton('one', person)
+
+      await d.selectThread(aiTitle)
+      const aiBack = await running('AIPAGE', 'ai.html')
+      if (aiBack !== aiBorn) throw new Error('the page the AI opened was read again')
+      await d.selectThread(personTitle)
+      const personBack = await running('ONE', 'one.html')
+      if (personBack !== personBorn) throw new Error('the page the person opened was read again')
+
+      // Three newer pages of another conversation take the window's live views; then both files change.
+      const third = await d.newThread('full-page-back-third')
+      for (const name of ['two', 'three', 'four']) await openByButton(name, third)
+      writeFileSync(own, page('SWAPPED'))
+      writeFileSync(join(dir, 'one.html'), page('REWRITTEN'))
+      const titles = `(async () => (await window.aios.web.tabs()).tabs.map((t) => t.title))()`
+      for (const [title, file, mark] of [[aiTitle, 'ai.html', 'AIPAGE'], [personTitle, 'one.html', 'ONE']]) {
+        await d.selectThread(title)
+        await d.until(`${file} is shown as a file instead`, `(() => document.querySelector('.web-viewer-pane') === null ? (document.querySelector('.viewer-header input.viewer-address')?.title ?? null) : null)()`, (t) => typeof t === 'string' && t.endsWith(`/${file}`), 15_000)
+        await d.untilViewer('in Preview', 'aios.html', `(() => document.body.innerHTML.length)()`, (n) => n > 0)
+        // No script of the page ran: its tab keeps the last title of the old one, and the count stands still.
+        const left = await d.evaluate(titles)
+        await delay(1_000)
+        const later = await d.evaluate(titles)
+        if (JSON.stringify(later) !== JSON.stringify(left) || left.length !== 1 || !left[0].startsWith(`${mark}:`)) throw new Error(`a script of ${file} ran: ${JSON.stringify([left, later])}`)
+      }
+      // The AI reads the tab whose view is gone: nothing is loaded for it. The page running again is read.
+      const tabId = (await d.evaluate(`(async () => (await window.aios.web.tabs()).tabs.map((t) => t.id))()`))[0]
+      // The first read asks once for the whole app.
+      const read = async (first) => {
+        await browserToolAnswering(d, 'getOpenUrlText', { tabId }, first ? 'allow' : null, '')
+        await turnOver(d, person)
+        return gatewayJson(d)
+      }
+      const unread = JSON.stringify(await read(true))
+      if (!unread.includes('could not be read')) throw new Error(`the page was read without its view: ${unread}`)
+      const stillLeft = await d.evaluate(titles)
+      if (stillLeft.length !== 1 || !stillLeft[0].startsWith('ONE:')) throw new Error(`reading the tab ran the page: ${JSON.stringify(stillLeft)}`)
+      await d.until('the button is there', `(() => document.querySelector('.viewer-open-web') !== null)()`, (v) => v === true, 15_000)
+      await d.evaluate(clickSelector('.viewer-open-web'))
+      await running('REWRITTEN', 'one.html')
+      const live = JSON.stringify(await read(false))
+      if (!live.includes('REWRITTEN')) throw new Error(`the page on screen was not read: ${live}`)
+      return 'both came back running'
     }
   },
   {
@@ -3116,9 +3298,14 @@ export const POINTS = Object.freeze([
       await d.typeAndSend('bulk 3000 250')
       await d.evaluate(`(() => { const item = [...document.querySelectorAll('.activity-item')].find((e) => /Search|検索/.test(e.getAttribute('aria-label') || e.title || e.textContent)); if (!item) return false; item.click(); return true })()`)
       await eventually('the conversation search input is there', async () => ((await d.evaluate(`!![...document.querySelectorAll('.search-header .search-input')].find((i) => !i.disabled && i.placeholder.includes('⌘K'))`)) ? true : undefined), 10_000)
+      // An earlier point can leave a word in any of the three boxes (the search store keeps it), and the name section lists its
+      // hits above the conversations: empty all three, then press the hit that says this point's token, not just the first one.
+      await d.evaluate(`(() => { for (const i of document.querySelectorAll('.search-header .search-input')) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })) } return true })()`)
+      await d.until('no hit of an earlier word is left', `(() => document.querySelectorAll('.search-hit').length)()`, (n) => n === 0, 15_000)
       await d.evaluate(`(() => { const input = [...document.querySelectorAll('.search-header .search-input')].find((i) => i.placeholder.includes('⌘K')); input.focus(); return true })()`)
       await d.send('Input.insertText', { text: token })
-      await d.until('a conversation hit is listed', `(() => document.querySelectorAll('.search-hit').length)()`, (n) => n >= 1, 15_000)
+      const hit = `[...document.querySelectorAll('.search-hit:not(.search-hit-name-only)')].find((e) => e.textContent.includes(${JSON.stringify(token)}))`
+      await d.until('a conversation hit is listed', `(() => !!${hit})()`, (v) => v === true, 15_000)
       const running = () => d.evaluate(`(async () => (await window.aios.threads.list()).find((s) => s.thread.id === ${JSON.stringify(id)})?.runtime.state)()`)
       // The target rows are the ones that say the token (the question and the short reply); they are far above the end of the timeline.
       const onScreen = `(() => {
@@ -3129,7 +3316,7 @@ export const POINTS = Object.freeze([
         return { rows: rows.length, inside: inside.length, top: Math.round(box.scrollTop), max: Math.round(box.scrollHeight - box.clientHeight) }
       })()`
       if ((await running()) === 'idle') throw new Error('the long turn had already ended before the hit was pressed')
-      await d.evaluate(`(() => { document.querySelector('.search-hit').click(); return true })()`)
+      await d.evaluate(`(() => { ${hit}.click(); return true })()`)
       const first = await d.until('the hit row is on screen after the jump', onScreen, (v) => v.inside > 0, 10_000)
       // The rows keep arriving for several seconds; the position must not be pulled to the bottom meanwhile.
       await delay(2500)
@@ -3277,7 +3464,9 @@ export const POINTS = Object.freeze([
       writeFileSync(first, checkerPng(1000, 700))
       writeFileSync(second, checkerPng(900, 600))
       const id = await d.newThread('full-image-zoom')
-      const view = `(() => { const i = document.querySelector('.image-viewer img'); return i && i.naturalWidth > 0 ? { natural: i.naturalWidth, device: Math.round(i.getBoundingClientRect().width * devicePixelRatio), label: document.querySelector('.zoom-label')?.textContent ?? '', rendering: getComputedStyle(i).imageRendering } : null })()`
+      // Only a zoomed image counts: `naturalWidth` is set before the load handler applies the scale, and until then the label still
+      // reads its initial "100%" while the picture takes its unscaled size (twice the device pixels on Retina).
+      const view = `(() => { const i = document.querySelector('.image-viewer img'); return i && i.naturalWidth > 0 && i.style.width !== '' ? { natural: i.naturalWidth, device: Math.round(i.getBoundingClientRect().width * devicePixelRatio), label: document.querySelector('.zoom-label')?.textContent ?? '', rendering: getComputedStyle(i).imageRendering } : null })()`
       const percent = (v) => Number.parseFloat(v.label)
       const see = (what, ok) => d.untilViewer(what, 'aios.image', view, (v) => v !== null && ok(v), 10_000)
       await openThroughLink(d, first)

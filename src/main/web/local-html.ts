@@ -6,8 +6,11 @@
  *
  * - **Who may open one**: only the HTML viewer's heading button (a bundled plugin in `OPEN_IN_WEB_VIEW_EXTENSIONS_BY_PLUGIN`, for the file
  *   the host itself is drawing). main re-validates the URI with `FsAccess.assertAllowed`, the real path's extension (`.html` / `.htm`),
- *   that it is a regular file and its size (`LOCAL_HTML_MAX_BYTES`) before issuing a token (`checkLocalHtmlOpen`). The AI's tools
- *   (`openUrl` / `openFile`) have no way here.
+ *   that it is a regular file and its size (`LOCAL_HTML_MAX_BYTES`) before issuing a token (`checkLocalHtmlOpen`).
+ *   One exception (TODO 1575, owner decision 2027-01-01): the AI's `openFile`, for an HTML file this conversation's AI wrote itself under
+ *   the conversation's working folder. main alone decides it (`agent-local-html.ts`, the same file checks: `checkLocalHtmlFile`); no
+ *   argument asks for it. `openUrl` and the other tools have no way here. Such a page is held to more: see `AGENT_LOCAL_HTML_PARTITION` and
+ *   `register.ts` (every request asks what the conversation is now, the HTML must still be what the AI wrote, no inner address).
  * - **What a token serves** (`resolveLocalHtmlRequest`): the HTML itself, and - only when its folder is not a broad one
  *   (`isBroadFolder`: `/`, a top-level folder, a volume root, the home folder, its ancestors and direct children such as Downloads,
  *   the temp folders, the iCloud Drive root) - files **under the same folder** whose extension is a Web resource
@@ -46,6 +49,9 @@ import { openNoFollow } from '../../common/os/open-flags.js'
  * One session for every local page; the pages are kept apart by origin (one token = one origin) and by `localRequestDecision`.
  */
 export const LOCAL_HTML_PARTITION = 'aios-local-html'
+
+/** TODO 1575: the same for the pages the AI opened by itself, so that every request of this session can be judged as one (also in memory). */
+export const AGENT_LOCAL_HTML_PARTITION = 'aios-agent-local-html'
 
 /** Upper bound on the size of the HTML and of each resource (bytes). The example of TODO 1367 is 26 MB, almost all inline JS. */
 export const LOCAL_HTML_MAX_BYTES = 64 * 1024 * 1024
@@ -92,6 +98,11 @@ export interface LocalHtmlGrant {
   readonly resources: boolean
   /** The page URL (`aios-local://<token>/<name>`). */
   readonly url: string
+  /**
+   * TODO 1575: the conversation whose AI opened the page by itself (`openFile`), or null for the person's button. Such a page has its own token
+   * and lives in the AI pages' session, where every request is judged by what that conversation is now (`register.ts`).
+   */
+  readonly agentThread: string | null
 }
 
 /** The file-system part of the checks (the real one is `FsAccess` + `node:fs`; tests pass fakes). */
@@ -132,6 +143,19 @@ export function checkLocalHtmlOpen(
 ): { readonly ok: true; readonly path: string; readonly fileUri: string } | { readonly ok: false; readonly reason: LocalHtmlRefusal } {
   if (typeof uri !== 'string' || typeof pluginId !== 'string') return { ok: false, reason: 'not-allowed' }
   if (!mayOpenInWebView(pluginId, uri) || !deps.isBundledPlugin(pluginId)) return { ok: false, reason: 'not-allowed' }
+  return checkLocalHtmlFile(deps, uri, pluginId)
+}
+
+/**
+ * The checks of the file itself, shared by the button (`checkLocalHtmlOpen`) and the AI's `openFile` (`decideAgentLocalHtml`): the URI's
+ * extension -> the choke point -> the real path and its extension -> a regular file -> the size.
+ */
+export function checkLocalHtmlFile(
+  deps: LocalHtmlFs,
+  uri: string,
+  pluginId: string
+): { readonly ok: true; readonly path: string; readonly fileUri: string } | { readonly ok: false; readonly reason: LocalHtmlRefusal } {
+  if (!mayOpenInWebView(pluginId, uri)) return { ok: false, reason: 'not-allowed' }
   let logical: string
   try {
     logical = deps.assertAllowed(uri)
@@ -197,15 +221,21 @@ export class LocalHtmlGrants {
     }
   ) {}
 
-  /** The grant of a checked file (`checkLocalHtmlOpen`). The same real path gets the same token again (one tab, one origin). */
-  issue(path: string, fileUri: string): LocalHtmlGrant {
-    const known = this.byPath.get(path)
+  /**
+   * The grant of a checked file (`checkLocalHtmlOpen`, or `decideAgentLocalHtml` with `agentThread`). The same real path opened by the same
+   * side gets the same token again (one tab, one origin); the person's page and each conversation's own page never share one.
+   */
+  issue(path: string, fileUri: string, agentThread: string | null = null): LocalHtmlGrant {
+    const key = `${agentThread ?? ''}\0${path}`
+    const known = this.byPath.get(key)
     const existing = known === undefined ? undefined : this.byToken.get(known)
     if (existing !== undefined) {
       // Most recently used goes last (the oldest is forgotten first).
       this.byToken.delete(existing.token)
-      this.byToken.set(existing.token, existing)
-      return existing
+      // The name it was opened by this time: the earlier one (a symlink) may be gone.
+      const renewed = { ...existing, fileUri }
+      this.byToken.set(existing.token, renewed)
+      return renewed
     }
     let token = this.deps.newToken()
     while (this.byToken.has(token)) token = this.deps.newToken()
@@ -217,15 +247,16 @@ export class LocalHtmlGrants {
       fileUri,
       dir,
       resources: this.deps.servesFolder(dir),
-      url: localHtmlUrl(token, name)
+      url: localHtmlUrl(token, name),
+      agentThread
     }
     this.byToken.set(token, grant)
-    this.byPath.set(path, token)
+    this.byPath.set(key, token)
     const max = this.deps.max ?? MAX_LOCAL_HTML_GRANTS
     for (const [oldToken, old] of this.byToken) {
       if (this.byToken.size <= max) break
       this.byToken.delete(oldToken)
-      this.byPath.delete(old.path)
+      this.byPath.delete(`${old.agentThread ?? ''}\0${old.path}`)
     }
     return grant
   }
@@ -339,6 +370,26 @@ export async function openForServe(path: string, max: number = LOCAL_HTML_MAX_BY
   } catch (err) {
     await handle.close().catch(() => undefined)
     throw err
+  }
+}
+
+/**
+ * TODO 1575: the whole of a resolved file, for the AI's own pages: what is checked is exactly what is served, and nothing written to the file
+ * afterwards can follow through an open stream. Throws like `openForServe`.
+ */
+export async function readServed(path: string, max: number = LOCAL_HTML_MAX_BYTES): Promise<Uint8Array<ArrayBuffer>> {
+  const { handle, size } = await openForServe(path, max)
+  try {
+    const bytes = new Uint8Array(size)
+    let length = 0
+    while (length < size) {
+      const { bytesRead } = await handle.read(bytes, length, size - length, length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    return bytes.subarray(0, length)
+  } finally {
+    await handle.close().catch(() => undefined)
   }
 }
 

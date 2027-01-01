@@ -344,8 +344,7 @@ export function buildMatchQuery(
     if (parts.length <= MAX_CUT_PARTS) return term(parts.join(' '), i)
     return `(${quote(parts.slice(0, MAX_CUT_PARTS).join(' '))} AND ${term(parts.slice(-MAX_CUT_PARTS).join(' '), i)})`
   }
-  return tokens
-    .map((token, i) => {
+  const clauses = tokens.map((token, i) => {
       // A term with case boundaries (TODO 1152) only needs to match either the original term or the phrase split at the boundaries (the order `indexShadowText` appended at the end).
       // A term that starts in the middle of an identifier (`ScoreMgr…` → `ageScoreMgr…`) matches via the split phrase.
       const forms = [term(token, i)]
@@ -353,7 +352,9 @@ export function buildMatchQuery(
       if (split !== token) forms.push(term(split, i))
       const cut = inJapanese(token, i)
       if (cut !== null && !forms.includes(cut)) forms.push(cut)
-      return forms.length === 1 ? forms[0] : `(${forms.join(' OR ')})`
-    })
-    .join(' AND ')
+    return forms.length === 1 ? forms[0] : `(${forms.join(' OR ')})`
+  })
+  // The same clause twice matches nothing new and costs another pass over its postings (TODO 1569): a pasted paragraph repeats
+  // its particles dozens of times.
+  return [...new Set(clauses)].join(' AND ')
 }

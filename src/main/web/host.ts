@@ -233,6 +233,11 @@ export interface WebViewHostDeps {
    * TODO 1367: whether `url` is a local HTML page main issued in this launch (`LocalHtmlGrants`). If absent, every local URL is refused.
    */
   isLocalPage?(url: string): boolean
+  /**
+   * TODO 1575: for the view of a local page the AI opened by itself, whether its conversation still lets it ask for the OS browser. Null (or
+   * absent): not such a view.
+   */
+  agentPageMayHandOff?(contentsId: number): boolean | null
   /** Remove it from the window. Closing the webContents is the job of this side (the host). */
   removeView(view: WebViewLike): void
   /** Open in the OS browser / mail client. `openExternalChecked` re-validates inside. */
@@ -883,14 +888,8 @@ export class WebViewHost {
     this.cancelHiddenTimer()
     this.closedByPage = null
     const key = tabId ?? NO_TAB
-    const kept = this.views.get(key)
-    if (
-      kept !== undefined &&
-      !kept.webContents.isDestroyed() &&
-      this.kindMatches(kept, url, key) &&
-      !this.failedLoad.has(kept) &&
-      (this.pending.get(kept) ?? this.target.get(kept)) === url
-    ) {
+    const kept = this.keptView(key, url)
+    if (kept !== null) {
       // TODO 1564: the page is on its way there by itself (a link): the tab has the address now, so it must come back if no page comes.
       this.target.set(kept, url)
       this.showView(key, kept)
@@ -919,6 +918,18 @@ export class WebViewHost {
     })
     log.info('web.load', { host: webHostOf(url) })
     return true
+  }
+
+  /** The live view of tab `key` already showing `url`: a load of it only brings that view to the front. Null if the page would be read again. */
+  private keptView(key: string, url: string): WebViewLike | null {
+    const view = this.views.get(key)
+    if (view === undefined || view.webContents.isDestroyed() || !this.kindMatches(view, url, key) || this.failedLoad.has(view)) return null
+    return (this.pending.get(view) ?? this.target.get(view)) === url ? view : null
+  }
+
+  /** TODO 1580: whether `load(url, tabId)` would only bring the page's live view to the front (no script starts anew). */
+  keeps(url: string, tabId: string): boolean {
+    return !this.closed && this.keptView(tabId, url) !== null
   }
 
   /**
@@ -957,6 +968,9 @@ export class WebViewHost {
    * browsing, owner decision 2026-10-29). The shown view (`view`) is not replaced, and only views not being shown are evicted.
    * A view created while the Web pane is not showing (closed with the X, or not yet opened) is closed after reading.
    *
+   * TODO 1580 (review): **an isolated local page is read only from its live view**, the person's and the AI's own alike. Making a view for it
+   * would run scripts that may have been rewritten since the page was opened, with nobody asking for it; a read never does that.
+   *
    * It waits for the load to finish (upper bound `PAGE_LOAD_WAIT_MS`) and the body to settle (an SPA draws after load), and then runs the app's fixed
    * JS (`PAGE_TEXT_SCRIPT`) in the isolated world. The body is only returned; it is neither kept here nor logged.
    */
@@ -964,7 +978,12 @@ export class WebViewHost {
     if (this.closed || tabId === NO_TAB) return { ok: false, reason: 'closed' }
     if (!this.loadable(url)) return { ok: false, reason: 'not-web' }
     let view = this.views.get(tabId)
-    if (view !== undefined && (view.webContents.isDestroyed() || !this.kindMatches(view, url, tabId))) {
+    const usable = view !== undefined && !view.webContents.isDestroyed() && this.kindMatches(view, url, tabId)
+    if (!usable && isLocalHtmlUrl(url)) {
+      log.info('web.read.localNotLive', {})
+      return { ok: false, reason: 'unreadable' }
+    }
+    if (view !== undefined && !usable) {
       this.discard(tabId, view)
       view = undefined
     }
@@ -1155,6 +1174,20 @@ export class WebViewHost {
     const closed = this.closedByPage
     this.closedByPage = null
     if (closed !== null && this.view === null && !this.closed && !this.views.has(closed.key)) this.load(closed.url, closed.key === NO_TAB ? null : closed.key)
+  }
+
+  /**
+   * TODO 1575: reads the local page of tab `tabId` again in the view that is alive (shown or kept), only if that view is the page of the same
+   * token as `url`. False if there is none: the next load makes the view and reads the file then.
+   */
+  reloadLocalPage(tabId: string, url: string): boolean {
+    const view = this.views.get(tabId)
+    if (this.closed || view === undefined || view.webContents.isDestroyed()) return false
+    const entry = this.localEntry.get(view)
+    if (entry === undefined || localHtmlTokenOf(entry) !== localHtmlTokenOf(url)) return false
+    this.bandTakenOff(view)
+    view.webContents.reload()
+    return true
   }
 
   stop(): void {
@@ -1431,6 +1464,15 @@ export class WebViewHost {
   ): boolean {
     const now = this.deps.now?.() ?? Date.now()
     const shown = this.view === view && this.wantVisible && !this.background.has(view)
+    // TODO 1575: a page the AI opened by itself never opens the person's browser (their cookies, the local network) on an input in the page, which
+    // the page can invite. The band shows where it leads and the person presses there; nothing at all once the conversation stopped it.
+    const contentsId = view.webContents.id
+    const handOff = contentsId === undefined ? null : (this.deps.agentPageMayHandOff?.(contentsId) ?? null)
+    if (handOff !== null) {
+      log.warn('web.external.blocked', { via, reason: handOff ? 'agent-page' : 'conversation', protocol: protocolOf(url), local: true })
+      if (handOff && shown) this.deps.send({ kind: 'external-blocked', url })
+      return false
+    }
     let decision = localExternalOpenDecision({ shown, activatedAt: this.activatedAt.get(view) ?? null, now })
     // TODO 1376 (review): a navigation the user started (a typed address, a link in an answer, a click in the page) is tied to that navigation, not to
     // a clock: the one open it leads to (a redirect to an app, a download) passes until the navigation settles, however slow the server is.

@@ -49,7 +49,7 @@ import { homedir } from 'node:os'
 import { foldPath, isSameOrUnderPath, pathToUri } from '../../common/uri.js'
 import { isScratchChild } from './scratch.js'
 import { persistableSentAttachments } from './sent-attachments.js'
-import { MAX_ARG_CHARS, MAX_ARG_ITEMS, clipPermissionInput, toJsonValue } from '../../common/clip-json.js'
+import { MAX_ARG_CHARS, MAX_ARG_ITEMS, clipPermissionInput, storedToolInput } from '../../common/clip-json.js'
 import { redactBeforeCut, redactJson, redactText } from '../../common/redact.js'
 import { log } from '../../common/logger.js'
 import { AppSettingsStore } from '../../common/settings.js'
@@ -2198,11 +2198,9 @@ export class ThreadStore {
           }
         }
         if (event.actor === 'subagent') return this.childToolUse(event.payload)
-        const redacted = redactJson(event.payload.input)
         // TODO 1531: an adapter that already cut the arguments says so (`truncated`). One that hands them over whole has them cut here, by
         // the same rule, so that no backend leaves the body of a write in the database (constraint 9). Redaction first, as below.
-        const clipped = { hit: false }
-        const input = event.payload.truncated ? redacted.value : toJsonValue(redacted.value, clipped)
+        const stored = storedToolInput(event.payload.input, event.payload.truncated)
         const progress = event.payload.progress
         const todos = event.payload.todos
         const plan = event.payload.plan
@@ -2212,8 +2210,8 @@ export class ThreadStore {
             toolUseId: event.payload.toolUseId,
             name: event.payload.name,
             summary: redactText(event.payload.summary).text,
-            input,
-            truncated: event.payload.truncated || clipped.hit,
+            input: stored.input,
+            truncated: stored.truncated,
             // The reply identifier (item 113). It can be a branch point candidate, so it is kept.
             ...(event.payload.messageId === undefined ? {} : { messageId: event.payload.messageId }),
             // A one-line interim report (5.1.3). Saved so that **the same list appears when a past turn is reopened**.

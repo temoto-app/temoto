@@ -23,9 +23,9 @@ import type {
   UsageWindow,
   UsageWindows
 } from '@shared/agent.js'
-import { MAX_ARG_CHARS, MAX_ARG_ITEMS, isRecord, toJsonValue } from '../../../common/clip-json.js'
+import { MAX_ARG_CHARS, MAX_ARG_ITEMS, isRecord, preClip, toJsonValue } from '../../../common/clip-json.js'
 import { pathToUri } from '../../../common/uri.js'
-import { PRE_REDACT_CHARS, redactBeforeCut, redactHead, redactJson } from '../../../common/redact.js'
+import { redactBeforeCut, redactJson } from '../../../common/redact.js'
 import { toolProgressHint } from './progress.js'
 import { adjustCommands, todoItemsFromInput } from './builtins.js'
 import { loadCompatTable, type CommandsChangedNames, type HookEventNames } from './compat.js'
@@ -163,23 +163,6 @@ export function summarizeToolInput(input: unknown): string {
 /** Pre-clip before redaction (array length). */
 const PRE_REDACT_ITEMS = MAX_ARG_ITEMS * 4
 
-/**
- * A pre-clip so that the redaction regexes do not run over a multi-MB `content` or an array of 10,000 elements (TODO 844).
- * It clips with room to spare, so the cut point has no effect on the final 1,000 characters / 50 items (a long string comes back masked, because
- * only then is it known how much of it was needed: `redactHead`, TODO 1530).
- */
-function preClip(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return value.length > PRE_REDACT_CHARS ? redactHead(value, MAX_ARG_CHARS, PRE_REDACT_CHARS) : value
-  if (depth > 32) return null
-  if (Array.isArray(value)) return value.slice(0, PRE_REDACT_ITEMS).map((v) => preClip(v, depth + 1))
-  if (isRecord(value)) {
-    const out: Record<string, unknown> = {}
-    for (const [key, child] of Object.entries(value)) out[key] = preClip(child, depth + 1)
-    return out
-  }
-  return value
-}
-
 export function toolUsePayload(
   name: string,
   id: string,
@@ -191,7 +174,7 @@ export function toolUsePayload(
   const truncated = { hit: false }
   // TODO 844: the order is pre-clip → redaction → clip (1,000 characters). The summary is also built from the redacted input
   // (clipping the raw input at 200 characters could cut a secret so that the rules no longer match it).
-  const redactedInput = redactJson(preClip(rawInput)).value
+  const redactedInput = redactJson(preClip(rawInput, PRE_REDACT_ITEMS)).value
   // One line of interim report (5.1.3). TODO 1073: built, like summary, from the post-redaction input. The tool name → kind table is in compat/ (constraint 6).
   const progress = toolProgressHint(name, redactedInput)
   // Rewriting of the task list (item 118). **Parent calls only**: a subagent's task list is

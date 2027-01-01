@@ -125,6 +125,8 @@ export interface EventRecorderHost {
   backgroundShellsChanged(): void
   applyWorktreeChange(threadId: string, payload: WorktreeChangedPayload, at: number): void
   noteWriteTarget(threadId: string, name: string, payload: { readonly toolUseId: string; readonly input: unknown }, parentToolUseId: string | undefined): void
+  /** TODO 1575: the result of a tool call arrived (the record of the HTML files the AI wrote). Optional. */
+  noteToolResult?(threadId: string, toolUseId: string, ok: boolean): void
   /** TODO 1043: if a tool_use reads a secret, marks the thread. Optional. */
   noteSecretRead?(threadId: string, name: string, input: unknown): void
   markOutsideWrite(threadId: string, sessionId: string, hit: OutsideWriteHit, at: number): void
@@ -523,6 +525,7 @@ export class EventRecorder {
       event.kind === 'tool_result'
         ? this.host.outsideWrites.noteResult(threadId, event.payload.toolUseId, event.payload.ok)
         : null
+    if (event.kind === 'tool_result') this.host.noteToolResult?.(threadId, event.payload.toolUseId, event.payload.ok)
     this.record(threadId, event)
     if (outside !== null) this.host.markOutsideWrite(threadId, live?.sessionId ?? event.sessionId, outside, event.ts)
     // Send the head of the queued messages (item 94). It is after the `result` is recorded, so the timeline

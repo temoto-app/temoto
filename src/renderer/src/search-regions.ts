@@ -76,3 +76,19 @@ export function regionRows<R>(input: RegionInput<R>): (RegionHeadRow | RegionNot
   }
   return out
 }
+
+/**
+ * Whether what the Contents box lays out is only a part (TODO 1569): the limit was reached, the re-check stopped, or the term was cut.
+ * `truncated` is of the "everywhere" side (of the scope when there is one), `cwdTruncated` of the folder section (null without one).
+ * With `localOnly` the other side is not shown, so its being partial says nothing.
+ */
+export function partialResults(input: {
+  readonly truncated: boolean
+  readonly cwdTruncated: boolean | null
+  readonly localOnly: boolean
+  readonly queryClipped: boolean
+}): boolean {
+  if (input.queryClipped) return true
+  if (input.localOnly && input.cwdTruncated !== null) return input.cwdTruncated
+  return input.truncated || input.cwdTruncated === true
+}

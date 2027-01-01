@@ -52,6 +52,7 @@ describe('rendering — arrangement on the right of BottomBar (TODO 658)', () =>
         storageReason: null,
         platform: 'darwin',
         userDataLabel: null,
+        profile: null,
         agentDisabled: false,
         build: { version: '0.30.0', commit: 'abcdef0123456789abcdef0123456789abcdef01', dirty: false, date: new Date().toISOString() },
         runtime: { electron: '38.0.0', chromium: '140.0.0.0', node: '22.19.0', v8: '14.0.0-electron.0', os: 'Darwin arm64 25.6.0' }

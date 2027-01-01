@@ -10,7 +10,9 @@
  *   have been started is appended to `<userData>/smoke-external.jsonl`, one JSON object per line, and reported as success.
  * - everything else handed to the OS (TODO 1569-14, 1552): a URL (`shell.openExternal`: links, downloads, `mailto:`, sign-in pages,
  *   system settings) and "Open in default app" (`shell.openPath`) are recorded in the same file and open nothing (`os/shell-open.ts`);
- * - screen capture (TODO 1552): `screencapture` is not started (the capture reads as cancelled) and no window is hidden for it.
+ * - screen capture (TODO 1552): `screencapture` is not started (the capture reads as cancelled) and no window is hidden for it;
+ * - the `!` of the Composer (TODO 1552): zsh reads no startup files (`-f`, not a login shell), so the narrowed `PATH` of the smoke
+ *   run is not rebuilt by the OS's or the owner's profile.
  *
  * Same gate as `smoke-menu.ts` (`smokeMenuEnabled`): the real instance never installs them.
  */
@@ -18,6 +20,7 @@ import { appendFileSync, copyFileSync, mkdirSync, readdirSync, realpathSync, ren
 import { basename, dirname, join, sep } from 'node:path'
 import type { ExecFileLike } from './editor/launcher.js'
 import type { ScreenCaptureDeps } from './paste/screen-capture.js'
+import { makeShellRunner, type ShellRunner } from './session/shell-run.js'
 
 export interface SmokeSeams {
   readonly trashItem: (path: string) => Promise<void>
@@ -34,6 +37,8 @@ export interface SmokeSeams {
   readonly runScreencapture: ScreenCaptureDeps['run']
   /** Stands in for hiding the app's windows around a capture: showing them again would take the owner's focus. */
   readonly hideWindows: ScreenCaptureDeps['hideWindows']
+  /** Runs the Composer's `!` with the app's own `PATH` (no shell startup files). */
+  readonly runShell: ShellRunner
   readonly fullScreen: { is(windowId: number): boolean; set(windowId: number, on: boolean): void }
 }
 
@@ -75,6 +80,7 @@ export function installSmokeSeams(userData: string): SmokeSeams {
       return { spawnFailed: false }
     },
     hideWindows: () => () => undefined,
+    runShell: makeShellRunner(['-f', '-c']),
     fullScreen: {
       is: (windowId) => fullScreen.has(windowId),
       set(windowId, on) {

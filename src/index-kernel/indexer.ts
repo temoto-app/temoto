@@ -54,7 +54,8 @@ import type {
 } from '@shared/types.js'
 import type { SubtreeScanResult, SubtreeScanSkipReason } from '@shared/index-rpc.js'
 import type { FileSortOrder } from '@shared/file-sort.js'
-import { pathToUri, foldPath } from '../common/uri.js'
+import { clipSearchQuery } from '@shared/search-limits.js'
+import { pathToUri, foldPath, isSameOrUnderPath } from '../common/uri.js'
 import { pathFromUri, resolvePath, type PathAccess } from '../common/fs-policy.js'
 import { yieldToEventLoop } from '../common/batch.js'
 import { log, errorFields } from '../common/logger.js'
@@ -379,7 +380,7 @@ export class FsIndexer {
   /** Generation number that grows with each keystroke. An old search notices by itself and stops midway. */
   private searchSeq = 0
 
-  /** Explicit specification of the scan roots (for tests and a future settings UI). If null, the whole PC. */
+  /** Explicit specification of the scan roots (a named profile's `roots`, TODO 1574, and tests). If null, the whole PC. */
   private readonly explicitRoots: readonly string[] | null
 
   /** The resident scheduled run (6.2.2). Disabled by default; `index.ts` enables and injects it. */
@@ -626,6 +627,14 @@ export class FsIndexer {
     // dropping it would make every plug / unplug a full scan through `roots-changed` (6.2.1).
     for (const mount of this.volumes.configuredPaths()) push(mount)
     return roots
+  }
+
+  /**
+   * Whether an entry at `path` belongs in the index by its place alone (TODO 1574). The watch covers the whole home and a listing repairs any
+   * folder it shows, so with explicit roots what they bring from elsewhere is not written. Always true without explicit roots.
+   */
+  private inScanScope(path: string): boolean {
+    return this.explicitRoots === null || this.scanRoots().some((root) => isSameOrUnderPath(path, root))
   }
 
   /**
@@ -2517,6 +2526,28 @@ export class FsIndexer {
     const name = basename(change.path)
     if (classifyOnDisk(change.path, name, stats.isDirectory, this.rules).excluded) return undefined
 
+    const notify = (): void => {
+      out.push({
+        type: change.type,
+        uri: pathToUri(change.path),
+        parentUri: pathToUri(dirname(change.path)),
+        entry: {
+          uri: pathToUri(change.path),
+          parentUri: pathToUri(dirname(change.path)),
+          name,
+          isDirectory: stats.isDirectory,
+          size: stats.size,
+          mtimeMs: stats.mtimeMs,
+          ext: stats.isDirectory ? '' : extensionOf(name)
+        }
+      })
+    }
+    // Outside the scan roots (TODO 1574): no row, but an open viewer or a listed folder still hears of the change.
+    if (!this.inScanScope(change.path)) {
+      notify()
+      return undefined
+    }
+
     // TODO 1423: a directory with no row yet may have arrived with contents (`mv` in, a rename). Its row is written with mtime 0 so that
     // no incremental scan prunes it before its children are walked (the subtree scan queued by the caller writes the real mtime).
     // An empty one (`mkdir`) has nothing to miss: what is created in it later comes as its own diffs.
@@ -2538,20 +2569,7 @@ export class FsIndexer {
       dataless: stats.dataless
     })
     if (stats.isDirectory) this.index.rememberDirectory(change.path, row.id)
-    out.push({
-      type: change.type,
-      uri: pathToUri(change.path),
-      parentUri: pathToUri(dirname(change.path)),
-      entry: {
-        uri: pathToUri(change.path),
-        parentUri: pathToUri(dirname(change.path)),
-        name,
-        isDirectory: stats.isDirectory,
-        size: stats.size,
-        mtimeMs: stats.mtimeMs,
-        ext: stats.isDirectory ? '' : extensionOf(name)
-      }
-    })
+    notify()
     return undefined
   }
 
@@ -2866,7 +2884,8 @@ export class FsIndexer {
    * (TODO 1458) look at the path as written.
    */
   private requestRepair(path: string, names: readonly { readonly name: string }[]): void {
-    if (this.stopped) return
+    // Names outside the scan roots never get a row, so asking would only repeat (TODO 1574).
+    if (this.stopped || !this.inScanScope(path)) return
     const key = foldPath(path)
     const at = this.clock()
     const last = this.repairRequestedAt.get(key)
@@ -3048,10 +3067,14 @@ export class FsIndexer {
      */
     lane: 'user' | 'link' = 'user',
     /** Receives how long each stage took (TODO 1484). */
-    stages?: SearchStages
+    stages?: SearchStages,
+    /** Turns the typed term into the terms of the names (the filters, TODO 813). Applied after the length is bounded, never before. */
+    toNames: (term: string) => string = (term) => term
   ): Promise<FileSearchResult> {
     const max = Math.min(Math.max(1, Math.trunc(limit)), MAX_ROWS)
     if (this.stopped) return EMPTY_SEARCH
+    // TODO 1569: the one place where the index bounds the term of a file name search.
+    const term = clipSearchQuery(query)
     // The scope (TODO 437) is also a URI that came over RPC, so it is checked again. **If refused, 0 results**: unlike the cwd, the scope is
     // a filter the user specified explicitly, so dropping it and returning the whole index would make the badge and the results disagree.
     const scopePath = scopeUri === null ? null : this.indexedPathOf(scopeUri)
@@ -3068,7 +3091,7 @@ export class FsIndexer {
     // "no cwd": the search itself does not stop. It is not used when there is a scope.
     const cwdPath = cwdUri === null || scopePath !== null ? null : this.indexedPathOf(cwdUri)
     stages?.mark('paths')
-    const outcome = await this.nameSearch.search(query, max, shouldStop, cwdPath, scopePath)
+    const outcome = await this.nameSearch.search(toNames(term.query), max, shouldStop, cwdPath, scopePath)
     stages?.mark('names')
     if (outcome.cancelled || this.stopped) {
       return { ...EMPTY_SEARCH, cancelled: true, tookMs: outcome.tookMs }
@@ -3089,6 +3112,7 @@ export class FsIndexer {
               scanTruncated: outcome.cwd.scanTruncated
             },
       ...(outcome.caseSensitive ? { caseSensitive: true } : {}),
+      ...(term.clipped ? { queryClipped: true } : {}),
       cancelled: false,
       tookMs: outcome.tookMs
     }

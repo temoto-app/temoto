@@ -177,6 +177,22 @@ export function revertVisit(
   return { ...history, entries }
 }
 
+/**
+ * TODO 1580: the page at `from` can no longer be shown and its file `to` is shown instead: every step of the page becomes one of the file (two in
+ * a row become one), so that back / forward does not stop at a page that is not there.
+ */
+export function replaceSteps(history: ViewerHistory, from: string, to: string): ViewerHistory {
+  if (!history.entries.some((entry) => entry.uri === from)) return history
+  const entries: HistoryEntry[] = []
+  let index = -1
+  history.entries.forEach((entry, i) => {
+    const step = entry.uri === from ? { ...entry, uri: to, highlight: null } : entry
+    if (step.uri !== to || entries[entries.length - 1]?.uri !== to) entries.push(step)
+    if (i === history.index) index = entries.length - 1
+  })
+  return carryPositions(history, { entries, index })
+}
+
 function replaceAt(history: ViewerHistory, index: number, entry: HistoryEntry): ViewerHistory {
   const entries = history.entries.slice(0, index + 1)
   entries[index] = entry

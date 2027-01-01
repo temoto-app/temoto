@@ -36,6 +36,21 @@ const EXT_PREFIX = /^ext:$/iu
 const NAME_PREFIX = /^name:$/iu
 const STAR_EXT = /^\*\.([\p{L}\p{N}]+)$/u
 
+/**
+ * A `*.` word longer than this (in UTF-16 units) is not read and is not a filter: no extension is that long, so it is a word to look for,
+ * and `search-limits.ts` cuts it like any other. The words a search entry gets are not bounded yet, and normalizing megabytes would stall
+ * the process.
+ */
+const MAX_READ_STAR_WORD = 2_000
+
+/** Whether one word of a query is a file filter (`ext:` / `name:` / `*.md`): the words `parseQueryFilter` takes out of the term. */
+export function isFilterWord(raw: string): boolean {
+  if (EXT_PREFIX.test(raw.slice(0, 4).normalize('NFKC'))) return true
+  if (NAME_PREFIX.test(raw.slice(0, 5).normalize('NFKC'))) return true
+  if (raw.slice(0, 2).normalize('NFKC') !== '*.') return false
+  return raw.length <= MAX_READ_STAR_WORD && STAR_EXT.test(`*.${raw.slice(2).normalize('NFKC')}`)
+}
+
 function pushUnique(list: string[], value: string): void {
   if (value !== '' && !list.includes(value)) list.push(value)
 }

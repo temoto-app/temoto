@@ -373,7 +373,10 @@ function parseResinfo(tokens: readonly AuthToken[]): AuthResult | 'none' | null 
       }
     } else return null
     const key = name.text.toLowerCase()
-    props.set(key, [...(props.get(key) ?? []), text])
+    // Appended in place: copying the list on every repeat of a name would be quadratic.
+    const values = props.get(key)
+    if (values === undefined) props.set(key, [text])
+    else values.push(text)
   }
   return { method: method.toLowerCase(), result: r.text.toLowerCase(), props }
 }

@@ -240,6 +240,7 @@ describe("main's runtime values and the shape of AppInfo", () => {
       storageReason: null,
       platform: 'darwin',
       userDataLabel: null,
+      profile: null,
       agentDisabled: false,
       build: BUILD,
       runtime: RUNTIME

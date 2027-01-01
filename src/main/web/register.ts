@@ -15,6 +15,8 @@
  * - TODO 1367: **a second, in-memory session for isolated local HTML pages** (`LOCAL_HTML_PARTITION`, `localHtmlSession`). Only it serves
  *   `aios-local:` (`protocol.handle` + `resolveLocalHtmlRequest`); its `onBeforeRequest` lets a page reach only its own token and the
  *   outside (`localRequestDecision`); every permission and every download is refused. The decisions are in `local-html.ts`.
+ *   TODO 1575: the pages the AI opened by itself live in a third one (`AGENT_LOCAL_HTML_PARTITION`), where every request is also judged by what the
+ *   conversation is at that moment and no address inside the network is reached.
  */
 import { getSmokeSeams } from '../smoke-seams.js'
 import {
@@ -47,6 +49,7 @@ import type { AppSettingsStore } from '../../common/settings.js'
 import { UI_WEB_SECTIONS, WEB_AGENT_HOSTS, WEB_TABS, WEB_THREAD_TABS } from '../../common/settings-keys.js'
 import { WebViewHost, type AgentNavigateOutcome, type WebViewLike } from './host.js'
 import { AgentCdp, AgentCdpError, readAgentSnapshot, type AgentScrollOutcome, type AgentSnapshotOutcome, type SnapshotMode } from './agent-snapshot.js'
+import { AgentPageNet } from './agent-page-net.js'
 import { AgentRequestGate } from './agent-request-gate.js'
 import { AgentHostConsents, agentCookieUrlOf, agentHostKeyOf, agentRequestPartsOf, agentSiteForgetPlan } from './agent-hosts.js'
 import { AGENT_PROXY_USER, AgentProxy } from './agent-proxy.js'
@@ -60,6 +63,13 @@ import {
   type AgentRefTable
 } from './agent-operate.js'
 import type { AgentHostLevel } from '@shared/agent-browser.js'
+import {
+  decideAgentLocalHtml,
+  type AgentLocalHtmlReason,
+  type AgentLocalHtmlRequest,
+  type AgentPageAuthority
+} from './agent-local-html.js'
+import { AGENT_HTML_MAX_BYTES, sha256Of } from '../session/written-html.js'
 import { AgentAddressBook, type AgentInnerHosts, type AgentSiteResult } from './agent-address.js'
 import { agentTabsOf, type AgentTab, type AgentNavigateTarget } from './agent-tabs.js'
 import type { ReadableWebTab, TabTextOutcome } from './page-text.js'
@@ -90,14 +100,17 @@ import {
 } from '@shared/local-html.js'
 import { isWebPageUrl } from '@shared/web-tabs.js'
 import {
+  AGENT_LOCAL_HTML_PARTITION,
   LOCAL_HTML_PARTITION,
   LocalHtmlGrants,
   checkLocalHtmlOpen,
   isBroadFolder,
   localRequestDecision,
   openForServe,
+  readServed,
   resolveLocalHtmlRequest,
-  type LocalHtmlFs
+  type LocalHtmlFs,
+  type LocalHtmlGrant
 } from './local-html.js'
 import type { Locale } from '@shared/locale.js'
 import { nativeText } from '../i18n-native.js'
@@ -481,6 +494,8 @@ export interface WebViewStores {
   readonly localHtml?: {
     readonly assertAllowed: (uri: string) => string
     readonly isBundledPlugin: (pluginId: string) => boolean
+    /** TODO 1575: what the AI's own pages are judged by. Absent = the AI opens none. */
+    readonly agentPages?: AgentPageAuthority
   }
   /**
    * TODO 1435: resolves when the kept session cookies are back in the page session (`WebExtrasHandle.sessionCookiesReady`, bounded). A page
@@ -498,8 +513,25 @@ function realOr(path: string): string {
   }
 }
 
+/** TODO 1575: the page main issued for the AI's `openFile`, or why the file stays in Preview. */
+export type AgentLocalHtmlOutcome =
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly reason: AgentLocalHtmlReason }
+
 /** An entry point to call in `before-quit`, before the DB is closed (12.9). */
 export interface WebViewHandle {
+  /**
+   * TODO 1575: the AI's `openFile` of an HTML file. If main's conditions hold (`decideAgentLocalHtml`), issues the page URL and reads the page
+   * again in the views of this conversation's row that already show it. Only the gateway's `openFile` calls this; no IPC reaches it.
+   */
+  openAgentLocalHtml(request: AgentLocalHtmlRequest): Promise<AgentLocalHtmlOutcome>
+  /** TODO 1575: the URL of the local page of `fileUri` in `threadId`'s row (null if it has no such tab). */
+  localPageUrl(threadId: string, fileUri: string): string | null
+  /**
+   * TODO 1580: what the local page `url` (from the renderer) is to `threadId`: its file, and whether the page is the conversation's own - in a tab
+   * of its row, opened by a person or by this conversation's AI. Null if this launch did not issue it.
+   */
+  localPageOf(threadId: string, url: string): { readonly fileUri: string; readonly own: boolean } | null
   /**
    * TODO 761 (12.9): returns after waiting for a running background favicon backfill - `shutdownWithin`
    * (`src/main/shutdown.ts`) awaits the return value of `run()`, so returning a Promise here
@@ -777,17 +809,78 @@ export function registerWebViewHandlers(
   const home = homedir()
   const broadHomes = [home, realOr(home)]
   const broadExtra = [tmpdir(), realOr(tmpdir())]
+  const isBroad = (dir: string): boolean => isBroadFolder(dir, broadHomes, broadExtra)
   const localGrants = new LocalHtmlGrants({
     newToken: () => randomBytes(16).toString('hex'),
-    servesFolder: (dir) => !isBroadFolder(dir, broadHomes, broadExtra)
+    servesFolder: (dir) => !isBroad(dir)
   })
   /** The token of each local page view (`webContents.id` -> token): which token a request of that view may reach. */
   const localViewTokens = new Map<number, string>()
-  let localSes: Session | null = null
-  /** The local pages' session, set up once on first use (after the app is ready). */
-  const localHtmlSession = (): Session => {
-    if (localSes !== null) return localSes
-    const ses = session.fromPartition(LOCAL_HTML_PARTITION)
+  /** TODO 1575: the views of the AI's own pages (`webContents.id`). */
+  const agentPageViews = new Set<number>()
+  /** What main knows about the conversations now. Unwired: every conversation is refused. */
+  const agentPages: AgentPageAuthority = localAccess?.agentPages ?? { blocked: () => 'gone', written: () => null }
+  const agentPageRefusals = new Set<string>()
+  /**
+   * TODO 1575: whether the page of an AI's grant may still run, asked for **every** request (its own files and the outside). Opening is not
+   * enough: the page stays open, and the conversation may read a secret, or become strict or unattended, afterwards.
+   */
+  const agentPageAllowed = (grant: LocalHtmlGrant | null): boolean => {
+    const threadId = grant?.agentThread ?? null
+    const reason = threadId === null ? 'gone' : agentPages.blocked(threadId)
+    if (reason === null) return true
+    // Once per page and reason: a page that keeps asking does not fill the log.
+    const key = `${grant?.token ?? ''} ${reason}`
+    if (!agentPageRefusals.has(key)) {
+      if (agentPageRefusals.size >= 1_000) agentPageRefusals.clear()
+      agentPageRefusals.add(key)
+      log.warn('web.local.agentPage.refused', { threadId, path: grant?.path ?? null, reason })
+    }
+    return false
+  }
+  /** TODO 1575: what an AI's page may connect to (`agent-page-net.ts`): its own proxy and gate, apart from the AI's tabs. */
+  const agentPageNet = new AgentPageNet({
+    resolve: faviconResolve,
+    upstreamOf: systemProxyRuleOf,
+    localAddresses: thisMacAddresses,
+    systemEndpoints: readSystemProxyEndpoints,
+    probeUrls: PROBE_URLS,
+    log: (level, event, fields) => log[level](event, fields)
+  })
+  /** The body of one file of an AI's page, or the status to refuse with. The HTML must still be what the AI wrote, every time. */
+  const agentPageBody = async (grant: LocalHtmlGrant, path: string): Promise<Uint8Array<ArrayBuffer> | number> => {
+    if (!agentPageAllowed(grant)) return 403
+    const entry = path === grant.path
+    const body = await readServed(path, entry ? AGENT_HTML_MAX_BYTES : undefined)
+    if (entry && agentPages.written(grant.agentThread ?? '', path) !== sha256Of(body)) {
+      log.warn('web.local.agentPage.changed', { path })
+      return 403
+    }
+    // Asked again after the read: what was written after a secret was read never leaves here.
+    return agentPageAllowed(grant) ? body : 403
+  }
+  /**
+   * TODO 1580: whether the page of `grant` would be served now: the same checks as the protocol handler's, which makes them again. Asked before a
+   * page whose view is gone is read again, so that one that is refused shows its file in Preview instead of an empty page.
+   */
+  const localPageServable = async (grant: LocalHtmlGrant): Promise<boolean> => {
+    const target = localFs === null ? null : resolveLocalHtmlRequest(grant, grant.url, localFs)
+    if (target === null || !target.ok) return false
+    try {
+      if (grant.agentThread !== null) return typeof (await agentPageBody(grant, target.path)) !== 'number'
+      await (await openForServe(target.path)).handle.close()
+      return true
+    } catch {
+      return false
+    }
+  }
+  const localSessions = new Map<string, Session>()
+  /** The session of the person's local pages or of the AI's (TODO 1575), set up once on first use (after the app is ready). */
+  const localHtmlSession = (agent: boolean): Session => {
+    const partition = agent ? AGENT_LOCAL_HTML_PARTITION : LOCAL_HTML_PARTITION
+    const existing = localSessions.get(partition)
+    if (existing !== undefined) return existing
+    const ses = session.fromPartition(partition)
     // No permission at all (not even fullscreen), and no microphone / camera question (TODO 1370's gate is not installed here).
     refuseAllPermissions(ses)
     // TODO 1427 (8): the local view has no chrome shim (no debugger), so this preload is its only way to turn `window.print()` off.
@@ -807,15 +900,64 @@ export function registerWebViewHandlers(
       const viewToken = details.webContentsId === undefined ? null : (localViewTokens.get(details.webContentsId) ?? null)
       const decision = localRequestDecision({ url: details.url, resourceType: details.resourceType, frameOrigin, viewToken })
       if (decision === 'cancel') log.warn('web.local.request.refused', { type: details.resourceType })
-      callback({ cancel: decision === 'cancel' })
+      if (!agent || decision === 'cancel') {
+        callback({ cancel: decision === 'cancel' })
+        return
+      }
+      // A request no view can be named for (a shared worker's) cannot be tied to a conversation: refused.
+      const grant = localGrants.get(viewToken)
+      if (!agentPageAllowed(grant)) {
+        callback({ cancel: true })
+        return
+      }
+      const facts = {
+        contentsId: details.webContentsId ?? null,
+        url: details.url,
+        requestId: details.id,
+        mainFrame: details.resourceType === 'mainFrame',
+        ...(typeof details.initiatorOrigin === 'string' ? { initiatorOrigin: details.initiatorOrigin } : {})
+      }
+      void agentPageNet.refuses(facts, () => agentPageAllowed(grant)).then((refuse) => callback({ cancel: refuse }))
     })
+    if (agent) {
+      agentPageNet.attach(ses)
+      app.on('login', (event, contents, _details, authInfo, callback) => {
+        // A request with no page can only be of a session set to this port, which only this one is.
+        if (contents !== null && contents !== undefined && contents.session !== ses) return
+        const credentials = agentPageNet.credentials(authInfo)
+        if (credentials === null) return
+        event.preventDefault()
+        callback(credentials.user, credentials.password)
+      })
+    }
     ses.protocol.handle(LOCAL_HTML_SCHEME, async (request) => {
-      const grant = localGrants.forUrl(request.url)
+      const issued = localGrants.forUrl(request.url)
+      // Each session serves only its own side's pages.
+      const grant = issued !== null && (issued.agentThread !== null) === agent ? issued : null
       const target = localFs === null ? null : resolveLocalHtmlRequest(grant, request.url, localFs)
       if (target === null || !target.ok) {
         const status = target === null ? 404 : target.status
         log.warn('web.local.refused', { status })
         return new Response(null, { status })
+      }
+      if (agent && grant !== null) {
+        const body = await agentPageBody(grant, target.path).catch((err: unknown) => {
+          const status = (err as { status?: unknown }).status
+          return typeof status === 'number' ? status : 404
+        })
+        if (typeof body === 'number') {
+          log.warn('web.local.refused', { path: target.path, status: body })
+          return new Response(null, { status: body })
+        }
+        return new Response(body, {
+          status: 200,
+          headers: {
+            'content-type': target.contentType,
+            'content-length': String(body.byteLength),
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store'
+          }
+        })
       }
       let served: Awaited<ReturnType<typeof openForServe>>
       try {
@@ -839,7 +981,7 @@ export function registerWebViewHandlers(
       const stream = served.handle.createReadStream({ start: 0, end: served.size - 1 })
       return new Response(Readable.toWeb(stream) as ReadableStream, { status: 200, headers })
     })
-    localSes = ses
+    localSessions.set(partition, ses)
     return ses
   }
 
@@ -1050,9 +1192,11 @@ export function registerWebViewHandlers(
         }
         if (local !== undefined) {
           // TODO 1367: an isolated local HTML page. Its own session; no chrome shim, no microphone / camera owner.
+          // TODO 1575: a page the AI opened by itself lives in its own session. An unknown token is not the person's page either.
+          const ofAgent = localGrants.forUrl(local.url)?.agentThread !== null
           const view = new WebContentsView({
             webPreferences: {
-              session: localHtmlSession(),
+              session: localHtmlSession(ofAgent),
               sandbox: true,
               contextIsolation: true,
               nodeIntegration: false,
@@ -1066,10 +1210,22 @@ export function registerWebViewHandlers(
           const contentsId = view.webContents.id
           const token = localHtmlTokenOf(local.url)
           if (token !== null) localViewTokens.set(contentsId, token)
-          view.webContents.once('destroyed', () => localViewTokens.delete(contentsId))
+          if (ofAgent) agentPageViews.add(contentsId)
+          // WebRTC's UDP goes through no proxy: off. Its TCP goes through the page's own proxy, which refuses it (`agent-page-net.ts`).
+          if (ofAgent) view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+          view.webContents.once('destroyed', () => {
+            localViewTokens.delete(contentsId)
+            agentPageNet.forget(contentsId)
+            agentPageViews.delete(contentsId)
+          })
           view.setVisible(false)
           window.contentView.addChildView(view)
-          return view as unknown as WebViewLike
+          // The AI's page waits for its proxy, and is not loaded without it.
+          if (!ofAgent) return view as unknown as WebViewLike
+          const ready = agentPageNet.ready()
+          // The host handles it at the load; a view nobody loads (quitting) must not leave it unhandled.
+          ready.catch(() => undefined)
+          return Object.assign(view, { ready }) as unknown as WebViewLike
         }
         const view = new WebContentsView({
           webPreferences: {
@@ -1109,6 +1265,8 @@ export function registerWebViewHandlers(
         if (!window.isDestroyed()) window.contentView.removeChildView(view as unknown as WebContentsView)
       },
       isLocalPage: (url) => localGrants.forUrl(url) !== null,
+      agentPageMayHandOff: (contentsId) =>
+        agentPageViews.has(contentsId) ? agentPageAllowed(localGrants.get(localViewTokens.get(contentsId) ?? null)) : null,
       // TODO 1388: the AI's tab is main's own mark (`opener`), wherever its row is.
       isAgentTab: (tabId) => tabs.tab(tabId)?.opener === 'agent',
       onAgentTabTouched: (tabId) => {
@@ -1203,7 +1361,10 @@ export function registerWebViewHandlers(
       windowsById.delete(windowId)
     })
     // The renderer was reloaded: the previous ViewerPane is gone.
-    window.webContents.on('did-navigate', () => host.close())
+    window.webContents.on('did-navigate', () => {
+      tabs.leaveLocalPage()
+      host.close()
+    })
     // TODO 1221: the window's fullscreen was ended from outside (the green button, Mission Control) -> leave the web content's fullscreen too.
     // The window size changed (the transition into fullscreen is asynchronous) -> refit the fullscreen view to the whole window.
     window.on('leave-full-screen', () => host.windowLeftFullScreen())
@@ -1219,11 +1380,63 @@ export function registerWebViewHandlers(
     return host
   }
 
+  /** TODO 1580: per window, a number that rises with every `web.load` / `web.close`: a local page still being checked then is not shown. */
+  const loadTurns = new Map<number, number>()
+  const nextLoadTurn = (window: BrowserWindow | null): number => {
+    if (window === null) return 0
+    const turn = (loadTurns.get(window.id) ?? 0) + 1
+    if (!loadTurns.has(window.id)) window.once('closed', () => loadTurns.delete(window.id))
+    loadTurns.set(window.id, turn)
+    return turn
+  }
+  /**
+   * TODO 1580: `web.load` of a local page. With no current tab (a conversation switch, a handoff) it only brings forward the page in a tab of this
+   * conversation's own row: a load never makes a tab for one (`web.newTab` after the button or the AI's `openFile` does), so coming back
+   * cannot start a page that is not open there. A live view is shown as it is. Once its view is gone, an AI's page is read again only if it would be
+   * served now; a page the person opened is not read again by coming back (review): its session has no gates, and the file or the scripts next
+   * to it may have been rewritten since the person pressed the button. False: the renderer shows the file in Preview.
+   */
+  const loadLocalPage = (window: BrowserWindow, host: WebViewHost, url: string, person: boolean, turn: number): boolean | Promise<boolean> => {
+    const tabs = tabsFor(window)
+    const grant = localGrants.forUrl(url)
+    if (grant === null || (grant.agentThread !== null && grant.agentThread !== tabs.thread)) return false
+    const front = tabs.activeTab
+    const tab = front ?? tabs.localPageTab(grant.token)
+    if (tab === null) return false
+    // The page may have moved within itself (`#...`) since it was remembered: the tab has its address now.
+    const address = front === null ? tab.url : url
+    const show = (): boolean => {
+      tabs.activate(tab.id)
+      const tabId = tabs.willLoadBy(address, person)
+      if (tabId === false) {
+        host.hide()
+        return false
+      }
+      return address === url ? host.load(url, tabId, { user: person }) : host.loadInstead(url, address, tabId)
+    }
+    if (host.keeps(address, tab.id)) return show()
+    if (front === null && grant.agentThread === null) {
+      log.info('web.local.notReread', { path: grant.path })
+      return false
+    }
+    const { thread } = tabs
+    return localPageServable(grant).then((servable) => {
+      // The window moved on meanwhile (another page, a file, another conversation, the tab was closed): nothing to show or to take back.
+      if (stopped || window.isDestroyed() || loadTurns.get(window.id) !== turn || tabs.thread !== thread) return true
+      if (tabs.activeTab?.id !== front?.id || !tabs.current.tabs.some((item) => item.id === tab.id)) return true
+      if (servable) return show()
+      log.info('web.local.notServed', { path: grant.path })
+      return false
+    })
+  }
+
   ipcMain.handle(IpcChannel.webLoad, (event, url: unknown, user: unknown) => {
+    const turn = nextLoadTurn(windowOf(event))
     // TODO 1367: a local page URL only if this launch issued it (checked before it is copied into a tab).
     if (isLocalHtmlUrl(url) && localGrants.forUrl(url) === null) return false
     const host = hostFor(event, true)
     const window = windowOf(event)
+    if (host !== null && window !== null && isLocalHtmlUrl(url)) return loadLocalPage(window, host, url, user === true, turn)
     if (host === null || window === null || !isWebPageUrl(url)) return host?.load(url, null, { user: user === true }) ?? false
     // Copy the URL to the current tab, then load (create a tab if there is none, TODO 522). If that tab's view is alive and
     // has the same URL, swap the view in without reloading (TODO 530). TODO 1329 review: a load never makes the AI's tab.
@@ -1259,7 +1472,10 @@ export function registerWebViewHandlers(
   // them alive for `WEB_HIDDEN_VIEWS_TTL_MS` (TODO 580). TODO 1326 removed the ViewerPane's close button, the only caller that asked
   // to close every view, so there is no reason argument any more (arguments are ignored). Muting while the viewer is off the
   // screen is not tied to this (TODO 1327): it follows the window layout report (`setViewerShown`).
-  ipcMain.handle(IpcChannel.webClose, (event) => hostFor(event, false)?.hide())
+  ipcMain.handle(IpcChannel.webClose, (event) => {
+    nextLoadTurn(windowOf(event))
+    hostFor(event, false)?.hide()
+  })
 
   // ---- TODO 1367: open a local HTML file in the Web view (the HTML viewer's heading button) ----
   ipcMain.handle(IpcChannel.webOpenLocal, (_event, uri: unknown, pluginId: unknown): LocalHtmlOpenResult => {
@@ -1517,6 +1733,51 @@ export function registerWebViewHandlers(
       if (window.isDestroyed()) return false
       return hostForWindow(window, false)?.toggleContentFullscreen() ?? false
     },
+    openAgentLocalHtml: async (request) => {
+      if (stopped || localFs === null) return { ok: false, reason: 'not-allowed' }
+      const decision = await decideAgentLocalHtml(
+        {
+          ...localFs,
+          blocked: (threadId) => agentPages.blocked(threadId),
+          written: (threadId, path) => agentPages.written(threadId, path),
+          isBroadFolder: isBroad,
+          read: (path) => readServed(path, AGENT_HTML_MAX_BYTES)
+        },
+        request
+      )
+      if (!decision.ok) return decision
+      if (stopped) return { ok: false, reason: 'not-allowed' }
+      const grant = localGrants.issue(decision.path, decision.fileUri, request.threadId)
+      let reloaded = 0
+      for (const tab of rows.tabs(request.threadId)) {
+        if (localHtmlTokenOf(tab.url) !== grant.token) continue
+        for (const host of hosts.values()) if (host.reloadLocalPage(tab.id, grant.url)) reloaded += 1
+      }
+      log.info('web.local.openByAgent', { path: decision.path, resources: grant.resources, reloaded })
+      return { ok: true, url: grant.url }
+    },
+    localPageUrl: (threadId, fileUri) => {
+      if (stopped || localFs === null) return null
+      // By the real path: the page may have been opened under another name (a symlink).
+      let path: string
+      try {
+        path = localFs.realpath(localFs.assertAllowed(fileUri))
+      } catch {
+        return null
+      }
+      const pages = rows.tabs(threadId).flatMap((tab) => {
+        const grant = localGrants.forUrl(tab.url)
+        return grant !== null && grant.path === path ? [{ url: tab.url, own: grant.agentThread === threadId }] : []
+      })
+      // The tab's own URL: the page may have moved within itself (`#...`). The AI's own page before the one a person opened.
+      return (pages.find((page) => page.own) ?? pages[0])?.url ?? null
+    },
+    localPageOf: (threadId, url) => {
+      const grant = stopped ? null : localGrants.forUrl(url)
+      if (grant === null) return null
+      const mine = grant.agentThread === null || grant.agentThread === threadId
+      return { fileUri: grant.fileUri, own: mine && rows.tabs(threadId).some((tab) => localHtmlTokenOf(tab.url) === grant.token) }
+    },
     agentTicket: (threadId, url, viewIds) => (stopped ? null : agentTickets.issue(threadId, url, viewIds)),
     agentTicketTab: (ticket, ms) => agentTickets.waitTab(ticket, ms),
     holdRequestedTab: (threadId, url) => {
@@ -1645,7 +1906,7 @@ export function registerWebViewHandlers(
       stopped = true
       media.shutdown()
       // TODO 1410 (14): the AI session's proxy (it writes nothing; closed here so no connection outlives the quit).
-      await closeAgentProxy()
+      await Promise.all([closeAgentProxy(), agentPageNet.close()])
       // Wait for the running favicon backfill. If we returned without waiting, the caller's next write would
       // go to a closed DB (12.9) - since `stopped` is set, the while inside `backfillTask` does not go around again
       // and ends with just the one round now running.

@@ -857,6 +857,24 @@ describe('reading addresses stays proportional to the header (TODO 1569)', () =>
     }
   )
 
+  // The same comparison for the authentication header: one attribute name repeated over and over (TODO 1571).
+  it('reads a header that repeats one attribute name in proportion to its length', () => {
+    const header = (length: number): string => `mx.google.com; dmarc=pass${' a=b'.repeat(length / 4)}`
+    const fastest = (length: number): number => {
+      const value = header(length)
+      let best = Number.POSITIVE_INFINITY
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now()
+        parseAuthResults(value)
+        best = Math.min(best, performance.now() - started)
+      }
+      return best
+    }
+    const small = fastest(10_000)
+    expect(fastest(100_000)).toBeLessThan(Math.max(small, 5) * 50)
+    expect(parseAuthResults(header(100_000))?.results[0]?.props.get('a')).toHaveLength(25_000)
+  })
+
   it('reads no address from a header over the limit', () => {
     const value = `me@example.com,${' '.repeat(MAX_ADDRESS_HEADER_CHARS)}`
     expect(addressesOf(value.slice(0, MAX_ADDRESS_HEADER_CHARS))).toEqual(['me@example.com'])

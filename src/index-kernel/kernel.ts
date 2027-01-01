@@ -47,6 +47,9 @@ import { configurePdfHelper, setPdfExtractor } from './pdf.js'
 import { configureVisionHelper, setImageAnalyzer } from './image.js'
 import { SlowPacer, asThermalState, type ThermalState } from './pace.js'
 
+/** The filters of a typed term as terms of file names (TODO 813): `ext:md` -> `.md`, `name:X` -> `X`. */
+const nameTerms = (term: string): string => asNameTerms(parseQueryFilter(term))
+
 /** The entry point from the kernel to the outside (main). `index-host` connects it to RPC, and tests connect a fake. */
 export interface KernelBridge {
   notify(event: 'scanStatus' | 'fileChanges' | 'indexStatus' | 'rules' | 'ready' | 'stopped', payload: unknown): void
@@ -191,14 +194,14 @@ export class IndexKernel {
     'fs.searchFiles': (params) =>
       withSearchStages('fs.searchFiles', asSentAt(params), (stages) =>
         this.require().indexer.searchFiles(
-          // File-name filters (TODO 813): `ext:md` -> `.md`, `name:X` -> `X`.
-          asNameTerms(parseQueryFilter(asString(params, 'query'))),
+          asString(params, 'query'),
           asNumber(params, 'limit', 200),
           asOptionalString(params, 'cwdUri'),
           // The scope (TODO 437). After main's gate, FsIndexer checks it once more.
           asOptionalString(params, 'scopeUri'),
           'user',
-          stages
+          stages,
+          nameTerms
         )
       ),
     // Re-looking up a link in an answer (code-review of TODO 816). It does not advance the user's search generation and is not cut off.
@@ -208,11 +211,13 @@ export class IndexKernel {
     // working folder (after main's gate, FsIndexer checks it once more). It does not advance the user's search generation and is not cut off (the same road as 'link').
     'fs.searchFilesForAgent': (params) =>
       this.require().indexer.searchFiles(
-        asNameTerms(parseQueryFilter(asString(params, 'query'))),
+        asString(params, 'query'),
         asNumber(params, 'limit', 20),
         asOptionalString(params, 'cwdUri'),
         null,
-        'link'
+        'link',
+        undefined,
+        nameTerms
       ),
     'fs.getScanStatus': () => this.require().indexer.getScanStatus(),
     'fs.rescan': () => this.require().indexer.rescan(),

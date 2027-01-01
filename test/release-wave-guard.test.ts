@@ -36,13 +36,12 @@ describe('waveInProgress', () => {
     expect(r.message).not.toBe('')
   })
 
-  it('is wired into release.mjs after the --dry-run exit and before the notarization preflight', () => {
+  it('is wired into release.mjs before the notarization preflight, and only reports under --dry-run', () => {
     const src = readFileSync(new URL('../scripts/release.mjs', import.meta.url), 'utf8')
-    const dry = src.indexOf("say('--dry-run: stopping here")
+    const report = src.indexOf('if (wave.block) holdBack(wave.message)')
     const guard = src.indexOf('waveInProgress({')
     const dirty = src.indexOf("Before the heavy build, check that the profile")
-    expect(dry).toBeGreaterThan(0)
-    expect(guard).toBeGreaterThan(dry)
+    expect(report).toBeGreaterThan(guard)
     expect(dirty).toBeGreaterThan(guard)
   })
 })

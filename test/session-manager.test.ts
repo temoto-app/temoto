@@ -60,6 +60,8 @@ import type { GatewayServer } from '../src/main/approval/server.js'
 import { scratchCwd, scratchRoot } from '../src/main/session/scratch.js'
 import { isWorkingFolderMissing } from '../src/main/session/working-folder.js'
 import { parseEvent } from '../src/main/session/adapter/parse.js'
+import { ClaudeCodeAdapter } from '../src/main/session/adapter/index.js'
+import { sha256Of } from '../src/main/session/written-html.js'
 import { makeTestDir } from './helpers/tmp.js'
 
 /**
@@ -2075,6 +2077,22 @@ describe('SessionManager - sweeping scratch areas left empty (T23 / TODO 32)', (
     expect(list.find((t) => t.sessionId === 's-proj')?.cwdName).toBe('proj-x')
   })
 
+  it('a profile that does not take conversations in lists, continues and finds none of them (TODO 1574)', async () => {
+    const dir = join(home, 'proj-y')
+    mkdirSync(dir, { recursive: true })
+    const info = { sessionId: 's-out', uri: 'transcript://s-out', cwd: dir, title: 't', firstPrompt: '', mtimeMs: 1, model: null }
+    const store = { listSessions: async () => [info], findSession: async () => info, describeUri: async () => info }
+    for (const allowed of [true, false]) {
+      await manager.stop()
+      const withTranscripts = Object.assign(new FakeAdapter(), { transcripts: store }) as unknown as FakeAdapter
+      manager = build([withTranscripts], home, { importsTranscripts: allowed })
+      await manager.start()
+      expect(await manager.listTranscriptSessions()).toHaveLength(allowed ? 1 : 0)
+      expect((await manager.transcriptSessionOfUri('transcript://s-out/1')) !== null).toBe(allowed)
+    }
+    await expect(manager.createThread({ transcript: { sessionId: 's-out', fork: true } })).rejects.toThrow('transcript-not-found')
+  })
+
   it('aliases that only share a prefix are not touched (~/aios/scratchy, ~/aios/scratch-old)', async () => {
     mkdirSync(join(home, 'aios', 'scratchy', DEAD), { recursive: true })
     mkdirSync(join(home, 'aios', `scratch-old`, DEAD), { recursive: true })
@@ -2220,6 +2238,46 @@ describe('SessionManager - ViewerPane memory (item 63)', () => {
     expect(viewerOf(thread.id)?.lastViewerHighlight).toBeNull()
     for (const uri of ['aios-git:///Users/tester/excluded/repo', 'aios-git:relative', 'aios-git://']) manager.setViewerState(thread.id, uri, null)
     expect(viewerOf(thread.id)?.lastViewerUri).toBe('aios-git:///Users/tester/work/repo')
+  })
+
+  it('TODO 1580: a local page is stored as its file, and the page itself is told next to it only while it is the last view and open in the conversation', async () => {
+    const page = `aios-local://${'a'.repeat(32)}/page.html`
+    const file = 'file:///Users/tester/work/page.html'
+    let own = true
+    manager = new SessionManager({
+      ...(manager as unknown as { deps: SessionManagerDeps }).deps,
+      webTabs: {
+        list: () => [],
+        read: async () => ({ ok: false, reason: 'closed' }),
+        localPageOf: (_threadId, url) => (url.startsWith(page) ? { fileUri: file, own } : null)
+      }
+    })
+    const thread = await manager.createThread({})
+    const pageOf = (): string | undefined => summaries.find((s) => s.thread.id === thread.id)?.localPage
+    manager.setViewerState(thread.id, file, 'term')
+    expect(pageOf()).toBeUndefined()
+    manager.setViewerState(thread.id, page, null)
+    expect(pageOf()).toBe(page)
+    expect(viewerOf(thread.id)).toMatchObject({ lastViewerUri: file, lastViewerHighlight: 'term' })
+    // Nothing with the page's URL is in the database.
+    expect(JSON.stringify(db.prepare('SELECT * FROM threads').all())).not.toContain('aios-local')
+    // A page main does not know, and values that are refused, change nothing.
+    manager.setViewerState(thread.id, `aios-local://${'b'.repeat(32)}/x.html`, null)
+    manager.setViewerState(thread.id, 'file:///Users/tester/excluded/secret', null)
+    expect(pageOf()).toBe(page)
+    // The same file in Preview, another view, a closed viewer: the page is no longer what was shown last.
+    for (const next of [file, 'https://example.com/', null]) {
+      manager.setViewerState(thread.id, page, null)
+      expect(pageOf()).toBe(page)
+      manager.setViewerState(thread.id, next, null)
+      expect(pageOf(), String(next)).toBeUndefined()
+      expect(viewerOf(thread.id)?.lastViewerUri).toBe(next)
+    }
+    // Not open in this conversation (a handoff's copy): only the file.
+    own = false
+    manager.setViewerState(thread.id, page, null)
+    expect(pageOf()).toBeUndefined()
+    expect(viewerOf(thread.id)?.lastViewerUri).toBe(file)
   })
 
   it('the search term is cut at the limit, and none if only whitespace', async () => {
@@ -3316,6 +3374,108 @@ describe('SessionManager - ViewerPane and the conversation (item 97)', () => {
       { viewId: 1, command: { kind: 'open', threadId, uri, highlight: 'const' } }
     ])
     expect(memoryOf(threadId)).toBe(uri)
+  })
+
+  /** The real table of tool names and argument shapes; only the process is fake. */
+  async function withRealWriteTable(): Promise<void> {
+    await manager.stop()
+    const real = new ClaudeCodeAdapter()
+    adapter = Object.assign(new FakeAdapter(), {
+      writePreview: (tool: string, input: unknown) => real.writePreview(tool, input),
+      secretReadAction: (tool: string, input: unknown) => real.secretReadAction(tool, input)
+    }) as FakeAdapter
+    manager = build([adapter])
+  }
+
+  it("TODO 1575: only a whole write by this conversation that succeeded (also a subagent's) is recorded, with what the file holds then", async () => {
+    await withRealWriteTable()
+    const real = realpathSync.native(dir)
+    const { threadId } = await started()
+    const other = await started()
+    const session = adapter.sessions[0]!
+    const known = (file: string, from = threadId): string | null => manager.writtenHtmlFingerprint(from, join(real, file))
+    /** The file exists before the call, so nothing is unrecorded only because it was missing. */
+    const tool = (id: string, name: string, file: string, input: Record<string, unknown>, ok: boolean | null, parentToolUseId?: string): void => {
+      writeFileSync(join(dir, file), 'before')
+      const parent = parentToolUseId === undefined ? {} : { parentToolUseId }
+      session.emit({ threadId, kind: 'tool_use', payload: { toolUseId: id, name, input }, ...parent } as never)
+      writeFileSync(join(dir, file), `after ${id}`)
+      if (ok !== null) session.emit({ threadId, kind: 'tool_result', payload: { toolUseId: id, ok, summary: '' }, ...parent } as never)
+    }
+    const whole = (file: string): Record<string, unknown> => ({ file_path: file, content: 'x' })
+    tool('u1', 'Write', 'whole.html', whole(join(dir, 'whole.html')), true)
+    tool('u2', 'Edit', 'edited.html', { file_path: join(dir, 'edited.html'), old_string: 'before', new_string: 'after' }, true)
+    tool('u3', 'Write', 'failed.html', whole(join(dir, 'failed.html')), false)
+    tool('u4', 'Write', 'pending.html', whole(join(dir, 'pending.html')), null)
+    tool('u5', 'Write', 'child.html', whole(join(dir, 'child.html')), true, 'agent-1')
+    tool('u6', 'Write', 'child-relative.html', whole('child-relative.html'), true, 'agent-1')
+    // After a `cd` in the shell a relative path names another file than the one under the working folder.
+    tool('u7', 'Write', 'relative.html', whole('relative.html'), true)
+    // The shell, even with arguments shaped like a write.
+    tool('u8', 'Bash', 'shell.html', { command: `cp /tmp/a.html ${join(dir, 'shell.html')}`, ...whole(join(dir, 'shell.html')) }, true)
+    expect(known('whole.html')).toBe(sha256Of(Buffer.from('after u1')))
+    expect(known('child.html')).toBe(sha256Of(Buffer.from('after u5')))
+    for (const file of ['edited.html', 'failed.html', 'pending.html', 'child-relative.html', 'relative.html', 'shell.html']) expect(known(file), file).toBeNull()
+    // Another conversation in the same folder did not write it.
+    expect(known('whole.html', other.threadId)).toBeNull()
+  })
+
+  it('TODO 1575: an edit by the AI moves the record along; a change by anything else before the edit drops it', async () => {
+    await withRealWriteTable()
+    const { threadId } = await started()
+    const session = adapter.sessions[0]!
+    const file = join(dir, 'page.html')
+    const known = (): string | null => manager.writtenHtmlFingerprint(threadId, realpathSync.native(file))
+    const call = (id: string, name: string, input: Record<string, unknown>, content: string): void => {
+      session.emit({ threadId, kind: 'tool_use', payload: { toolUseId: id, name, input } } as never)
+      writeFileSync(file, content)
+      session.emit({ threadId, kind: 'tool_result', payload: { toolUseId: id, ok: true, summary: '' } } as never)
+    }
+    const edit = { file_path: file, old_string: 'A', new_string: 'B' }
+    call('w1', 'Write', { file_path: file, content: 'A' }, 'A')
+    call('e1', 'Edit', edit, 'B')
+    expect(known()).toBe(sha256Of(Buffer.from('B')))
+    writeFileSync(file, 'from a shell')
+    call('e2', 'Edit', edit, 'from a shell, edited')
+    expect(known()).toBeNull()
+  })
+
+  it('TODO 1575: an edit that asks for approval is read before the answer, so a late output stream does not drop the record', async () => {
+    await withRealWriteTable()
+    const { threadId, sessionId } = await started()
+    const session = adapter.sessions[0]!
+    const file = join(dir, 'page.html')
+    const emit = (kind: string, payload: Record<string, unknown>): void => session.emit({ threadId, kind, payload } as never)
+    emit('tool_use', { toolUseId: 'w1', name: 'Write', input: { file_path: file, content: 'A' } })
+    writeFileSync(file, 'A')
+    emit('tool_result', { toolUseId: 'w1', ok: true, summary: '' })
+    const input = { file_path: file, old_string: 'A', new_string: 'B' }
+    expect(await call(sessionId, 'approve', { toolName: 'Edit', toolUseId: 'e1', input })).toMatchObject({ allowed: true })
+    writeFileSync(file, 'B')
+    emit('tool_use', { toolUseId: 'e1', name: 'Edit', input })
+    emit('tool_result', { toolUseId: 'e1', ok: true, summary: '' })
+    expect(manager.writtenHtmlFingerprint(threadId, realpathSync.native(file))).toBe(sha256Of(Buffer.from('B')))
+  })
+
+  it('TODO 1575: the one judgment of the AI\'s own pages follows the conversation as it is now', async () => {
+    await withRealWriteTable()
+    const { threadId } = await started()
+    const session = adapter.sessions[0]!
+    expect(manager.agentPageBlock(threadId)).toBeNull()
+    expect(manager.agentPageBlock('no-such-thread')).toBe('gone')
+    expect(manager.agentPageBlock((await manager.createThread({ approvalStrict: true })).id)).toBe('strict')
+    // A conversation a scheduled job started: nobody watches its first turn.
+    const jobThread = await manager.createThread({})
+    db.prepare("UPDATE threads SET schedule_job_id = 'job-1' WHERE id = ?").run(jobThread.id)
+    expect(manager.agentPageBlock(jobThread.id)).toBe('unattended')
+    const sandboxed = await manager.createThread({})
+    db.prepare('UPDATE threads SET os_sandbox = 1 WHERE id = ?').run(sandboxed.id)
+    expect(manager.agentPageBlock(sandboxed.id)).toBe('os-sandbox')
+    // The secret is read while the page is open.
+    session.emit({ threadId, kind: 'tool_use', payload: { toolUseId: 's1', name: 'Read', input: { file_path: '/Users/tester/.ssh/id_rsa' } } } as never)
+    expect(manager.agentPageBlock(threadId)).toBe('secret-read')
+    await manager.stop()
+    expect(manager.agentPageBlock(jobThread.id)).toBe('gone')
   })
 
   it('openFile: with no window, updates only the memory and returns success (it appears the next time it is opened)', async () => {

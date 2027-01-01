@@ -253,6 +253,8 @@ import { chooseAppIdentity, defaultInstallRootFor, homeDataDir, initAppIdentity,
 import { APP_BUNDLE_NAME, bundleOfExecutable } from '../common/os/app-bundle.js'
 import { parseInstallManifest } from './update/layout.js'
 import { appEntrancePaths } from './fs/trash.js'
+import { instanceMarks, isDefaultUserDataPath, parseProfileArg, prepareProfileDir, readProfileConfig, runsSchedules, type ProfileConfig } from './profile.js'
+import { importableTranscripts } from './session/transcript-import.js'
 import { FORCE_DISTRIBUTED_ENV, dropDebugSwitches, isDistributedBuild } from './debug-port-guard.js'
 
 // TODO 1407 item 13 (ARCHITECTURE 8.4.2): a distributed build ignores the Chromium remote-debugging switches. This must stay the first statement
@@ -296,13 +298,52 @@ const POWER_REPORT_MS = 5000
 app.setName(APP_INTERNAL_NAME)
 log.info('app.identity', { kind: APP_IDENTITY.kind })
 
+/** A launch that asked for a profile it cannot have ends here, before the lock, the log file and the DB. It never continues on the default profile. */
+function refuseProfile(reason: string, fields: Record<string, string | number | boolean | null | undefined> = {}): never {
+  log.error('app.profile.refused', { reason, ...fields })
+  // Before the message loop runs, this ends the process at once (measured with Electron 44). The throw only guards against that changing.
+  app.exit(2)
+  throw new Error('profile refused')
+}
+
+/**
+ * The named profile of this launch, or null (TODO 1574). Decided once from the command line, after the data name and before everything that reads
+ * `userData`: the single-instance lock (one per profile), the log file and the DB.
+ */
+const PROFILE = ((): { readonly name: string; readonly config: ProfileConfig } | null => {
+  const arg = parseProfileArg(process.argv.slice(1))
+  if (arg.kind === 'none') return null
+  if (arg.kind === 'refused') return refuseProfile(arg.reason)
+  if (app.commandLine.hasSwitch('user-data-dir')) return refuseProfile('with-user-data-dir')
+  let userData: string
+  try {
+    userData = prepareProfileDir(app.getPath('appData'), APP_INTERNAL_NAME, arg.name)
+    app.setPath('userData', userData)
+  } catch (err) {
+    return refuseProfile('folder', errorFields(err))
+  }
+  const { config, problems } = readProfileConfig(userData)
+  for (const problem of problems) log.warn('app.profile.config', { ...problem })
+  log.info('app.profile', {
+    name: arg.name,
+    userData,
+    roots: config.roots === null ? null : config.roots.length,
+    cliTranscripts: config.cliTranscripts,
+    hideBadge: config.hideBadge
+  })
+  return { name: arg.name, config }
+})()
+/** Whether conversations held outside the app are listed, continued and indexed. Only a named profile turns it off. */
+const IMPORTS_TRANSCRIPTS = PROFILE === null || PROFILE.config.cliTranscripts
+
 /**
  * Whether `userData` is the default (item 192, plan A). The default is `<appData>/<app.name>`, and
  * `--user-data-dir` replaces only `userData` and **does not change `appData` (the OS's profile location)**. This mismatch is the only
  * clue that tells a proxy-verification copy (`--user-data-dir=/tmp/aios-…`) apart from the real instance. If they do not match, the renderer is made to show a band (`InstanceBanner`).
+ * A named profile (TODO 1574) is not the default either; only its mark in the window is another one (`instanceMarks`).
  */
 function isDefaultUserData(userDataDir: string): boolean {
-  return userDataDir === join(app.getPath('appData'), app.getName())
+  return isDefaultUserDataPath(userDataDir, app.getPath('appData'), app.getName())
 }
 
 /**
@@ -1474,6 +1515,7 @@ async function bootstrap(): Promise<void> {
   app.setAboutPanelOptions({ applicationName: PRODUCT_NAME, ...aboutPanelValues(build, runtime) })
 
   const userDataDir = app.getPath('userData')
+  // null = the default userData, and nothing else: a named profile has a value here (TODO 1574). What the window shows is `instanceMarks`.
   const userDataLabel = isDefaultUserData(userDataDir) ? null : userDataDir
   // TODO 1314: new scratch areas of a non-default profile go under its userData; the real instance keeps `~/<data name>/scratch/`.
   const scratchRootOverride = userDataLabel === null ? undefined : join(userDataDir, SCRATCH_FOLDER)
@@ -1522,7 +1564,8 @@ async function bootstrap(): Promise<void> {
   const pusher = createPusher(() => windows.list().map((window) => window.webContents))
   // The file entry point that remains in main (P1, 3.1). **It does not touch the index tables.**
   // It is also main's only holder of the exclusion rules, and the Broker reads them from here via a getter.
-  const access = new FsAccess()
+  // TODO 1574: a profile that narrows the index narrows the roots of the file tree and the default reference scope too.
+  const access = new FsAccess(homedir(), PROFILE?.config.roots ?? null)
   // The canonical-copy entry point for threads is **one per app** (the same one is passed to SessionManager). If the table of
   // working-folder colors (item 108) were held in two copies, each one's writes would overwrite the colors handed out by the other.
   const threadStore = new ThreadStore(opened.db, access.homePath, scratchRootOverride)
@@ -1675,9 +1718,10 @@ async function bootstrap(): Promise<void> {
       file: opened.file,
       key: opened.key,
       userVersion: opened.version,
-      // TODO 1391: a smoke run scans only its own work folder (see `smokeIndexRoot`); normally the whole PC.
+      // TODO 1391: a smoke run scans only its own work folder (see `smokeIndexRoot`); normally the whole PC, and in a named profile with
+      // `roots` only those (TODO 1574; `home` stays the real one, because the exclusion rules are built from it).
       home: smokeIndexRootNow ?? homedir(),
-      roots: smokeIndexRootNow === null ? null : [smokeIndexRootNow],
+      roots: smokeIndexRootNow === null ? (PROFILE?.config.roots ?? null) : [smokeIndexRootNow],
       // Extracting the body of PDFs (TODO 1009). Without it, the index process handles PDFs without body text.
       pdfHelperPath: swiftHelperPath(app.getAppPath(), 'pdf-helper'),
       // Finding images by content (TODO 998). Without it, the index process handles images by file name only.
@@ -1691,7 +1735,7 @@ async function bootstrap(): Promise<void> {
         liveEventIds: (eventIds) => threadStore.liveEventIds(eventIds)
       },
       // Only the Adapter knows the location and format of transcript reading (constraint 6 / 12.7).
-      transcripts: adapter.transcripts,
+      transcripts: importableTranscripts(adapter.transcripts, IMPORTS_TRANSCRIPTS),
       // Conversation transcripts owned by aios threads are not included / reading stops there (item 111, 4.5.9).
       ownedTranscripts: () =>
         new Map([...threadStore.ownedBackendSessions()].map(([sid, owner]) => [sid, owner.limit])),
@@ -1960,6 +2004,7 @@ async function bootstrap(): Promise<void> {
   shutdownSteps.add('htmlPdf.stop', 'no-db', () => pdfMaker.stop())
   sessions = new SessionManager({
     agentDisabled,
+    runShell: getSmokeSeams()?.runShell,
     // TODO 1314: a non-default profile keeps its scratch areas under its own userData, so it never shares the real root.
     ...(scratchRootOverride === undefined ? {} : { scratchRoot: scratchRootOverride }),
     roles: roleStore,
@@ -1977,6 +2022,7 @@ async function bootstrap(): Promise<void> {
     store: threadStore,
     // Registry (4.6.1). The first is the default. In TODO 529 the second (a server-type backend) is lined up after it.
     adapters: [adapter, ...createSecondaryAdapters({ appPath: app.getAppPath() })],
+    importsTranscripts: IMPORTS_TRANSCRIPTS,
     fs: access,
     tccDeferral,
     index,
@@ -2002,6 +2048,12 @@ async function bootstrap(): Promise<void> {
       // TODO 1329 (a)(b): the ticket put on the AI's `openUrl` command (only its `web.newTab` makes the AI's tab).
       agentTicket: (threadId, url, viewIds) => webViews?.agentTicket(threadId, url, viewIds) ?? null,
       agentTicketTab: (ticket, ms) => webViews?.agentTicketTab(ticket, ms) ?? Promise.resolve(null),
+      // TODO 1575: the AI's `openFile` of an HTML file it wrote in the working folder (main decides, `agent-local-html.ts`).
+      openAgentLocalHtml: (request) =>
+        webViews?.openAgentLocalHtml(request) ?? Promise.resolve({ ok: false, reason: 'not-allowed' }),
+      localPageUrl: (threadId, fileUri) => webViews?.localPageUrl(threadId, fileUri) ?? null,
+      // TODO 1580: the local page a conversation last showed, remembered for this launch.
+      localPageOf: (threadId, url) => webViews?.localPageOf(threadId, url) ?? null,
       // TODO 1388 (owner decision 2026-12-11): the AI's `openUrl` while no window shows the conversation waits for the person's load.
       holdRequestedTab: (threadId, url) => webViews?.holdRequestedTab(threadId, url) ?? false,
       // TODO 1388: browser control on the AI's own tabs (`browser*`). The consent list is `web.agentHosts`.
@@ -2181,7 +2233,7 @@ async function bootstrap(): Promise<void> {
     storage: opened.mode,
     storageReason: opened.storageReason,
     platform: hostPlatform() as Platform,
-    userDataLabel,
+    ...instanceMarks({ userData: userDataDir, defaultUserData: userDataLabel === null, profile: PROFILE }),
     agentDisabled,
     build,
     runtime
@@ -2739,7 +2791,12 @@ async function bootstrap(): Promise<void> {
     // TODO 1367: opening a local HTML file in the Web view re-validates with the same choke point and asks whether the viewer is bundled.
     localHtml: {
       assertAllowed: (uri) => access.assertAllowed(uri, false),
-      isBundledPlugin: (id) => pluginHost.isBundled(id)
+      isBundledPlugin: (id) => pluginHost.isBundled(id),
+      // TODO 1575: asked for every request of a page the AI opened by itself. No sessions (starting, quitting): refused.
+      agentPages: {
+        blocked: (threadId) => (sessions === null ? 'gone' : sessions.agentPageBlock(threadId)),
+        written: (threadId, realPath) => sessions?.writtenHtmlFingerprint(threadId, realPath) ?? null
+      }
     }
   })
   shutdownSteps.add('webViews.shutdown', 'db', () => webViews?.shutdown())
@@ -2748,8 +2805,13 @@ async function bootstrap(): Promise<void> {
   // the second instance has already quit above (SingletonLock), and a proxy-verification copy (`--user-data-dir` = a copy of the real
   // DB, `AIOS_DISABLE_AGENT`) does not tick, so that the copied jobs are not run twice (item 186).
   // Only when you want to check the scheduled behavior on a copy, make it tick with `AIOS_SCHEDULE=1`. "Run now" also works on a copy.
-  const scheduleAutoRun =
-    !agentDisabled && (userDataLabel === null || process.env['AIOS_SCHEDULE'] === '1')
+  // TODO 1574: a named profile ticks too. Its jobs are its own (its DB is not a copy of the real one), so nothing runs twice.
+  const scheduleAutoRun = runsSchedules({
+    agentDisabled,
+    defaultUserData: userDataLabel === null,
+    namedProfile: PROFILE !== null,
+    env: process.env
+  })
   if (!scheduleAutoRun) log.warn('schedule.autoRun.off', { copy: userDataLabel !== null, agentDisabled })
   const manager = sessions
   const scheduler = new JobScheduler(

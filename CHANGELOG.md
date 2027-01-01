@@ -3,6 +3,25 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.155.1] - 2027-01-02
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.155.0 as a build; there are no other user-visible changes.
+
+## [0.155.0] - 2027-01-01
+
+### Fixed
+
+- Conversations saved earlier with a backend other than the default one are trimmed once on the first start: large tool arguments (such as the full text of a file being written) that were stored whole are cut down to the usual limit.
+- Gmail triggers no longer slow down on a message whose authentication header repeats the same property many times.
+- Secrets written as groups of letters or digits (`secret = "abcd efgh ijkl mnop"`, `secret = "1234 5678 9012 3456"`) or containing a `$` inside single quotes are now masked before a conversation is saved.
+- A very long search term no longer makes search hang: terms are limited to 1,000 characters and 128 words, the rest is ignored, and filters such as `ext:md` at the end are kept.
+
+### Added
+
+- The Contents search now says "Only some of the results are shown" when there were more matches than it lists.
+
 ## [0.154.1] - 2027-01-01
 
 ### Changed

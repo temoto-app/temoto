@@ -1190,6 +1190,147 @@ describe('TODO 1547 (14): a string without a prefix, and a key in a subscript', 
   })
 })
 
+describe('TODO 1571: groups of letters or digits and a $name in single quotes are no message', () => {
+  const hidden: [string, string, string][] = [
+    // Four groups or more of one length, as an app password is shown.
+    ['app.config["MAIL_PASSWORD"] = "abcd efgh ijkl mnop"', 'app.config["MAIL_PASSWORD"] = "[redacted]"', 'password'],
+    ['secret = "ABCD EFGH IJKL MNOP"', 'secret = "[redacted]"', 'api-key'],
+    ["token: 'abcd efgh ijkl mnop', x", "token: '[redacted]', x", 'token'],
+    ['secret = "ABCDE FGHIJ KLMNO PQRST"', 'secret = "[redacted]"', 'api-key'],
+    ['secret = "ABCD 1234 EFGH 5678"', 'secret = "[redacted]"', 'api-key'],
+    ['{\\"secret\\":\\"abcd efgh ijkl mnop\\"}', '{\\"secret\\":\\"[redacted]\\"}', 'api-key'],
+    // Numbers alone.
+    ['secret = "1234 5678 9012 3456"', 'secret = "[redacted]"', 'api-key'],
+    ['cfg["password"] = "1234 5678"', 'cfg["password"] = "[redacted]"', 'password'],
+    ['token = "1234 - 5678 - 90"', 'token = "[redacted]"', 'token'],
+    // In single quotes `$name` is not filled in.
+    ["token = 'HW~$OrMfr}|1umsQ'", "token = '[redacted]'", 'token'],
+    ["cfg['password'] = '$ecret'", "cfg['password'] = '[redacted]'", 'password'],
+    ["cfg['password'] = '$ecret word'", "cfg['password'] = '[redacted]'", 'password'],
+    ["cfg['password'] = '$5'", "cfg['password'] = '[redacted]'", 'password'],
+    ["secret = '$ecret$auce'", "secret = '[redacted]'", 'api-key'],
+    // Masked rather than left, although it is likely a name.
+    ["env['TOKEN'] = '$MY_LONG_TOKEN'", "env['TOKEN'] = '[redacted]'", 'token'],
+    ['token = "This must have text"', 'token = "[redacted]"', 'token']
+  ]
+  for (const [input, expected, hit] of hidden) {
+    it(`redacts: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input).text).toBe(expected)
+      expect(redactText(input).hits).toContain(hit)
+      expect(byRanges(input)).toBe(expected)
+      expect(redactText(expected)).toEqual({ text: expected, hits: [] })
+    })
+  }
+
+  const kept = [
+    // Messages, also with a number, a `$name` in double quotes, or letters of another script.
+    '"token": "Paste your GitHub token"', 'token = "Use at most 4 words"', 'errors["password"] = "At least 8 characters"', 'token = "Your new test code"', 'token = "Ещё 5 попыток"', "token = '残り 5 回 $count'", 'token = "Missing $TOKEN here"',
+    'env["TOKEN"] = "$MY_LONG_TOKEN"', 'token = "$A:$B and $C"',
+    // References with brackets, in single quotes too.
+    "env['TOKEN'] = '${MY_LONG_TOKEN}'", "token = '$(gh auth token --user $X)'", "token = '${{ secrets.MY_TOKEN }}'", "token = '{{ $json.token_value }}'", "token = '%s and %(key)s'",
+    // Shorter than the pattern of the key asks for.
+    'secret = "12 34"', "token = '$ecret'"
+  ]
+  for (const input of kept) {
+    it(`does not redact: ${JSON.stringify(input)}`, () => {
+      expect(redactText(input)).toEqual({ text: input, hits: [] })
+      expect(byRanges(input)).toBe(input)
+    })
+  }
+
+  it('does not take the key of the next string with it', () => {
+    // Without a blank between them the first value reads over the next key, whose value was masked before.
+    const inputs: [string, string][] = [
+      [String.raw`--api_key = \"8788 7588 0502 2195\"'--access_token = \'Bearer V1Zcgjzbmb4f\' + `, 'V1Z'],
+      [`--access_token:'<qpvdq)$djjtt'"client-secret": """V2ZC~FQWB&VCKq#gfwr}"""`, 'V2Z'],
+      [`--password = "x" e['secret']='{{ cvjkb>$fghff'"SECRET_KEY":"V3Z-8722-11"'`, 'V3Z']
+    ]
+    for (const [input, value] of inputs) {
+      const text = redactText(input).text
+      expect(text, input).not.toContain(value)
+      expect(byRanges(input), input).not.toContain(value)
+      expect(redactText(text).text, input).toBe(text)
+      for (const cut of [5, 15, 25]) {
+        const slice = redactSlice(input.slice(cut), { before: input.slice(0, cut), after: '', moreBefore: false, moreAfter: false }).text
+        expect(slice, input).not.toContain(value)
+      }
+    }
+  })
+
+  it('goes through the other entries too', () => {
+    for (const value of ['abcd efgh ijkl mnop', '1234 5678 9012', '$ecret$auce$alt']) {
+      const input = `x os.environ['TOKEN'] = '${value}' y`
+      const expected = "x os.environ['TOKEN'] = '[redacted]' y"
+      expect(redactJson({ command: [input] }).value).toEqual({ command: [expected] })
+      expect(redactLine('command', input)).toBe(expected)
+      expect(redactHead(input, 10, 5)).toBe(expected)
+      const cut = input.indexOf(value) + 6
+      expect(redactSlice(input.slice(cut), { before: input.slice(0, cut), after: '', moreBefore: false, moreAfter: false }).text).toBe("[redacted]' y")
+      const row = JSON.stringify({ event: 'a', m: input, n: "it's" })
+      expect(JSON.parse(sanitizeLogLine(row, '/Users/someone', 'someone')!.line)).toEqual({ event: 'a', m: expected, n: "it's" })
+      // The line stays valid JSON when `password=` stands around the value. (It never did around one without a blank.)
+      if (!value.includes(' ')) continue
+      const around = JSON.stringify({ event: 'a', m: `f("password={'token':'${value}'}")`, n: "it's" })
+      const line = sanitizeLogLine(around, '/Users/someone', 'someone')!.line
+      expect(JSON.parse(line)).toMatchObject({ n: "it's" })
+      expect(line).not.toContain(value.slice(0, 4))
+    }
+  })
+
+  it('an excerpt does not repeat its text when two of these strings overlap (review)', () => {
+    const before = `cfg['password']='$ecret'"token='12`
+    const text = `34 5678 9012', password="9ecymfH8i2qHMnq6", x`
+    expect(redactSlice(text, { before, after: '', moreBefore: false, moreAfter: false }).text).toBe('[redacted]", x')
+  })
+
+  it('what an excerpt shows is its own text in its own order, and grows by the masks only (random)', () => {
+    let seed = 1571
+    const int = (max: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % max
+    }
+    const pick = <T>(list: readonly T[]): T => list[int(list.length)]!
+    const KEYS = ["cfg['password']=", 'token=', 'secret=', 'password=']
+    const VALUES = [(n: number) => `$ecret${n}`, (n: number) => `${1000 + n} 5678 9012`, (n: number) => `V${n}Zyyyyyyyy`]
+    let masked = 0
+    for (let i = 0; i < 40_000; i += 1) {
+      let input = ''
+      // Mostly without a blank between them, so that one string reads on into the next.
+      for (let n = 3 + int(2); n > 0; n -= 1) {
+        const quote = pick(['"', "'"])
+        input += pick(KEYS) + quote + pick(VALUES)(int(1000)) + quote + pick(['', '"', "'", ', '])
+      }
+      const from = int(input.length)
+      const to = int(2) === 0 ? input.length : from + 1 + int(input.length - from)
+      const text = input.slice(from, to)
+      const shown = redactSlice(text, { before: input.slice(0, from), after: input.slice(to), moreBefore: false, moreAfter: false }).text
+      // A mask may have a blank of its own behind it.
+      const parts = shown.split(/\[redacted\] ?/)
+      if (parts.length > 1) masked += 1
+      let at = 0
+      for (const part of parts) {
+        const found = text.indexOf(part, at)
+        if (found < 0) throw new Error(JSON.stringify([input, from, to, shown, part]))
+        at = found + part.length
+      }
+      if (shown.length > text.length + (parts.length - 1) * REDACTION_MAX_GROWTH) throw new Error(JSON.stringify([input, from, to, shown]))
+    }
+    expect(masked).toBeGreaterThan(10_000)
+    // About 1 s alone; the full check runs every file at once, and it then passed the default 5 s.
+  }, 30_000)
+
+  it('takes time in proportion to the length', () => {
+    for (const unit of ['secret="1234 5678" ', 'token="abcd efgh ijkl mnop"', "token='$ecret$auce$alt' ", "e['token']='$", 'secret="1234 ', "password={'token':'1234 5678 9012'}\""]) {
+      const text = unit.repeat(Math.ceil(1_000_000 / unit.length))
+      const start = performance.now()
+      redactText(text)
+      expect(performance.now() - start, unit).toBeLessThan(5_000)
+    }
+  })
+})
+
 describe('TODO 1531: a value is one word of the command line (review)', () => {
   const raw = String.raw
   // Every form with each of the three heads: [word, what is left of it].

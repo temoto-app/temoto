@@ -159,6 +159,7 @@ export const ja = {
   'search.section.conversation': '会話 ({count})',
   'search.section.topOfTotal': '上位 {shown} / 全体 {total}',
   'search.section.truncatedSuffix': ' · 打ち切り',
+  'search.section.partial': '結果は一部だけです',
   'search.region.cwd': 'この作業フォルダ',
   'search.region.all': '全域',
   'search.region.count': '({count})',
@@ -1457,6 +1458,7 @@ export const ja = {
   // Wave 14 bundle S
   // Item 225: a window with a non-default userData gets a "(duplicate)" mark not only in the band but also in the title bar's product name and document.title,
   // so it cannot be mistaken for the real window even without looking at the band.
+  'app.profileBadge.title': 'プロファイル: {name}',
   'app.productName.duplicate': '{name} (複製)',
   'app.title.duplicate': '{name} (複製) — {path}',
 

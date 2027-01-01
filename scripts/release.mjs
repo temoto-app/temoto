@@ -11,7 +11,9 @@
 // The configuration is in scripts/release-config.mjs; the signing is in scripts/app-shell.mjs (the same as the shell).
 //   node scripts/release.mjs --allow-dev-signing  lets the build be signed with `aios dev` / ad-hoc on purpose (without it, anything but
 //                                           Developer ID stops the release; TODO 1365 item 14)
-//   node scripts/release.mjs --dry-run      only decides and prints the signing name, Hardened Runtime and notarization (does not build or sign)
+//   node scripts/release.mjs --dry-run      decides and prints the signing name, Hardened Runtime and notarization, and runs the checks that
+//                                           write nothing (working tree; with --skip-build also out/ and its HEAD). It does not build, sign,
+//                                           contact Apple or publish. A wave in progress and the nightly result are only reported
 //
 // Environment variables (Developer ID, Hardened Runtime and notarization were added in TODO 951. The procedure is in docs/notes/app-shell.md):
 //   AIOS_SIGN_IDENTITY     the signing name or SHA-1. By default, from the keychain: "Developer ID Application: …".
@@ -149,12 +151,15 @@ const hardened = mode.hardened
   ? { app: join(root, ENTITLEMENTS.app), helper: join(root, ENTITLEMENTS.helper), timestamp: mode.timestamp }
   : null
 for (const file of hardened ? [hardened.app, hardened.helper] : []) if (!existsSync(file)) die(`entitlements file not found: ${file}`)
-if (args.has('--dry-run')) {
+const dryRun = args.has('--dry-run')
+const stopDryRun = () => {
   say('--dry-run: stopping here (no build, signing or notarization)')
   process.exit(0)
 }
+// A dry run is never stopped by the wave guard or the nightly result (TODO 1387): it only says what a release would do.
+const holdBack = (message) => (dryRun ? say(`--dry-run: a release would stop here: ${message}`) : die(message))
 // --- 0.5. A wave in progress (TODO 1387): the scheduled release must not publish a half-finished main ---------------
-// (--dry-run has already exited above, so it is never stopped.) "Last change" is the newest of: the file's own last change (its last
+// (Under --dry-run it only reports.) "Last change" is the newest of: the file's own last change (its last
 // commit, or the mtime when it is uncommitted / untracked) and the last commit on this branch that the release routine did not make
 // itself. A wave that runs past 24 hours keeps merging into main without touching the file, so the file's age alone would call a
 // running wave "left behind" (review of wave 116). The routine's own commits (`release: v…`, its tidy-up of notes) are left out, or
@@ -170,18 +175,18 @@ if (args.has('--dry-run')) {
     lastChangeMs = Math.max(fileMs, work === '' ? 0 : Number(work) * 1000)
   }
   const wave = waveInProgress({ lastChangeMs, nowMs: Date.now(), override: process.env[DURING_WAVE_ENV] === '1' })
-  if (wave.block) die(wave.message)
-  if (wave.message !== '') say(`warning: ${wave.message}`)
+  if (wave.block) holdBack(wave.message)
+  else if (wave.message !== '') say(`warning: ${wave.message}`)
 }
 // --- 0.6. The last nightly smoke:full (`npm run smoke:nightly`): waves no longer run all of it, so a failure there must stop the release.
 {
   const file = join(root, NIGHTLY_RESULT)
   const result = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
   const nightly = nightlyVerdict({ result, nowMs: Date.now(), override: process.env[IGNORE_NIGHTLY_ENV] === '1' })
-  if (nightly.block) die(nightly.message)
-  if (nightly.message !== '') say(`warning: ${nightly.message}`)
+  if (nightly.block) holdBack(nightly.message)
+  else if (nightly.message !== '') say(`warning: ${nightly.message}`)
 }
-if (mode.notarize) {
+if (mode.notarize && !dryRun) {
   // Before the heavy build, check that the profile exists and that it reaches Apple (if not, show how to make it, and stop).
   const [cmd, argv] = notarizeCommands({ app: '', zip: '', profile: mode.profile, auth: notaryAuth }).preflight
   const probe = spawnSync(cmd, argv, { encoding: 'utf8' })
@@ -204,6 +209,9 @@ if (dirty && !args.has('--allow-dirty')) {
   die('There are uncommitted changes. Commit before building (the __AIOS_BUILD__ version stamp would be dirty; use --allow-dirty just to try it)')
 }
 say(`version ${version} / commit ${commit.slice(0, 12)}${dirty ? ' (dirty)' : ''}`)
+
+// A build empties out/ and dist/, so a dry run that would build stops here. With --skip-build it goes on to check the existing out/.
+if (dryRun && !args.has('--skip-build')) stopDryRun()
 
 // --- 2. Build ---------------------------------------------------------------------------
 if (args.has('--skip-build')) {
@@ -251,6 +259,8 @@ for (const name of ['index.js', ...readdirSync(join(root, 'out', 'main', 'chunks
 if (stampedCommits.size !== 1 || !stampedCommits.has('unknown')) {
   die(`the version stamp in out/main is not in the distributed form (commit: ${[...stampedCommits].map((c) => c.slice(0, 12)).join(', ') || 'none'}). Rebuild with AIOS_RELEASE=1 npm run build (so the source commit is not put in the stamp)`)
 }
+
+if (dryRun) stopDryRun()
 
 // --- 3. electron-builder -----------------------------------------------------------------
 const dist = join(root, 'dist')

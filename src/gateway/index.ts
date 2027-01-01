@@ -316,6 +316,8 @@ export async function openGatewayServer(link: GatewayLink): Promise<McpServer> {
         'Use highlight to mark search terms in it, and line (1-based) to scroll to and mark that line. ' +
         'For a PDF, page (1-based) scrolls to that page; it is ignored when line is given. ' +
         'Directories are rejected. ' +
+        'An HTML file is shown as a static preview without its scripts. Only an HTML file with scripts that you wrote in full with your file-writing tool in this conversation, ' +
+        'inside the working directory, can open with its scripts running; the result says so when it does. ' +
         'If no window is showing this conversation, the file is shown when the user opens it.',
       inputSchema: openFileShape
     },

@@ -172,6 +172,35 @@ describe('gateway searchFiles (GatewayRequests)', () => {
   })
 })
 
+describe('a too long query from the model (TODO 1569)', () => {
+  const long = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' ')
+
+  it('searchFiles: main cuts it before the index sees it, and the reply says so', async () => {
+    const { requests, calls } = gateway()
+    const reply = (await requests.handle({ sessionId: 's1', kind: 'searchFiles', payload: { query: long } })) as { note?: string }
+    expect(calls[0]?.query.split(' ')).toHaveLength(128)
+    expect(reply.note).toContain('too long')
+    const short = (await requests.handle({ sessionId: 's1', kind: 'searchFiles', payload: { query: 'w1' } })) as { note?: string }
+    expect(short.note).toBeUndefined()
+  })
+
+  it('search: the same, and the reply is marked truncated', async () => {
+    const asked: string[] = []
+    const requests = new GatewayRequests({
+      isStopped: () => false,
+      index: {
+        search: async (query: string) => {
+          asked.push(query)
+          return { hits: [], total: 0, truncated: false, tookMs: 1 }
+        }
+      }
+    } as unknown as GatewayRequestHost)
+    const reply = await requests.handle({ sessionId: 's1', kind: 'search', payload: { query: 'a'.repeat(5_000) } })
+    expect(asked[0]).toHaveLength(1_000)
+    expect(reply).toMatchObject({ hits: [], truncated: true, note: expect.stringContaining('too long') })
+  })
+})
+
 describe('searchFiles results of the index process carry the document id (TODO 1158)', () => {
   let root: string
   let db: Db

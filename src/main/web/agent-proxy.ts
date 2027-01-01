@@ -82,6 +82,7 @@ export type AgentProxyRefusal =
   | 'no-route'
   | 'upstream-refused'
   | 'upstream-unknown'
+  | 'not-requested'
 
 /** A target as the proxy reads it: the canonical host (`agentRequestPartsOf`: lowercase, no trailing dot, IPv6 in brackets) and port. */
 export interface AgentProxyTarget {
@@ -99,6 +100,11 @@ export interface AgentProxyDeps {
    * has the person's consent and the request gate let a request to it out just now. False when shutting down.
    */
   allowInner(keys: readonly string[]): boolean
+  /**
+   * TODO 1575: whether the session let a request to this target out just now. Absent: not asked (the AI's tabs). A connection nobody requested
+   * (WebRTC over TCP, a preconnect) is refused (`not-requested`).
+   */
+  requested?(target: AgentProxyTarget): boolean
   /** A name answered from inside the network (the address book remembers it for the launch). */
   onInnerName?(hostname: string): void
   /** Connects to a checked address (tests pass a fake that maps made-up addresses to local fixtures). */
@@ -476,6 +482,7 @@ export class AgentProxy {
    */
   private async connectChecked(target: AgentProxyTarget, scheme: 'http' | 'https'): Promise<Socket | AgentProxyRefusal> {
     if (this.closed) return this.refuse(target, 'closed')
+    if (this.deps.requested?.(target) === false) return this.refuse(target, 'not-requested')
     if (this.open >= MAX_PROXY_CONNECTIONS) return this.refuse(target, 'busy')
     this.open += 1
     let decision: Decision

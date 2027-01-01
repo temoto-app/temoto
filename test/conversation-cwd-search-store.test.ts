@@ -180,6 +180,24 @@ describe('conversation section of searchStore (TODO 1096)', () => {
   })
 })
 
+describe('partial body results reach the store (TODO 1569)', () => {
+  it('holds the flags of the response, and drops them for a complete one and for an emptied field', async () => {
+    const { useSearch } = await stores()
+    act(() => useSearch.getState().setFileQuery('needle'))
+    await answer(0, { truncated: true, queryClipped: true, cwd: { uri: APP, hits: [], total: 0, truncated: true } })
+    expect(useSearch.getState().fileTruncated).toBe(true)
+    expect(useSearch.getState().fileQueryClipped).toBe(true)
+    expect(useSearch.getState().fileCwd?.truncated).toBe(true)
+    act(() => useSearch.getState().setFileQuery('needles'))
+    await answer(1, {})
+    expect(useSearch.getState().fileTruncated).toBe(false)
+    expect(useSearch.getState().fileQueryClipped).toBe(false)
+    act(() => useSearch.setState({ fileTruncated: true }))
+    act(() => useSearch.getState().setFileQuery(''))
+    expect(useSearch.getState().fileTruncated).toBe(false)
+  })
+})
+
 describe('two conversation sections on the Search screen (TODO 1096)', () => {
   async function renderSearch(): Promise<void> {
     const { useSearch, useStore } = await stores()

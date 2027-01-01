@@ -33,13 +33,13 @@ import {
   webPageKey
 } from '@shared/web-tabs.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
-import type { LocalHtmlRefusal } from '@shared/local-html.js'
+import { isLocalHtmlUrl, type LocalHtmlRefusal } from '@shared/local-html.js'
 import type { AgentOpenSpec } from '@shared/thread.js'
 import { parseReason } from '@shared/reason.js'
 import type { Translate } from './i18n/index.js'
 import { useStore } from './store.js'
 import { useThreads } from './threadStore.js'
-import { EMPTY_HISTORY } from './viewer-history.js'
+import { EMPTY_HISTORY, replaceSteps } from './viewer-history.js'
 import { dropClosedTabSteps, planViewerClose } from './viewer-close.js'
 import { withNavigating } from './navigating.js'
 
@@ -170,13 +170,29 @@ export function initWeb(): void {
 }
 
 /**
+ * Has main load `url` for the Web pane. TODO 1580: main refuses an isolated local page that is no longer open in this conversation or would not be
+ * served now; its file is shown in Preview instead. Nothing here opens a page: main alone decides what a local page URL shows.
+ */
+export async function loadWebPage(url: string): Promise<void> {
+  const threadId = shownThread()
+  const loaded = await window.aios.web.load(url, takeUserLoad(url))
+  if (loaded !== false || !isLocalHtmlUrl(url)) return
+  const file = await window.aios.web.localFile(url).catch(() => null)
+  if (shownThread() !== threadId || useStore.getState().selectedUri !== url) return
+  const store = useStore.getState()
+  const history = threadId === null ? undefined : store.viewerHistories[threadId]
+  if (threadId !== null && history !== undefined && file !== null) store.setViewerHistory(threadId, replaceSteps(history, url, file))
+  withNavigating(() => store.select(file, { keepTransient: true }))
+}
+
+/**
  * Shows `url` in ViewerPane. If the same URL is already `selectedUri`, `select` does not reload it, so make it load directly
  * (so that main's current tab gets the URL when switching tabs / opening the same page in a new tab).
  */
 function show(url: string): void {
   const state = useStore.getState()
   if (state.selectedUri === url) {
-    if (isWebPageUrl(url) && !state.viewerDeferred) void window.aios.web.load(url, takeUserLoad(url))
+    if (isWebPageUrl(url) && !state.viewerDeferred) void loadWebPage(url)
     // Still a request to show: a folded viewer opens (TODO 1297 review).
     state.noteViewerOpen()
     return
@@ -192,7 +208,7 @@ function show(url: string): void {
 export function loadShownWebPage(): void {
   const { selectedUri, viewerDeferred } = useStore.getState()
   if (selectedUri === null || !isWebPageUrl(selectedUri) || viewerDeferred) return
-  void window.aios.web.load(selectedUri, takeUserLoad(selectedUri))
+  void loadWebPage(selectedUri)
 }
 
 /** A row of the tab list was pressed: make that tab the current tab and show it. */
@@ -392,13 +408,20 @@ export function openAgentWebUrl(url: string, agent?: AgentOpenSpec): void {
 export async function openLocalHtmlInWebView(fileUri: string, pluginId: string): Promise<LocalHtmlRefusal | null> {
   const result = await window.aios.web.openLocal(fileUri, pluginId)
   if (!result.ok) return result.reason
-  const url = result.url
+  showLocalHtmlPage(result.url)
+  return null
+}
+
+/**
+ * Shows a local page main issued (the button above, or the AI's `openFile`, TODO 1575): the tab already showing that file comes to the front,
+ * else a new tab. For the AI's call main has the page read again itself, so nothing is reloaded from here.
+ */
+export function showLocalHtmlPage(url: string): void {
   const existing = findOpenWebTab(useWeb.getState().tabs, url)
   if (existing === null) {
     void window.aios.web.newTab(url)
     show(url)
   } else showWebTab(existing)
-  return null
 }
 
 /**

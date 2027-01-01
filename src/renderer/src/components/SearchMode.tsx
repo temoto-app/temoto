@@ -43,7 +43,7 @@ import { keyPlatformOf } from '../composer-keys.js'
 import { searchKeyLabel, type SearchTarget } from '../shortcuts.js'
 import { activeIndex, listKeyStep, navKey } from '../list-keys.js'
 import { clearContentSearches, returnToThreadsAfterNameOpen, revealFolderInFiles } from '../shortcut-actions.js'
-import { regionRows, type RegionNoteRow } from '../search-regions.js'
+import { partialResults, regionRows, type RegionNoteRow } from '../search-regions.js'
 import { PathActions } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
 import { isDraggableHit, startHitDrag } from '../search-drag.js'
@@ -201,6 +201,8 @@ export function SearchMode(): React.JSX.Element {
   const nameHits = useSearch((state) => state.nameHits)
   const nameOutcome = useSearch((state) => state.nameOutcome)
   const fileCwd = useSearch((state) => state.fileCwd)
+  const fileTruncated = useSearch((state) => state.fileTruncated)
+  const fileQueryClipped = useSearch((state) => state.fileQueryClipped)
   const nameCwd = useSearch((state) => state.nameCwd)
   const refreshForCwd = useSearch((state) => state.refreshForCwd)
   const cwdUri = useThreads(selectActiveCwd)
@@ -407,8 +409,22 @@ export function SearchMode(): React.JSX.Element {
     }
 
     const fileCwdHits = fileCwd?.hits ?? NO_HITS
-    if (rangeUri !== null && fileHits.length > 0) {
-      out.push({ kind: 'header', id: 'h-files', label: t('search.section.files', { count: fileHits.length }) })
+    const filePartial = partialResults({
+      truncated: fileTruncated,
+      cwdTruncated: rangeUri !== null || fileCwd === null ? null : fileCwd.truncated,
+      localOnly: fileScope === 'local',
+      queryClipped: fileQueryClipped
+    })
+    // The heading, and under it one line when the results are only a part (TODO 1569, as the editor's search does). The line comes
+    // even with no hit at all: "nothing" would not be true.
+    const fileHeader = (count: number): void => {
+      out.push({ kind: 'header', id: 'h-files', label: t('search.section.files', { count }) })
+      if (filePartial) out.push({ kind: 'note', id: 'f-partial', text: t('search.section.partial') })
+    }
+    if (filePartial && fileHits.length + (rangeUri === null ? fileCwdHits.length : 0) === 0) {
+      fileHeader(0)
+    } else if (rangeUri !== null && fileHits.length > 0) {
+      fileHeader(fileHits.length)
       scoped(
         'f',
         `${fileHits.length}`,
@@ -417,11 +433,7 @@ export function SearchMode(): React.JSX.Element {
     } else if (rangeUri === null && fileHits.length + fileCwdHits.length > 0) {
       // `local` narrows only when the folder's section was searched; the heading then counts what is laid out.
       const local = fileScope === 'local' && fileCwd !== null
-      out.push({
-        kind: 'header',
-        id: 'h-files',
-        label: t('search.section.files', { count: local ? fileCwdHits.length : fileHits.length + fileCwdHits.length })
-      })
+      fileHeader(local ? fileCwdHits.length : fileHits.length + fileCwdHits.length)
       regions(
         'f',
         fileCwd === null ? null : { uri: fileCwd.uri, count: `${fileCwdHits.length}` },
@@ -490,7 +502,7 @@ export function SearchMode(): React.JSX.Element {
       )
     }
     return out
-  }, [fileHits, fileCwd, nameHits, nameOutcome, nameCwd, conversationHits, conversationCwd, homeUri, t, rangeUri, fileScope, nameScope, conversationScope])
+  }, [fileHits, fileCwd, fileTruncated, fileQueryClipped, nameHits, nameOutcome, nameCwd, conversationHits, conversationCwd, homeUri, t, rangeUri, fileScope, nameScope, conversationScope])
 
   // TODO 896 (review fix): plugin sections come after the three local ones (external searches arrive late, so they must not push earlier rows down).
   // Keep it in a separate memo from the local rows so a plugin response or typing in a field does not reset the cursor of the local results.

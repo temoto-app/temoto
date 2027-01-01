@@ -82,6 +82,7 @@ import {
   indexShadowText,
   missingQueryChars
 } from './tokenize.js'
+import { clipSearchQuery } from '@shared/search-limits.js'
 import { DEFAULT_IDLE_SECONDS, DEFAULT_TICK_MS } from './scheduler.js'
 import {
   SLOW_BATCH_SIZE,
@@ -1980,7 +1981,47 @@ export class IndexService {
     return this.latestSeq.size
   }
 
+  /** Every body and conversation search comes through here, so this is where the length of the term is bounded (TODO 1569). */
   async search(
+    term: string,
+    scope: SearchScope,
+    options: {
+      limit?: number
+      forAgent?: boolean
+      sources?: readonly string[]
+      /** Query sequence number of UI incremental search (P6). The gateway does not pass it. */
+      seq?: number
+      /** The window the query came from (the renderer's webContents id, TODO 497). Numbers are compared within this window. */
+      origin?: number
+      /**
+       * Absolute path of the current working folder (item 100). **Validated** (main's `assertAllowed` and
+       * the index process's `FsIndexer.cwdPathOf`). Only affects File search; when passed, the results are split into
+       * two sections, "inside cwd" and "everything else". `cwdUri` is the original text to return for the heading.
+       */
+      cwd?: string
+      cwdUri?: string
+      /**
+       * Threads for the conversation search's "this working folder" section (TODO 1096). The ids of threads whose cwd is (under) that folder,
+       * which main looks up from the thread table (the index does not hold a thread's cwd). When passed together with `cwdUri`, the conversation search results are split into
+       * two sections, "messages of these threads" and "everything else (including transcripts)". An empty array means "none" (the section has 0 hits).
+       */
+      threadIds?: readonly string[]
+      /**
+       * Absolute path of the Search screen's scope (TODO 437). **Validated** (main's `assertAllowed` and the index process's
+       * `FsIndexer.cwdPathOf`). Only affects File search; when passed, returns **only the inside of that subtree** as a single section
+       * (no `cwd` section is made). If the subtree is not in the index, 0 hits.
+       */
+      scope?: string
+      /** Receives how long each stage took (TODO 1484). Omitted by callers whose searches are not timed. */
+      stages?: SearchStages
+    } = {}
+  ): Promise<SearchResponse> {
+    const { query, clipped } = clipSearchQuery(term)
+    const response = await this.runSearch(query, scope, options)
+    return clipped && response.stale !== true ? { ...response, truncated: true, queryClipped: true } : response
+  }
+
+  private async runSearch(
     rawQuery: string,
     scope: SearchScope,
     options: {
@@ -2237,9 +2278,19 @@ export class IndexService {
    * typing in both search boxes at once, or in different windows, never discards each other.
    */
   async searchThread(
-    query: string,
+    term: string,
     threadId: string,
     options: { seq?: number; origin?: number } = {}
+  ): Promise<ThreadSearchResponse> {
+    const { query, clipped } = clipSearchQuery(term)
+    const response = await this.runThreadSearch(query, threadId, options)
+    return clipped && response.stale !== true ? { ...response, truncated: true } : response
+  }
+
+  private async runThreadSearch(
+    query: string,
+    threadId: string,
+    options: { seq?: number; origin?: number }
   ): Promise<ThreadSearchResponse> {
     const seqKey = seqKeyOf('thread', options.origin)
     if (this.isStale(seqKey, options.seq, true)) return { eventIds: [], truncated: false, stale: true }

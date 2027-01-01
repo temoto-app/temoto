@@ -50,7 +50,7 @@ import {
 import { shellCommandOf } from '@shared/shell-input.js'
 import { isWebViewerUrl } from '@shared/open-external.js'
 import { isGitRepositoryUri } from '@shared/plugin-git.js'
-import { isLocalHtmlUrl } from '@shared/local-html.js'
+import { isLocalHtmlUrl, mayOpenPathInWebView } from '@shared/local-html.js'
 import { isThreadLinkId, type ThreadLinkLocation } from '@shared/thread-link.js'
 import type {
   ApprovalDecision,
@@ -133,6 +133,8 @@ import { ThreadViews } from '../windows.js'
 import { RuntimeRestore, type RuntimeRestoreStats } from './runtime-restore.js'
 import { DraftConflictTracker } from './draft-conflicts.js'
 import { ViewerCommandReplies } from './viewer-command-replies.js'
+import { WrittenHtmlTracker, fingerprintOfFile } from './written-html.js'
+import { HTML_VIEWER_ID, type AgentPageBlock } from '../web/agent-local-html.js'
 import { newApprovalItems } from '../notify.js'
 import {
   isOwnScratchCwd,
@@ -142,7 +144,8 @@ import {
   sweepableScratchDirs,
   type ScratchRootEntry
 } from './scratch.js'
-import type { AgentAdapter, TranscriptSessionInfo } from './types.js'
+import { importableTranscripts } from './transcript-import.js'
+import type { AgentAdapter, TranscriptSessionInfo, TranscriptStore } from './types.js'
 import { MAX_VIEWER_HIGHLIGHT, checkSelection, resolveToolPath } from './viewer-tools.js'
 import { isWorkingFolderMissing } from './working-folder.js'
 import { WorktreeUserFinder } from './worktree-users.js'
@@ -485,6 +488,8 @@ export interface SessionManagerDeps {
    */
   readonly adapters: readonly AgentAdapter[]
   readonly fs: FsAccess
+  /** TODO 1574: whether conversations held outside the app may be listed and continued (a named profile says no by default). Omitted = yes. */
+  readonly importsTranscripts?: boolean
   /**
    * TODO 1352: the protected-folder deferral's view of the reference scope at launch (`src/main/fs/tcc-deferral.ts`). The recorded
    * `allowedDirs` keeps the full default scope; only what is passed to the backend at launch follows the deferral. Omitted = as recorded (tests).
@@ -812,6 +817,23 @@ export class SessionManager {
   private readonly interruptHints = new Map<string, InterruptReason>()
   /** Record of writes to the main working copy by a turn split off with a worktree (TODO 700). */
   private readonly outsideWrites = new OutsideWriteTracker()
+  /**
+   * TODO 1580: the isolated local page each conversation last showed in the viewer (conversation -> page URL), while its memory holds the page's
+   * file. Memory only: the URLs live for one launch. What it names is checked again when the page is loaded (`web.load`).
+   */
+  private readonly localPages = new Map<string, string>()
+  /** TODO 1575: the HTML files each conversation's AI wrote in this launch. */
+  private readonly writtenHtml = new WrittenHtmlTracker({
+    realPathOf: (path) => {
+      try {
+        // The choke point first: a link into a stopped volume is refused before it is touched.
+        return realpathSync.native(this.deps.fs.assertAllowed(pathToUri(path), false))
+      } catch {
+        return null
+      }
+    },
+    fingerprintOf: (realPath) => fingerprintOfFile(realPath)
+  })
   /** Record of worktrees confirmed to exist for subagents that run in a worktree (TODO 633 stage 2, memory only). */
   private readonly subtaskWorktrees = new SubtaskWorktrees({
     // `deps` is a constructor argument, so it is looked up at call time rather than in field initializers.
@@ -1081,6 +1103,7 @@ export class SessionManager {
       emitThread: (threadId) => this.emitThread(threadId),
       requestApproval: (input) => this.broker.request(input),
       hasReadSecret: (threadId) => this.broker.hasReadSecret(threadId),
+      noteToolCall: (threadId, toolName, toolUseId, input) => this.noteWrittenHtml(threadId, toolName, { toolUseId, input }),
       cancelApprovalRequest: (threadId, match, reason) => this.broker.cancelRequest(threadId, match, reason),
       approvalCancelEpoch: (threadId) => this.broker.cancelEpoch(threadId),
       viewsOf: (threadId) => this.views.viewsOf(threadId),
@@ -1321,8 +1344,11 @@ export class SessionManager {
       backgroundShellEvictTimeoutMs: () => this.backgroundShellEvictTimeoutMs,
       backgroundShellsChanged: () => this.lifecycle.armShellExpiry(),
       applyWorktreeChange: (threadId, payload, at) => this.applyWorktreeChange(threadId, payload, at),
-      noteWriteTarget: (threadId, name, payload, parentToolUseId) =>
-        this.noteWriteTarget(threadId, name, payload, parentToolUseId),
+      noteWriteTarget: (threadId, name, payload, parentToolUseId) => {
+        this.noteWrittenHtml(threadId, name, payload)
+        this.noteWriteTarget(threadId, name, payload, parentToolUseId)
+      },
+      noteToolResult: (threadId, toolUseId, ok) => this.writtenHtml.noteResult(threadId, toolUseId, ok),
       noteSecretRead: (threadId, name, input) => this.noteSecretRead(threadId, name, input),
       markOutsideWrite: (threadId, sessionId, hit, at) => this.markOutsideWrite(threadId, sessionId, hit, at),
       toContextUsage: (thread, usage, at) => this.toContextUsage(thread, usage, at),
@@ -1981,9 +2007,9 @@ export class SessionManager {
    *    the process exits, nor on memory lost at a restart.
    * Closed side by default: a conversation with no record of the current turn's starter counts as unattended.
    */
-  private isUnattendedTurnNow(threadId: string): boolean {
+  private isUnattendedTurnNow(threadId: string, known?: Thread): boolean {
     if (this.isUnattended(threadId)) return true
-    const thread = this.store.getThread(threadId)
+    const thread = known ?? this.store.getThread(threadId)
     const startedUnwatched =
       (thread?.scheduledJobId !== undefined && thread.scheduledJobId !== '') ||
       thread?.triggerOrigin !== undefined ||
@@ -2202,10 +2228,12 @@ export class SessionManager {
     // An id from the previous table (item 91) is shown to the renderer under today's alias. The row is left as is (it is
     // rewritten at the next "from now on" send). If unchanged, pass the same object.
     const modelId = this.canonicalModel(record.thread.backend, record.thread.modelId)
+    const localPage = this.localPages.get(record.thread.id)
     return {
       thread: modelId === record.thread.modelId ? record.thread : { ...record.thread, modelId },
       runtime: this.runtimeOf(record),
-      preview: record.preview
+      preview: record.preview,
+      ...(localPage === undefined ? {} : { localPage })
     }
   }
 
@@ -3133,7 +3161,7 @@ export class SessionManager {
     const adapter =
       input.backend === undefined ? this.primary : this.adapters.get(input.backend)
     if (adapter === undefined) throw reasonError('backend-not-registered')
-    const transcripts = adapter.transcripts
+    const transcripts = this.importable(adapter)
     if (transcripts === null) throw reasonError('transcript-not-found')
     const info = await transcripts.findSession(request.sessionId)
     if (info === null) throw reasonError('transcript-not-found')
@@ -3269,11 +3297,19 @@ export class SessionManager {
   }
 
   /**
+   * The transcripts a conversation may be taken in from (listing, continuing, "was this folder used before"). Empty where the profile does not
+   * take them in (TODO 1574). A thread's own past part and tool results are read from the backend's store directly.
+   */
+  private importable(adapter: AgentAdapter): TranscriptStore | null {
+    return importableTranscripts(adapter.transcripts, this.deps.importsTranscripts ?? true)
+  }
+
+  /**
    * The "from CLI conversations" list (item 111). Most recent first. Session ids that an aios thread owns
    * (including deleted ones) are not shown: if alive, just open that thread, and a deleted one cannot be continued.
    */
   async listTranscriptSessions(): Promise<readonly TranscriptSession[]> {
-    const transcripts = this.primary.transcripts
+    const transcripts = this.importable(this.primary)
     if (transcripts === null) return []
     const owned = this.store.ownedBackendSessions()
     const out: TranscriptSession[] = []
@@ -3286,7 +3322,7 @@ export class SessionManager {
 
   /** The conversation that a transcript hit in conversation search points to (item 111). `threadId` is set if aios already has it. */
   async transcriptSessionOfUri(uri: string): Promise<TranscriptSession | null> {
-    const transcripts = this.primary.transcripts
+    const transcripts = this.importable(this.primary)
     if (transcripts === null) return null
     const info = await transcripts.describeUri(uri)
     if (info === null) return null
@@ -3461,7 +3497,7 @@ export class SessionManager {
       assertAllowed: (uri, asDirectory) => this.deps.fs.assertAllowed(uri, asDirectory),
       knownCwd: (path) => this.store.hasCwd(path),
       hasTranscript: async (paths) => {
-        const transcripts = adapter.transcripts
+        const transcripts = this.importable(adapter)
         if (transcripts === null) return false
         const keys = new Set(paths.map((path) => foldPath(path)))
         for (const info of await transcripts.listSessions()) {
@@ -3633,6 +3669,7 @@ export class SessionManager {
       this.todos.delete(threadId)
       this.leaveRuntimeRestore(threadId)
       this.planModes.delete(threadId)
+      this.localPages.delete(threadId)
       this.manuallyUnread.delete(threadId)
       // It was never sent, so there should be no row in the conversation index (6.1), but align with the promise that the index goes when the canonical copy goes (6.2).
       // The index SQL is run by the index process (RPC, constraint 8.1).
@@ -4117,6 +4154,8 @@ export class SessionManager {
     this.leaveRuntimeRestore(threadId)
     this.planModes.delete(threadId)
     this.outsideWrites.forget(threadId)
+    this.writtenHtml.forget(threadId)
+    this.localPages.delete(threadId)
     this.manuallyUnread.delete(threadId)
     // When the canonical copy is gone, the index goes too (tombstone of 6.2 / 6.5).
     this.deps.index.removeThread(threadId)
@@ -4323,6 +4362,49 @@ export class SessionManager {
       this.broker.markSecretRead(threadId, source)
       return
     }
+  }
+
+  /**
+   * TODO 1575: a call that writes an HTML file, whole or in part, kept until its result arrives. The tool names and argument shapes are the
+   * adapter's (constraint 6). The row is read (main's synchronous SQL) only once the target is an HTML file. A subagent's write counts (it is
+   * this conversation's work). A relative path never counts: the folder the backend is in after a `cd` is not known here.
+   */
+  private noteWrittenHtml(threadId: string, name: string, payload: { readonly toolUseId: string; readonly input: unknown }): void {
+    const htmlWriteOf = (adapter: AgentAdapter | undefined): { path: string; whole: boolean } | null => {
+      const preview = adapter?.writePreview?.(name, payload.input) ?? null
+      if (preview === null || !isAbsolute(preview.path) || !mayOpenPathInWebView(HTML_VIEWER_ID, preview.path)) return null
+      return { path: preview.path, whole: preview.change.kind === 'overwrite' }
+    }
+    if (![...this.adapters.values()].some((adapter) => htmlWriteOf(adapter) !== null)) return
+    const thread = this.store.getThread(threadId)
+    const write = thread === null ? null : htmlWriteOf(this.adapters.get(thread.backend))
+    if (write === null) return
+    if (write.whole) this.writtenHtml.noteWrite(threadId, payload.toolUseId, write.path)
+    else this.writtenHtml.noteEdit(threadId, payload.toolUseId, write.path)
+  }
+
+  /**
+   * TODO 1575 (ARCHITECTURE 5.2.1): **the one judgment** of whether the pages this conversation's AI opened by itself may run now: when one opens
+   * and for every request it makes. The conversations where `openUrl` asks a person, or whose network is limited, have none. Anything that
+   * cannot be told is refused.
+   */
+  agentPageBlock(threadId: string): AgentPageBlock | null {
+    if (this.stopped) return 'gone'
+    try {
+      const thread = this.store.getThread(threadId)
+      if (thread === null) return 'gone'
+      if (thread.approvalStrict !== false) return 'strict'
+      if (thread.osSandbox === true || this.live.get(threadId)?.osSandbox === true) return 'os-sandbox'
+      if (this.broker.hasReadSecret(threadId)) return 'secret-read'
+      return this.isUnattendedTurnNow(threadId, thread) ? 'unattended' : null
+    } catch {
+      return 'gone'
+    }
+  }
+
+  /** TODO 1575: the sha256 of what this conversation's AI wrote at this real path (null: it did not). */
+  writtenHtmlFingerprint(threadId: string, realPath: string): string | null {
+    return this.writtenHtml.fingerprint(threadId, realPath)
   }
 
   /**
@@ -4814,13 +4896,23 @@ export class SessionManager {
    * paths that are not `file:` or that hit the exclusion rules are not written (the memory stays as before).
    * The search term is cut by length. Whether it can be opened and read (the file vanished, etc.) is not checked;
    * that is covered by the error display of the viewer's read (`ViewerBroker.read`, item 160) when it is reopened.
+   *
+   * TODO 1580: an isolated local HTML page is stored as its **file** (the page's token lives for one launch, so after a restart the file opens in
+   * Preview). The page itself is kept next to it in memory (`ThreadSummary.localPage`), only if it is open in a tab of this conversation.
    */
   setViewerState(threadId: string, uri: string | null, highlight: string | null): void {
     const thread = this.store.getThread(threadId)
     if (thread === null) return
     let normalized: string | null = null
-    // TODO 1367: an isolated local HTML page is not remembered (its token lives for one launch). The memory stays as it was.
-    if (uri !== null && isLocalHtmlUrl(uri)) return
+    let localPage: string | null = null
+    if (uri !== null && isLocalHtmlUrl(uri)) {
+      const page = this.deps.webTabs?.localPageOf?.(threadId, uri) ?? null
+      if (page === null) return
+      if (page.own) localPage = uri
+      // The same file as before keeps its search term.
+      highlight = thread.lastViewerUri === page.fileUri ? thread.lastViewerHighlight : null
+      uri = page.fileUri
+    }
     if (uri !== null && isWebViewerUrl(uri)) {
       // A web page (TODO 400). Remember the URL (it is not fetched at startup; the renderer shows only the heading).
       // If a secret (token etc.) is visible in the URL, do not remember it (same table as the redaction of constraint 10).
@@ -4828,9 +4920,7 @@ export class SessionManager {
         log.warn('thread.viewerState.rejected', { threadId, reason: 'secret' })
         return
       }
-      if (thread.lastViewerUri === uri && thread.lastViewerHighlight === null) return
-      this.store.setViewerState(threadId, uri, null)
-      this.emitThread(threadId)
+      this.writeViewerState(thread, uri, null, null)
       return
     }
     if (uri !== null && isGitRepositoryUri(uri)) {
@@ -4840,9 +4930,7 @@ export class SessionManager {
         log.warn('thread.viewerState.rejected', { threadId, reason: 'repository' })
         return
       }
-      if (thread.lastViewerUri === repository && thread.lastViewerHighlight === null) return
-      this.store.setViewerState(threadId, repository, null)
-      this.emitThread(threadId)
+      this.writeViewerState(thread, repository, null, null)
       return
     }
     if (uri !== null) {
@@ -4866,10 +4954,18 @@ export class SessionManager {
     const trimmed = highlight?.trim() ?? ''
     const query =
       normalized === null || trimmed === '' ? null : trimmed.slice(0, MAX_VIEWER_HIGHLIGHT)
-    if (thread.lastViewerUri === normalized && thread.lastViewerHighlight === query) return
-    this.store.setViewerState(threadId, normalized, query)
+    this.writeViewerState(thread, normalized, query, localPage)
+  }
+
+  /** Writes validated values. Nothing happens if neither what is stored nor the local page (TODO 1580) changes. */
+  private writeViewerState(thread: Thread, uri: string | null, highlight: string | null, localPage: string | null): void {
+    const stored = thread.lastViewerUri === uri && thread.lastViewerHighlight === highlight
+    if (stored && (this.localPages.get(thread.id) ?? null) === localPage) return
+    if (localPage === null) this.localPages.delete(thread.id)
+    else this.localPages.set(thread.id, localPage)
+    if (!stored) this.store.setViewerState(thread.id, uri, highlight)
     // Also deliver to the lists of other windows (T21). The renderer throttles at 300 ms before calling.
-    this.emitThread(threadId)
+    this.emitThread(thread.id)
   }
 
   /** The viewer's back / forward history (TODO 772). The body is in `viewer-history.ts`. It only reads and does not fetch URLs. */
