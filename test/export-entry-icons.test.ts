@@ -99,25 +99,17 @@ describe('export button on hover (TODO 864 / 866)', () => {
 })
 
 describe('icons at the upper right of the heading (TODO 865 / 866)', () => {
-  it('shows three icons for viewer, editor and export, with the names as in the previous text', async () => {
+  it('shows only the export icon: new tab and editor moved out of the heading (TODO 1578)', async () => {
     await seedThread(true)
     const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
     act(() => root.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
     await settle()
-    const buttons = Array.from(host.querySelectorAll('button.thread-action'))
-    expect(buttons.map((button) => button.className)).toEqual([
-      'icon-button thread-action thread-action-viewer',
-      'icon-button thread-action thread-action-editor',
-      'icon-button menu-button thread-action'
-    ])
-    for (const button of buttons) {
-      expect(button.querySelector('svg')).not.toBeNull()
-      expect(button.textContent).toBe('')
-    }
-    expect(buttons[0]?.getAttribute('aria-label')).toBe('New tab in the viewer (URL or file path)')
-    expect(buttons[1]?.getAttribute('aria-label')).toMatch(/^Open the folder in /)
-    expect(buttons[2]?.getAttribute('aria-label')).toBe('Export conversation')
-    expect(buttons[2]?.closest('.thread-action-export')).not.toBeNull()
+    const buttons = Array.from(host.querySelectorAll('button'))
+    expect(buttons.map((button) => button.className)).toEqual(['icon-button menu-button thread-action'])
+    expect(buttons[0]?.querySelector('svg')).not.toBeNull()
+    expect(buttons[0]?.textContent).toBe('')
+    expect(buttons[0]?.getAttribute('aria-label')).toBe('Export conversation')
+    expect(buttons[0]?.closest('.thread-action-export')).not.toBeNull()
   })
 
   it('export is a small menu, and choosing PDF sends the whole conversation to savePdf', async () => {
@@ -132,16 +124,6 @@ describe('icons at the upper right of the heading (TODO 865 / 866)', () => {
     expect(saveHtml).not.toHaveBeenCalled()
     expect(savePdf).toHaveBeenCalledTimes(1)
     expect(savePdf.mock.calls[0]?.[1]).toEqual({ kind: 'all' })
-  })
-
-  it('shows no editor button for a thread without cwd (scratch area, old rows)', async () => {
-    await seedThread(false)
-    const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
-    act(() => root.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
-    await settle()
-    expect(host.querySelector('button.thread-action-editor')).toBeNull()
-    expect(host.querySelector('button.thread-action-viewer')).not.toBeNull()
-    expect(host.querySelector('.thread-action-export button')).not.toBeNull()
   })
 
   it('in the ThreadPane heading it is left of 🔍, and ⋯ stays to its right', async () => {

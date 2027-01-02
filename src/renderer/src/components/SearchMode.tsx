@@ -320,6 +320,20 @@ export function SearchMode(): React.JSX.Element {
     return () => clearTimeout(timer)
   }, [conversationDraft, setConversationQuery])
 
+  // TODO 1572-7: leaving Search within the debounce would drop the last edit of the file-body / file-name boxes (the
+  // timers above are cancelled), and the next mount would show the previous term again. Commit what the boxes hold.
+  const latestDrafts = useRef({ file: fileDraft, name: nameDraft })
+  latestDrafts.current = { file: fileDraft, name: nameDraft }
+  useEffect(
+    () => () => {
+      const store = useSearch.getState()
+      const { file, name } = latestDrafts.current
+      if (file !== store.fileQuery) store.setFileQuery(file)
+      if (name !== store.nameQuery) store.setNameQuery(name)
+    },
+    []
+  )
+
   // When the thread is switched and cwd changes, re-run an already-typed search with the new cwd (item 100).
   // The same applies when switching outside search mode and coming back (comparing with the last cwd used is on the store's side).
   useEffect(() => {

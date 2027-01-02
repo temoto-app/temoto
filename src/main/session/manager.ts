@@ -15,6 +15,8 @@
  * - **The limit on concurrency is memory.** Rate limits are not hit (spike 5).
  */
 import { RunNotStartedError } from '../schedule/not-started.js'
+import type { LaterMessage, LaterThreads, LostLater } from '../schedule/later-threads.js'
+import type { LaterOrigin } from '../schedule/store.js'
 import type { AiReminderGate } from '../schedule/ai-reminders.js'
 import type { AiScheduleGate } from '../schedule/ai-schedules.js'
 import { randomUUID } from 'node:crypto'
@@ -2119,6 +2121,149 @@ export class SessionManager {
     this.record(threadId, { ...base, payload: { ...base.payload, decidedAt: at, outcome } })
   }
 
+  /** TODO 1573: what `JobScheduler` needs to know about the conversation of a "send later" (6.2.4). */
+  readonly laterThreads: LaterThreads = {
+    setTitle: (threadId, message) => this.titleFromLater(threadId, message),
+    isGone: (threadId) => !this.store.hasThreadRow(threadId),
+    originOf: (threadId) => {
+      const thread = this.store.getThread(threadId)
+      if (thread === null) return null
+      const cwd = this.store.cwdPathOf(threadId)
+      const scratch = cwd !== null && isScratchCwd(this.deps.fs.homePath, cwd, threadId, this.deps.scratchRoot)
+      return {
+        cwd: scratch ? null : cwd,
+        backend: thread.backend,
+        modelId: thread.modelId,
+        thinking: thread.thinking,
+        approvalStrict: thread.approvalStrict,
+        osSandbox: thread.osSandbox === true,
+        roleId: thread.roleId ?? null
+      }
+    },
+    recover: (lost, adopt) => this.recoverLater(lost, adopt)
+  }
+
+  /** `LaterThreads.recover`. Until the transaction, what exists is an empty conversation without a title, which is removed if nothing adopts it. */
+  private async recoverLater(lost: LostLater, adopt: (threadId: string) => boolean): Promise<void> {
+    const { thread, folderLost } = await this.recreateLost(lost.origin)
+    const { id } = thread
+    const now = Date.now()
+    // From here on the empty conversation is removed on any failure, so that retries do not pile them up.
+    const discard = (): void => {
+      this.store.purgeAbandonedThread(id, now)
+      this.emitThreads()
+    }
+    let title: string | null = null
+    try {
+      title = autoTitleOf(this.attachmentService.composeText(thread, lost.message))
+    } catch (err) {
+      // An attachment that cannot be turned into a path: the message still comes back, without a title from it.
+      log.warn('thread.later.titleFailed', { threadId: id, ...errorFields(err) })
+    }
+    const line: AiosEvent = {
+      id: randomUUID(),
+      sessionId: '',
+      threadId: id,
+      ts: now,
+      actor: 'main',
+      kind: 'error',
+      payload: { message: reasonError(folderLost ? 'later-recovered-no-folder' : 'later-recovered').message, code: null, origin: 'internal' }
+    }
+    // One transaction, so a crash cannot leave the message in a conversation that does not say why it is there.
+    let adopted: boolean
+    try {
+      adopted = this.deps.db.transaction(() => {
+        if (this.stopped || this.stopping || !adopt(id)) return false
+        if (title !== null) this.store.setAutoTitle(id, title)
+        this.store.touchLastEvent(id, now, { unread: true })
+        this.store.appendEvents(thread, null, [line])
+        return true
+      })()
+    } catch (err) {
+      discard()
+      throw err
+    }
+    if (!adopted) this.store.purgeAbandonedThread(id, now)
+    // With "do not save" the line was not written: show it while the app runs, like any other event of such a conversation.
+    else if (thread.retention === 'none') this.record(id, line)
+    this.emitThreads()
+    if (!adopted && (this.stopped || this.stopping)) throw new RunNotStartedError()
+  }
+
+  /**
+   * A conversation like the one that is gone. First as it was, then (no sandbox wanted) in its folder with the default backend and Model, then without
+   * its folder (a scratch area), then there with the default backend and Model and no Teammate: the next is tried when the folder cannot be used, the OS sandbox it had is not available for it, or the conversation cannot be made. The
+   * strict mode is kept in every case, and the sandbox wherever the backend has it; where it does not, the conversation starts strict. With no record
+   * the folder is unknown too, and the sandbox counts as ON.
+   */
+  private async recreateLost(origin: LaterOrigin | null): Promise<{ readonly thread: Thread; readonly folderLost: boolean }> {
+    const assertRunning = (): void => {
+      if (this.stopped || this.stopping) throw new RunNotStartedError()
+    }
+    const wantSandbox = origin?.osSandbox ?? true
+    const make = async (input: CreateThreadInput): Promise<Thread> => {
+      assertRunning()
+      const thread = await this.createThread({ ...input, approvalStrict: origin?.approvalStrict === true }, null, {
+        osSandbox: wantSandbox,
+        // The recorded value is the conversation's own, which the user may have switched off under a strict Teammate.
+        inheritStrict: true
+      })
+      // The sandbox was wanted and this backend cannot give it (the conversation is marked "sandbox missing" by `createThread`): it has no
+      // folder by now, and it starts strict so that nothing runs unasked in place of the lost protection. The user can switch it off.
+      if (!wantSandbox || thread.osSandbox === true || thread.approvalStrict === true) return thread
+      this.store.setStrict(thread.id, true)
+      return this.store.getThread(thread.id) ?? thread
+    }
+    const asItWas = (place: CreateThreadInput): Promise<Thread> => {
+      if (origin === null) return make(place)
+      const { backend, modelId, thinking, roleId } = origin
+      const role = roleId !== null && (this.deps.roles?.get(roleId) ?? null) !== null ? { roleId } : {}
+      return make({ ...place, backend, modelId, thinking, ...role })
+    }
+    assertRunning()
+    if (origin !== null && origin.cwd !== null) {
+      const cwdUri = pathToUri(origin.cwd)
+      try {
+        await this.waitForVolumeRules(origin.cwd)
+        const usable = (await this.deps.fs.allowedInTime(cwdUri, true))?.kind === 'directory'
+        const adapter = this.adapters.get(origin.backend)
+        const sandboxed = !origin.osSandbox || (adapter !== undefined && (await adapter.getStatus()).features['os-sandbox'])
+        if (usable && sandboxed) {
+          try {
+            return { thread: await asItWas({ cwdUri }), folderLost: false }
+          } catch (err) {
+            assertRunning()
+            // The folder is fine and something else is gone (the Model, the backend, the Teammate): keep the folder with the defaults. Only when
+            // no sandbox was wanted - the default backend may not have one, and the folder is never opened with less protection.
+            if (origin.osSandbox) throw err
+            log.warn('thread.later.recreateFailed', { folder: true, defaults: false, ...errorFields(err) })
+            return { thread: await make({ cwdUri, modelId: null, thinking: null }), folderLost: false }
+          }
+        }
+      } catch (err) {
+        assertRunning()
+        log.warn('thread.later.recreateFailed', { folder: true, ...errorFields(err) })
+      }
+    }
+    const folderLost = origin === null || origin.cwd !== null
+    try {
+      return { thread: await asItWas({ scratch: true }), folderLost }
+    } catch (err) {
+      assertRunning()
+      log.warn('thread.later.recreateFailed', { folder: false, ...errorFields(err) })
+    }
+    return { thread: await make({ scratch: true, modelId: null, thinking: null }), folderLost }
+  }
+
+  /** The title a send of `message` would give, while the conversation has none of its own. null = no reservation is left. */
+  private titleFromLater(threadId: string, message: LaterMessage | null): void {
+    if (this.stopped) return
+    const thread = this.store.getThread(threadId)
+    if (thread === null) return
+    const title = message === null ? null : autoTitleOf(this.attachmentService.composeText(thread, message))
+    if (this.store.setReservedTitle(threadId, title)) this.emitThread(threadId)
+  }
+
   /** TODO 1265 (7.6.9): connect the gateway's reminder tools to the scheduler (created after this manager, so connected later). */
   setAiReminders(gate: AiReminderGate | null): void {
     this.aiReminders = gate
@@ -3961,7 +4106,7 @@ export class SessionManager {
     const created = this.store.createThread({
       id: randomUUID(),
       title: thread.title,
-      titleAuto: thread.title === DEFAULT_TITLE,
+      titleAuto: thread.title === DEFAULT_TITLE || this.store.hasProvisionalTitle(thread.id),
       cwd: uriToPath(thread.cwdUri),
       allowedDirs: thread.allowedDirUris.map(uriToPath),
       retention: thread.retention,
@@ -5360,10 +5505,8 @@ export class SessionManager {
     const titleSource =
       input.selection === undefined ? text : this.attachmentService.composeText(thread, { ...input, selection: undefined })
     // Build the title from the first body line that skips the attachment-mark lines (TODO 608). If the body is only attachments, use the attachment's name.
-    const firstLine = titleLineOf(titleSource)
-    const named =
-      firstLine !== undefined &&
-      this.store.setAutoTitle(threadId, redactText(firstLine).text.trim().slice(0, MAX_AUTO_TITLE)) // TODO 859: the title gets the same redaction as the persistence choke point
+    const autoTitle = autoTitleOf(titleSource)
+    const named = autoTitle !== null && this.store.setAutoTitle(threadId, autoTitle)
     if (named) this.emitThreads()
     else this.emitThread(threadId)
 
@@ -6081,6 +6224,12 @@ function titleLineOf(titleSource: string): string | undefined {
   }
   const names = lines.length > 0 && lines[0] !== undefined ? attachmentNamesInLine(lines[0]) : []
   return names.length > 0 ? names.join(', ') : undefined
+}
+
+/** The automatic title of a message (its composed text), or null if it gives none. TODO 859: the same redaction as the persistence choke point. */
+function autoTitleOf(titleSource: string): string | null {
+  const line = titleLineOf(titleSource)
+  return line === undefined ? null : redactText(line).text.trim().slice(0, MAX_AUTO_TITLE)
 }
 
 /**

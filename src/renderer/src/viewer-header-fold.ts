@@ -26,13 +26,16 @@ export function foldHeaderItems({
   available,
   gap,
   fixed,
-  items
+  items,
+  barMin = ADDRESS_MIN_PX
 }: {
   readonly available: number
   readonly gap: number
-  /** The widths of what never folds beside the bar (back / forward, the Web tab's site button). */
+  /** The widths of what never folds beside the bar (back / forward, the Web tab's site button, "new tab"). */
   readonly fixed: readonly number[]
   readonly items: readonly FoldItem[]
+  /** What the bar keeps; wider than `ADDRESS_MIN_PX` when a button is drawn inside it. */
+  readonly barMin?: number
 }): readonly string[] {
   const byRank = [...items].sort((a, b) => a.rank - b.rank)
   for (let count = 0; count <= byRank.length; count++) {
@@ -40,7 +43,7 @@ export function foldHeaderItems({
     const more = count > 0 ? 1 : 0
     const need =
       fixed.reduce((sum, width) => sum + width, 0) +
-      ADDRESS_MIN_PX +
+      barMin +
       shown.reduce((sum, item) => sum + item.width, 0) +
       more * MORE_PX +
       gap * (fixed.length + shown.length + more)
@@ -62,7 +65,9 @@ function measureAndMark(header: HTMLElement): readonly string[] {
       : foldHeaderItems({
           available: header.clientWidth - padding,
           gap: parseFloat(style.columnGap) || 0,
-          fixed: [...header.querySelectorAll<HTMLElement>(':scope > .viewer-nav-group, :scope > .web-site-info')].map(
+          // TODO 1579: "copy path" is drawn inside the bar, so the bar keeps its text width beside it.
+          barMin: ADDRESS_MIN_PX + (header.querySelector<HTMLElement>('.viewer-address-copy')?.offsetWidth ?? 0),
+          fixed: [...header.querySelectorAll<HTMLElement>(':scope > .viewer-nav-group, :scope > .web-site-info, :scope > .viewer-new-tab')].map(
             (el) => el.offsetWidth
           ),
           items: elements.map((el) => ({

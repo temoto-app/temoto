@@ -149,6 +149,8 @@ export const en: Messages = {
   'sidebar.scan.deniedHint':
     'Allow Full Disk Access in System Settings > Privacy & Security to cover everything',
   'sidebar.scan.rescan': 'Rescan',
+  'sidebar.scan.about':
+    'Scans the list of files and folders on this Mac for the search index (home folder, /, /usr/local, iCloud Drive and the external volumes you allow).\nIt updates automatically: changes in the home folder and iCloud Drive are watched, and a full scan runs periodically (paused while the Mac is hot or in Low Power Mode).',
 
   // ---- SearchMode ----
   'search.section.files': 'Contents ({count})',
@@ -927,6 +929,7 @@ export const en: Messages = {
   'reason.shell-invalid': 'There is no command after !',
   // ---- Bundle E (items 108/115) ----
   'viewer.openInEditor': 'Open in editor',
+  'viewer.newTab': 'New tab (URL or file path)',
   'viewer.showInFiles': 'Show in {app} Files',
   // TODO 907: open with another viewer (VS Code's Reopen Editor With…).
   'viewer.reopenWith': 'Reopen With…',
@@ -1478,7 +1481,6 @@ export const en: Messages = {
   // Wave 15 bundle C
   // item 255: the thread heading's cwd button now starts a new thread there ('threads.newInFolder' is reused as its
   // title); "open in the editor" moved into the thread settings menu ({editor} = the external editor's name, item 115).
-  'threadSettings.openViewer': 'New tab in the viewer (URL or file path)',
   'threadSettings.openInEditor': 'Open the folder in {editor}',
   // Wave 15 bundle A (item 257): subagent blocks in the timeline (VS Code / CLI shape)
   'subagent.more': '+{count} more — show all',
@@ -1633,6 +1635,10 @@ export const en: Messages = {
   'reason.schedule-job-not-found': 'That scheduled job no longer exists',
   'reason.schedule-job-running': 'The previous run of this job is still going',
   'reason.schedule-plugin-unavailable': 'The extension for this task is disabled or no longer declares it',
+  'reason.later-recovered':
+    'A message scheduled to be sent later was not sent, because its conversation no longer existed. It is back in the message box here; send it if you still want to.',
+  'reason.later-recovered-no-folder':
+    'A message scheduled to be sent later was not sent, because its conversation no longer existed. It is back in the message box here; send it if you still want to. The original working folder is unknown or unavailable, so this conversation has none.',
   'reason.role-name-empty': 'Give the Teammate a name',
   'reason.role-not-found': 'This Teammate no longer exists (it may have been deleted in another window)',
   'reason.role-move-busy': 'A running conversation cannot be moved. Stop it and try again',
@@ -2058,6 +2064,7 @@ export const en: Messages = {
   'files.shortcut.documents': 'Documents',
   'files.shortcut.trash': 'Trash',
   'files.shortcut.tmp': 'tmp',
+  'files.shortcut.bar': 'Frequently used folders',
   'files.shortcut.unindexed': 'Not indexed (not in search)',
   'files.shortcut.readOnly': 'Read only (not indexed)',
   'files.symlink': 'Symbolic link',

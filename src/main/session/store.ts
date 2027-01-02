@@ -183,7 +183,10 @@ interface ThreadRow {
   /** Time the row was touched (written by per-column UPDATEs). **Not used for the list order** (migration 15). */
   updated_at: number
   last_event_at: number | null
-  /** 1 = the title is still the provisional one from creation (it may be named from the first line of the next send, migration 15). */
+  /**
+   * 1 = the title is still the provisional one from creation (it may be named from the first line of the next send, migration 15).
+   * 2 = named from a waiting "send later" (TODO 1573): shown as it is, but still provisional for the next send and for the abandoned-thread purge.
+   */
   title_auto: number
   /** Time of the logical deletion (migration 13, item 64). NULL = alive. `toThread` does not read it. */
   deleted_at: number | null
@@ -830,7 +833,7 @@ export class ThreadStore {
     // the UPDATE rather than reading and then writing (a rename by hand in between is not overwritten).
     this.updateAutoTitle = db.prepare(
       `UPDATE threads SET title = ?, title_auto = 0, updated_at = ?
-       WHERE id = ? AND deleted_at IS NULL AND title_auto = 1`
+       WHERE id = ? AND deleted_at IS NULL AND title_auto IN (1, 2)`
     )
     this.updateRetention = db.prepare(
       `UPDATE threads SET retention = ?, retention_days = ?, updated_at = ?
@@ -1457,6 +1460,52 @@ export class ThreadStore {
     return this.updateAutoTitle.run(title, now, id).changes > 0
   }
 
+  private selectThreadRowStatement: Statement | null = null
+
+  /** Whether any row with this id exists, also a logically deleted one (TODO 1573). `getThread` answers null for those. */
+  hasThreadRow(id: string): boolean {
+    this.selectThreadRowStatement ??= this.db.prepare(`SELECT 1 FROM threads WHERE id = ?`)
+    return this.selectThreadRowStatement.get(id) !== undefined
+  }
+
+  private selectCwdStatement: Statement | null = null
+
+  /** The working folder as the row holds it (a path). null if there is no live row or it is empty (a very old one): `cwdUri` cannot tell that from `/`. */
+  cwdPathOf(id: string): string | null {
+    this.selectCwdStatement ??= this.db.prepare(`SELECT cwd FROM threads WHERE id = ? AND deleted_at IS NULL`)
+    const row = this.selectCwdStatement.get(id) as { cwd: string } | undefined
+    return row === undefined || row.cwd === '' ? null : row.cwd
+  }
+
+  private selectTitleAutoStatement: Statement | null = null
+
+  /** Whether the title is still provisional (`title_auto` 1 or 2), for a conversation made from this one (TODO 1573). */
+  hasProvisionalTitle(id: string): boolean {
+    this.selectTitleAutoStatement ??= this.db.prepare(`SELECT 1 FROM threads WHERE id = ? AND title_auto IN (1, 2)`)
+    return this.selectTitleAutoStatement.get(id) !== undefined
+  }
+
+  private setReservedTitleStatement: Statement | null = null
+  private clearReservedTitleStatement: Statement | null = null
+
+  /**
+   * TODO 1573: the title a waiting "send later" gives a conversation that has none (`title_auto = 2`), or null when no reservation is left
+   * (back to the provisional title). A title given by hand or by a send is never touched. True if the title changed.
+   */
+  setReservedTitle(id: string, title: string | null, now = Date.now()): boolean {
+    if (title === null) {
+      this.clearReservedTitleStatement ??= this.db.prepare(
+        `UPDATE threads SET title = ?, title_auto = 1, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND title_auto = 2`
+      )
+      return this.clearReservedTitleStatement.run(UNTITLED_THREAD_TITLE, now, id).changes > 0
+    }
+    this.setReservedTitleStatement ??= this.db.prepare(
+      `UPDATE threads SET title = @title, title_auto = 2, updated_at = @now
+       WHERE id = @id AND deleted_at IS NULL AND (title_auto = 1 OR (title_auto = 2 AND title <> @title))`
+    )
+    return this.setReservedTitleStatement.run({ id, title, now }).changes > 0
+  }
+
   setRetention(
     id: string,
     retention: ThreadRetention,
@@ -1949,18 +1998,22 @@ export class ThreadStore {
   // deleted together via `ON DELETE CASCADE` (migration 1; `foreign_keys = ON` is in `db-open.ts`).
   // Lazy prepare is the same form as items 88 / 123 / 191 (not touching the order in the constructor).
   //
-  // - `title_auto = 1`: a row that was named by hand is kept as one where "there was input".
+  // - `title_auto` 1 or 2 (still provisional): a row that was named by hand is kept as one where "there was input".
   // - `last_event_at IS NULL`: there has been neither a send (`touchLastEvent`) nor a reply. A thread with `retention = 'none'`
   //   has no event rows, so the event count alone cannot decide.
   // - `turns = 0` and no sessions / thread_events rows: a double check just in case.
   // - Rows of branches (113), continued transcripts (111), and scheduled runs (323) have contents or waiting time, so they are excluded.
-  private static readonly ABANDONED_WHERE = `deleted_at IS NULL AND title_auto = 1
+  // - A row that a "send later" still points at (TODO 989 / 1573): the message left the Composer, so no draft protects it. Any such row counts
+  //   (waiting, being sent, failed); it is gone once the message is sent, cancelled or put back. Only here, not repeated in `SessionManager`.
+  private static readonly ABANDONED_WHERE = `deleted_at IS NULL AND title_auto IN (1, 2)
        AND last_event_at IS NULL AND turns = 0
        AND schedule_job_id IS NULL AND fork_origin IS NULL AND transcript_origin IS NULL
        AND trigger_origin IS NULL
        AND created_at <= @cutoff
        AND NOT EXISTS (SELECT 1 FROM thread_events e WHERE e.thread_id = threads.id)
-       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.thread_id = threads.id)`
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.thread_id = threads.id)
+       AND NOT EXISTS (SELECT 1 FROM scheduled_jobs j WHERE j.kind = 'later'
+         AND CASE WHEN json_valid(j.action) THEN json_extract(j.action, '$.threadId') END = threads.id)`
   private selectAbandonedStatement: Statement | null = null
   private purgeAbandonedStatement: Statement | null = null
 

@@ -34,6 +34,7 @@ import { acceptViewerSelection } from '../viewer-selection.js'
 import { Tooltip } from './Tooltip.js'
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { ViewerModeSwitch } from './ViewerModeSwitch.js'
+import { ViewerNewTabButton } from './ViewerNewTabButton.js'
 import { viewerFindMessageFor } from '../viewer-find.js'
 import { parseHelpUri, prepareHelpDocument, type HelpDocument } from '@shared/help.js'
 
@@ -368,6 +369,7 @@ function TransientFrame({
         <span className="viewer-spacer" />
         {showModes && showsViewModes(viewModes, '') ? <ViewerModeSwitch report={viewModes} onChange={changeViewMode} /> : null}
         {close}
+        <ViewerNewTabButton />
       </div>
       {viewer === undefined ? (
         <div className="viewer-pane empty">{t('common.loading')}</div>

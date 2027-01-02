@@ -71,6 +71,7 @@ import {
   type StoredResumeAction
 } from './store.js'
 import { RunNotStartedError } from './not-started.js'
+import type { LaterThreads } from './later-threads.js'
 import { AI_REMINDER_LIMITS } from './ai-reminders.js'
 import type { AiScheduleRow } from './ai-schedules.js'
 
@@ -159,6 +160,8 @@ export interface JobRunner {
   isThreadInterrupted(threadId: string): boolean
   /** Whether the thread is still running (responding, awaiting approval, or in the middle of sending). */
   isThreadBusy(threadId: string): boolean
+  /** TODO 1573: the conversation side of a "send later" (title, recovery). Omitted = left alone (tests). */
+  readonly laterThreads?: LaterThreads
   /** TODO 1405 (3): whether the thread wanted the OS sandbox but started without it. Omitted = never (tests). */
   isSandboxMissing?(threadId: string): boolean
   /** Whether one more session can be started now (the limit is not hit, or one can be evicted). */
@@ -258,7 +261,15 @@ function laterView(
 ): LaterSend {
   const flat = action.text.replace(/\s+/g, ' ').trim()
   const preview = flat.length > LATER_PREVIEW_CHARS ? `${flat.slice(0, LATER_PREVIEW_CHARS)}…` : flat
-  return { id, threadId: action.threadId, at, preview, attachments: action.attachments.length, ...failure }
+  return {
+    id,
+    threadId: action.threadId,
+    at,
+    preview,
+    attachments: action.attachments.length,
+    ...failure,
+    ...(action.recovered === true ? { recovered: true } : {})
+  }
 }
 
 export class JobScheduler {
@@ -332,6 +343,11 @@ export class JobScheduler {
     // TODO 989 (review): a "send later" that started sending and then died is shown in the list as a failure (once, before ticking).
     const interrupted = this.store.failInterruptedLater()
     if (interrupted > 0) log.warn('schedule.later.interrupted', { count: interrupted })
+    for (const job of this.store.list()) {
+      if (!isLaterJob(job)) continue
+      if (this.isLaterLost(job.action)) this.recoverLater(job.id, job.action)
+      else this.syncLaterTitle(job.action.threadId)
+    }
     this.startedAt = this.now()
     this.cancel =this.schedule(() => this.tick(), this.tickMs)
     this.tick()
@@ -438,6 +454,11 @@ export class JobScheduler {
         if (result.changed) changed = true
         continue
       }
+      // TODO 1573: being sent, or being put back into a new conversation. Not a skip: there is no later round that would replace it.
+      if (isLaterJob(job) && this.inFlight.has(job.id)) {
+        verdicts.set(job.id, 'skip-running')
+        continue
+      }
       let verdict = decideJob({
         job,
         now,
@@ -450,7 +471,8 @@ export class JobScheduler {
       if (verdict === 'skip-too-late' && isLaterJob(job)) verdict = 'run'
       if (verdict === 'run' && isLaterJob(job)) {
         verdicts.set(job.id, verdict)
-        this.fireLater(job.id, job.action, now)
+        if (this.isLaterLost(job.action)) this.recoverLater(job.id, job.action)
+        else this.fireLater(job.id, job.action, now)
         changed = true
         continue
       }
@@ -900,6 +922,7 @@ export class JobScheduler {
         () => {
           this.laterFailures.delete(jobId)
           this.store.delete(jobId)
+          this.syncLaterTitle(action.threadId)
         },
         (err: unknown) => {
           const failures = (this.laterFailures.get(jobId) ?? 0) + 1
@@ -908,6 +931,52 @@ export class JobScheduler {
           log.warn('schedule.later.failed', { jobId, threadId: action.threadId, failures, retry, error: errorText(err) })
           if (retry) this.store.reenableLater(jobId, this.now())
           else this.store.recordResult(jobId, 'failed', null, errorText(err))
+        }
+      )
+      .finally(() => {
+        this.inFlight.delete(jobId)
+        if (this.stopped) return
+        this.onChanged?.()
+        this.launchNext()
+      })
+    this.inFlight.set(jobId, done)
+  }
+
+  private isLaterLost(action: StoredLaterAction): boolean {
+    return this.runner.laterThreads?.isGone(action.threadId) === true
+  }
+
+  /**
+   * TODO 1573: the conversation of a "send later" is gone (found at startup or when its time came). The message is not sent: it goes into a new
+   * conversation as an unsent draft. `inFlight` keeps the two callers apart. If that new conversation is gone too, it is done again. A failure leaves the row as it was
+   * for the next tick it is due or the next launch; after `LATER_AUTO_RETRIES` it waits for the next launch.
+   */
+  private recoverLater(jobId: string, action: StoredLaterAction): void {
+    const threads = this.runner.laterThreads
+    if (threads === undefined || this.inFlight.has(jobId)) return
+    const lost = { origin: action.origin ?? null, message: action }
+    const done = threads
+      .recover(lost, (threadId) => {
+        const row = this.store.get(jobId)
+        // Looked at again: cancelled meanwhile, or already put into a conversation that still exists.
+        if (row === null || !isLaterJob(row) || !this.isLaterLost(row.action)) return false
+        const adopted = this.store.adoptLater(jobId, threadId, this.now())
+        if (adopted) log.info('schedule.later.recovered', { jobId, from: action.threadId, threadId, attachments: action.attachments.length })
+        return adopted
+      })
+      .then(
+        () => {
+          this.laterFailures.delete(jobId)
+        },
+        (err: unknown) => {
+          // Cut off by the shutdown: the next launch does it.
+          if (this.stopped || err instanceof RunNotStartedError) return
+          const failures = (this.laterFailures.get(jobId) ?? 0) + 1
+          this.laterFailures.set(jobId, failures)
+          log.warn('schedule.later.recoverFailed', { jobId, threadId: action.threadId, failures, error: errorText(err) })
+          if (failures <= LATER_AUTO_RETRIES) return
+          this.store.disable(jobId, this.now())
+          this.store.recordResult(jobId, 'failed', null, errorText(err))
         }
       )
       .finally(() => {
@@ -931,8 +1000,9 @@ export class JobScheduler {
       ...(input.thinking === undefined ? {} : { thinking: input.thinking }),
       ...(input.settingsScope === undefined ? {} : { settingsScope: input.settingsScope })
     }
-    const job = this.store.createLater(threadId, input.text, input.attachments, effective, now, settings)
+    const job = this.store.createLater(threadId, input.text, input.attachments, effective, now, settings, this.runner.laterThreads?.originOf(threadId) ?? null)
     log.info('schedule.later.reserved', { jobId: job.id, threadId, attachments: input.attachments.length })
+    this.syncLaterTitle(threadId)
     this.onChanged?.()
     return laterView(job.id, job.action as StoredLaterAction, effective)
   }
@@ -945,7 +1015,8 @@ export class JobScheduler {
       const failed = !job.enabled && job.lastOutcome === 'failed'
       // Those that started sending (disabled with an empty result) are not shown. Those that could not be sent (failed) are kept and shown.
       if (!job.enabled && !failed) continue
-      const at = nextScheduleTime(job.spec, job.anchorAt)
+      // A recovered one is shown whatever its time was: the list is how its window learns of it.
+      const at = nextScheduleTime(job.spec, job.anchorAt) ?? (job.action.recovered === true ? job.createdAt : null)
       if (at === null) continue
       result.push(laterView(job.id, job.action, at, { failed, error: failed ? job.lastError : null }))
     }
@@ -955,7 +1026,7 @@ export class JobScheduler {
   /** TODO 989 (review): send a reservation that could not be sent again (at the next tick. The count of automatic retries is also reset). */
   retryLater(id: string): void {
     const job = this.store.get(id)
-    if (this.stopped || job === null || !isLaterJob(job) || job.enabled || job.lastOutcome !== 'failed') return
+    if (this.stopped || job === null || !isLaterJob(job) || job.enabled || job.lastOutcome !== 'failed' || job.action.recovered === true) return
     this.laterFailures.delete(id)
     this.store.reenableLater(id, this.now())
     log.info('schedule.later.retry', { jobId: id })
@@ -971,9 +1042,21 @@ export class JobScheduler {
     if (job === null || !isLaterJob(job) || this.inFlight.has(id)) return null
     this.laterFailures.delete(id)
     this.store.delete(id)
+    this.syncLaterTitle(job.action.threadId)
     this.onChanged?.()
     const { text, attachments, settings } = job.action
     return { text, attachments, ...(settings ?? {}) }
+  }
+
+  /** TODO 1573: a conversation with no title of its own shows the first reservation that is left. Called after every change of its reservations. */
+  private syncLaterTitle(threadId: string): void {
+    const first = this.store.list().find((job) => isLaterJob(job) && job.action.threadId === threadId)
+    try {
+      this.runner.laterThreads?.setTitle(threadId, first !== undefined && isLaterJob(first) ? first.action : null)
+    } catch (err) {
+      // Only the title: the reservation itself is already written, so its caller must not fail.
+      log.warn('schedule.later.titleFailed', { threadId, error: errorText(err) })
+    }
   }
 
   private launchResume(jobId: string, action: StoredResumeAction, now: number): void {
@@ -1181,8 +1264,10 @@ export class JobScheduler {
   }
 
   remove(id: string): ScheduleOverview {
+    const job = this.store.get(id)
     if (this.store.delete(id)) {
       log.info('schedule.removed', { jobId: id })
+      if (job !== null && isLaterJob(job)) this.syncLaterTitle(job.action.threadId)
       this.options.onJobRemoved?.(id)
       this.onChanged?.()
       this.armReminderTimer()

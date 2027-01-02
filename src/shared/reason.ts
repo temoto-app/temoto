@@ -237,6 +237,9 @@ export const REASON_CODES = [
   'schedule-job-running',
   // TODO 952 stage 1: tried to run a plugin's scheduled task now, but the plugin is disabled, missing, or has no task declaration
   'schedule-plugin-unavailable',
+  // TODO 1573: the line in the new conversation a "send later" was put back into, because its own conversation was gone / and its folder could not be used
+  'later-recovered',
+  'later-recovered-no-folder',
   // TODO 972: a role (Teammate) - the name is empty / the role no longer exists (deleted in another window)
   'role-name-empty',
   'role-not-found',

@@ -3,6 +3,29 @@
 All notable changes to Temoto (called aios before 0.92.0) that you can see as a user are listed here, newest first.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.156.1] - 2027-01-02
+
+### Changed
+
+- Maintenance release. It publishes the changes listed under 0.156.0 as a build; there are no other user-visible changes.
+
+## [0.156.0] - 2027-01-02
+
+### Added
+
+- Files sidebar: a fixed row of icons under the search box for the folders you use most (Downloads, Desktop, Applications, Movies, Documents, Trash, tmp). It stays visible while the tree scrolls; clicking an icon jumps to that folder and opens it.
+- The scan status at the bottom of the sidebar now explains in a tooltip what is being scanned and that the index refreshes automatically.
+
+### Changed
+
+- Viewer heading: Copy path now sits at the left end of the address box, Reveal in Finder sits next to Show in Files, and the Preview / Source switch and the icons are packed closer together.
+- "New tab in the viewer" moved from the conversation heading to the right end of the viewer heading, and "Open the folder in your editor" moved into the conversation's "…" menu.
+
+### Fixed
+
+- A message scheduled to send later from a brand-new conversation is no longer lost: the conversation used to be cleaned up as abandoned a few minutes later, so the message was never sent. Conversations with a scheduled message are now kept and get a title from the message. Scheduled messages that already lost their conversation come back as a draft in a new conversation, with a note that they were not sent.
+- The file-name and file-content search boxes no longer keep the previous query when you clear the box and switch the sidebar right away.
+
 ## [0.155.1] - 2027-01-02
 
 ### Changed

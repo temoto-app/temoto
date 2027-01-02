@@ -120,8 +120,8 @@ let startInputFocuser: (() => void) | null = null
 let startInputWanted = false
 
 /**
- * "New tab": Cmd+T and the two new-tab buttons (the thread heading's, the Sidebar's Web mode's; TODO 1521 / 1525, owner decisions
- * 2026-12-27). The start page, as a step of the conversation's back / forward history, with its input focused. When it is already on
+ * "New tab": Cmd+T and the two new-tab buttons (the viewer heading's, TODO 1578, and the Sidebar's Web mode's; TODO 1521 / 1525,
+ * owner decisions 2026-12-27). The start page, as a step of the conversation's back / forward history, with its input focused. When it is already on
  * screen, only the focus moves. A folded viewer is opened, as for anything else that is opened.
  */
 export function openStartPage(): void {

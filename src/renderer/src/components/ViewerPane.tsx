@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ResolvedViewer, ViewerChoices, ViewerGuestMessage, ViewerHostMessage } from '@shared/plugin.js'
 import type { ViewerResource } from '@shared/types.js'
 import { isOpenDefaultAllowed } from '@shared/open-default.js'
-import { displayPath, fullPath, uriBasename } from '@shared/uri.js'
+import { displayPath, uriBasename } from '@shared/uri.js'
 import { isOpenableExternally } from '@shared/open-external.js'
 import { isWebPaneUri } from '@shared/web-tabs.js'
 import { acceptWebViewOffer, type LocalHtmlRefusal } from '@shared/local-html.js'
@@ -27,7 +27,7 @@ import { useTheme } from '../themeStore.js'
 import { useLocale } from '../localeStore.js'
 import { useEditor } from '../editorStore.js'
 import { useThreads } from '../threadStore.js'
-import { PathActions, revealLabelKey, writeClipboard } from './PathActions.js'
+import { CopyPathButton, RevealButton, revealLabelKey } from './PathActions.js'
 import { Tooltip } from './Tooltip.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import {
@@ -85,6 +85,7 @@ import { SAVED_FLASH_MS, saveIndicator, shouldSaveByKey } from '../viewer-save.j
 import { acceptViewModes, showsViewModes, type ViewerViewMode, type ViewModesReport } from '@shared/viewer-view-mode.js'
 import { VIEWER_MODE_LABEL, ViewerModeSwitch } from './ViewerModeSwitch.js'
 import { useHeaderFold } from '../viewer-header-fold.js'
+import { ViewerNewTabButton } from './ViewerNewTabButton.js'
 import { StartScreen } from './StartScreen.js'
 import { ViewerAddressBar } from './ViewerAddressBar.js'
 import { useClearViewerHistoryMenu } from './clearViewerHistoryMenu.js'
@@ -1403,6 +1404,7 @@ function FileViewerPane(): React.JSX.Element {
               <div className="viewer-header" style={accent}>
                 <ViewerNavGroup nav={nav} />
                 {field}
+                <ViewerNewTabButton />
               </div>
               <div
                 className={drop.dragging ? 'viewer-body viewer-dropping' : 'viewer-body'}
@@ -1469,6 +1471,13 @@ function FileViewerPane(): React.JSX.Element {
       })),
       { fold: 'openWeb', key: 'openWeb', label: t('viewer.openInWebView'), onSelect: openWebView },
       { fold: 'symbols', key: 'symbols', label: t('viewer.symbols'), onSelect: openSymbols },
+      { fold: 'showInFiles', key: 'showInFiles', label: t('viewer.showInFiles'), onSelect: () => showInFiles(uri) },
+      {
+        fold: 'reveal',
+        key: 'reveal',
+        label: t(revealLabelKey(platform)),
+        onSelect: () => void revealInFinder(repositoryUri ?? uri, repositoryUri !== null)
+      },
       // After this menu has closed (choosing a row closes the menu that is open).
       { fold: 'reopenWith', key: 'reopenWith', label: t('viewer.reopenWith'), onSelect: () => setTimeout(() => openReopenMenu(point), 0) },
       {
@@ -1476,14 +1485,6 @@ function FileViewerPane(): React.JSX.Element {
         key: 'openEditor',
         label: t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor')),
         onSelect: () => void openFile(uri, { line: selectionFromLine })
-      },
-      { fold: 'showInFiles', key: 'showInFiles', label: t('viewer.showInFiles'), onSelect: () => showInFiles(uri) },
-      { fold: 'copyPath', key: 'copyPath', label: t('path.copy'), onSelect: () => void writeClipboard(fullPath(repositoryUri ?? uri)) },
-      {
-        fold: 'reveal',
-        key: 'reveal',
-        label: t(revealLabelKey(platform)),
-        onSelect: () => void revealInFinder(repositoryUri ?? uri, repositoryUri !== null)
       }
     ]
     openMenu(
@@ -1502,6 +1503,8 @@ function FileViewerPane(): React.JSX.Element {
         <ViewerAddressBar
           uri={uri}
           homeUri={homeUri}
+          // TODO 1579: copy the real path, inside the field's left end.
+          leading={<CopyPathButton uri={repositoryUri ?? uri} className="viewer-address-copy" />}
           // TODO 299: right-click menu (open in editor / copy path / show in Finder / new chat here).
           onContextMenu={(event) => {
             const deps = {
@@ -1525,14 +1528,14 @@ function FileViewerPane(): React.JSX.Element {
           </span>
         )}
         {showsViewModes(viewModes, uri) ? (
-          <span className="viewer-mode-slot" data-fold="8" data-fold-key="modes">
+          <span className="viewer-mode-slot" data-fold="7" data-fold-key="modes">
             <ViewerModeSwitch report={viewModes} onChange={changeViewMode} />
           </span>
         ) : null}
         {webOfferUri !== null && webOfferUri === uri ? (
           // TODO 1367: next to Preview / Source, open this HTML in the Web view (its scripts run there, isolated). main re-validates.
           <Tooltip content={t('viewer.openInWebView.hint')}>
-            <button type="button" className="viewer-open-web" data-fold="7" data-fold-key="openWeb" onClick={openWebView}>
+            <button type="button" className="viewer-open-web" data-fold="6" data-fold-key="openWeb" onClick={openWebView}>
               <WebIcon size={14} />
               <span>{t('viewer.openInWebView')}</span>
             </button>
@@ -1570,7 +1573,7 @@ function FileViewerPane(): React.JSX.Element {
             <button
               type="button"
               className="icon-button viewer-symbols"
-              data-fold="6"
+              data-fold="5"
               data-fold-key="symbols"
               onClick={openSymbols}
               aria-label={t('viewer.symbols')}
@@ -1579,6 +1582,22 @@ function FileViewerPane(): React.JSX.Element {
             </button>
           </Tooltip>
         ) : null}
+        {canShowInFiles(uri) ? (
+          // TODO 1007: in the sidebar's Files, open the tree down to this file and select it (Show in Finder is next to it).
+          <Tooltip content={t('viewer.showInFiles')}>
+            <button
+              type="button"
+              className="icon-button viewer-show-in-files"
+              data-fold="4"
+              data-fold-key="showInFiles"
+              onClick={() => showInFiles(uri)}
+              aria-label={t('viewer.showInFiles')}
+            >
+              <ShowInFilesIcon />
+            </button>
+          </Tooltip>
+        ) : null}
+        <RevealButton uri={repositoryUri ?? uri} asDirectory={repositoryUri !== null} foldRank={3} />
         {choices !== null && showReopenWith(choices) ? (
           // TODO 907: open with another viewer (VS Code's Reopen Editor With...). The chosen viewer becomes the default for that extension.
           <Tooltip content={t('viewer.reopenWith')}>
@@ -1587,7 +1606,7 @@ function FileViewerPane(): React.JSX.Element {
               className="icon-button viewer-reopen-with"
               aria-label={t('viewer.reopenWith')}
               aria-haspopup="menu"
-              data-fold="5"
+              data-fold="2"
               data-fold-key="reopenWith"
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect()
@@ -1603,7 +1622,7 @@ function FileViewerPane(): React.JSX.Element {
             <button
               type="button"
               className="icon-button viewer-open-editor"
-              data-fold="4"
+              data-fold="1"
               data-fold-key="openEditor"
               onClick={() => void openFile(uri, { line: selectionFromLine })}
               aria-label={t(openButtonLabelKey(uri, { line: selectionFromLine }, 'viewer.openInEditor'))}
@@ -1612,22 +1631,6 @@ function FileViewerPane(): React.JSX.Element {
             </button>
           </Tooltip>
         ) : null}
-        {canShowInFiles(uri) ? (
-          // TODO 1007: in the sidebar's Files, open the tree down to this file and select it (Show in Finder is PathActions).
-          <Tooltip content={t('viewer.showInFiles')}>
-            <button
-              type="button"
-              className="icon-button viewer-show-in-files"
-              data-fold="3"
-              data-fold-key="showInFiles"
-              onClick={() => showInFiles(uri)}
-              aria-label={t('viewer.showInFiles')}
-            >
-              <ShowInFilesIcon />
-            </button>
-          </Tooltip>
-        ) : null}
-        <PathActions uri={repositoryUri ?? uri} asDirectory={repositoryUri !== null} fold={{ copy: 2, reveal: 1 }} />
         {folded.length === 0 ? null : (
           <Tooltip content={t('viewer.moreActions')}>
             <button
@@ -1644,6 +1647,7 @@ function FileViewerPane(): React.JSX.Element {
             </button>
           </Tooltip>
         )}
+        <ViewerNewTabButton />
       </div>
       {confirmClose && dirty ? (
         <div className="viewer-banner viewer-confirm" role="alert">

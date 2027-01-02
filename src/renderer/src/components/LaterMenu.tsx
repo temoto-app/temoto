@@ -11,7 +11,7 @@
  * - Attachments are put in as references, and main re-reads them at send time (`src/main/schedule/later-attachments.ts`). Only pasted
  *   images carry base64. The selection (ViewerPane) and `!` are not put in a reservation (for `!` the menu is disabled).
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LaterAttachment } from '@shared/schedule.js'
 import { CLIPBOARD_ATTACHMENT_PREFIX, type Attachment } from '@shared/thread.js'
 import { isShellDraft } from '@shared/shell-input.js'
@@ -249,11 +249,23 @@ async function restoreToComposer(threadId: string, id: string): Promise<void> {
   }
 }
 
-/** The "send later" reservations of this thread. With a time; cancelled with the x (`schedule.remove`). */
+/**
+ * The "send later" reservations of this thread. With a time; cancelled with the x (`schedule.remove`).
+ * TODO 1573: one that main put into this new conversation because its own was gone (`recovered`) is not listed; it goes into the input box at once.
+ */
 export function LaterList({ threadId }: { threadId: string }): React.JSX.Element | null {
   const t = useT()
   const all = useSchedule((state) => state.overview?.laterSends)
-  const items = (all ?? []).filter((item) => item.threadId === threadId)
+  const here = (all ?? []).filter((item) => item.threadId === threadId)
+  const recovered = here
+    .filter((item) => item.recovered === true)
+    .map((item) => item.id)
+    .join(' ')
+  useEffect(() => {
+    // Main hands each one out once, so another window or a second run of this effect gets nothing.
+    if (recovered !== '') for (const id of recovered.split(' ')) void restoreToComposer(threadId, id)
+  }, [threadId, recovered])
+  const items = here.filter((item) => item.recovered !== true)
   if (items.length === 0) return null
   const now = Date.now()
   return (

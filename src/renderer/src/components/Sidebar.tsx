@@ -16,7 +16,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useShallow } from 'zustand/react/shallow'
 import type { FileEntry } from '@shared/types.js'
 import { revealInFinder } from '../reveal-in-finder.js'
-import { useStore, selectRows, type TreeRow } from '../store.js'
+import { useStore, selectRows, treeRowKey, type TreeRow } from '../store.js'
 import { useThreads } from '../threadStore.js'
 import { workingCwdUri } from '@shared/thread.js'
 import { useEditor } from '../editorStore.js'
@@ -99,6 +99,7 @@ import { modeKeyLabel, newThreadKeyLabel } from '../shortcuts.js'
 import { FileIcon } from '../icons/file-icons/FileIcon.js'
 import { AppBundleIcon } from '../icons/file-icons/AppBundleIcon.js'
 import { specialFolderFor } from '../file-icons.js'
+import { ShortcutBar } from './ShortcutBar.js'
 import { isAppBundle } from '@shared/app-bundle.js'
 import { ASCII_INPUT } from '@shared/ascii-input.js'
 import { WebIcon } from '../icons/WebIcon.js'
@@ -640,6 +641,38 @@ export function FileMode({
     else select(entry.uri)
   }
 
+  // TODO 1576: the shortcut band. The scroll waits for the render that has the folder's rows (`jump` is set after the listing arrived).
+  const [jump, setJump] = useState<{ readonly key: string } | null>(null)
+  const jumpSeq = useRef(0)
+  useEffect(() => {
+    if (jump === null) return
+    const index = findTreeIndex(rows, jump.key)
+    if (index >= 0) virtualizer.scrollToIndex(toViewIndex(index, inputAt), { align: 'start' })
+    // Only a new press scrolls: a later change of the rows must not pull the tree back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump])
+
+  /** An icon of the shortcut band (TODO 1576): back to the tree, open that shortcut root and bring its row to the top. */
+  const openShortcut = async (entry: FileEntry, rootIndex: number): Promise<void> => {
+    const seq = ++jumpSeq.current
+    const key = treeRowKey(rootIndex, entry.uri)
+    cancelPendingOpen()
+    clearReveal()
+    pendingReveal.current = null
+    if (draftQuery !== '' || searching) {
+      setDraftQuery('')
+      setQuery('')
+    }
+    setTreeCursor(key)
+    pickFilerRow(entry.uri)
+    parentRef.current?.focus({ preventScroll: true })
+    const store = useStore.getState()
+    // Already open: ask again behind what is shown (nothing else brings `/tmp` up to date, TODO 1470).
+    if (store.expanded.has(entry.uri)) void store.refresh(entry.uri)
+    else await store.expand(entry.uri)
+    if (seq === jumpSeq.current) setJump({ key })
+  }
+
   /** "... N more" was pressed / Enter (TODO 904): show all of that folder, and move the key position to the first row that had been omitted. */
   const showMore = (row: TreeRow): void => {
     if (row.more === undefined) return
@@ -991,6 +1024,7 @@ export function FileMode({
         </span>
         <HiddenFilesToggle />
       </div>
+      <ShortcutBar roots={tree.roots} homeUri={homeUri} onOpen={(entry, index) => void openShortcut(entry, index)} />
 
       {/*
   TODO 356: one container holds the focus and points at a row with `aria-activedescendant` (VS Code's explorer).
@@ -1339,7 +1373,8 @@ export function FileMode({
   )
 }
 
-function StatusBar(): React.JSX.Element | null {
+/** Exported for the test (`test/sidebar-scan-tooltip.test.ts`). */
+export function StatusBar(): React.JSX.Element | null {
   const t = useT()
   const scan = useStore((state) => state.scan)
   const results = useStore((state) => state.results)
@@ -1436,8 +1471,10 @@ function StatusBar(): React.JSX.Element | null {
         : scan.state === 'error'
           ? t('sidebar.scan.error', { message: scan.message ?? '' })
           : t('sidebar.scan.never')
-  const title =
-    scan.lastFullScanAt === null ? undefined : new Date(scan.lastFullScanAt).toLocaleString()
+  // TODO 1577: every part of this bar says what is scanned and that it updates by itself. The dates stay above the text.
+  const about = t('sidebar.scan.about')
+  const withAbout = (at: number | null): string =>
+    at === null ? about : `${new Date(at).toLocaleString()}\n${about}`
   // It also runs when idle while resident (6.2.2). Running silently would leave the reason for slowness unknown, so
   // show the time when its deadline next comes.
   const next =
@@ -1447,10 +1484,8 @@ function StatusBar(): React.JSX.Element | null {
 
   return (
     <div className="status-bar">
-      <span title={title}>{label}</span>
-      {next === null ? null : (
-        <span title={new Date(scan.nextFullScanAt as number).toLocaleString()}>{next}</span>
-      )}
+      <span title={withAbout(scan.lastFullScanAt)}>{label}</span>
+      {next === null ? null : <span title={withAbout(scan.nextFullScanAt)}>{next}</span>}
       {scan.denied > 0 ? (
         <span
           className="denied"
@@ -1459,9 +1494,12 @@ function StatusBar(): React.JSX.Element | null {
           {t('sidebar.scan.denied', { count: scan.denied })}
         </span>
       ) : null}
-      <button type="button" onClick={() => void rescan()} disabled={scan.state === 'scanning'}>
-        {t('sidebar.scan.rescan')}
-      </button>
+      {/* A disabled button shows no tooltip of its own, so the wrapper carries it (the button lets the pointer through). */}
+      <span className="status-rescan" title={about}>
+        <button type="button" onClick={() => void rescan()} disabled={scan.state === 'scanning'}>
+          {t('sidebar.scan.rescan')}
+        </button>
+      </span>
     </div>
   )
 }

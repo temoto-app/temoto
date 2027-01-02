@@ -2194,7 +2194,7 @@ export const POINTS = Object.freeze([
   {
     id: 'viewer-heading-folds-into-more',
     ref: 'TODO 1514-1: a narrow viewer heading keeps the address bar readable and moves the buttons into the "..." menu',
-    title: 'with an HTML file at 531 px and 280 px the bar is at least 180 px, nothing sticks out, the menu opens with the keyboard and switches to Source; at 900 px nothing is folded and Source is checked',
+    title: 'with an HTML file the bar is at least 180 px at 531 px and 160 px at 280 px ("copy path" inside it, "new tab" never folded), nothing sticks out, the menu opens with the keyboard and switches to Source; at 900 px nothing is folded and Source is checked',
     async run(d) {
       const file = join(d.work, 'full-fold.html')
       writeFileSync(file, '<title>fold</title><h1>fold</h1>\n')
@@ -2206,7 +2206,7 @@ export const POINTS = Object.freeze([
         if (!input || !input.title.endsWith('full-fold.html') || !header.querySelector('.viewer-mode-switch')) return null
         const box = header.getBoundingClientRect()
         const shown = [...header.querySelectorAll('button')].filter((b) => getComputedStyle(b).visibility !== 'hidden')
-        return { bar: Math.round(input.getBoundingClientRect().width), more: !!header.querySelector('.viewer-more'), outside: shown.filter((b) => b.getBoundingClientRect().right > box.right + 1).length, shown: shown.length }
+        return { bar: Math.round(input.getBoundingClientRect().width), more: !!header.querySelector('.viewer-more'), newTab: getComputedStyle(header.querySelector('.viewer-new-tab')).visibility !== 'hidden' && header.lastElementChild.classList.contains('viewer-new-tab'), outside: shown.filter((b) => b.getBoundingClientRect().right > box.right + 1).length, shown: shown.length }
       })()`
       const width = (px) => d.evaluate(`(() => { document.querySelector('.viewer-pane').style.flex = '${px === null ? '' : `0 0 ${px}px`}'; return true })()`)
       const key = async (name, code, keyCode, text) => {
@@ -2215,15 +2215,17 @@ export const POINTS = Object.freeze([
       const seen = []
       try {
         await d.until('the HTML file is shown', read, (v) => v !== null, 15_000)
-        for (const px of [531, 280]) {
+        // TODO 1578: "new tab" stays beside "…", so at the narrowest pane the bar keeps 160 px, not 180.
+        for (const [px, min] of [[531, 180], [280, 160]]) {
           await width(px)
-          const got = await d.until(`the heading fits at ${px} px`, read, (v) => v !== null && v.more && v.outside === 0 && v.bar >= 180, 5_000)
+          const got = await d.until(`the heading fits at ${px} px`, read, (v) => v !== null && v.more && v.newTab && v.outside === 0 && v.bar >= min, 5_000)
           seen.push(`${px}: bar ${got.bar}px`)
         }
         await d.evaluate(`(() => { document.querySelector('.viewer-header .viewer-more').focus(); return true })()`)
         await key('Enter', 'Enter', 13, '\r')
         const rows = await d.until('the menu has the focus', `(() => document.activeElement?.classList.contains('context-menu') ? [...document.querySelectorAll('.context-menu [role=menuitem]')].map((e) => e.textContent) : null)()`, (v) => Array.isArray(v), 5_000)
-        if (rows.length < 8) throw new Error(`the menu should list the view modes and every folded button: ${JSON.stringify(rows)}`)
+        // The 2 view modes, "Open in Web view", Show in Files, Reveal, Reopen With, Open in editor ("copy path" is in the bar, TODO 1579).
+        if (rows.length < 7) throw new Error(`the menu should list the view modes and every folded button: ${JSON.stringify(rows)}`)
         await key('ArrowDown', 'ArrowDown', 40)
         await key('Enter', 'Enter', 13, '\r')
         // "Reopen With..." in the menu opens its own menu after this one has closed.
@@ -2957,13 +2959,15 @@ export const POINTS = Object.freeze([
       await openThroughLink(d, file)
       const button = await eventually('the heading has the copy-path button', async () => {
         const found = await d.evaluate(`(() => {
-          const b = [...document.querySelectorAll('.viewer-pane button, button.icon-button')].find((e) => /Copy path|パスをコピー/.test(e.getAttribute('aria-label') || ''))
-          return b ? { label: b.getAttribute('aria-label'), icon: !!b.querySelector('svg'), text: b.innerText.trim() } : null
+          const b = [...document.querySelectorAll('.viewer-header button')].find((e) => /Copy path|パスをコピー/.test(e.getAttribute('aria-label') || ''))
+          return b ? { label: b.getAttribute('aria-label'), icon: !!b.querySelector('svg'), text: b.innerText.trim(), inBar: b.closest('.viewer-address-field') !== null } : null
         })()`)
         return found ?? undefined
       })
       // The button is an icon only (no words on it); the name lives in aria-label and the tooltip.
       if (!button.icon || button.text !== '') throw new Error(`the copy-path button is not an icon only: ${JSON.stringify(button)}`)
+      // TODO 1579: it is inside the address bar, at its left end.
+      if (!button.inBar) throw new Error(`the copy-path button is not inside the address bar: ${JSON.stringify(button)}`)
     }
   },
   {

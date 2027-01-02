@@ -120,11 +120,14 @@ function measureContext(): CanvasRenderingContext2D | null {
 export function ViewerAddressBar({
   uri,
   homeUri,
-  onContextMenu
+  onContextMenu,
+  leading
 }: {
   readonly uri: string
   readonly homeUri: string
   readonly onContextMenu: (event: React.MouseEvent<HTMLInputElement>) => void
+  /** Drawn inside the field, at its left end (the heading's "copy path", TODO 1579). */
+  readonly leading?: React.ReactNode
 }): React.JSX.Element {
   const t = useT()
   const input = useRef<HTMLInputElement | null>(null)
@@ -203,61 +206,65 @@ export function ViewerAddressBar({
 
   return (
     <span className="viewer-address-wrap">
-      <input
-        ref={input}
-        type="text"
-        className={`viewer-path viewer-address${invalid ? ' invalid' : ''}`}
-        value={address ?? (focused ? shown : drawn)}
-        title={shown}
-        placeholder={t('viewer.address.placeholder')}
-        aria-label={t('viewer.address.label')}
-        aria-invalid={invalid}
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={menuOpen}
-        aria-controls={menuOpen ? listId : undefined}
-        aria-activedescendant={picked === undefined ? undefined : `${listId}-${cursor}`}
-        spellCheck={false}
-        autoComplete="off"
-        onFocus={(event) => {
-          // The full text replaces the shortened one before it is selected (flushSync: the value must be the long one when `select()` runs).
-          const el = event.currentTarget
-          flushSync(() => setFocused(true))
-          el.select()
-        }}
-        onChange={(event) => {
-          setAddress(event.target.value)
-          setInvalid(false)
-          setMenuClosed(false)
-          setUserCursor({ cursor: -1, moved: false })
-        }}
-        onBlur={() => {
-          setFocused(false)
-          reset()
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return
-          if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && menuOpen) {
-            event.preventDefault()
-            setUserCursor({ cursor: moveAddressCursor(cursor, suggestions.length, event.key === 'ArrowDown' ? 1 : -1), moved: true })
-          } else if (event.key === 'Enter') {
-            event.preventDefault()
-            if (picked !== undefined) choose(picked)
-            else submit()
-          } else if (event.key === 'Escape') {
-            event.preventDefault()
-            // The first Esc closes the drop-down and keeps what was typed; the next one discards it (as before).
-            if (menuOpen) {
-              setMenuClosed(true)
-              setUserCursor({ cursor: -1, moved: false })
-              return
-            }
+      {/* The field and what is drawn inside it. Not positioned against: the drop-down spans the heading (TODO 1511). */}
+      <span className="viewer-address-field">
+        {leading}
+        <input
+          ref={input}
+          type="text"
+          className={`viewer-path viewer-address${invalid ? ' invalid' : ''}`}
+          value={address ?? (focused ? shown : drawn)}
+          title={shown}
+          placeholder={t('viewer.address.placeholder')}
+          aria-label={t('viewer.address.label')}
+          aria-invalid={invalid}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={menuOpen}
+          aria-controls={menuOpen ? listId : undefined}
+          aria-activedescendant={picked === undefined ? undefined : `${listId}-${cursor}`}
+          spellCheck={false}
+          autoComplete="off"
+          onFocus={(event) => {
+            // The full text replaces the shortened one before it is selected (flushSync: the value must be the long one when `select()` runs).
+            const el = event.currentTarget
+            flushSync(() => setFocused(true))
+            el.select()
+          }}
+          onChange={(event) => {
+            setAddress(event.target.value)
+            setInvalid(false)
+            setMenuClosed(false)
+            setUserCursor({ cursor: -1, moved: false })
+          }}
+          onBlur={() => {
+            setFocused(false)
             reset()
-            event.currentTarget.blur()
-          }
-        }}
-        onContextMenu={onContextMenu}
-      />
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && menuOpen) {
+              event.preventDefault()
+              setUserCursor({ cursor: moveAddressCursor(cursor, suggestions.length, event.key === 'ArrowDown' ? 1 : -1), moved: true })
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              if (picked !== undefined) choose(picked)
+              else submit()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              // The first Esc closes the drop-down and keeps what was typed; the next one discards it (as before).
+              if (menuOpen) {
+                setMenuClosed(true)
+                setUserCursor({ cursor: -1, moved: false })
+                return
+              }
+              reset()
+              event.currentTarget.blur()
+            }
+          }}
+          onContextMenu={onContextMenu}
+        />
+      </span>
       {menuOpen ? (
         <ul id={listId} className="viewer-address-menu" role="listbox" aria-label={t('viewer.address.suggestions')}>
           {suggestions.map((suggestion, index) => (

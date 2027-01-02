@@ -302,6 +302,11 @@ export interface LaterSend {
   readonly failed: boolean
   /** The reason when `failed` (a reason code or a message). */
   readonly error: string | null
+  /**
+   * TODO 1573: its conversation was gone and `threadId` is a new one made for it. The window that shows that conversation puts the message into the
+   * input box at once (`schedule.takeLater`) instead of listing it.
+   */
+  readonly recovered?: true
 }
 
 /** Length of `LaterSend.preview`. */

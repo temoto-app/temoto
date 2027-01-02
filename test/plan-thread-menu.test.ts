@@ -157,25 +157,37 @@ describe('Plan mode in ⋯ (thread settings) (TODO 465)', () => {
   })
 })
 
-describe('ja "Open viewer" in the heading (TODO 771, moved from ⋯ to a heading icon in TODO 865)', () => {
-  it('does not appear inside ⋯', async () => {
+describe('what ⋯ holds of the former heading entries (TODO 771 / 865 / 1578)', () => {
+  it('does not repeat "new tab" or the export inside ⋯', async () => {
     await openMenu({ planMode: false, planAvailable: false })
     expect(host.querySelector('button.thread-settings-open-viewer')).toBeNull()
-    expect(host.querySelector('button.thread-settings-open-editor')).toBeNull()
     expect(host.querySelector('button.thread-settings-export-pdf')).toBeNull()
   })
 
-  it('pressing it shows the start page in ViewerPane and makes no Web tab, as Cmd+T does (TODO 1525)', async () => {
-    await seed({ planMode: false, planAvailable: false })
-    const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
-    act(() => root.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
+  it('shows no editor row for a thread without cwd (scratch area, old rows)', async () => {
+    await openMenu({ planMode: false, planAvailable: false })
+    expect(host.querySelector('button.thread-settings-open-editor')).toBeNull()
+  })
+
+  it('has "open the folder in the editor" as the first row, opens the working folder and closes the menu (TODO 1578)', async () => {
+    await seed({ planMode: false, planAvailable: true })
+    const { useThreads } = await import('../src/renderer/src/threadStore.js')
+    const { useEditor } = await import('../src/renderer/src/editorStore.js')
+    const state = useThreads.getState().threadsById['t1']!
+    useThreads.setState({
+      threadsById: { t1: { ...state, thread: { ...state.thread, cwdName: 'w', cwdUri: 'file:///w' } } }
+    })
+    const open = vi.fn(async () => true)
+    useEditor.setState({ open })
+    const { ThreadSettingsMenu } = await import('../src/renderer/src/components/ThreadSettingsMenu.js')
+    act(() => root.render(createElement(ThreadSettingsMenu, { threadId: 't1' })))
     await settle()
-    const { useStore } = await import('../src/renderer/src/store.js')
-    useStore.getState().select('file:///w/a.ts')
-    const item = host.querySelector('button.thread-action-viewer') as HTMLButtonElement
-    expect(item).not.toBeNull()
-    act(() => item.click())
-    expect(useStore.getState().selectedUri).toBeNull()
-    expect((window as unknown as { aios: { web: { newTab: ReturnType<typeof vi.fn> } } }).aios.web.newTab).not.toHaveBeenCalled()
+    act(() => (host.querySelector('.thread-settings button') as HTMLButtonElement).click())
+    await settle()
+    const row = host.querySelector('.thread-settings-body > :first-child button.thread-settings-open-editor') as HTMLButtonElement
+    expect(row.textContent).toMatch(/^Open the folder in |を .* で開く|で開く$/)
+    act(() => row.click())
+    expect(open).toHaveBeenCalledWith('file:///w', { asDirectory: true })
+    expect(host.querySelector('.thread-settings-body')).toBeNull()
   })
 })

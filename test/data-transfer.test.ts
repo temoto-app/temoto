@@ -324,6 +324,22 @@ function seedThread(h: Harness, id = 'thread-a'): void {
 }
 
 describe('round trip (DataTransfer)', () => {
+  it('TODO 1573: a title taken from a reservation stays provisional in the copy: a send names it, a reservation comes and goes, the purge deletes it', async () => {
+    for (const id of ['one', 'two']) {
+      a.store.createThread({ id, title: '', titleAuto: true, cwd: '/tmp/x', allowedDirs: [], retention: 'forever', backend: 'agent-cli', modelId: null, thinking: null })
+      a.store.setReservedTitle(id, 'the scheduled message')
+    }
+    await a.transfer.exportTo('/tmp/reserved.aiosdata', PASS)
+    await b.transfer.importFrom('/tmp/reserved.aiosdata', PASS)
+    const [first, second] = b.store.listThreads()
+    expect([first?.title, second?.title]).toEqual(['', ''])
+    expect(b.store.setAutoTitle(first!.id, 'sent')).toBe(true)
+    b.store.setReservedTitle(second!.id, 'again')
+    b.store.setReservedTitle(second!.id, null)
+    expect(b.store.getThread(second!.id)?.title).toBe('')
+    expect(b.store.abandonedThreads(Date.now() + 1).map((t) => t.id)).toEqual([second!.id])
+  })
+
   it('reading in B a file exported in A restores threads and settings, with the tool_result bodies still absent', async () => {
     seedThread(a)
     const exported = await a.transfer.exportTo('/tmp/out.aiosdata', PASS)

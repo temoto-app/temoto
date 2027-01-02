@@ -1,6 +1,7 @@
 /**
  * Two buttons, "copy full path" and "reveal in Finder" (TODO 289).
- * The same component is used in search result rows (on hover) and in the viewer heading.
+ * `PathActions` is the pair used on rows (search results, file tree, on hover); the viewer heading places the two buttons apart
+ * (TODO 1579: copy inside the address bar, reveal next to "Show in Files").
  *
  * - Copy writes the real path (not folded to `~`) with `navigator.clipboard.writeText` (T17, the same approach as
  *   code copy in `ThreadPane`). After a press it shows a check mark for 1.5 seconds.
@@ -39,62 +40,84 @@ export async function writeClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function PathActions({
-  uri,
-  asDirectory = false,
-  className,
-  fold
-}: {
+interface PathButtonProps {
   readonly uri: string
-  readonly asDirectory?: boolean
   readonly className?: string
-  /** TODO 1514-1: in the viewer heading, the ranks at which each button folds into the "…" menu. */
-  readonly fold?: { readonly copy: number; readonly reveal: number }
-}): React.JSX.Element {
+}
+
+const buttonClass = (className: string | undefined): string => (className === undefined ? 'icon-button' : `icon-button ${className}`)
+
+/** "Copy full path". The viewer heading puts it inside the address bar, at its left end (TODO 1579). */
+export function CopyPathButton({ uri, className }: PathButtonProps): React.JSX.Element {
   const t = useT()
-  const platform = useStore((state) => state.appInfo?.platform)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1500)
     return () => clearTimeout(timer)
   }, [copied])
+  return (
+    <Tooltip content={copied ? t('common.copied') : t('path.copy')}>
+      <button
+        type="button"
+        className={buttonClass(className)}
+        onClick={(event) => {
+          event.stopPropagation()
+          void writeClipboard(fullPath(uri)).then((ok) => {
+            if (ok) setCopied(true)
+          })
+        }}
+        aria-label={t('path.copy')}
+      >
+        {copied ? <CheckIcon /> : <CopyPathIcon />}
+      </button>
+    </Tooltip>
+  )
+}
+
+/** "Reveal in Finder". In the viewer heading it sits right of "Show in Files" (TODO 1579). */
+export function RevealButton({
+  uri,
+  asDirectory = false,
+  className,
+  foldRank
+}: PathButtonProps & {
+  readonly asDirectory?: boolean
+  /** TODO 1514-1: in the viewer heading, the rank at which it folds into the "…" menu. */
+  readonly foldRank?: number
+}): React.JSX.Element {
+  const t = useT()
+  const platform = useStore((state) => state.appInfo?.platform)
   const revealLabel = t(revealLabelKey(platform))
-  const buttonClass = className === undefined ? 'icon-button' : `icon-button ${className}`
+  return (
+    <Tooltip content={revealLabel}>
+      <button
+        type="button"
+        className={buttonClass(className)}
+        onClick={(event) => {
+          event.stopPropagation()
+          void revealInFinder(uri, asDirectory)
+        }}
+        aria-label={revealLabel}
+        data-fold={foldRank}
+        data-fold-key={foldRank === undefined ? undefined : 'reveal'}
+      >
+        <RevealIcon />
+      </button>
+    </Tooltip>
+  )
+}
+
+/** The pair, for a search result row or a file tree row. */
+export function PathActions({
+  uri,
+  asDirectory = false,
+  className
+}: PathButtonProps & { readonly asDirectory?: boolean }): React.JSX.Element {
   return (
     <>
-      <Tooltip content={copied ? t('common.copied') : t('path.copy')}>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={(event) => {
-            event.stopPropagation()
-            void writeClipboard(fullPath(uri)).then((ok) => {
-              if (ok) setCopied(true)
-            })
-          }}
-          aria-label={t('path.copy')}
-          data-fold={fold?.copy}
-          data-fold-key={fold === undefined ? undefined : 'copyPath'}
-        >
-          {copied ? <CheckIcon /> : <CopyPathIcon />}
-        </button>
-      </Tooltip>
-      <Tooltip content={revealLabel}>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={(event) => {
-            event.stopPropagation()
-            void revealInFinder(uri, asDirectory)
-          }}
-          aria-label={revealLabel}
-          data-fold={fold?.reveal}
-          data-fold-key={fold === undefined ? undefined : 'reveal'}
-        >
-          <RevealIcon />
-        </button>
-      </Tooltip>
+      <CopyPathButton uri={uri} className={className} />
+      <RevealButton uri={uri} asDirectory={asDirectory} className={className} />
     </>
   )
 }

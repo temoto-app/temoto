@@ -600,15 +600,14 @@ describe('the input of the start screen (TODO 1520)', () => {
 
   it('the heading\'s new-tab button does what ⌘T does: the start page as a step, input focused, ⌘W goes back (TODO 1525)', async () => {
     const closeWindow = vi.spyOn(window, 'close').mockImplementation(() => undefined)
-    const { ThreadHeaderActions } = await import('../src/renderer/src/components/ThreadHeaderActions.js')
-    useThreads.setState({ threadsById: { t1: { thread: { cwdName: '', cwdUri: '' } } } as never })
+    const { ViewerNewTabButton } = await import('../src/renderer/src/components/ViewerNewTabButton.js')
     const host = document.createElement('div')
     document.body.append(host)
     const heading = createRoot(host)
-    await act(async () => heading.render(createElement(ThreadHeaderActions, { threadId: 't1' })))
+    await act(async () => heading.render(createElement(ViewerNewTabButton)))
     await act(async () => useStore.getState().select('file:///repo/note.md'))
     await settle()
-    await act(async () => host.querySelector<HTMLButtonElement>('.thread-action-viewer')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('.viewer-new-tab')!.click())
     await settle()
     expect(useStore.getState().selectedUri).toBeNull()
     expect(document.activeElement).toBe(field())
@@ -618,7 +617,6 @@ describe('the input of the start screen (TODO 1520)', () => {
     expect(closeWindow).not.toHaveBeenCalled()
     await act(async () => heading.unmount())
     host.remove()
-    useThreads.setState({ threadsById: {} })
     closeWindow.mockRestore()
   })
 

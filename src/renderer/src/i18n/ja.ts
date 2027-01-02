@@ -152,6 +152,8 @@ export const ja = {
   'sidebar.scan.deniedHint':
     'システム設定 > プライバシーとセキュリティ > フルディスクアクセス で許可すると全体を扱えます',
   'sidebar.scan.rescan': '再走査',
+  'sidebar.scan.about':
+    '検索の索引に使う、この Mac のファイルとフォルダの一覧を走査します (ホーム、/ 以下、/usr/local、iCloud Drive、許可した外部ボリューム)。\n自動で更新されます: ホームと iCloud Drive は変更を監視し、全走査も定期的にかかります (Mac が高温のときと低電力モードでは止まります)。',
 
   // ---- SearchMode (TODO 46 / 55 / 66) ----
   'search.section.files': '本文 ({count})',
@@ -929,6 +931,7 @@ export const ja = {
   'reason.shell-invalid': '! の後にコマンドがありません',
   // ---- Bundle E (items 108/115) ----
   'viewer.openInEditor': 'エディタで開く',
+  'viewer.newTab': '新しいタブ (URL・ファイルのパス)',
   'viewer.showInFiles': '{app} の Files で表示',
   // TODO 907: open with another viewer (VS Code's Reopen Editor With…).
   'viewer.reopenWith': '別の viewer で開く…',
@@ -1480,7 +1483,6 @@ export const ja = {
   // Wave 15 bundle C
   // Item 255: the button to the right of the heading's cwd now means "new thread there" ('threads.newInFolder' is reused as its title).
   // "Open in the editor" moved into the thread's settings menu ({editor} = the name in the external editor setting, item 115).
-  'threadSettings.openViewer': 'ビューアに新しいタブを開く (URL・ファイルのパス)',
   'threadSettings.openInEditor': '作業フォルダを {editor} で開く',
   // Wave 15 bundle A (item 257): subagent blocks in the timeline (VS Code / CLI shape)
   'subagent.more': 'ほか {count} 件 — すべて表示',
@@ -1635,6 +1637,10 @@ export const ja = {
   'reason.schedule-job-not-found': 'その定期実行はもうありません',
   'reason.schedule-job-running': 'このジョブの前回の実行がまだ続いています',
   'reason.schedule-plugin-unavailable': 'このタスクの拡張機能が無効か、もうこのタスクを宣言していません',
+  'reason.later-recovered':
+    'あとで送る予約の発言は、元の会話がなくなっていたため送られませんでした。この会話の入力欄に戻してあります。必要なら送ってください。',
+  'reason.later-recovered-no-folder':
+    'あとで送る予約の発言は、元の会話がなくなっていたため送られませんでした。この会話の入力欄に戻してあります。必要なら送ってください。元の作業フォルダは分からないか使えないため、この会話は作業フォルダなしです。',
   'reason.role-name-empty': 'チームメイトの名前を入れてください',
   'reason.role-not-found': 'このチームメイトはもうありません (別の窓で消された可能性があります)',
   'reason.role-move-busy': '実行中の会話は移せません。止めてからもう一度試してください',
@@ -2061,6 +2067,7 @@ export const ja = {
   'files.shortcut.documents': '書類',
   'files.shortcut.trash': 'ゴミ箱',
   'files.shortcut.tmp': 'tmp',
+  'files.shortcut.bar': 'よく使うフォルダ',
   'files.shortcut.unindexed': '索引に入れない (検索に出ない)',
   'files.shortcut.readOnly': '見るだけ (索引に入れない)',
   'files.symlink': 'シンボリックリンク',

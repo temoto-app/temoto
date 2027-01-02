@@ -24,6 +24,7 @@ import { useT } from '../i18n/index.js'
 import { useViewerAccentStyle } from '../viewer-accent.js'
 import { ContextMenu, useContextMenuState } from './ContextMenu.js'
 import { useHeaderFold } from '../viewer-header-fold.js'
+import { ViewerNewTabButton } from './ViewerNewTabButton.js'
 import { Tooltip } from './Tooltip.js'
 import { OpenExternalIcon } from '../icons/OpenExternalIcon.js'
 import { WebReloadIcon } from '../icons/WebReloadIcon.js'
@@ -701,6 +702,7 @@ export function WebViewerPane({
             </button>
           </Tooltip>
         )}
+        <ViewerNewTabButton />
       </div>
       <ContextMenu point={menuPoint} items={menuItems} onClose={closeMenu} />
       {/* TODO 1370: the band under the address bar. A blank tab or a page not loaded yet has no question to show. */}

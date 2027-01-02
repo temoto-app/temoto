@@ -382,6 +382,17 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
 
 .sidebar-list { flex: 1 1 auto; overflow: auto; min-height: 0; }
 
+/* TODO 1576: the band of shortcut folders under the Files filter field. It is outside the scrolling list. */
+.files-shortcut-bar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 0 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.icon-button.files-shortcut { width: 24px; height: 24px; }
+
 .row {
   display: flex;
   align-items: center;
@@ -429,6 +440,9 @@ button.active { border-color: var(--accent); color: var(--fg-strong); }
    exclusion count) push and only this button shrinks under flex, so "Rescan" wrapped one character per line
    (the viewer-header heading button, the same type as 333-c). The same fix as `.viewer-header > button`. */
 .status-bar button { margin-left: auto; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+/* TODO 1577: the wrapper of "Rescan" (it carries the tooltip, also while the button is disabled). */
+.status-rescan { display: flex; margin-left: auto; flex-shrink: 0; }
+.status-rescan button:disabled { pointer-events: none; }
 
 /* ---- BottomBar: a single band across the bottom edge of the screen (5.6, TODO 51 / 52) ---- */
 /*
@@ -559,7 +573,8 @@ button.start-row:focus-visible { background: var(--hover); }
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
+  /* TODO 1579: tight, like VS Code's editor actions. */
+  gap: 4px;
   /* The height is fixed with the same variable as the conversation heading (item 190). The contents are vertically centered. */
   height: var(--pane-header-height);
   padding: 0 10px;
@@ -603,9 +618,12 @@ button.start-row:focus-visible { background: var(--hover); }
  * item now; the field fills it), and the list hangs below the heading over the viewer. Same look as the `@` candidates.
  * TODO 1511: the list spans the heading, not the field - with many buttons (HTML) the field is too narrow to read in.
  */
-/* TODO 1402: the field's own border and padding already keep the text off its neighbours, so the heading's 10px gap on each side is pulled in by 4px
-   (the field gets 8px wider; `min-width: 8px` keeps the margin box from going negative, so a very narrow heading never overlaps its neighbours; the path is shortened from its start when it still does not fit, see `viewer-address-elide.ts`). */
-.viewer-address-wrap { flex: 1 1 auto; min-width: 8px; display: flex; margin: 0 -4px; }
+/* The path is shortened from its start when it does not fit, see `viewer-address-elide.ts` (TODO 1402). */
+.viewer-address-wrap { flex: 1 1 auto; min-width: 8px; display: flex; }
+/* TODO 1579: "copy path" inside the field's left end. Only this span is positioned, so the drop-down still spans the heading. */
+.viewer-address-field { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+.viewer-address-field > .viewer-address { padding-left: 24px; }
+.viewer-address-field > .viewer-address-copy { position: absolute; left: 2px; top: 50%; transform: translateY(-50%); height: 18px; }
 .viewer-address-menu {
   position: absolute;
   top: 100%;
@@ -3665,6 +3683,8 @@ button.context-usage:focus-visible { outline: 1px solid var(--accent); outline-o
  * (height `--composer-control-height`). It does not shrink even when the heading is narrow. While saving and the "Saved" are text only, not buttons.
  */
 .viewer-header > .viewer-mode-slot { display: flex; flex-shrink: 0; }
+/* TODO 1579: narrower segments in the heading only; `.segmented` itself is shared with the Composer. */
+.viewer-header .segmented button { padding: 3px 5px; }
 /* TODO 1514-1: a button folded into the "…" menu: out of the flow and unseen (so not focusable), still measurable (`viewer-header-fold.ts`). */
 .viewer-header > [data-folded] { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
 .viewer-save-status { flex-shrink: 0; white-space: nowrap; color: var(--fg-dim); font-size: 12px; }

@@ -2844,6 +2844,7 @@ async function bootstrap(): Promise<void> {
         // at a set time, so the turn counts as unattended (`later`).
         await manager.send(threadId, { text, attachments, ...settings }, 'later')
       },
+      laterThreads: manager.laterThreads,
       isThreadInterrupted: (threadId) => manager.isThreadInterrupted(threadId),
       isThreadBusy: (threadId) => manager.isThreadBusy(threadId),
       isSandboxMissing: (threadId) => manager.isSandboxMissing(threadId),

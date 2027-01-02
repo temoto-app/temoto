@@ -107,6 +107,17 @@ describe('ViewerPane heading in the Source Control view (TODO 1508)', () => {
     expect(container.querySelector('.viewer-open-editor')).not.toBeNull()
   })
 
+  it('orders the heading: copy inside the address bar, reveal beside "Show in Files", "new tab" last (TODO 1578 / 1579)', async () => {
+    await show('file:///Users/me/a.ts')
+    const header = container.querySelector('.viewer-header')!
+    expect(header.querySelector('.viewer-address-field > .viewer-address-copy + input.viewer-address')).not.toBeNull()
+    const names = [...header.querySelectorAll(':scope > button')].map((b) => b.getAttribute('aria-label'))
+    const at = (label: string | RegExp): number => names.findIndex((n) => (typeof label === 'string' ? n === label : label.test(n ?? '')))
+    expect(at(en['path.revealMac'])).toBe(at(/Files/) + 1)
+    expect(at(/^Open in /)).toBeGreaterThan(at(en['path.revealMac']))
+    expect(at(en['viewer.newTab'])).toBe(names.length - 1)
+  })
+
   it('says which folder cannot be opened when a remembered one is gone', async () => {
     opens = false
     await show(REPO)

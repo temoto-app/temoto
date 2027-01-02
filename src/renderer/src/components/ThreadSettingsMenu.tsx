@@ -15,13 +15,17 @@
  *   disabled with the reason under them. main refuses both too (the display is not the check).
  * - Delete this thread's log
  *
- * "Open viewer" (TODO 771), "Open working folder in the external editor" (item 255) and "Save conversation as PDF..." (TODO 818) were
- * moved in TODO 865 (wave 43) to the icon buttons at the top right of the heading (`ThreadHeaderActions`) and removed from here (not duplicated).
+ * The first row is "Open the working folder in the external editor" (item 255; TODO 1578 brought it back from the heading icon of
+ * TODO 865). It opens the worktree for a conversation moved to one (TODO 633) and is not shown for a thread with no cwd or in the
+ * scratch area. "Save conversation as PDF..." (TODO 818) stays in the heading (`ThreadHeaderActions`), and "new tab" (TODO 771) is in
+ * the viewer heading (`ViewerNewTabButton`); neither is duplicated here.
  */
 import { useState } from 'react'
-import type { BackendChoice, ThreadRetention } from '@shared/thread.js'
+import { workingCwdUri, type BackendChoice, type ThreadRetention } from '@shared/thread.js'
+import { EDITOR_LABELS } from '@shared/editor.js'
 import { formatReason, parseReason } from '@shared/reason.js'
 import { useThreads } from '../threadStore.js'
+import { useEditor } from '../editorStore.js'
 import { describeReason, useT } from '../i18n/index.js'
 import { MenuPopover } from './MenuPopover.js'
 
@@ -81,7 +85,11 @@ export function ThreadSettingsMenu({ threadId }: { threadId: string }): React.JS
   const sandboxKnown = useThreads((state) => state.backends?.some((choice) => choice.id === backendId) === true)
   // TODO 1109 item 4: the reason main refused the switch (which thread and what was refused). Cleared on success.
   const [refused, setRefused] = useState<{ threadId: string; on: boolean; reason: string } | null>(null)
+  const editorId = useEditor((state) => state.id)
+  const openInEditor = useEditor((state) => state.open)
   if (thread === undefined) return null
+  // Old rows with no cwd (`cwdName === ''`) and the scratch area (unassigned) have nowhere to open.
+  const canOpenCwd = thread.cwdName !== '' && thread.cwdUri !== ''
   const osSandbox = thread.osSandbox === true
   const drill = thread.drill !== undefined
   // A drill's sandbox cannot be turned OFF (main refuses with `drill-locked`); one created without it (backend lacks it) may still go ON.
@@ -105,8 +113,22 @@ export function ThreadSettingsMenu({ threadId }: { threadId: string }): React.JS
       role="dialog"
       align="right"
     >
-      {() => (
+      {(close) => (
         <div className="thread-settings-body">
+          {canOpenCwd ? (
+            <div className="thread-settings-item">
+              <button
+                type="button"
+                className="thread-settings-open-editor"
+                onClick={() => {
+                  close()
+                  void openInEditor(workingCwdUri(thread), { asDirectory: true })
+                }}
+              >
+                {t('threadSettings.openInEditor', { editor: EDITOR_LABELS[editorId] })}
+              </button>
+            </div>
+          ) : null}
           {planAvailable ? (
             // Same shape as strict mode (heading + checkbox + one-line description). The key (Shift+Tab) is written in the description.
             <div className="thread-settings-item">

@@ -209,6 +209,39 @@ describe('LaterList', () => {
     expect(takeLater).toHaveBeenCalledWith('f1')
     expect(useThreads.getState().drafts['t1']).toBe('returned body\ncurrent draft')
   })
+
+  it('TODO 1573: a recovered one is not listed; its text and attachments go into the input box once, a missing file dropped alone', async () => {
+    const image = { uri: 'aios-clipboard:1', name: 'p.png', kind: 'image', mediaType: 'image/png', bytes: 3, base64: 'AAAA' }
+    const gone = { uri: 'file:///tmp/gone.txt', name: 'gone.txt', kind: 'reference', mediaType: null, bytes: 1 }
+    const kept = { ...gone, uri: 'file:///tmp/kept.txt', name: 'kept.txt' }
+    // Like main: handed out once.
+    const takeLater = vi.fn<() => Promise<unknown>>(async () => null).mockResolvedValueOnce({ text: 'the lost message', attachments: [gone, image, kept] })
+    const aios = (window as unknown as { aios: { schedule: object; threads?: object } }).aios
+    aios.schedule = { ...aios.schedule, takeLater }
+    aios.threads = {
+      resolveAttachment: async (_id: string, uri: string) =>
+        uri === gone.uri ? { ok: false, reason: 'attach-not-found' } : { ok: true, attachment: kept, keepsThumbnail: false, outsideAllowed: false }
+    }
+    const overview = {
+      jobs: [],
+      autoRun: true,
+      resumeReservations: [],
+      laterSends: [{ id: 'r1', threadId: 't1', at: 0, preview: 'the lost', attachments: 3, failed: true, error: null, recovered: true as const }]
+    }
+    act(() => useSchedule.setState({ overview }))
+    await act(async () => root.render(createElement(LaterList, { threadId: 'other' })))
+    expect(takeLater).not.toHaveBeenCalled()
+    await act(async () => root.render(createElement(LaterList, { threadId: 't1' })))
+    expect(takeLater).toHaveBeenCalledWith('r1')
+    expect(host.querySelector('.later-list')).toBeNull()
+    // Main sends the list again before the row is gone from it, and the conversation is shown again.
+    act(() => useSchedule.setState({ overview: { ...overview } }))
+    expect(takeLater).toHaveBeenCalledTimes(1)
+    await act(async () => root.render(createElement(LaterList, { threadId: 'other' })))
+    await act(async () => root.render(createElement(LaterList, { threadId: 't1' })))
+    expect(useThreads.getState().drafts['t1']).toBe('the lost message')
+    expect(useThreads.getState().attachments['t1']?.map((a) => a.name)).toEqual(['p.png', 'kept.txt'])
+  })
 })
 
 describe('thread/later.ts', () => {

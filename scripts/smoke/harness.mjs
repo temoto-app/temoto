@@ -123,6 +123,23 @@ const composerFocus = `(() => {
 const composerText = `(() => document.querySelector('textarea.composer-input')?.value ?? null)()`
 
 /**
+ * Copy what a run left behind into `runDir`, then remove its temporary directory (unless `keep`). Without `runDir` (an ad-hoc
+ * caller of `cleanup()`, TODO 1572-11) nothing is copied and the directory is still removed; it is removed even when a copy fails.
+ * @param {{ tmp: string, runDir?: string, keep?: boolean, files?: [string, string][], logs?: string }} options
+ */
+export function disposeRunDirectory({ tmp, runDir, keep = false, files = [], logs }) {
+  try {
+    if (runDir === undefined) return
+    for (const [from, name] of files) {
+      if (existsSync(from)) copyFileSync(from, join(runDir, name))
+    }
+    if (logs !== undefined && existsSync(logs)) cpSync(logs, join(runDir, 'app-logs'), { recursive: true })
+  } finally {
+    if (!keep) rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+/**
  * Start the app and return the driver. `cleanup()` stops everything (and removes the disposable directory unless `keep`).
  * The driver is the only thing a check sees: it never touches the child process or the temporary paths directly.
  */
@@ -507,19 +524,20 @@ export async function launch({ keep = false } = {}) {
     const quit = await stopChild()
     closeSync(outFd)
     closeSync(errFd)
-    for (const [from, name] of [
-      [stdoutPath, 'electron.stdout.log'],
-      [stderrPath, 'electron.stderr.log'],
-      [fakeLog, 'fake-backend.log']
-    ]) {
-      if (existsSync(from)) copyFileSync(from, join(runDir, name))
-    }
-    const logs = join(userData, 'logs')
-    if (existsSync(logs)) cpSync(logs, join(runDir, 'app-logs'), { recursive: true })
     const stray = psRows().filter((row) => row.command.includes(tmp))
     if (stray.length > 0) notes.push(`processes still referencing the temporary directory: ${stray.map((r) => r.pid).join(', ')}`)
+    disposeRunDirectory({
+      tmp,
+      runDir,
+      keep,
+      files: [
+        [stdoutPath, 'electron.stdout.log'],
+        [stderrPath, 'electron.stderr.log'],
+        [fakeLog, 'fake-backend.log']
+      ],
+      logs: join(userData, 'logs')
+    })
     if (keep) notes.push(`--keep: ${tmp} kept`)
-    else rmSync(tmp, { recursive: true, force: true })
     return quit
   }
 

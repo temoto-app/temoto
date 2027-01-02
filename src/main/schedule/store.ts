@@ -86,6 +86,36 @@ export interface StoredLaterAction {
   readonly attachments: readonly LaterAttachment[]
   /** model / thinking per message (the same as a normal send. Omitted means the thread's default). */
   readonly settings?: LaterSettings
+  /** TODO 1573: the conversation as it was when reserving, to make it again if it is gone. Omitted on rows from before. */
+  readonly origin?: LaterOrigin
+  /**
+   * TODO 1573: the original conversation was gone and `threadId` is the new one made for it. The row is the only copy of the message until the first
+   * window that shows the conversation takes it into the input box (`takeLater`). Never sent.
+   */
+  readonly recovered?: true
+}
+
+/** TODO 1573: what a new conversation needs to stand in for the one a "send later" was made in. */
+export interface LaterOrigin {
+  /** The working folder (a path). null for a conversation without one (a scratch area, or an old row with an empty cwd). */
+  readonly cwd: string | null
+  readonly backend: string
+  readonly modelId: string | null
+  readonly thinking: ThinkingLevel | null
+  readonly approvalStrict: boolean
+  readonly osSandbox: boolean
+  readonly roleId: string | null
+}
+
+/** Read `origin` of a row. Anything unexpected = no record (the conversation is then made the careful way, without a folder). */
+function laterOriginOf(value: unknown): LaterOrigin | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { cwd, backend, modelId, thinking, approvalStrict, osSandbox, roleId } = value as Record<string, unknown>
+  const textOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+  if (!textOrNull(cwd) || typeof backend !== 'string' || !textOrNull(modelId) || !textOrNull(roleId)) return null
+  if (thinking !== null && !isThinkingLevel(thinking)) return null
+  if (typeof approvalStrict !== 'boolean' || typeof osSandbox !== 'boolean') return null
+  return { cwd, backend, modelId, thinking, approvalStrict, osSandbox, roleId }
 }
 
 /**
@@ -214,12 +244,15 @@ function parseAction(kind: string, raw: string): StoredAction | null {
     const attachments = record['attachments']
     if (typeof threadId !== 'string' || typeof text !== 'string' || !Array.isArray(attachments)) return null
     const settings = record['settings']
+    const origin = laterOriginOf(record['origin'])
     return {
       kind: 'later',
       threadId,
       text,
       attachments: attachments as LaterAttachment[],
-      ...(typeof settings === 'object' && settings !== null ? { settings: settings as LaterSettings } : {})
+      ...(typeof settings === 'object' && settings !== null ? { settings: settings as LaterSettings } : {}),
+      ...(origin === null ? {} : { origin }),
+      ...(record['recovered'] === true ? { recovered: true as const } : {})
     }
   }
   if (kind === 'reminder') {
@@ -373,7 +406,9 @@ export class ScheduledJobStore {
   private readonly enableStmt: Statement
   private readonly snoozeStmt: Statement
 
-  constructor(db: Database) {
+  private adoptStmt: Statement | null = null
+
+  constructor(private readonly db: Database) {
     this.selectAll = db.prepare(`SELECT * FROM scheduled_jobs ORDER BY created_at, rowid`)
     this.selectOne = db.prepare(`SELECT * FROM scheduled_jobs WHERE id = ?`)
     this.selectExists = db.prepare(`SELECT 1 FROM scheduled_jobs WHERE id = ?`)
@@ -568,7 +603,8 @@ export class ScheduledJobStore {
     attachments: readonly LaterAttachment[],
     at: number,
     now: number,
-    settings: LaterSettings = {}
+    settings: LaterSettings = {},
+    origin: LaterOrigin | null = null
   ): StoredJob {
     const id = randomUUID()
     this.insert.run({
@@ -582,7 +618,8 @@ export class ScheduledJobStore {
         threadId,
         text,
         attachments,
-        ...(Object.keys(settings).length === 0 ? {} : { settings })
+        ...(Object.keys(settings).length === 0 ? {} : { settings }),
+        ...(origin === null ? {} : { origin })
       } satisfies StoredLaterAction),
       max_runs: null,
       now
@@ -597,6 +634,21 @@ export class ScheduledJobStore {
   reenableLater(id: string, now: number): void {
     this.enableStmt.run({ id, now })
     this.markRun.run({ id, now, anchor: null, increment: 0 })
+  }
+
+  /**
+   * TODO 1573: point a "send later" whose conversation is gone at the new conversation made for it. One UPDATE, so the message is in exactly one place
+   * however the process ends. The row stays disabled (never sent) until it is taken into the input box. False if the row is gone. The caller has checked
+   * that the conversation it points at now is gone.
+   */
+  adoptLater(id: string, threadId: string, now: number): boolean {
+    const job = this.get(id)
+    if (job === null || !isLaterJob(job)) return false
+    this.adoptStmt ??= this.db.prepare(
+      `UPDATE scheduled_jobs SET name = @name, action = @action, enabled = 0, last_outcome = 'failed', last_error = NULL, updated_at = @now WHERE id = @id`
+    )
+    const action: StoredLaterAction = { ...job.action, threadId, recovered: true }
+    return this.adoptStmt.run({ id, name: `later:${threadId}`, action: JSON.stringify(action), now }).changes > 0
   }
 
   /**

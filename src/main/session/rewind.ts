@@ -193,7 +193,7 @@ export class RewindService {
     const fork = store.createThread({
       id: randomUUID(),
       title: thread.title,
-      titleAuto: thread.title === DEFAULT_TITLE,
+      titleAuto: thread.title === DEFAULT_TITLE || store.hasProvisionalTitle(thread.id),
       cwd: uriToPath(thread.cwdUri),
       allowedDirs: thread.allowedDirUris.map(uriToPath),
       retention: thread.retention,

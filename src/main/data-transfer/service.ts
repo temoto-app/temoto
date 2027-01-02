@@ -801,7 +801,8 @@ export async function verifyExportFile(
 function threadMetaOf(row: ExportThreadRow): ExportedThreadMeta {
   return {
     title: row.title,
-    titleAuto: row.title_auto === 1,
+    // 2 = named from a reservation (TODO 1573), which is not exported: still provisional.
+    titleAuto: row.title_auto !== 0,
     cwd: row.cwd,
     allowedDirs: [...row.allowedDirs],
     retention: row.retention === 'days' ? 'days' : 'forever',
